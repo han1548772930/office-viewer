@@ -6,6 +6,8 @@ import type { DocumentModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
 import { textTargets, type DocumentSelection } from '../../features/document/model/document-model'
 import type { DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
+import { sameDocumentBlockHost } from '../../features/document/model/document-block-host'
+import { sameDocumentInputLocation } from '../../features/document/model/document-input-session'
 import { assertDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { assertDocumentMailMergeReadable, type DocumentMailMergeOutput } from '../../features/document/services/document-mail-merge'
 
@@ -14,34 +16,46 @@ export interface DocumentMailMergeDownload { name: string; recordIndex: number }
 interface Source {
   studio: OfficeStudio; api: FDocument; model: DocumentModel; revision: number; history: number;
   input?: number; output: number; user: string
+  selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost
 }
 interface PreparedFile extends DocumentMailMergeDownload { file: File; format: DocumentMailMergeOutputFormat }
+interface ClosedSource {
+  owner: Source; root: HTMLElement; input: Element | null; focused: Element | null; panelFocused: boolean; epoch: number
+  session: ReturnType<FDocument['getInputState']>
+}
 
 /** The Workbench routes its existing command owner to open(). Detached preview
  * models never bind a live document editor or publish content history. */
 export function useDocumentMailMerge(context: {
   studio(): OfficeStudio | undefined; api(): FDocument | undefined; model(): DocumentModel;
   selection(): DocumentSelection; host(): DocumentAuxiliaryBlockHost | undefined;
+  root(): HTMLElement | null | undefined; panelRoot(): HTMLElement | null | undefined; inputEpoch(): number;
   permission?(): DocumentPermissionContext;
-  composing(): boolean; focus(): void; select(selection: DocumentSelection, host?: DocumentAuxiliaryBlockHost): void
+  composing(): boolean; panelComposing?(): boolean; focus(): void; select(selection: DocumentSelection, host?: DocumentAuxiliaryBlockHost): void
 }) {
   const panelOpen = ref(false), selection = shallowRef<DocumentSelection>(), host = shallowRef<DocumentAuxiliaryBlockHost>()
   const previewModel = shallowRef<DocumentModel>(), previewSelection = shallowRef<DocumentSelection>()
   const busy = ref(false), progress = ref(''), error = ref(''), files = shallowRef<PreparedFile[]>([])
   const source = shallowRef<Source>()
-  let active = true, task: AbortController | undefined, closedOwner: Source | undefined
+  let active = true, task: AbortController | undefined, closedOwner: ClosedSource | undefined
   const capture = (): Source => {
     const studio = context.studio(), api = context.api()
-    if (!studio || studio.isDisposed || !api) throw new Error('当前文档工作台不可用。')
+    if (!studio || studio.isDisposed || !api || api.isDisposed || api.id !== context.model().id) throw new Error('当前文档工作台不可用。')
     return { studio, api, model: context.model(), revision: api.getModelRevision(), history: api.getHistoryGeneration(),
-      input: api.getInputState()?.generation, output: api.outputPermissionGeneration, user: api.getCurrentUserId() }
+      input: api.getInputState()?.generation, output: api.outputPermissionGeneration, user: api.getCurrentUserId(),
+      selection: cloneModel(context.selection()), ...(context.host() ? { host: cloneModel(context.host()!) } : {}) }
   }
-  function assertCurrent(state: Source, output = false): void {
-    if (!active || !panelOpen.value || source.value !== state || state.studio !== context.studio() || state.studio.isDisposed
+  function assertOwnerCurrent(state: Source): void {
+    if (!active || state.studio !== context.studio() || state.studio.isDisposed || state.api.isDisposed
       || state.api !== context.api() || state.model !== context.model() || context.composing() || context.permission?.().readOnly
       || state.user !== state.api.getCurrentUserId() || state.revision !== state.api.getModelRevision()
       || state.history !== state.api.getHistoryGeneration() || state.input !== state.api.getInputState()?.generation
-      || state.output !== state.api.outputPermissionGeneration) throw new Error('邮件合并模板、权限或输入状态已变化，请重新打开面板。')
+      || state.output !== state.api.outputPermissionGeneration || !sameDocumentBlockHost(state.host, context.host())
+      || JSON.stringify(state.selection) !== JSON.stringify(context.selection())) throw new Error('邮件合并模板、权限或输入状态已变化，请重新打开面板。')
+  }
+  function assertCurrent(state: Source, output = false): void {
+    if (!panelOpen.value || source.value !== state) throw new Error('邮件合并界面宿主已改变。')
+    assertOwnerCurrent(state)
     assertDocumentMailMergeReadable(state.model, { documentId: state.api.id, userId: state.user }, output)
     if (output) state.api.assertCanExport()
   }
@@ -60,14 +74,44 @@ export function useDocumentMailMerge(context: {
   function cancelOutput(): void { task?.abort(); task = undefined; busy.value = false; progress.value = '' }
   function closePreview(): void { previewModel.value = undefined; previewSelection.value = undefined }
   function close(): void {
-    closedOwner = source.value; cancelOutput(); closePreview(); files.value = []; source.value = undefined; panelOpen.value = false; error.value = ''
+    if (panelOpen.value && source.value) {
+      closedOwner = undefined
+      try {
+        const root = context.root(), focused = root?.ownerDocument.activeElement ?? null
+        closedOwner = root ? { owner: source.value, root, input: root.querySelector('[aria-label="文档文字输入"]'), focused,
+          panelFocused: !!focused && context.panelRoot()?.contains(focused) === true,
+          epoch: context.inputEpoch(), session: source.value.api.getInputState() } : undefined
+      } catch { /* A retired source can close without restoring its focus. */ }
+    }
+    cancelOutput(); closePreview(); files.value = []; source.value = undefined; panelOpen.value = false; error.value = ''
   }
   function closed(): void {
-    const owner = closedOwner; closedOwner = undefined
-    if (active && owner && owner.api === context.api() && owner.model.id === context.model().id && !context.composing()) context.focus()
+    const state = closedOwner; closedOwner = undefined
+    if (!state || panelOpen.value || context.panelComposing?.()) return
+    try {
+      const { owner, root, input, focused, panelFocused, epoch, session } = state
+      assertOwnerCurrent(owner)
+      assertDocumentMailMergeReadable(owner.model, { documentId: owner.api.id, userId: owner.user })
+      assertOwnerCurrent(owner)
+      const latest = owner.api.getInputState(), currentFocus = root.ownerDocument.activeElement
+      if (root !== context.root() || !root.isConnected || epoch !== context.inputEpoch() || !input?.isConnected
+        || input !== root.querySelector('[aria-label="文档文字输入"]')
+        || (!session ? !!latest : !latest || session.valid !== latest.valid || session.generation !== latest.generation
+          || session.modelRevision !== latest.modelRevision || !sameDocumentInputLocation(session.location, latest.location))
+        || currentFocus && currentFocus !== root.ownerDocument.body && currentFocus !== input
+          && !(panelFocused && currentFocus === focused)) return
+      context.focus()
+    }
+    catch { /* A closing dialog cannot focus another template or input owner. */ }
   }
   function open(): boolean {
+    if (context.panelComposing?.()) return false
+    if (panelOpen.value) {
+      try { if (!source.value) return false; assertCurrent(source.value); return true }
+      catch { return false }
+    }
     if (disabled.value) return false
+    closedOwner = undefined
     cancelOutput(); closePreview(); files.value = []; error.value = ''; source.value = capture()
     selection.value = cloneModel(context.selection()); host.value = context.host() ? { ...context.host()! } : undefined
     panelOpen.value = true; return true
@@ -112,7 +156,9 @@ export function useDocumentMailMerge(context: {
         prepared.push({ name: file.name, recordIndex: result.recordIndex, file, format })
       }
       check(); files.value = prepared
-    } catch (cause) { if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : String(cause) }
+    } catch (cause) {
+      if (task === controller && source.value === state && panelOpen.value && !controller.signal.aborted) error.value = cause instanceof Error ? cause.message : String(cause)
+    }
     finally { if (task === controller) { task = undefined; busy.value = false; progress.value = '' } }
   }
   function download(index: number): void {
@@ -126,10 +172,10 @@ export function useDocumentMailMerge(context: {
   }
   watch([context.model, context.api, context.composing, () => context.api()?.getModelRevision(), () => context.api()?.getHistoryGeneration(),
     () => context.api()?.getCurrentUserId(), () => context.api()?.getInputState()?.generation, () => context.api()?.outputPermissionGeneration,
-    () => context.permission?.().readOnly], () => {
+    context.selection, context.host, () => context.permission?.().readOnly], () => {
     if (!source.value) return
     try { assertCurrent(source.value) } catch { cancelOutput(); closePreview(); files.value = [] }
-  })
+  }, { flush: 'sync' })
   onActivated(() => { active = true })
   onDeactivated(() => { active = false; close() })
   onUnmounted(() => { active = false; close() })

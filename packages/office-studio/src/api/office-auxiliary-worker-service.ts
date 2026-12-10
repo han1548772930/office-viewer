@@ -13,6 +13,7 @@ import documentPaginationUrl from '../features/document/layout/document-paginati
 import documentMailMergeQueryUrl from '../features/document/services/document-mail-merge-query.worker.ts?worker&url'
 import documentSnapshotUrl from '../parser/document-snapshot.worker.ts?worker&url'
 import documentSpellingUrl from '../features/document/spelling/document-spelling.worker.ts?worker&url'
+import documentChartDataUrl from '../features/document/charts/document-chart-data.worker.ts?worker&url'
 import officeSignatureUrl from '../features/signatures/office-signature.worker.ts?worker&url'
 
 interface Owner { studio: OfficeStudio; unitId?: string; stop(message: string): void }
@@ -25,7 +26,7 @@ export function defaultAuxiliaryWorkerRequest(kind: OfficeAuxiliaryWorkerKind, u
     formulaExpressions: formulaExpressionsUrl, smartArt: smartArtUrl, pdfWriter: pdfWriterUrl, pdfNative: pdfNativeUrl,
     documentSearch: documentSearchUrl, documentMath: documentMathUrl, documentPagination: documentPaginationUrl,
     documentMailMergeQuery: documentMailMergeQueryUrl, documentSnapshot: documentSnapshotUrl, documentSpelling: documentSpellingUrl,
-    officeSignature: officeSignatureUrl,
+    documentChartData: documentChartDataUrl, officeSignature: officeSignatureUrl,
   }
   if (!Object.hasOwn(urls, kind)) throw new TypeError('功能 Worker 类型无效。')
   return { kind, url: new URL(urls[kind], import.meta.url), options: { type: 'module', name: `office-${kind}` }, unitId }

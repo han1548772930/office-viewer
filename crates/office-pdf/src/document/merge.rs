@@ -56,7 +56,11 @@ fn dictionary_value(
         .transpose()
 }
 
-fn flatten(document: &mut Document, root: ObjectId, pages: &[ObjectId]) -> Result<(), PdfError> {
+pub(crate) fn flatten(
+    document: &mut Document,
+    root: ObjectId,
+    pages: &[ObjectId],
+) -> Result<(), PdfError> {
     let mut budget = MAX_CATALOG_COPY;
     for &page in pages {
         let mut attributes = Vec::new();
@@ -84,7 +88,7 @@ fn flatten(document: &mut Document, root: ObjectId, pages: &[ObjectId]) -> Resul
     Ok(())
 }
 
-fn set_page_tree(
+pub(crate) fn set_page_tree(
     document: &mut Document,
     root: ObjectId,
     pages: &[ObjectId],

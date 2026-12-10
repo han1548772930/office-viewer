@@ -1,15 +1,22 @@
 import type { PdfAnnotationColor } from './pdf-annotation-model.ts'
 import { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS, PDF_TABLE_THEME_REGIONS, type PdfTableThemeSnapshot } from './pdf-table-theme.ts'
+import { assertPdfControlData } from './pdf-control-data.ts'
 
 export type PdfStructuredKind = 'paragraph' | 'table' | 'list'
 export type PdfBlockAlignment = 'left' | 'center' | 'right' | 'justify'
+export type PdfParagraphLineHeightMode = 'multiple' | 'exact'
 export type PdfTextFill = string | readonly number[]
+export type PdfTextBaseline = 'normal' | 'subscript' | 'superscript'
 export const MAX_PDF_TEXT_RECORD_BYTES = 65_536
 export const MAX_PDF_TEXT_RUNS = 4_096
 
 export interface PdfParagraphStyle {
   readonly align?: PdfBlockAlignment
+  /** Without a mode, an authored lineHeight retains the existing physical-point contract. */
+  readonly lineHeightMode?: PdfParagraphLineHeightMode
+  /** A font-size multiplier in multiple mode; physical PDF points in exact or legacy mode. */
   readonly lineHeight?: number
+  /** Indents and paragraph spacing are signed physical PDF points; the inspector displays CSS px. */
   readonly indent?: number
   readonly firstLineIndent?: number
   readonly rightIndent?: number
@@ -20,11 +27,18 @@ export interface PdfParagraphStyle {
 export interface PdfBlockTextStyle {
   readonly fontFamily?: string
   readonly fontSize?: number
+  /** Percentage from the PDF text state; omitted values inherit, with a 100% root fallback. */
+  readonly horizontalScale?: number
+  /** Additional space after each painted character, in physical PDF points. */
+  readonly charSpacing?: number
   readonly fill?: PdfTextFill
   readonly bold?: boolean
   readonly italic?: boolean
   readonly underline?: boolean
   readonly strikeout?: boolean
+  readonly baseline?: PdfTextBaseline
+  /** An explicit null clears inherited text highlighting; cell fill is independent. */
+  readonly textBackgroundColor?: PdfTextFill | null
 }
 
 /** UTF-16 half-open text range. Its style inherits the object, independently of the record default. */
@@ -41,6 +55,8 @@ export interface PdfParagraphBlockInput {
   readonly textStyle?: PdfBlockTextStyle
   /** When present, runs continuously cover the complete nonempty text. */
   readonly textRuns?: readonly PdfTextRun[]
+  /** Per-paragraph list membership. Null explicitly removes a containing list marker. */
+  readonly list?: PdfTextListStyle | null
 }
 
 export interface PdfParagraphBlock extends PdfParagraphBlockInput {
@@ -56,6 +72,12 @@ export const PDF_LIST_PRESETS = ['unorderedDisc', 'unorderedCircle', 'unorderedS
   'orderedDecimalDot', 'orderedDecimalParen', 'orderedMultilevel', 'orderedAlpha', 'orderedNumberAlpha', 'orderedDecimalZero'] as const
 export type PdfListPreset = typeof PDF_LIST_PRESETS[number]
 export type PdfListKind = 'ordered' | 'unordered'
+export interface PdfTextListStyle {
+  readonly kind: PdfListKind
+  readonly preset: PdfListPreset
+  readonly level?: number
+  readonly startNumber?: number
+}
 export interface PdfListItemInput {
   readonly id?: string
   readonly text: string
@@ -65,6 +87,7 @@ export interface PdfListItemInput {
   readonly style?: PdfParagraphStyle
   readonly textStyle?: PdfBlockTextStyle
   readonly textRuns?: readonly PdfTextRun[]
+  readonly list?: PdfTextListStyle | null
 }
 export interface PdfListItem extends PdfParagraphBlock {
   readonly level: number
@@ -94,6 +117,7 @@ export interface PdfTableCell {
   readonly id: string
   readonly text: string
   readonly style?: PdfTableCellStyle
+  readonly list?: PdfTextListStyle | null
 }
 export interface PdfTableThemeOptions {
   readonly firstRow?: boolean
@@ -158,20 +182,45 @@ export function pdfStructuredRgb(value: PdfTextFill): PdfAnnotationColor {
 }
 
 function normalizeBlockStyle(style: PdfParagraphStyle): PdfParagraphStyle {
-  const { align, lineHeight, indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter } = style
-  if (align !== undefined && !alignments.includes(align) || lineHeight !== undefined && !number(lineHeight, .001)
-    || [indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter].some(value => value !== undefined && !number(value, 0))) {
+  const { align, lineHeightMode, lineHeight, indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter } = style
+  if (align !== undefined && !alignments.includes(align)
+    || lineHeightMode !== undefined && !['multiple', 'exact'].includes(lineHeightMode)
+    || lineHeight !== undefined && (lineHeightMode === 'multiple'
+      ? !Number.isFinite(lineHeight) || lineHeight <= 0 || lineHeight > 4 : !number(lineHeight, .001))
+    || [indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter].some(value => value !== undefined && !number(value, -MAX_POINTS))) {
     throw new TypeError('Invalid PDF paragraph layout.')
   }
-  return Object.freeze({ align, lineHeight, indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter })
+  return Object.freeze({ align, lineHeight, indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter,
+    ...(lineHeightMode === undefined ? {} : { lineHeightMode }) })
 }
 
 function normalizeTextStyle(style: PdfBlockTextStyle): PdfBlockTextStyle {
-  const { fontFamily, fontSize, fill, bold, italic, underline, strikeout } = style
+  const { fontFamily, fontSize, horizontalScale, charSpacing, fill, bold, italic, underline, strikeout, baseline, textBackgroundColor } = style
   if (fontFamily !== undefined && (!label(fontFamily, 1024) || !fontFamily.trim())
     || fontSize !== undefined && !number(fontSize, 1, 288)
-    || [bold, italic, underline, strikeout].some(value => value !== undefined && typeof value !== 'boolean')) throw new TypeError('Invalid PDF paragraph text style.')
-  return Object.freeze({ fontFamily, fontSize, fill: fill === undefined ? undefined : pdfStructuredRgb(fill), bold, italic, underline, strikeout })
+    || horizontalScale !== undefined && !Number.isFinite(horizontalScale)
+    || charSpacing !== undefined && !Number.isFinite(charSpacing)
+    || [bold, italic, underline, strikeout].some(value => value !== undefined && typeof value !== 'boolean')
+    || baseline !== undefined && !['normal', 'subscript', 'superscript'].includes(baseline)) throw new TypeError('Invalid PDF paragraph text style.')
+  return Object.freeze({ fontFamily, fontSize, fill: fill === undefined ? undefined : pdfStructuredRgb(fill), bold, italic, underline, strikeout,
+    ...(horizontalScale === undefined ? {} : { horizontalScale }), ...(charSpacing === undefined ? {} : { charSpacing }),
+    ...(baseline === undefined ? {} : { baseline }),
+    ...(textBackgroundColor === undefined ? {} : { textBackgroundColor: textBackgroundColor === null ? null : pdfStructuredRgb(textBackgroundColor) }) })
+}
+
+/** Typed list semantics shared by paragraph frames, text boxes and table cells. */
+export function normalizePdfTextListStyle(style: PdfTextListStyle | null): PdfTextListStyle | null {
+  if (style === null) return null
+  if (!style || typeof style !== 'object' || Array.isArray(style)
+    || !['ordered', 'unordered'].includes(style.kind) || !PDF_LIST_PRESETS.includes(style.preset)
+    || style.preset.startsWith('ordered') !== (style.kind === 'ordered')
+    || style.level !== undefined && (!Number.isSafeInteger(style.level) || style.level < 0 || style.level > 8)
+    || style.startNumber !== undefined && (!Number.isSafeInteger(style.startNumber) || style.startNumber < 1 || style.startNumber > 1_000_000
+      || style.kind === 'unordered' && style.startNumber !== 1)) {
+    throw new TypeError('Invalid PDF text list style.')
+  }
+  return Object.freeze({ kind: style.kind, preset: style.preset,
+    ...(style.level === undefined ? {} : { level: style.level }), ...(style.startNumber === undefined ? {} : { startNumber: style.startNumber }) })
 }
 
 /** Validates full text coverage and canonicalizes adjacent equivalent style ranges. */
@@ -207,14 +256,15 @@ function normalizeBlock(block: PdfParagraphBlock, ids: Set<string>): PdfParagrap
   validateRecord(block, ids)
   return Object.freeze({ id: block.id, text: block.text, style: block.style && normalizeBlockStyle(block.style),
     textStyle: block.textStyle && normalizeTextStyle(block.textStyle),
+    ...(block.list === undefined ? {} : { list: normalizePdfTextListStyle(block.list) }),
     ...(block.textRuns === undefined ? {} : { textRuns: normalizePdfTextRuns(block.text, block.textRuns) }) })
 }
 
 function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
   const { fill, fontColor, horizontalAlignment, verticalAlign, padding, borders,
-    fontFamily, fontSize, bold, italic, underline, strikeout } = style
+    fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor } = style
   // Share bounds and boolean validation with paragraph/list typography; cell fill is a background.
-  const { fill: _fill, ...textStyle } = normalizeTextStyle({ fontFamily, fontSize, bold, italic, underline, strikeout })
+  const { fill: _fill, ...textStyle } = normalizeTextStyle({ fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor })
   if (horizontalAlignment !== undefined && !alignments.includes(horizontalAlignment)
     || verticalAlign !== undefined && !['top', 'middle', 'bottom'].includes(verticalAlign)
     || padding !== undefined && !sides.every(side => number(padding[side], 0))) throw new TypeError('Invalid PDF table cell layout.')
@@ -233,6 +283,7 @@ function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
 
 /** Validates custom region styles before they enter history, Worker, or a file snapshot. */
 export function normalizePdfTableTheme(theme: PdfTableTheme): PdfTableTheme {
+  assertPdfControlData(theme)
   if (!theme || typeof theme !== 'object' || Array.isArray(theme)) throw new TypeError('Invalid PDF table theme.')
   const { styleId, options, snapshot } = theme
   if (styleId !== undefined && (!label(styleId, 256) || !styleId.trim())
@@ -274,7 +325,8 @@ function normalizeTable(body: PdfTableContent, ids: Set<string>): PdfTableConten
     || ![...rowSizes, ...columnSizes].every(value => number(value, .001))) throw new TypeError('Invalid PDF table geometry.')
   const cells = Array.from(body.cells, cell => {
     validateRecord(cell, ids)
-    return Object.freeze({ id: cell.id, text: cell.text, style: cell.style && normalizeCellStyle(cell.style) })
+    return Object.freeze({ id: cell.id, text: cell.text, style: cell.style && normalizeCellStyle(cell.style),
+      ...(cell.list === undefined ? {} : { list: normalizePdfTextListStyle(cell.list) }) })
   })
   const owned = new Uint8Array(size)
   const merges = Array.from(body.merges, merge => {

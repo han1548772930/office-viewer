@@ -1,11 +1,12 @@
-import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfOutlineChange } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfOutlineEntry } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfOutlineEditRequest } from './PdfOutlineEditDialog.vue'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
+import { snapshotPdfOutlineChange } from '../../features/pdf/pdf-outline-model.ts'
 
-interface Context { pdf: FPdf; studio: OfficeStudio; revision: number; user: string }
+interface Context { pdf: FPdf; studio: OfficeStudio; revision: number; user: string; pageId: string }
 
 export function usePdfOutlineEdit(options: {
   pdf: () => FPdf; studio: () => OfficeStudio; revision: Ref<number>; enabled: Ref<boolean>
@@ -16,23 +17,29 @@ export function usePdfOutlineEdit(options: {
   const selected = ref<string>()
   const busy = ref(false), error = ref('')
   let owner: Context | undefined, focusContext: (() => void) | undefined, task: AbortController | undefined
+  let disposed = false
 
   function capture(): Context {
     const studio = options.studio()
-    return { studio, pdf: options.pdf(), revision: options.revision.value, user: studio.currentUserId }
+    return { studio, pdf: options.pdf(), revision: options.revision.value, user: studio.currentUserId, pageId: options.pageId.value }
+  }
+
+  function sameView(context: Context): boolean {
+    try { return !disposed && options.enabled.value && context.studio === options.studio() && !context.studio.isDisposed && context.pdf === options.pdf()
+      && context.user === context.studio.currentUserId && context.pageId === options.pageId.value && context.pdf.can('view') && context.pdf.can('assemble') } catch { return false }
   }
 
   function available(context: Context): boolean {
-    return options.enabled.value && context.studio === options.studio() && !context.studio.isDisposed && context.pdf === options.pdf()
-      && context.user === context.studio.currentUserId && context.pdf.can('view') && context.pdf.can('assemble')
-      && !context.studio.getCommandDisabledReasons(PDF_COMMANDS.editOutline, context.pdf.getId()).length
+    try { return sameView(context) && !context.studio.getCommandDisabledReasons(PDF_COMMANDS.editOutline, context.pdf.getId()).length } catch { return false }
   }
 
-  function current(context: Context): boolean {
-    return available(context) && context.revision === options.revision.value && context.pdf.getRevision() === context.revision
+  function unchanged(context: Context): boolean {
+    try { return sameView(context) && context.revision === options.revision.value && context.pdf.getRevision() === context.revision } catch { return false }
   }
 
-  function select(id: string | undefined): void { selected.value = id }
+  const current = (context: Context) => unchanged(context) && available(context)
+
+  function select(id: string | undefined): void { if (!disposed) selected.value = id }
 
   function open(mode: PdfOutlineEditRequest['mode'], useSelectedParent = false, target = selected.value): boolean {
     const context = capture(), entry = options.entries().find(entry => entry.id === target)
@@ -65,7 +72,7 @@ export function usePdfOutlineEdit(options: {
   }
 
   async function apply(change: PdfOutlineChange): Promise<void> {
-    const context = owner ?? capture()
+    const context = owner ?? capture(), beforeRequest = request.value, beforeSelection = selected.value
     if (!current(context) || task || request.value && request.value.id !== change.id) return
     owner = context
     const execution = new AbortController(), { signal } = execution
@@ -73,17 +80,23 @@ export function usePdfOutlineEdit(options: {
     busy.value = true
     error.value = ''
     try {
+      const submitted = snapshotPdfOutlineChange(change, context.pdf.getPages())
+      if (!current(context)) return
       const changed = await options.queue.run(() => {
-        if (!current(context)) throw new DOMException('PDF 目录已变化。', 'AbortError')
-        return context.pdf.editOutline([change], { signal })
+        if (signal.aborted || !current(context)) throw new DOMException('PDF 目录已变化。', 'AbortError')
+        return context.pdf.editOutline([submitted], { signal })
       }, signal, false)
-      if (task !== execution || !available(context)) return
+      if (task !== execution || owner !== context || !available(context) || request.value !== beforeRequest) return
       if (!changed) {
         if (request.value) error.value = '书签设置未更改。'
         return
       }
-      if (change.kind !== 'delete') selected.value = change.id
-      if (change.kind === 'delete' && selected.value === change.id) selected.value = undefined
+      // Native publication callbacks may perform another edit or select a new bookmark.
+      // Keep the committed content while leaving their newer interaction intact.
+      if (context.pdf.getRevision() !== context.revision + 1 || options.revision.value !== context.revision + 1
+        || selected.value !== beforeSelection) return
+      if (submitted.kind !== 'delete') selected.value = submitted.id
+      if (submitted.kind === 'delete' && selected.value === submitted.id) selected.value = undefined
       close()
     } catch (reason) {
       if (task === execution && current(context) && !(reason instanceof DOMException && reason.name === 'AbortError')) {
@@ -94,7 +107,7 @@ export function usePdfOutlineEdit(options: {
       if (task === execution) {
         task = undefined
         busy.value = false
-        if (!request.value || !current(context)) close(false)
+        if (owner === context && request.value === beforeRequest && (!request.value || !unchanged(context))) close(false)
       }
     }
   }
@@ -106,7 +119,7 @@ export function usePdfOutlineEdit(options: {
   }
 
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.enabled, options.revision], () => {
-    if (owner && (!available(owner) || !task && !current(owner))) close(false)
+    if (owner && (!sameView(owner) || !task && !unchanged(owner))) close(false)
     if (selected.value && !options.entries().some(entry => entry.id === selected.value)) selected.value = undefined
   })
   watch([options.pdf, options.studio, () => options.studio().currentUserId], () => {
@@ -114,8 +127,9 @@ export function usePdfOutlineEdit(options: {
     close(false)
   }, { flush: 'sync' })
   watch(options.pageId, pageId => {
+    if (owner && owner.pageId !== pageId) close(false)
     if (options.entries().find(entry => entry.id === selected.value)?.pageId !== pageId) selected.value = undefined
   }, { flush: 'sync' })
-  onBeforeUnmount(() => close(false))
+  onScopeDispose(() => { disposed = true; selected.value = undefined; close(false) })
   return { request, selected, busy, error, open, select, apply, remove, close, closed }
 }

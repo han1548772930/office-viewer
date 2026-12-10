@@ -9,6 +9,7 @@ import { frozenPaneCountsForSelection } from '../src/features/sheet-workbench/sh
 import { createSheetOutlineState } from '../src/features/sheet-outline/sheet-outline.ts'
 import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../src/api/sheet-function-commands.ts'
 import { OFFICE_HISTORY_COMMANDS } from '../src/features/history/office-history-ui.ts'
+import { SHEET_PIVOT_CHART_UI_COMMANDS as PIVOT_UI } from '../src/api/sheet-pivot-chart-ui-commands.ts'
 
 const state = {
   canUndo: false, canRedo: true, hasSheet: true, canMerge: false, canUnmerge: false, mergeActive: false,
@@ -726,19 +727,35 @@ test('outline menu permissions include the changed group footprint and retain an
   assert.ok(protectedSheet.children.flatMap(item => item.children ?? [item]).every(item => item.disabled))
 })
 
-test('pivot chart is reachable from data analysis only when pivot tables are available', () => {
+test('data analysis keeps canonical table/chart insertion and retained settings at distinct entries', () => {
   const tabs = visibleRibbonTabs(createSheetRibbon({ ...state, pivotChartAvailable: true }))
   const items = flatten(tabs)
   const analysis = tabs.find(tab => tab.id === 'data').groups.find(group => group.id === 'pivot')
   assert.deepEqual(placeRibbonGridItems(analysis.items).map(p => [p.item.commandId, p.row, p.column, p.rowSpan]), [
-    ['sheet.operation.open-pivot', 1, 1, 1], ['sheet.operation.open-slicer', 1, 2, 1],
-    ['sheet.operation.open-pivot-chart', 2, 1, 1], ['sheet.operation.open-timeline', 2, 2, 1],
+    [PIVOT_UI.selectPivotTableRange, 1, 1, 1], ['sheet.operation.open-slicer', 1, 2, 1], ['sheet.operation.open-pivot', 1, 3, 1],
+    [PIVOT_UI.insert, 2, 1, 1], ['sheet.operation.open-timeline', 2, 2, 1], ['sheet.operation.open-pivot-chart', 2, 3, 1],
   ])
   const media = tabs.find(tab => tab.id === 'insert').groups.find(group => group.id === 'media')
   assert.ok(media.items.some(item => item.commandId === 'sheet.operation.open-sparkline-selector'))
+  const pivotTable = items.find(item => item.id === PIVOT_UI.selectPivotTableRange)
+  assert.equal(pivotTable.title, '数据透视表')
+  assert.deepEqual(ribbonInvocation(pivotTable), { commandId: PIVOT_UI.selectPivotTableRange, params: undefined })
+  assert.equal(items.find(item => item.id === 'sheet.operation.open-pivot').title, '透视表设置')
   const pivotChart = items.find(item => item.id === 'sheet.operation.open-pivot-chart')
   assert.equal(pivotChart.disabled, false)
   assert.deepEqual(ribbonInvocation(pivotChart), { commandId: 'sheet.operation.open-pivot-chart', params: undefined })
+})
+
+test('pivot-table insertion follows its own capability independently of chart insertion and the settings extension', () => {
+  for (const [tableAvailable, chartAvailable] of [[true, false], [false, true]]) {
+    const items = flatten(createSheetRibbon({ ...state, chartAvailable, pivotTableInsertAvailable: tableAvailable,
+      pivotChartAvailable: false, pivotChartWithTableAvailable: false }))
+    assert.equal(items.find(item => item.id === PIVOT_UI.selectPivotTableRange).disabled, !tableAvailable)
+    assert.equal(items.find(item => item.id === 'sheet.operation.open-pivot').disabled, !chartAvailable)
+    assert.equal(items.find(item => item.id === 'sheet.pivot-chart.insert').disabled, true)
+  }
+  assert.equal(flatten(createSheetRibbon({ ...state, hasSheet: false, pivotTableInsertAvailable: true }))
+    .find(item => item.id === PIVOT_UI.selectPivotTableRange).disabled, true)
 })
 
 test('slicer and timeline roots use their current source capabilities independently of chart insertion', () => {

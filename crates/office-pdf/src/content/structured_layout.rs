@@ -3,19 +3,21 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use lopdf::{Dictionary, Document, ObjectId};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use unicode_bidi::{BidiInfo, Level};
 
 use crate::content::content_objects::{
     self, FontStyle, ObjectPlacement, PdfContentAlignment, PdfContentDirection,
     PdfContentObjectKind, PdfContentObjectSpec, TextLine,
 };
+use crate::content::paragraph_spacing::ParagraphLineSpacing;
 use crate::content::structured_content::{
-    PdfBlockTextStyle, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle, PdfStructuredContent,
-    PdfTableCell, PdfTableCellPadding, PdfTableCellStroke, PdfTableRange, PdfTableTheme,
-    PdfTableThemeId, PdfTableVerticalAlign,
+    PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
+    PdfStructuredContent, PdfTableCell, PdfTableCellPadding, PdfTableCellStroke, PdfTableRange,
+    PdfTableTheme, PdfTableThemeId, PdfTableVerticalAlign, PdfTextListStyle, PdfTextRun,
 };
 use crate::content::table_theme::{self, CellStyle};
+use crate::content::text_style::{PdfTextAutoFit, PdfTextBaseline, PdfTextSpacing};
 use crate::document::page_tree::PdfError;
 use crate::forms::form;
 
@@ -82,9 +84,80 @@ impl Rect {
 struct TextStyle<'spec> {
     font: FontStyle<'spec>,
     size: f64,
+    nominal_size: f64,
+    spacing: PdfTextSpacing,
+    rise: f64,
+    baseline: PdfTextBaseline,
+    background: Option<[f64; 3]>,
     color: [f64; 3],
     underline: bool,
     strikeout: bool,
+}
+
+struct TextMeasure {
+    advance: f64,
+    left: f64,
+    width: f64,
+}
+
+impl TextStyle<'_> {
+    fn ink_width(self, text: &str) -> f64 {
+        form::approximate_width(text) * self.size * self.spacing.scale()
+    }
+
+    fn word_advance(self, text: &str, spacing: f64) -> f64 {
+        if self.spacing.scale() == 0.0 {
+            0.0
+        } else {
+            text.chars().filter(|ch| *ch == ' ').count() as f64 * spacing
+        }
+    }
+
+    fn vertical_step(self) -> f64 {
+        // Vertical character spacing advances along the writing axis; Tz only
+        // scales each glyph along its local x axis.
+        self.size * 1.2 + self.spacing.char_spacing
+    }
+
+    fn horizontal_measure(self, text: &str, word_spacing: f64) -> TextMeasure {
+        let mut cursor = 0.0_f64;
+        let mut left = 0.0_f64;
+        let mut right = 0.0_f64;
+        for character in text.chars() {
+            let mut bytes = [0; 4];
+            let glyph = character.encode_utf8(&mut bytes);
+            let ink = self.ink_width(glyph);
+            let advance = ink
+                + self.spacing.char_spacing * self.spacing.scale()
+                + self.word_advance(glyph, word_spacing);
+            left = left.min(cursor).min(cursor + ink).min(cursor + advance);
+            right = right.max(cursor).max(cursor + ink).max(cursor + advance);
+            cursor += advance;
+        }
+        TextMeasure {
+            advance: cursor,
+            left,
+            width: right - left,
+        }
+    }
+
+    fn ascent(self) -> f64 {
+        (self.nominal_size * 0.85).max(self.size * 0.85 + self.rise)
+    }
+
+    fn descent(self) -> f64 {
+        (self.nominal_size * 0.35).max(self.size * 0.35 - self.rise)
+    }
+}
+
+fn marker_style(style: TextStyle<'_>) -> TextStyle<'_> {
+    TextStyle {
+        size: style.nominal_size,
+        rise: 0.0,
+        baseline: PdfTextBaseline::Normal,
+        background: None,
+        ..style
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -96,21 +169,46 @@ struct VerticalFrame {
 }
 
 impl VerticalFrame {
-    fn columns(self, text: &str, wrap: bool, size: f64) -> Vec<TextLine> {
+    fn columns(
+        self,
+        text: &str,
+        wrap: bool,
+        style: TextStyle<'_>,
+    ) -> Result<Vec<TextLine>, PdfError> {
         if self.rect.width <= 0.0 || self.rect.height <= 0.0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let glyph_step = size * 1.2;
-        let rows = (self.rect.height / glyph_step).floor().max(1.0) as usize;
+        let glyph_step = style.vertical_step();
+        if !glyph_step.is_finite() {
+            return Err(PdfError::Invalid(
+                "PDF vertical character spacing exceeds finite layout coordinates",
+            ));
+        }
+        let count = text.chars().count().max(1);
+        // Negative or zero spacing remains valid source text state. It must
+        // not turn into an enormous row allocation or be reset to a default.
+        let rows = if glyph_step > 0.0 {
+            (self.rect.height / glyph_step)
+                .floor()
+                .max(1.0)
+                .min(count as f64) as usize
+        } else {
+            count
+        };
         let first_rows = if self.first_indent == 0.0 {
             rows
+        } else if glyph_step <= 0.0 {
+            count
         } else {
             ((self.rect.height - self.first_indent) / glyph_step)
                 .floor()
-                .max(0.0) as usize
+                .max(0.0)
+                .min(count as f64) as usize
         };
         let maximum = (self.rect.width / self.column_step).ceil().max(1.0) as usize;
-        content_objects::vertical_columns(text, wrap, first_rows, rows, maximum)
+        Ok(content_objects::vertical_columns(
+            text, wrap, first_rows, rows, maximum,
+        ))
     }
 }
 
@@ -120,6 +218,7 @@ struct TextCommand<'spec> {
     encoding_index: usize,
     original: Option<String>,
     width: f64,
+    left: f64,
     word_spacing: f64,
     clip: Rect,
 }
@@ -132,6 +231,8 @@ enum Command<'spec> {
 struct RecordLayout {
     id: String,
     bounds: Rect,
+    editor_bounds: Option<Rect>,
+    markers: Vec<PdfContentMarkerLayout>,
     text_bounds: Option<Rect>,
     text_color: Option<[f64; 3]>,
     fill: Option<[f64; 3]>,
@@ -146,11 +247,15 @@ struct RunLayout {
     bounds: Rect,
     font_name: String,
     font_size: f64,
+    horizontal_scale: f64,
+    char_spacing: f64,
     bold: bool,
     italic: bool,
     underline: bool,
     strikeout: bool,
     text_color: [f64; 3],
+    baseline: PdfTextBaseline,
+    text_background_color: Option<[f64; 3]>,
     glyphs: Vec<GlyphLayout>,
 }
 
@@ -176,6 +281,96 @@ struct RichGlyph<'spec> {
     style: TextStyle<'spec>,
 }
 
+#[derive(Clone, Copy)]
+struct RichTextRecord<'spec> {
+    id: &'spec str,
+    text: &'spec str,
+    style: TextStyle<'spec>,
+    runs: Option<&'spec [PdfTextRun]>,
+}
+
+#[derive(Clone, Copy)]
+struct RichCellFrame {
+    rect: Rect,
+    alignment: PdfTableVerticalAlign,
+    start_padding: f64,
+    fill: Option<[f64; 3]>,
+}
+
+struct ListMarker {
+    preset: PdfListPreset,
+    level: usize,
+    text: Option<String>,
+}
+
+impl ListMarker {
+    fn extent(&self, style: TextStyle<'_>, vertical: bool, unit: f64) -> f64 {
+        self.level as f64 * 18.0 / unit
+            + match &self.text {
+                Some(text) if vertical => {
+                    let count = text.chars().count() as f64;
+                    let advance = count * style.vertical_step();
+                    advance.max(style.size * 1.2) + style.size * 0.6
+                }
+                Some(text) => style.horizontal_measure(text, 0.0).width + 0.6 * style.size,
+                None if vertical => style.size * 1.4,
+                None => style.size * 1.2,
+            }
+    }
+}
+
+#[derive(Default)]
+struct ListSequence {
+    counters: [usize; 9],
+    current: Option<(PdfListPreset, usize)>,
+}
+
+impl ListSequence {
+    fn marker(&mut self, list: Option<PdfTextListStyle>) -> Option<ListMarker> {
+        let Some(list) = list else {
+            // Preserve the accepted legacy root sequence across an ordinary paragraph.
+            self.counters[1..].fill(0);
+            return None;
+        };
+        let level = list.level.unwrap_or(0);
+        let start = list.start_number.unwrap_or(1);
+        let current = (list.preset, start);
+        if self.current != Some(current) {
+            self.counters.fill(0);
+            self.current = Some(current);
+        }
+        if self.counters[level] == 0 {
+            self.counters[level] = start - 1;
+        }
+        Some(ListMarker {
+            preset: list.preset,
+            level,
+            text: next_marker(list.preset, &mut self.counters, level),
+        })
+    }
+}
+
+fn block_list(
+    block: &PdfParagraphBlock,
+    default: Option<(PdfListPreset, usize)>,
+) -> Option<PdfTextListStyle> {
+    block.list.unwrap_or_else(|| {
+        if block.paragraph {
+            return None;
+        }
+        default.map(|(preset, start_number)| PdfTextListStyle {
+            kind: if preset.ordered() {
+                PdfListKind::Ordered
+            } else {
+                PdfListKind::Unordered
+            },
+            preset,
+            level: block.level,
+            start_number: Some(start_number),
+        })
+    })
+}
+
 struct RichLine {
     start: usize,
     end: usize,
@@ -188,8 +383,9 @@ impl RichGlyph<'_> {
             0.0
         } else if vertical {
             self.style.size * 1.2 * if self.character == '\t' { 4.0 } else { 1.0 }
+                + self.display.chars().count() as f64 * self.style.spacing.char_spacing
         } else {
-            form::approximate_width(self.display) * self.style.size
+            self.style.horizontal_measure(self.display, 0.0).advance
         }
     }
 }
@@ -238,6 +434,11 @@ fn rich_lines(
         }
         let available = extent - if lines.is_empty() { first_indent } else { 0.0 };
         let advance = glyph.advance(vertical);
+        if !advance.is_finite() || !(measured + advance).is_finite() {
+            return Err(PdfError::Invalid(
+                "PDF text spacing exceeds finite layout coordinates",
+            ));
+        }
         if wrap && index > start && measured + advance > available {
             let end = break_after.filter(|end| *end > start).unwrap_or(index);
             lines.push(RichLine {
@@ -289,12 +490,34 @@ impl<'spec> Layout<'spec> {
                 .and_then(|style| style.italic)
                 .unwrap_or(self.spec.italic),
         };
+        let nominal_size = style
+            .and_then(|style| style.font_size)
+            .unwrap_or(self.spec.font_size)
+            / self.unit;
+        let baseline = style
+            .and_then(|style| style.baseline)
+            .unwrap_or(self.spec.baseline);
+        let (size, rise) = baseline.fallback_metrics(nominal_size);
         TextStyle {
             font,
-            size: style
-                .and_then(|style| style.font_size)
-                .unwrap_or(self.spec.font_size)
-                / self.unit,
+            size,
+            nominal_size,
+            spacing: PdfTextSpacing {
+                horizontal_scale: style
+                    .and_then(|style| style.horizontal_scale)
+                    .or(self.spec.horizontal_scale)
+                    .unwrap_or(100.0),
+                char_spacing: style
+                    .and_then(|style| style.char_spacing)
+                    .or(self.spec.char_spacing)
+                    .unwrap_or(0.0)
+                    / self.unit,
+            },
+            rise,
+            baseline,
+            background: style
+                .and_then(|style| style.text_background_color)
+                .unwrap_or(self.spec.text_background_color),
             color: style
                 .and_then(|style| style.fill)
                 .unwrap_or(self.spec.text_color),
@@ -344,17 +567,25 @@ impl<'spec> Layout<'spec> {
                 + visual.len()
                 + original.as_ref().map_or(0, String::len),
         )?;
-        let width = form::approximate_width(&visual) * style.size
-            + visual.chars().filter(|ch| *ch == ' ').count() as f64 * word_spacing;
+        let measured = style.horizontal_measure(&visual, word_spacing);
+        if ![measured.advance, measured.left, measured.width]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Err(PdfError::Invalid(
+                "PDF text spacing exceeds finite paint coordinates",
+            ));
+        }
         let strings = self.texts_by_font.entry(style.font).or_default();
         let encoding_index = strings.len();
         strings.push(visual);
         self.commands.push(Command::Text(TextCommand {
             style,
-            position,
+            position: [position[0], position[1] + style.rise],
             encoding_index,
             original,
-            width,
+            width: measured.width,
+            left: measured.left,
             word_spacing,
             clip,
         }));
@@ -362,16 +593,147 @@ impl<'spec> Layout<'spec> {
         Ok(())
     }
 
+    fn paint_marker(
+        &mut self,
+        marker: ListMarker,
+        style: TextStyle<'spec>,
+        frame: Rect,
+        vertical: bool,
+        first_ascent: f64,
+        column_step: f64,
+    ) -> Result<Vec<PdfContentMarkerLayout>, PdfError> {
+        let indent = marker.level as f64 * 18.0 / self.unit;
+        let begin = self.commands.len();
+        let mut primitives = Vec::new();
+        if vertical {
+            let frame = VerticalFrame {
+                rect: Rect {
+                    height: frame.height - indent,
+                    ..frame
+                },
+                alignment: PdfContentAlignment::Left,
+                column_step,
+                first_indent: 0.0,
+            };
+            if let Some(text) = marker.text {
+                let columns = frame.columns(&text, false, style)?;
+                self.vertical_lines(&columns, style, frame, 0.0)?;
+            } else {
+                let x = frame.rect.x + frame.rect.width - column_step / 2.0 - style.size * 0.3;
+                let y = frame.rect.y + frame.rect.height - style.size;
+                primitives.push(vector_marker_geometry(
+                    marker.preset,
+                    x,
+                    y,
+                    style,
+                    self.unit,
+                ));
+                self.commands
+                    .push(Command::Graphics(vector_marker(marker.preset, x, y, style)));
+            }
+        } else {
+            let position = [frame.x + indent, frame.y + frame.height - first_ascent];
+            if let Some(text) = marker.text {
+                self.text(text, style, position, 0.0, frame)?;
+            } else {
+                primitives.push(vector_marker_geometry(
+                    marker.preset,
+                    position[0],
+                    position[1],
+                    style,
+                    self.unit,
+                ));
+                self.commands.push(Command::Graphics(vector_marker(
+                    marker.preset,
+                    position[0],
+                    position[1],
+                    style,
+                )));
+            }
+        }
+        for command in &self.commands[begin..] {
+            if let Command::Text(text) = command {
+                let value = &self.texts_by_font[&text.style.font][text.encoding_index];
+                let mut append = |value: &str, origin| -> Result<(), PdfError> {
+                    self.budget
+                        .reserve(144 + value.len() + text.style.font.name.len())?;
+                    primitives.push(PdfContentMarkerLayout::Text {
+                        text: value.to_owned(),
+                        origin,
+                        font_name: text.style.font.name.to_owned(),
+                        font_size: text.style.size * self.unit,
+                        horizontal_scale: text.style.spacing.horizontal_scale,
+                        bold: text.style.font.bold,
+                        italic: text.style.font.italic,
+                        color: text.style.color,
+                    });
+                    Ok(())
+                };
+                if text.style.spacing.char_spacing == 0.0 {
+                    append(value, text.position)?;
+                } else {
+                    // Keep one native text command. Canvas receives authoritative
+                    // per-character origins rather than browser remeasurement.
+                    let mut x = text.position[0];
+                    for character in value.chars() {
+                        let mut bytes = [0; 4];
+                        let glyph = character.encode_utf8(&mut bytes);
+                        append(glyph, [x, text.position[1]])?;
+                        x += text
+                            .style
+                            .horizontal_measure(glyph, text.word_spacing)
+                            .advance;
+                    }
+                }
+            }
+        }
+        for primitive in &primitives {
+            if let PdfContentMarkerLayout::Polygon { points, .. } = primitive {
+                self.budget
+                    .reserve(64 + points.len() * std::mem::size_of::<[f64; 2]>())?;
+            }
+        }
+        Ok(primitives)
+    }
+
+    fn attach_record_markers(
+        &mut self,
+        id: &str,
+        frame: Rect,
+        vertical: bool,
+        markers: Vec<PdfContentMarkerLayout>,
+    ) {
+        if markers.is_empty() {
+            return;
+        }
+        if let Some(record) = self.records.last_mut().filter(|record| record.id == id) {
+            record.editor_bounds = Some(if vertical {
+                Rect {
+                    height: frame.y + frame.height - record.bounds.y,
+                    ..record.bounds
+                }
+            } else {
+                Rect {
+                    x: frame.x,
+                    width: record.bounds.x + record.bounds.width - frame.x,
+                    ..record.bounds
+                }
+            });
+            record.text_bounds = Some(record.bounds);
+            record.markers = markers;
+        }
+    }
+
     fn rich_glyphs(
         &self,
-        block: &'spec PdfParagraphBlock,
+        record: RichTextRecord<'spec>,
     ) -> Result<Vec<RichGlyph<'spec>>, PdfError> {
-        if block.text.len() > MAX_RICH_GLYPHS {
+        if record.text.len() > MAX_RICH_GLYPHS {
             return Err(PdfError::Limit);
         }
-        let runs = block.text_runs.as_deref().unwrap_or(&[]);
+        let runs = record.runs.unwrap_or(&[]);
         let mut glyphs = Vec::new();
-        let mut characters = block.text.char_indices().peekable();
+        let mut characters = record.text.char_indices().peekable();
         let mut offset = 0;
         let mut run_index = 0;
         while let Some((byte, mut character)) = characters.next() {
@@ -392,7 +754,7 @@ impl<'spec> Layout<'spec> {
             if matches!(character, '\u{2028}' | '\u{2029}') {
                 character = '\n';
             }
-            let source = &block.text[byte..end_byte];
+            let source = &record.text[byte..end_byte];
             let display = match character {
                 '\t' => "    ",
                 '\n'
@@ -410,11 +772,11 @@ impl<'spec> Layout<'spec> {
                 source,
                 character,
                 display,
-                style: self.font(if block.text_runs.is_some() {
-                    runs.get(run_index).and_then(|run| run.text_style.as_ref())
+                style: if record.runs.is_some() {
+                    self.font(runs.get(run_index).and_then(|run| run.text_style.as_ref()))
                 } else {
-                    block.text_style.as_ref()
-                }),
+                    record.style
+                },
             });
         }
         Ok(glyphs)
@@ -440,11 +802,15 @@ impl<'spec> Layout<'spec> {
                 previous.end == start
                     && previous.font_name == style.font.name
                     && previous.font_size == style.size * self.unit
+                    && previous.horizontal_scale == style.spacing.horizontal_scale
+                    && previous.char_spacing == style.spacing.char_spacing * self.unit
                     && previous.bold == style.font.bold
                     && previous.italic == style.font.italic
                     && previous.underline == style.underline
                     && previous.strikeout == style.strikeout
                     && previous.text_color == style.color
+                    && previous.baseline == style.baseline
+                    && previous.text_background_color == style.background
             })
         {
             self.budget.reserve(text.len())?;
@@ -479,11 +845,15 @@ impl<'spec> Layout<'spec> {
             bounds,
             font_name: style.font.name.to_owned(),
             font_size: style.size * self.unit,
+            horizontal_scale: style.spacing.horizontal_scale,
+            char_spacing: style.spacing.char_spacing * self.unit,
             bold: style.font.bold,
             italic: style.font.italic,
             underline: style.underline,
             strikeout: style.strikeout,
             text_color: style.color,
+            baseline: style.baseline,
+            text_background_color: style.background,
             glyphs,
         });
         Ok(())
@@ -553,17 +923,71 @@ impl<'spec> Layout<'spec> {
         frame: Rect,
         first_indent: f64,
         alignment: PdfContentAlignment,
-        explicit_step: Option<f64>,
+        line_spacing: ParagraphLineSpacing,
         vertical: bool,
+    ) -> Result<f64, PdfError> {
+        let record = RichTextRecord {
+            id: &block.id,
+            text: &block.text,
+            style: self.font(block.text_style.as_ref()),
+            runs: block.text_runs.as_deref(),
+        };
+        self.rich_record(
+            record,
+            frame,
+            first_indent,
+            alignment,
+            line_spacing,
+            vertical,
+            None,
+            None,
+        )
+    }
+
+    fn rich_record(
+        &mut self,
+        record: RichTextRecord<'spec>,
+        mut frame: Rect,
+        first_indent: f64,
+        alignment: PdfContentAlignment,
+        line_spacing: ParagraphLineSpacing,
+        vertical: bool,
+        cell: Option<RichCellFrame>,
+        marker: Option<ListMarker>,
     ) -> Result<f64, PdfError> {
         if frame.width <= 0.0 || frame.height <= 0.0 {
             return Ok(0.0);
         }
-        let glyphs = self.rich_glyphs(block)?;
-        let fallback = self.font(match &block.text_runs {
-            Some(runs) if !runs.is_empty() => runs.last().and_then(|run| run.text_style.as_ref()),
-            _ => block.text_style.as_ref(),
-        });
+        let mut marker_frame = frame;
+        let marker_style = marker_style(record.style);
+        if let Some(marker) = &marker {
+            let indent = marker.extent(marker_style, vertical, self.unit);
+            if vertical {
+                frame.height -= indent;
+            } else {
+                frame.x += indent;
+                frame.width -= indent;
+            }
+            if frame.width <= 0.0 || frame.height <= 0.0 {
+                self.records.push(RecordLayout {
+                    id: record.id.to_owned(),
+                    bounds: cell.map_or(marker_frame, |cell| cell.rect),
+                    editor_bounds: None,
+                    markers: Vec::new(),
+                    text_bounds: None,
+                    text_color: cell.map(|_| record.style.color),
+                    fill: cell.and_then(|cell| cell.fill),
+                    text_runs: None,
+                    text_carets: None,
+                });
+                return Ok(0.0);
+            }
+        }
+        let glyphs = self.rich_glyphs(record)?;
+        let fallback = record
+            .runs
+            .and_then(|runs| runs.last())
+            .map_or(record.style, |run| self.font(run.text_style.as_ref()));
         let lines = rich_lines(
             &glyphs,
             self.spec.wrap,
@@ -576,17 +1000,83 @@ impl<'spec> Layout<'spec> {
             .map(|line| {
                 glyphs[line.start..line.end]
                     .iter()
-                    .map(|glyph| glyph.style.size)
+                    .map(|glyph| glyph.style.nominal_size)
                     .reduce(f64::max)
-                    .or_else(|| glyphs.get(line.start).map(|glyph| glyph.style.size))
-                    .unwrap_or(fallback.size)
+                    .or_else(|| glyphs.get(line.start).map(|glyph| glyph.style.nominal_size))
+                    .unwrap_or(fallback.nominal_size)
+            })
+            .collect();
+        let ascents: Vec<f64> = lines
+            .iter()
+            .map(|line| {
+                glyphs[line.start..line.end]
+                    .iter()
+                    .map(|glyph| glyph.style.ascent())
+                    .reduce(f64::max)
+                    .or_else(|| glyphs.get(line.start).map(|glyph| glyph.style.ascent()))
+                    .unwrap_or(fallback.ascent())
+            })
+            .collect();
+        let descents: Vec<f64> = lines
+            .iter()
+            .map(|line| {
+                glyphs[line.start..line.end]
+                    .iter()
+                    .map(|glyph| glyph.style.descent())
+                    .reduce(f64::max)
+                    .or_else(|| glyphs.get(line.start).map(|glyph| glyph.style.descent()))
+                    .unwrap_or(fallback.descent())
             })
             .collect();
         let steps: Vec<f64> = sizes
             .iter()
-            .map(|size| explicit_step.unwrap_or(size * 1.2))
+            .enumerate()
+            .map(|(index, size)| {
+                line_spacing.step(
+                    *size,
+                    if vertical {
+                        size * 1.2
+                    } else {
+                        ascents[index] + descents[index]
+                    },
+                )
+            })
             .collect();
         let used = steps.iter().sum::<f64>();
+        if let Some(cell) = cell {
+            let extent = if vertical {
+                cell.rect.width
+            } else {
+                cell.rect.height
+            };
+            let content_extent = if vertical { frame.width } else { frame.height };
+            let offset = block_offset(
+                cell.alignment,
+                extent,
+                content_extent,
+                used.min(content_extent),
+                cell.start_padding,
+            );
+            if vertical {
+                frame.width -= offset;
+                marker_frame.width -= offset;
+            } else {
+                frame.height -= offset;
+                marker_frame.height -= offset;
+            }
+        }
+        let markers = if let Some(marker) = marker {
+            self.paint_marker(
+                marker,
+                marker_style,
+                marker_frame,
+                vertical,
+                ascents.first().copied().unwrap_or(marker_style.ascent()),
+                steps.first().copied().unwrap_or(marker_style.size * 1.2),
+            )?
+        } else {
+            Vec::new()
+        };
         let bounds = if vertical {
             let width = used.min(frame.width);
             Rect {
@@ -676,7 +1166,7 @@ impl<'spec> Layout<'spec> {
                 .first()
                 .zip(line_glyphs.last())
                 .map_or("", |(first, last)| {
-                    &block.text[first.byte_start..last.byte_end]
+                    &record.text[first.byte_start..last.byte_end]
                 });
             self.budget.reserve(
                 logical.encode_utf16().count() * 4 + 64 + 2 * std::mem::size_of::<Command<'_>>(),
@@ -689,35 +1179,55 @@ impl<'spec> Layout<'spec> {
                 let center = frame.x + frame.width - progression - steps[line_index] / 2.0;
                 let mut top = frame.y + frame.height - indent - offset;
                 for glyph in line_glyphs {
-                    let width = form::approximate_width(glyph.display) * glyph.style.size;
-                    let advance = glyph.advance(true)
-                        + glyph.display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
+                    let width = glyph.style.ink_width(glyph.display);
+                    let advance =
+                        glyph.advance(true) + glyph.style.word_advance(glyph.display, spacing);
                     if !glyph.display.is_empty() {
                         let x = center - width / 2.0;
+                        let bottom = (top - advance + glyph.style.rise)
+                            .min(top - glyph.style.size * 1.2 + glyph.style.rise);
+                        let ink_top =
+                            (top + glyph.style.rise).max(top - advance + glyph.style.rise);
+                        let rect = Rect {
+                            x: x + width.min(0.0),
+                            y: bottom,
+                            width: width.abs(),
+                            height: ink_top - bottom,
+                        };
                         let glyph_layout = self.glyph_layout(
                             glyph,
                             line_index,
-                            [x, top - glyph.style.size],
-                            Rect {
-                                x,
-                                y: top - advance,
-                                width,
-                                height: advance,
-                            },
+                            [x, top - glyph.style.size + glyph.style.rise],
+                            rect,
                             [
                                 center - glyph.style.size / 2.0,
-                                top,
+                                top + glyph.style.rise,
                                 center + glyph.style.size / 2.0,
-                                top,
+                                top + glyph.style.rise,
                             ],
                             [
                                 center - glyph.style.size / 2.0,
-                                top - advance,
+                                top - advance + glyph.style.rise,
                                 center + glyph.style.size / 2.0,
-                                top - advance,
+                                top - advance + glyph.style.rise,
                             ],
                             bounds,
                         )?;
+                        if width == 0.0 {
+                            for (offset, y) in [(glyph.start, top), (glyph.end, top - advance)] {
+                                self.push_caret(
+                                    &mut carets,
+                                    offset,
+                                    line_index,
+                                    [
+                                        center - glyph.style.size / 2.0,
+                                        y,
+                                        center + glyph.style.size / 2.0,
+                                        y,
+                                    ],
+                                )?;
+                            }
+                        }
                         self.visual_text(
                             glyph.display.to_owned(),
                             None,
@@ -733,12 +1243,7 @@ impl<'spec> Layout<'spec> {
                             glyph.end,
                             glyph.source,
                             glyph.style,
-                            Rect {
-                                x,
-                                y: top - advance,
-                                width,
-                                height: advance,
-                            },
+                            rect,
                             bounds,
                             glyph_layout.into_iter().collect(),
                             merge_previous,
@@ -781,16 +1286,16 @@ impl<'spec> Layout<'spec> {
                     .unwrap_or_default();
                 let order = BidiInfo::reorder_visual(&levels);
                 let mut x = frame.x + indent + offset;
-                let baseline = frame.y + frame.height - progression - sizes[line_index] * 0.85;
+                let baseline = frame.y + frame.height - progression - ascents[line_index];
                 let mut cursor = 0;
                 while cursor < order.len() {
                     let first = &line_glyphs[order[cursor]];
                     if first.display.is_empty() {
                         let line = [
                             x,
-                            baseline + first.style.size * 0.85,
+                            baseline + first.style.rise + first.style.size * 0.85,
                             x,
-                            baseline - first.style.size * 0.35,
+                            baseline + first.style.rise - first.style.size * 0.35,
                         ];
                         self.push_caret(&mut carets, first.start, line_index, line)?;
                         self.push_caret(&mut carets, first.end, line_index, line)?;
@@ -824,17 +1329,18 @@ impl<'spec> Layout<'spec> {
                         byte_end = byte_end.max(next.byte_end);
                         cursor += 1;
                     }
-                    let width = form::approximate_width(&display) * first.style.size
-                        + display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
+                    let measured = first.style.horizontal_measure(&display, spacing);
                     let mut glyph_layouts = Vec::new();
                     let mut glyph_x = x;
                     for &index in &order[group_start..cursor] {
                         let glyph = &line_glyphs[index];
-                        let advance = glyph.advance(false)
-                            + glyph.display.chars().filter(|ch| *ch == ' ').count() as f64
-                                * spacing;
-                        let top = baseline + glyph.style.size * 0.85;
-                        let bottom = baseline - glyph.style.size * 0.35;
+                        let advance =
+                            glyph.advance(false) + glyph.style.word_advance(glyph.display, spacing);
+                        let ink = glyph.style.ink_width(glyph.display);
+                        let left_extent = 0.0_f64.min(ink).min(advance);
+                        let right_extent = 0.0_f64.max(ink).max(advance);
+                        let top = baseline + glyph.style.rise + glyph.style.size * 0.85;
+                        let bottom = baseline + glyph.style.rise - glyph.style.size * 0.35;
                         let left = [glyph_x, top, glyph_x, bottom];
                         let right = [glyph_x + advance, top, glyph_x + advance, bottom];
                         let (leading, trailing) = if levels[index].is_rtl() {
@@ -845,11 +1351,11 @@ impl<'spec> Layout<'spec> {
                         if let Some(layout) = self.glyph_layout(
                             glyph,
                             line_index,
-                            [glyph_x, baseline],
+                            [glyph_x, baseline + glyph.style.rise],
                             Rect {
-                                x: glyph_x,
+                                x: glyph_x + left_extent,
                                 y: bottom,
-                                width: advance,
+                                width: right_extent - left_extent,
                                 height: glyph.style.size * 1.2,
                             },
                             leading,
@@ -858,6 +1364,10 @@ impl<'spec> Layout<'spec> {
                         )? {
                             glyph_layouts.push(layout);
                         }
+                        if right_extent == left_extent {
+                            self.push_caret(&mut carets, glyph.start, line_index, leading)?;
+                            self.push_caret(&mut carets, glyph.end, line_index, trailing)?;
+                        }
                         glyph_x += advance;
                     }
                     self.visual_text(display, None, first.style, [x, baseline], spacing, bounds)?;
@@ -865,30 +1375,32 @@ impl<'spec> Layout<'spec> {
                         &mut fragments,
                         start,
                         end,
-                        &block.text[byte_start..byte_end],
+                        &record.text[byte_start..byte_end],
                         first.style,
                         Rect {
-                            x,
-                            y: baseline - first.style.size * 0.35,
-                            width,
+                            x: x + measured.left,
+                            y: baseline + first.style.rise - first.style.size * 0.35,
+                            width: measured.width,
                             height: first.style.size * 1.2,
                         },
                         bounds,
                         glyph_layouts,
                         false,
                     )?;
-                    x += width;
+                    x += measured.advance;
                 }
             }
             self.commands.push(Command::Graphics("EMC\n".into()));
             progression += steps[line_index];
         }
         self.records.push(RecordLayout {
-            id: block.id.clone(),
-            bounds,
-            text_bounds: None,
-            text_color: None,
-            fill: None,
+            id: record.id.to_owned(),
+            bounds: cell.map_or(bounds, |cell| cell.rect),
+            editor_bounds: None,
+            markers,
+            text_bounds: cell.map(|_| bounds),
+            text_color: cell.map(|_| fallback.color),
+            fill: cell.and_then(|cell| cell.fill),
             text_runs: Some(fragments),
             text_carets: Some(carets),
         });
@@ -905,7 +1417,7 @@ impl<'spec> Layout<'spec> {
         align: PdfContentAlignment,
         top_offset: f64,
     ) -> Result<(), PdfError> {
-        let mut y = frame.y + frame.height - top_offset - style.size * 0.85;
+        let mut y = frame.y + frame.height - top_offset - style.ascent();
         for (index, line) in lines.into_iter().enumerate() {
             if y + style.size * 0.25 < frame.y {
                 break;
@@ -946,7 +1458,7 @@ impl<'spec> Layout<'spec> {
         frame: VerticalFrame,
         right_offset: f64,
     ) -> Result<(), PdfError> {
-        let glyph_step = style.size * 1.2;
+        let glyph_step = style.vertical_step();
         let rect = frame.rect;
         for (index, column) in columns.iter().enumerate() {
             if column.logical.is_empty() {
@@ -955,6 +1467,11 @@ impl<'spec> Layout<'spec> {
             let x = rect.x + rect.width - right_offset - (index as f64 + 0.5) * frame.column_step;
             let indent = if index == 0 { frame.first_indent } else { 0.0 };
             let height = column.logical.chars().count() as f64 * glyph_step;
+            if !height.is_finite() {
+                return Err(PdfError::Invalid(
+                    "PDF vertical character spacing exceeds finite paint coordinates",
+                ));
+            }
             let remaining = (rect.height - indent - height).max(0.0);
             let offset = match frame.alignment {
                 PdfContentAlignment::Center => remaining / 2.0,
@@ -980,7 +1497,7 @@ impl<'spec> Layout<'spec> {
             self.commands.push(Command::Graphics(marked));
             for character in column.logical.chars() {
                 let glyph = character.to_string();
-                let glyph_width = form::approximate_width(&glyph) * style.size;
+                let glyph_width = style.ink_width(&glyph);
                 self.text(glyph, style, [x - glyph_width / 2.0, y], 0.0, rect)?;
                 y -= glyph_step + if character == ' ' { justify } else { 0.0 };
             }
@@ -994,15 +1511,13 @@ impl<'spec> Layout<'spec> {
         blocks: &'spec [PdfParagraphBlock],
         frame: Rect,
         list: Option<(PdfListPreset, usize)>,
-    ) -> Result<(), PdfError> {
+    ) -> Result<f64, PdfError> {
         if self.spec.direction == PdfContentDirection::Vertical {
-            return self.vertical_blocks(blocks, frame, list);
+            self.vertical_blocks(blocks, frame, list)?;
+            return Ok(frame.height);
         }
         let mut bottom = frame.y + frame.height;
-        let mut counters = [0; 9];
-        if let Some((_, start)) = list {
-            counters[0] = start - 1;
-        }
+        let mut sequence = ListSequence::default();
         for block in blocks {
             if bottom <= frame.y {
                 break;
@@ -1013,29 +1528,35 @@ impl<'spec> Layout<'spec> {
             });
             let defaults = PdfParagraphStyle::default();
             let paragraph = block.style.as_ref().unwrap_or(&defaults);
-            let level = block.level.unwrap_or(0);
             let mut indent = paragraph.indent.unwrap_or(0.0) / self.unit;
             let first_indent = paragraph.first_line_indent.unwrap_or(0.0) / self.unit;
             let right = paragraph.right_indent.unwrap_or(0.0) / self.unit;
-            let line_height = paragraph
-                .line_height
-                .map_or(style.size * 1.2, |height| height / self.unit);
+            let line_spacing = ParagraphLineSpacing::from_style(paragraph, self.unit);
+            let line_height = line_spacing.step(style.nominal_size, style.nominal_size * 1.2);
             bottom -= paragraph.spacing_before.unwrap_or(0.0) / self.unit;
-            if block.paragraph {
-                counters[1..].fill(0);
-            } else if let Some((preset, _)) = list {
-                indent += f64::from(level as u8) * 18.0 / self.unit;
-                let x = frame.x + indent;
-                let y = bottom - style.size * 0.85;
-                if let Some(mark) = next_marker(preset, &mut counters, level) {
-                    indent += (form::approximate_width(&mark) + 0.6) * style.size;
-                    self.text(mark, style, [x, y], 0.0, frame)?;
-                } else {
-                    self.commands
-                        .push(Command::Graphics(vector_marker(preset, x, y, style)));
-                    indent += style.size * 1.2;
-                }
-            }
+            let marker_frame = Rect {
+                x: frame.x + indent,
+                width: frame.width - indent - right,
+                height: bottom - frame.y,
+                ..frame
+            };
+            let markers = if let Some(marker) = sequence.marker(block_list(block, list)) {
+                let style = marker_style(style);
+                indent += marker.extent(style, false, self.unit);
+                let ascent = block
+                    .text_runs
+                    .as_ref()
+                    .map(|runs| {
+                        runs.iter()
+                            .map(|run| self.font(run.text_style.as_ref()).ascent())
+                            .reduce(f64::max)
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| self.font(block.text_style.as_ref()).ascent());
+                self.paint_marker(marker, style, marker_frame, false, ascent, line_height)?
+            } else {
+                Vec::new()
+            };
             let content = Rect {
                 x: frame.x + indent,
                 width: frame.width - indent - right,
@@ -1043,15 +1564,23 @@ impl<'spec> Layout<'spec> {
                 ..frame
             };
             if content.width > 0.0 && content.height > 0.0 {
-                if block.text_runs.is_some() || self.spec.kind == PdfContentObjectKind::Text {
+                if block.text_runs.is_some()
+                    || !style.spacing.is_default()
+                    || self.spec.kind == PdfContentObjectKind::Text
+                    || style.baseline != PdfTextBaseline::Normal
+                    || style.background.is_some()
+                    || !markers.is_empty()
+                    || block.list.is_some()
+                {
                     bottom -= self.rich_block(
                         block,
                         content,
                         first_indent,
                         paragraph.align.unwrap_or(self.spec.alignment),
-                        paragraph.line_height.map(|height| height / self.unit),
+                        line_spacing,
                         false,
                     )?;
+                    self.attach_record_markers(&block.id, marker_frame, false, markers);
                     bottom -= paragraph.spacing_after.unwrap_or(0.0) / self.unit;
                     continue;
                 }
@@ -1066,6 +1595,8 @@ impl<'spec> Layout<'spec> {
                 let height = used.max(line_height).min(content.height);
                 self.records.push(RecordLayout {
                     id: block.id.clone(),
+                    editor_bounds: None,
+                    markers: Vec::new(),
                     bounds: Rect {
                         y: content.y + content.height - height,
                         height,
@@ -1086,13 +1617,14 @@ impl<'spec> Layout<'spec> {
                     paragraph.align.unwrap_or(self.spec.alignment),
                     0.0,
                 )?;
+                self.attach_record_markers(&block.id, marker_frame, false, markers);
                 bottom -= used;
             } else {
                 bottom -= line_height;
             }
             bottom -= paragraph.spacing_after.unwrap_or(0.0) / self.unit;
         }
-        Ok(())
+        Ok((frame.y + frame.height - bottom).max(0.0))
     }
 
     fn vertical_blocks(
@@ -1102,10 +1634,7 @@ impl<'spec> Layout<'spec> {
         list: Option<(PdfListPreset, usize)>,
     ) -> Result<(), PdfError> {
         let mut width = frame.width;
-        let mut counters = [0; 9];
-        if let Some((_, start)) = list {
-            counters[0] = start - 1;
-        }
+        let mut sequence = ListSequence::default();
         for block in blocks {
             let style = self.font(match &block.text_runs {
                 Some(runs) if !runs.is_empty() => runs[0].text_style.as_ref(),
@@ -1117,39 +1646,29 @@ impl<'spec> Layout<'spec> {
             if width <= 0.0 {
                 break;
             }
-            let level = block.level.unwrap_or(0);
             let mut top = paragraph.indent.unwrap_or(0.0) / self.unit;
             let bottom = paragraph.right_indent.unwrap_or(0.0) / self.unit;
-            let column_step = paragraph
-                .line_height
-                .map_or(style.size * 1.2, |step| step / self.unit);
-            if block.paragraph {
-                counters[1..].fill(0);
-            } else if let Some((preset, _)) = list {
-                top += level as f64 * 18.0 / self.unit;
-                let prefix = Rect {
-                    width,
-                    height: frame.height - top,
-                    ..frame
-                };
-                if let Some(mark) = next_marker(preset, &mut counters, level) {
-                    let marker = VerticalFrame {
-                        rect: prefix,
-                        column_step,
-                        alignment: PdfContentAlignment::Left,
-                        first_indent: 0.0,
-                    };
-                    let columns = marker.columns(&mark, false, style.size);
-                    self.vertical_lines(&columns, style, marker, 0.0)?;
-                    top += (mark.chars().count() as f64 + 0.5) * style.size * 1.2;
-                } else {
-                    let x = frame.x + width - column_step / 2.0 - style.size * 0.3;
-                    let y = frame.y + prefix.height - style.size;
-                    self.commands
-                        .push(Command::Graphics(vector_marker(preset, x, y, style)));
-                    top += style.size * 1.4;
-                }
-            }
+            let line_spacing = ParagraphLineSpacing::from_style(paragraph, self.unit);
+            let column_step = line_spacing.step(style.nominal_size, style.nominal_size * 1.2);
+            let marker_frame = Rect {
+                width,
+                height: frame.height - top,
+                ..frame
+            };
+            let markers = if let Some(marker) = sequence.marker(block_list(block, list)) {
+                let style = marker_style(style);
+                top += marker.extent(style, true, self.unit);
+                self.paint_marker(
+                    marker,
+                    style,
+                    marker_frame,
+                    true,
+                    style.size * 0.85,
+                    column_step,
+                )?
+            } else {
+                Vec::new()
+            };
             let vertical = VerticalFrame {
                 rect: Rect {
                     y: frame.y + bottom,
@@ -1161,21 +1680,31 @@ impl<'spec> Layout<'spec> {
                 first_indent: paragraph.first_line_indent.unwrap_or(0.0) / self.unit,
                 alignment: paragraph.align.unwrap_or(self.spec.alignment),
             };
-            let columns = vertical.columns(&block.text, self.spec.wrap, style.size);
-            if block.text_runs.is_some() || self.spec.kind == PdfContentObjectKind::Text {
+            let columns = vertical.columns(&block.text, self.spec.wrap, style)?;
+            if block.text_runs.is_some()
+                || !style.spacing.is_default()
+                || self.spec.kind == PdfContentObjectKind::Text
+                || style.baseline != PdfTextBaseline::Normal
+                || style.background.is_some()
+                || !markers.is_empty()
+                || block.list.is_some()
+            {
                 width -= self.rich_block(
                     block,
                     vertical.rect,
                     vertical.first_indent,
                     vertical.alignment,
-                    paragraph.line_height.map(|height| height / self.unit),
+                    line_spacing,
                     true,
                 )? + paragraph.spacing_after.unwrap_or(0.0) / self.unit;
+                self.attach_record_markers(&block.id, marker_frame, true, markers);
                 continue;
             }
             let used = (columns.len().max(1) as f64 * column_step).min(vertical.rect.width);
             self.records.push(RecordLayout {
                 id: block.id.clone(),
+                editor_bounds: None,
+                markers: Vec::new(),
                 bounds: Rect {
                     x: vertical.rect.x + vertical.rect.width - used,
                     width: used,
@@ -1188,6 +1717,7 @@ impl<'spec> Layout<'spec> {
                 text_carets: None,
             });
             self.vertical_lines(&columns, style, vertical, 0.0)?;
+            self.attach_record_markers(&block.id, marker_frame, true, markers);
             width -= columns.len().max(1) as f64 * column_step
                 + paragraph.spacing_after.unwrap_or(0.0) / self.unit;
         }
@@ -1198,7 +1728,7 @@ impl<'spec> Layout<'spec> {
         &mut self,
         cell: &'spec PdfTableCell,
         rect: Rect,
-        fill: [f64; 3],
+        fill: Option<[f64; 3]>,
         ink: [f64; 3],
         local: CellStyle<'spec>,
     ) -> Result<(), PdfError> {
@@ -1206,26 +1736,38 @@ impl<'spec> Layout<'spec> {
         style.font.name = local.font_family.unwrap_or(style.font.name);
         style.font.bold = local.bold.unwrap_or(style.font.bold);
         style.font.italic = local.italic.unwrap_or(style.font.italic);
-        style.size = local.font_size.map_or(style.size, |size| size / self.unit);
+        style.nominal_size = local
+            .font_size
+            .map_or(style.nominal_size, |size| size / self.unit);
+        style.spacing.horizontal_scale = local
+            .horizontal_scale
+            .unwrap_or(style.spacing.horizontal_scale);
+        style.spacing.char_spacing = local
+            .char_spacing
+            .map_or(style.spacing.char_spacing, |spacing| spacing / self.unit);
+        style.baseline = local.baseline.unwrap_or(style.baseline);
+        (style.size, style.rise) = style.baseline.fallback_metrics(style.nominal_size);
+        style.background = local.text_background_color.unwrap_or(style.background);
         style.underline = local.underline.unwrap_or(style.underline);
         style.strikeout = local.strikeout.unwrap_or(style.strikeout);
         style.color = local.font_color.unwrap_or(ink);
         let mut record = RecordLayout {
             id: cell.id.clone(),
+            editor_bounds: None,
+            markers: Vec::new(),
             bounds: rect,
             text_bounds: None,
             text_color: Some(style.color),
             text_runs: None,
             text_carets: None,
-            fill: Some(fill),
+            fill,
         };
-        let padding = local.padding
-            .unwrap_or(PdfTableCellPadding {
-                top: 3.0,
-                right: 3.0,
-                bottom: 3.0,
-                left: 3.0,
-            });
+        let padding = local.padding.unwrap_or(PdfTableCellPadding {
+            top: 3.0,
+            right: 3.0,
+            bottom: 3.0,
+            left: 3.0,
+        });
         let content = rect.inset([
             padding.top / self.unit,
             padding.right / self.unit,
@@ -1236,10 +1778,39 @@ impl<'spec> Layout<'spec> {
             self.records.push(record);
             return Ok(());
         }
-        let alignment = local.horizontal_alignment
-            .unwrap_or(self.spec.alignment);
+        let alignment = local.horizontal_alignment.unwrap_or(self.spec.alignment);
         let vertical_align = local.vertical_align.unwrap_or_default();
-        let line_height = style.size * 1.2;
+        let line_height = style.ascent() + style.descent();
+        if style.baseline != PdfTextBaseline::Normal
+            || !style.spacing.is_default()
+            || style.background.is_some()
+            || cell.list.flatten().is_some()
+        {
+            let vertical = self.spec.direction == PdfContentDirection::Vertical;
+            let marker = ListSequence::default().marker(cell.list.flatten());
+            let record = RichTextRecord {
+                id: &cell.id,
+                text: &cell.text,
+                style,
+                runs: None,
+            };
+            self.rich_record(
+                record,
+                content,
+                0.0,
+                alignment,
+                ParagraphLineSpacing::Natural,
+                vertical,
+                Some(RichCellFrame {
+                    rect,
+                    alignment: vertical_align,
+                    start_padding: if vertical { padding.right } else { padding.top } / self.unit,
+                    fill,
+                }),
+                marker,
+            )?;
+            return Ok(());
+        }
         if self.spec.direction == PdfContentDirection::Vertical {
             let frame = VerticalFrame {
                 rect: content,
@@ -1247,7 +1818,7 @@ impl<'spec> Layout<'spec> {
                 column_step: line_height,
                 first_indent: 0.0,
             };
-            let columns = frame.columns(&cell.text, self.spec.wrap, style.size);
+            let columns = frame.columns(&cell.text, self.spec.wrap, style)?;
             let used = (columns.len().max(1) as f64 * line_height).min(content.width);
             let offset = block_offset(
                 vertical_align,
@@ -1346,6 +1917,58 @@ fn ordinal_label(preset: PdfListPreset, counters: &[usize]) -> String {
     }
 }
 
+fn vector_marker_geometry(
+    preset: PdfListPreset,
+    x: f64,
+    y: f64,
+    style: TextStyle<'_>,
+    unit: f64,
+) -> PdfContentMarkerLayout {
+    let radius = style.size * 0.15;
+    let cx = x + radius * 2.0;
+    let cy = y + style.size * 0.3;
+    let left = cx - radius;
+    let right = cx + radius;
+    let top = cy + radius;
+    let bottom = cy - radius;
+    let points = match preset {
+        PdfListPreset::UnorderedSquare => {
+            vec![[left, bottom], [right, bottom], [right, top], [left, top]]
+        }
+        PdfListPreset::UnorderedDiamond => vec![[left, cy], [cx, top], [right, cy], [cx, bottom]],
+        PdfListPreset::UnorderedCheck => vec![[left, cy], [cx, bottom], [right, top]],
+        PdfListPreset::UnorderedArrow => vec![
+            [left, cy],
+            [right, cy],
+            [cx, top],
+            [right, cy],
+            [cx, bottom],
+        ],
+        _ => (0..32)
+            .map(|index| {
+                let angle = index as f64 * std::f64::consts::TAU / 32.0;
+                [cx + radius * angle.cos(), cy + radius * angle.sin()]
+            })
+            .collect(),
+    };
+    let stroke = matches!(
+        preset,
+        PdfListPreset::UnorderedCircle
+            | PdfListPreset::UnorderedCheck
+            | PdfListPreset::UnorderedArrow
+    );
+    PdfContentMarkerLayout::Polygon {
+        points,
+        closed: !matches!(
+            preset,
+            PdfListPreset::UnorderedCheck | PdfListPreset::UnorderedArrow
+        ),
+        fill: (!stroke).then_some(style.color),
+        stroke: stroke.then_some(style.color),
+        line_width: radius / 2.0 * unit,
+    }
+}
+
 fn vector_marker(preset: PdfListPreset, x: f64, y: f64, style: TextStyle<'_>) -> String {
     let mut output = String::from("q\n");
     content_objects::paint_color(&mut output, style.color, false);
@@ -1391,7 +2014,9 @@ fn table_palette(
         || options.last_col && col + 1 == cols;
     let stripe = options.band_row && row % 2 == 1 || options.band_col && col % 2 == 1;
     match (
-        theme.and_then(|theme| theme.style_id.as_ref()).unwrap_or(&PdfTableThemeId::Plain),
+        theme
+            .and_then(|theme| theme.style_id.as_ref())
+            .unwrap_or(&PdfTableThemeId::Plain),
         edge,
         stripe,
     ) {
@@ -1499,7 +2124,15 @@ fn table_boundaries(
                 .map(|previous| (anchors[previous * column_count + column], Edge::Bottom));
             let below =
                 (row < row_count).then(|| (anchors[row * column_count + column], Edge::Top));
-            cell_boundary(output, [x[0], y, x[1], y], unit, cells, above, below, themed);
+            cell_boundary(
+                output,
+                [x[0], y, x[1], y],
+                unit,
+                cells,
+                above,
+                below,
+                themed,
+            );
         }
     }
     for (column, &x) in columns.iter().enumerate() {
@@ -1565,14 +2198,43 @@ fn table<'spec>(
     let mut anchors = Vec::with_capacity(cells.len());
     let custom = theme.as_ref().and_then(|theme| theme.snapshot.as_ref());
     let builtin = if custom.is_none() {
-        theme.as_ref().and_then(|theme| theme.style_id.as_ref()).and_then(|id| table_theme::preset(id.as_str()))
-    } else { None };
-    let themed = custom.is_some() || builtin.is_some();
-    let options = theme.as_ref().and_then(|theme| theme.options).unwrap_or_default();
-    let cell_styles: Vec<_> = cells.iter().enumerate().map(|(index, cell)| table_theme::resolve(
-        builtin.as_ref(), custom, options, [index / column_count, index % column_count], [*row_count, *column_count],
-        default_cell_style.as_ref(), cell.style.as_ref(),
-    )).collect();
+        theme
+            .as_ref()
+            .and_then(|theme| theme.style_id.as_ref())
+            .and_then(|id| table_theme::preset(id.as_str()))
+    } else {
+        None
+    };
+    let themed = custom.is_some()
+        || theme
+            .as_ref()
+            .and_then(|theme| theme.style_id.as_ref())
+            .is_some_and(|id| matches!(id, PdfTableThemeId::Named(_)));
+    let options = theme
+        .as_ref()
+        .and_then(|theme| theme.options)
+        .unwrap_or_default();
+    layout.budget.reserve(
+        cells
+            .len()
+            .checked_mul(std::mem::size_of::<CellStyle<'_>>())
+            .ok_or(PdfError::Limit)?,
+    )?;
+    let cell_styles: Vec<_> = cells
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| {
+            table_theme::resolve(
+                builtin.as_ref(),
+                custom,
+                options,
+                [index / column_count, index % column_count],
+                [*row_count, *column_count],
+                default_cell_style.as_ref(),
+                cell.style.as_ref(),
+            )
+        })
+        .collect();
     for (index, cell) in cells.iter().enumerate() {
         let row = index / column_count;
         let column = index % column_count;
@@ -1602,11 +2264,21 @@ fn table<'spec>(
             [*row_count, *column_count],
             layout.spec.text_color,
         );
-        let fill = cell_styles[index].fill.unwrap_or(fill);
-        cell_background(&mut graphics, rect, fill);
+        let fill = cell_styles[index].fill.or((!themed).then_some(fill));
+        if let Some(fill) = fill {
+            cell_background(&mut graphics, rect, fill);
+        }
         texts.push((cell, rect, fill, ink, cell_styles[index]));
     }
-    table_boundaries(&mut graphics, &cell_styles, &anchors, &rows, &cols, layout.unit, themed);
+    table_boundaries(
+        &mut graphics,
+        &cell_styles,
+        &anchors,
+        &rows,
+        &cols,
+        layout.unit,
+        themed,
+    );
     layout.commands.push(Command::Graphics(graphics));
     for (cell, rect, fill, ink, style) in texts {
         layout.cell_text(cell, rect, fill, ink, style)?;
@@ -1667,6 +2339,10 @@ pub struct PdfContentTextRunLayout {
     pub font_name: String,
     /// Resolved physical size in points.
     pub font_size: f64,
+    /// Resolved percentage; glyph origins already use this text state.
+    pub horizontal_scale: f64,
+    /// Resolved physical PDF points, before horizontal scaling.
+    pub char_spacing: f64,
     /// Resolved font weight.
     pub bold: bool,
     /// Resolved italic style.
@@ -1677,8 +2353,60 @@ pub struct PdfContentTextRunLayout {
     pub strikeout: bool,
     /// Resolved RGB ink.
     pub text_color: [f64; 3],
+    /// Semantic baseline; the glyph origins already include the resolved shift.
+    pub baseline: PdfTextBaseline,
+    /// Resolved text highlighting, independent of the table or object fill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_background_color: Option<[f64; 3]>,
     /// Per-scalar geometry from the same commands as native PDF writing.
     pub glyphs: Vec<PdfContentTextGlyphLayout>,
+}
+
+/// Native marker geometry is projected by the Canvas editor without reflow or counter calculation.
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[non_exhaustive]
+pub enum PdfContentMarkerLayout {
+    /// A native text command, including vertical numbered-marker glyphs.
+    Text {
+        text: String,
+        origin: [f64; 2],
+        font_name: String,
+        font_size: f64,
+        horizontal_scale: f64,
+        bold: bool,
+        italic: bool,
+        color: [f64; 3],
+    },
+    /// Native marker vertices; circular marks use a bounded 32-segment Canvas tessellation.
+    Polygon {
+        points: Vec<[f64; 2]>,
+        closed: bool,
+        fill: Option<[f64; 3]>,
+        stroke: Option<[f64; 3]>,
+        line_width: f64,
+    },
+}
+
+impl PdfContentMarkerLayout {
+    fn normalize(&mut self, width: f64, height: f64) {
+        let point = |value: &mut [f64; 2]| {
+            value[0] /= width;
+            value[1] = (height - value[1]) / height;
+        };
+        match self {
+            Self::Text { origin, .. } => point(origin),
+            Self::Polygon { points, .. } => {
+                for value in points {
+                    point(value);
+                }
+            }
+        }
+    }
 }
 
 /// An editable record's rectangle in the unrotated, authored object frame.
@@ -1689,6 +2417,12 @@ pub struct PdfContentRecordLayout {
     pub id: String,
     /// Complete hit region, normalized to the object's unrotated authored frame.
     pub bounds: [f64; 4],
+    /// Editor backing region including the reserved marker slot; the content hit region is retained.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_bounds: Option<[f64; 4]>,
+    /// Native numbered/bulleted marker commands outside the text input range.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<PdfContentMarkerLayout>,
     /// Text input region in the same normalized authored frame, including cell padding and
     /// block alignment. Omitted when the padding leaves no drawable text area.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1768,6 +2502,17 @@ pub fn layout_content_records(
             normalized_bounds(record.bounds, width, height).map(|bounds| PdfContentRecordLayout {
                 id: record.id,
                 bounds,
+                editor_bounds: record
+                    .editor_bounds
+                    .and_then(|rect| normalized_bounds(rect, width, height)),
+                markers: record
+                    .markers
+                    .into_iter()
+                    .map(|mut marker| {
+                        marker.normalize(width, height);
+                        marker
+                    })
+                    .collect(),
                 text_bounds: record
                     .text_bounds
                     .and_then(|rect| normalized_bounds(rect, width, height)),
@@ -1784,11 +2529,15 @@ pub fn layout_content_records(
                                     bounds,
                                     font_name: run.font_name,
                                     font_size: run.font_size,
+                                    horizontal_scale: run.horizontal_scale,
+                                    char_spacing: run.char_spacing,
                                     bold: run.bold,
                                     italic: run.italic,
                                     underline: run.underline,
                                     strikeout: run.strikeout,
                                     text_color: run.text_color,
+                                    baseline: run.baseline,
+                                    text_background_color: run.text_background_color,
                                     glyphs: run
                                         .glyphs
                                         .into_iter()
@@ -1837,6 +2586,95 @@ pub fn layout_content_records(
         .collect())
 }
 
+/// Physical page limit for a downward-growing paragraph preview.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfContentAutoFitRequest {
+    pub maximum_height: f64,
+    pub zoom: f64,
+}
+
+/// Native geometry and fit metrics prepared without changing the authored object.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfContentAutoFitLayout {
+    pub records: Vec<PdfContentRecordLayout>,
+    pub required_height: f64,
+    pub applied_height: f64,
+    pub overflow: bool,
+}
+
+/// Uses the writer's paragraph layout before applying Univer 1.6.3's minimum
+/// height and page-bottom rules. All distances are physical points.
+pub fn layout_content_auto_fit(
+    spec: &PdfContentObjectSpec,
+    width: f64,
+    height: f64,
+    request: &PdfContentAutoFitRequest,
+) -> Result<PdfContentAutoFitLayout, PdfError> {
+    if ![width, height, request.maximum_height]
+        .iter()
+        .all(|size| size.is_finite() && *size > 0.0 && *size <= 14_400.0)
+        || spec.auto_fit != Some(PdfTextAutoFit::ResizeShape)
+        || spec.direction == PdfContentDirection::Vertical
+        || !matches!(
+            spec.kind,
+            PdfContentObjectKind::Text | PdfContentObjectKind::Paragraph
+        )
+    {
+        return Err(PdfError::Invalid(
+            "Invalid PDF paragraph auto-fit dimensions",
+        ));
+    }
+    let mut budget = 2 * 1024 * 1024;
+    content_objects::validate(spec, &mut budget)?;
+    let Some(PdfStructuredContent::Paragraph { blocks }) = &spec.body else {
+        return Err(PdfError::Invalid(
+            "PDF paragraph auto-fit requires a text story",
+        ));
+    };
+    let padding = 3.0_f64.min(width.min(height) / 4.0);
+    // A bounded measuring frame covers the maximum line and paragraph-spacing
+    // budgets. Its top is zero so small distances do not subtract large floats.
+    let extent = MAX_LAYOUT_LINES as f64 * 14_400.0 * 3.0;
+    let frame = Rect {
+        x: padding,
+        y: -extent,
+        width: width - padding * 2.0,
+        height: extent - padding,
+    };
+    let mut measure = Layout {
+        spec,
+        unit: 1.0,
+        commands: Vec::new(),
+        texts_by_font: BTreeMap::new(),
+        lines: 0,
+        budget: LayoutBudget::default(),
+        records: Vec::new(),
+    };
+    let used = measure.blocks(blocks, frame, None)?;
+    let required_height = ((used + padding * 2.0) * 12_700.0).round() / 12_700.0;
+    drop(measure);
+    let minimum = spec.auto_fit_min_height.unwrap_or(height).max(0.0);
+    let target = minimum.max(required_height);
+    let applied_height = target.min(request.maximum_height);
+    let zoom = if request.zoom.is_finite() && request.zoom > 0.0 {
+        request.zoom
+    } else {
+        1.0
+    };
+    let tolerance = ((0.375 / zoom) * 12_700.0).round() / 12_700.0;
+    let records = layout_content_records(spec, width, applied_height)?;
+    Ok(PdfContentAutoFitLayout {
+        records,
+        required_height,
+        applied_height,
+        overflow: target - request.maximum_height > tolerance,
+    })
+}
+
 fn layout_body<'spec>(
     layout: &mut Layout<'spec>,
     body: &'spec PdfStructuredContent,
@@ -1844,19 +2682,21 @@ fn layout_body<'spec>(
 ) -> Result<(), PdfError> {
     let padding = (3.0 / layout.unit).min(frame.width.min(frame.height) / 4.0);
     match body {
-        PdfStructuredContent::Paragraph { blocks } => {
-            layout.blocks(blocks, frame.inset([padding; 4]), None)
-        }
+        PdfStructuredContent::Paragraph { blocks } => layout
+            .blocks(blocks, frame.inset([padding; 4]), None)
+            .map(|_| ()),
         PdfStructuredContent::List {
             items,
             preset,
             start_number,
             ..
-        } => layout.blocks(
-            items,
-            frame.inset([padding; 4]),
-            Some((*preset, *start_number)),
-        ),
+        } => layout
+            .blocks(
+                items,
+                frame.inset([padding; 4]),
+                Some((*preset, *start_number)),
+            )
+            .map(|_| ()),
         PdfStructuredContent::Table { .. } => table(layout, body, frame),
     }
 }
@@ -1904,13 +2744,36 @@ pub(super) fn paint(
                     return Err(PdfError::Invalid("Missing PDF structured font"));
                 };
                 line.clip.clip(output);
+                let [x, y] = line.position;
+                if let Some(background) = line.style.background {
+                    cell_background(
+                        output,
+                        Rect {
+                            x: x + line.left,
+                            y: y - line.style.size * 0.35,
+                            width: line.width,
+                            height: line.style.size * 1.2,
+                        },
+                        background,
+                    );
+                }
                 content_objects::paint_color(output, line.style.color, false);
                 content_objects::paint_color(output, line.style.color, true);
                 if let Some(original) = &line.original {
                     content_objects::actual_text(output, original);
                 }
-                let [x, y] = line.position;
-                content_objects::show_text(
+                let scale = line.style.spacing.scale();
+                let word_spacing = if scale == 0.0 {
+                    0.0
+                } else {
+                    line.word_spacing / scale
+                };
+                if !word_spacing.is_finite() {
+                    return Err(PdfError::Invalid(
+                        "PDF word spacing exceeds finite text coordinates",
+                    ));
+                }
+                content_objects::show_spaced_text(
                     output,
                     &font.encoded[line.encoding_index],
                     x,
@@ -1918,14 +2781,15 @@ pub(super) fn paint(
                     line.style.size,
                     font,
                     key,
-                    line.word_spacing,
+                    word_spacing,
+                    line.style.spacing,
                 );
                 if line.original.is_some() {
                     output.push_str("EMC\n");
                 }
                 content_objects::decorate_text(
                     output,
-                    [x, y],
+                    [x + line.left, y],
                     line.style.size,
                     line.width,
                     spec.direction,
@@ -1966,6 +2830,7 @@ pub(super) fn paint_text_box(
             style: None,
             text_style: None,
             text_runs: None,
+            list: None,
             level: None,
             paragraph: false,
         }],
@@ -1990,6 +2855,320 @@ mod record_tests {
             "direction": direction, "body": body
         }))
         .expect("valid native record geometry fixture")
+    }
+
+    #[test]
+    fn horizontal_spacing_uses_scaled_character_advances_and_local_inheritance() {
+        let body = json!({"kind":"paragraph","blocks":[{"id":"p","text":"AA","textRuns":[{"start":0,"end":2}]}]});
+        let original = object(body.clone(), "ltr");
+        let baseline =
+            layout_content_records(&original, 300.0, 200.0).expect("baseline native glyphs");
+        let base_glyphs = &baseline[0].text_runs.as_ref().expect("baseline runs")[0].glyphs;
+        let base_advance = (base_glyphs[1].origin[0] - base_glyphs[0].origin[0]) * 300.0;
+        let mut spaced = object(body, "ltr");
+        spaced.horizontal_scale = Some(150.0);
+        spaced.char_spacing = Some(2.5);
+        let records = layout_content_records(&spaced, 300.0, 200.0).expect("native spaced glyphs");
+        let run = &records[0].text_runs.as_ref().expect("spaced run")[0];
+        assert_eq!(
+            run.horizontal_scale, 150.0,
+            "resolved run retains percentage state"
+        );
+        assert_eq!(
+            run.char_spacing, 2.5,
+            "resolved spacing stays in physical points"
+        );
+        let advance = (run.glyphs[1].origin[0] - run.glyphs[0].origin[0]) * 300.0;
+        assert!(
+            (advance - (base_advance + 2.5) * 1.5).abs() < 1e-8,
+            "native advance scales glyph and character spacing together"
+        );
+    }
+
+    #[test]
+    fn vertical_number_markers_share_character_spacing_without_scaling_the_writing_axis() {
+        let mut spec = object(
+            json!({"kind":"list","listKind":"ordered","preset":"orderedDecimalDot","startNumber":12,
+            "items":[{"id":"item","text":"AA","level":0}]}),
+            "vertical",
+        );
+        spec.horizontal_scale = Some(125.0);
+        spec.char_spacing = Some(3.0);
+        let records =
+            layout_content_records(&spec, 300.0, 300.0).expect("vertical spaced list layout");
+        let markers: Vec<_> = records[0]
+            .markers
+            .iter()
+            .filter_map(|marker| {
+                if let super::PdfContentMarkerLayout::Text {
+                    text,
+                    origin,
+                    horizontal_scale,
+                    ..
+                } = marker
+                {
+                    assert_eq!(
+                        *horizontal_scale, 125.0,
+                        "marker keeps glyph horizontal scaling"
+                    );
+                    Some((text.as_str(), *origin))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            markers.len(),
+            3,
+            "each numbered scalar has an authoritative marker origin"
+        );
+        assert_eq!(
+            markers.iter().map(|(text, _)| *text).collect::<String>(),
+            "12.",
+            "numbered marker content is preserved"
+        );
+        let step = (markers[1].1[1] - markers[0].1[1]) * 300.0;
+        assert!(
+            (step - (12.0 * 1.2 + 3.0)).abs() < 1e-8,
+            "vertical spacing advances along y without applying Tz"
+        );
+        let run = &records[0].text_runs.as_ref().expect("listed text run")[0];
+        let body_step = (run.glyphs[1].origin[1] - run.glyphs[0].origin[1]) * 300.0;
+        assert!(
+            (body_step - step).abs() < 1e-8,
+            "numbering and body use the same native vertical spacing"
+        );
+    }
+
+    #[test]
+    fn zero_scale_and_negative_spacing_keep_finite_supplemental_carets() {
+        let mut spec = object(
+            json!({"kind":"paragraph","blocks":[{"id":"p","text":"AA"}]}),
+            "ltr",
+        );
+        spec.horizontal_scale = Some(0.0);
+        spec.char_spacing = Some(-20.0);
+        let records =
+            layout_content_records(&spec, 300.0, 200.0).expect("collapsed native text state");
+        let carets = records[0]
+            .text_carets
+            .as_ref()
+            .expect("collapsed glyphs retain caret geometry");
+        assert!(
+            carets.iter().any(|caret| caret.offset == 0),
+            "source start remains editable"
+        );
+        assert!(
+            carets.iter().any(|caret| caret.offset == 2),
+            "source end remains editable"
+        );
+        assert!(
+            carets
+                .iter()
+                .all(|caret| caret.bounds.iter().all(|value| value.is_finite())),
+            "collapsed text never emits NaN or infinite carets"
+        );
+    }
+
+    #[test]
+    fn script_origins_carets_and_explicit_highlight_clearing_share_native_run_geometry() {
+        let mut spec = object(
+            json!({"kind":"paragraph","blocks":[{
+                "id":"script","text":"A2b","textRuns":[
+                    {"start":0,"end":1,"textStyle":{"baseline":"normal","textBackgroundColor":null}},
+                    {"start":1,"end":2,"textStyle":{"baseline":"superscript"}},
+                    {"start":2,"end":3,"textStyle":{"baseline":"subscript","textBackgroundColor":null}}
+                ]
+            }]}),
+            "ltr",
+        );
+        spec.text_background_color = Some([1.0, 1.0, 0.0]);
+        let records =
+            layout_content_records(&spec, 300.0, 300.0).expect("script and highlight layout");
+        let runs = records[0].text_runs.as_ref().expect("native script runs");
+        assert_eq!(
+            runs.len(),
+            3,
+            "different baselines preserve separate native fragments"
+        );
+        assert_eq!(
+            runs[0].baseline,
+            super::PdfTextBaseline::Normal,
+            "ordinary baseline remains explicit"
+        );
+        assert_eq!(
+            runs[1].baseline,
+            super::PdfTextBaseline::Superscript,
+            "superscript semantic value survives geometry"
+        );
+        assert_eq!(
+            runs[2].baseline,
+            super::PdfTextBaseline::Subscript,
+            "subscript semantic value survives geometry"
+        );
+        assert!(
+            (runs[1].font_size - 7.2).abs() < 1e-8,
+            "fixed-source fallback scales script size by 0.6"
+        );
+        assert_eq!(
+            runs[0].text_background_color, None,
+            "explicit null clears inherited highlighting"
+        );
+        assert_eq!(
+            runs[1].text_background_color, spec.text_background_color,
+            "missing highlight inherits object ink background"
+        );
+        assert_eq!(
+            runs[2].text_background_color, None,
+            "subscript null remains distinct from omission"
+        );
+        let ordinary = &runs[0].glyphs[0];
+        let superscript = &runs[1].glyphs[0];
+        let subscript = &runs[2].glyphs[0];
+        assert!(
+            (superscript.origin[1] - ordinary.origin[1] + 12.0 / 300.0).abs() < 1e-8,
+            "the native glyph already includes the upward fallback rise"
+        );
+        assert!(
+            (subscript.origin[1] - ordinary.origin[1] - 12.0 / 300.0).abs() < 1e-8,
+            "the native glyph already includes the downward fallback rise"
+        );
+        for glyph in [ordinary, superscript, subscript] {
+            assert!(
+                glyph.leading[1] < glyph.leading[3],
+                "horizontal caret retains visible glyph height"
+            );
+            assert!(
+                glyph.bounds[1] < glyph.bounds[3],
+                "script input remains drawable"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_record_lists_publish_native_markers_separately_from_source_text_in_both_directions()
+    {
+        for direction in ["ltr", "vertical"] {
+            let spec = object(
+                json!({"kind":"paragraph","blocks":[
+                    {"id":"first","text":"A","textStyle":{"baseline":"superscript"},
+                        "list":{"kind":"ordered","preset":"orderedDecimalDot","startNumber":3}},
+                    {"id":"plain","text":"B","list":null},
+                    {"id":"last","text":"C","list":{"kind":"ordered","preset":"orderedDecimalDot","startNumber":3}}
+                ]}),
+                direction,
+            );
+            let records =
+                layout_content_records(&spec, 300.0, 300.0).expect("native list marker layout");
+            assert_eq!(
+                records.len(),
+                3,
+                "each durable paragraph remains independent"
+            );
+            assert!(
+                records[1].markers.is_empty(),
+                "explicit null draws no marker"
+            );
+            let marker_text = |record: &super::PdfContentRecordLayout| {
+                record
+                    .markers
+                    .iter()
+                    .filter_map(|marker| {
+                        if let super::PdfContentMarkerLayout::Text {
+                            text, font_size, ..
+                        } = marker
+                        {
+                            assert_eq!(
+                                *font_size, 12.0,
+                                "markers keep nominal size while source glyphs are scripted"
+                            );
+                            Some(text.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<String>()
+            };
+            assert_eq!(
+                marker_text(&records[0]),
+                "3.",
+                "the first marker uses the requested ordinal"
+            );
+            assert_eq!(
+                marker_text(&records[2]),
+                "4.",
+                "plain paragraphs preserve the accepted root sequence without consuming it"
+            );
+            for record in [&records[0], &records[2]] {
+                assert_eq!(
+                    record.text_bounds,
+                    Some(record.bounds),
+                    "markers do not enter the text input interval"
+                );
+                let editor = record.editor_bounds.expect("marker backing slot");
+                let axis = usize::from(direction == "vertical");
+                assert!(
+                    editor[axis] < record.bounds[axis],
+                    "the editor backs the reserved marker area"
+                );
+                let runs = record
+                    .text_runs
+                    .as_ref()
+                    .expect("listed records use native Canvas glyphs");
+                assert_eq!(
+                    runs.iter().map(|run| run.text.as_str()).collect::<String>(),
+                    if record.id == "first" { "A" } else { "C" },
+                    "marker text is absent from source offsets"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cell_list_markers_and_script_overrides_use_native_cell_padding_and_defaults() {
+        let spec = object(
+            json!({"kind":"table","rowCount":1,"columnCount":2,
+            "rowSizes":[1],"columnSizes":[1,1],"merges":[],
+            "defaultCellStyle":{"baseline":"subscript","textBackgroundColor":[1,1,0]},
+            "cells":[
+                {"id":"listed","text":"L","list":{"kind":"unordered","preset":"unorderedCircle"}},
+                {"id":"clear","text":"N","style":{"baseline":"normal","textBackgroundColor":null}}
+            ]}),
+            "ltr",
+        );
+        let records = layout_content_records(&spec, 300.0, 100.0)
+            .expect("native cell script and marker layout");
+        assert_eq!(records.len(), 2, "each cell retains its identity");
+        assert_eq!(
+            records[0].markers.len(),
+            1,
+            "the listed cell paints its own marker"
+        );
+        assert!(
+            matches!(&records[0].markers[0], super::PdfContentMarkerLayout::Polygon {
+            closed: true, fill: None, stroke: Some(_), points, ..
+        } if points.len() == 32),
+            "outlined circular marks retain a bounded Canvas path"
+        );
+        let first = &records[0].text_runs.as_ref().expect("script cell runs")[0];
+        assert_eq!(
+            first.baseline,
+            super::PdfTextBaseline::Subscript,
+            "cell inherits semantic baseline"
+        );
+        assert_eq!(
+            first.text_background_color,
+            Some([1.0, 1.0, 0.0]),
+            "cell inherits highlighting"
+        );
+        assert!(records[1].markers.is_empty(), "ordinary cell has no marker");
+        assert!(
+            records[1]
+                .text_runs
+                .as_ref()
+                .is_none_or(|runs| runs.iter().all(|run| run.text_background_color.is_none())),
+            "explicit null clears highlight before deciding the fast text path"
+        );
     }
 
     #[test]
@@ -2780,6 +3959,102 @@ mod record_tests {
             records.iter().all(|record| record.text_bounds.is_some()),
             "all visible merged and themed cells have native text bounds"
         );
+    }
+
+    #[test]
+    fn modern_table_themes_share_native_hit_colors_and_do_not_invent_unknown_style_appearance() {
+        let mut spec = object(
+            json!({"kind":"table","rowCount":2,"columnCount":2,
+            "rowSizes":[1,1],"columnSizes":[1,1],"merges":[{"top":0,"left":0,"bottom":0,"right":1}],
+            "theme":{"styleId":"univerPrimaryHeaderBandedRows","options":{"firstRow":true,"bandRow":true,"bandCol":false}},
+            "cells":[{"id":"heading","text":"Heading"},{"id":"hidden","text":"Preserved"},
+                {"id":"band","text":"Body"},{"id":"direct","text":"Direct","style":{"fill":[0.2,0.3,0.4],"fontColor":[1,0,0]}}]}),
+            "ltr",
+        );
+        let records = layout_content_records(&spec, 240.0, 160.0).unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].bounds, [0.0, 0.0, 1.0, 0.5]);
+        assert_eq!(records[0].fill, Some([247.0 / 255.0, 250.0 / 255.0, 1.0]));
+        assert_eq!(records[1].fill, Some([238.0 / 255.0, 244.0 / 255.0, 1.0]));
+        assert_eq!(records[2].fill, Some([0.2, 0.3, 0.4]));
+        assert_eq!(records[2].text_color, Some([1.0, 0.0, 0.0]));
+        let super::PdfStructuredContent::Table { theme, cells, .. } = spec.body.as_mut().unwrap()
+        else {
+            panic!("table");
+        };
+        *theme =
+            Some(serde_json::from_value(json!({"styleId":"unpublished-author-style"})).unwrap());
+        for cell in cells {
+            cell.style = None;
+        }
+        let records = layout_content_records(&spec, 240.0, 160.0).unwrap();
+        assert!(records.iter().all(|record| record.fill.is_none()));
+        let mut layout = Layout {
+            spec: &spec,
+            unit: 1.0,
+            commands: Vec::new(),
+            texts_by_font: BTreeMap::new(),
+            lines: 0,
+            budget: LayoutBudget::default(),
+            records: Vec::new(),
+        };
+        super::layout_body(
+            &mut layout,
+            spec.body.as_ref().unwrap(),
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 160.0,
+            },
+        )
+        .unwrap();
+        assert!(
+            layout
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Graphics(graphics) => Some(graphics),
+                    _ => None,
+                })
+                .all(|graphics| !graphics.contains(" l S") && !graphics.contains(" re f")),
+            "unknown themes add no guessed grid or background"
+        );
+    }
+
+    #[test]
+    fn table_style_storage_is_checked_before_resolving_another_cell() {
+        let spec = object(
+            json!({"kind":"table","rowCount":1,"columnCount":1,"rowSizes":[1],"columnSizes":[1],
+            "merges":[],"cells":[{"id":"cell","text":"Kept"}],"theme":{"styleId":"univerPrimaryPlainGrid"}}),
+            "ltr",
+        );
+        let mut layout = Layout {
+            spec: &spec,
+            unit: 1.0,
+            commands: Vec::new(),
+            texts_by_font: BTreeMap::new(),
+            lines: 0,
+            budget: LayoutBudget {
+                bytes: super::MAX_OUTPUT_BYTES,
+                ..LayoutBudget::default()
+            },
+            records: Vec::new(),
+        };
+        assert!(
+            super::layout_body(
+                &mut layout,
+                spec.body.as_ref().unwrap(),
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 240.0,
+                    height: 160.0
+                }
+            )
+            .is_err()
+        );
+        assert!(layout.records.is_empty() && layout.commands.is_empty());
     }
 
     #[test]

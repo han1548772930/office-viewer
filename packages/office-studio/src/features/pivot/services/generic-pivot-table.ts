@@ -8,6 +8,7 @@ import { parseTimelineDate } from '../../slicer/timeline-date.ts'
 import { getRecordValueKey, pivotRecordScalar, type RecordValue } from '../../../domain/record-value.ts'
 import { sheetCellRecordValue } from '../../sheet-workbench/sheet-record-value.ts'
 import { formatSheetValue } from '../../sheet-workbench/sheet-number-format.ts'
+import { pivotTablePageLayout } from './pivot-table-layout-options.ts'
 import {
   calculatePivotReport, createDetachedPivotReport, getPivotSourceFieldItems, pivotFieldIds, PIVOT_AGGREGATIONS,
   removePivotFields, resetPivotFields, setPivotField, setPivotFieldSetting, setPivotLabelFilter, setPivotOptions,
@@ -174,7 +175,10 @@ export class FGenericPivotTable {
     this.assertActive()
     if (!this.recordCount) return { dataArr: [], dataArrWithSplit: [] }
     const calculated = calculatePivotReport(this.workbook, this.report)
-    const headers = calculated.values.slice(0, calculated.headerRows)
+    // Generic cubes return the data table, without the workbench's page filters.
+    const pageRows = pivotTablePageLayout(this.report.fields, this.report.options).rows
+    const tableWidth = (calculated.columnAxis.at(-1)?.index ?? -1) + 1
+    const headers = calculated.values.slice(pageRows ? pageRows + 1 : 0, calculated.headerRows).map(row => row.slice(0, tableWidth))
     const dataArr = [...headers], dataArrWithSplit: CellScalar[][][] = []
     let block: CellScalar[][] = []
     const appendBlock = () => {
@@ -186,7 +190,7 @@ export class FGenericPivotTable {
         || entry.kind === 'subtotal' && config.showRowSubTotal === true
         || entry.kind === 'grand-total' && config.showRowGrandTotal === true
       if (included) {
-        const row = calculated.values[entry.index]!.map((value, col) => {
+        const row = calculated.values[entry.index]!.slice(0, tableWidth).map((value, col) => {
           const pattern = calculated.numberFormats[`${entry.index}:${col}`]
           return pattern && value !== null
             ? formatSheetValue(value, pattern, this.workbook.date1904) ?? value : value

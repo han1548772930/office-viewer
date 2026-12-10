@@ -307,3 +307,25 @@ test('PDF confirmed export captures the requested revision and rechecks permissi
     assert.deepEqual(server.exportRequests, [0, 1])
   } finally { client.dispose() }
 })
+
+test.each(['avif', 'bmp', 'gif', 'jpeg', 'png', 'webp'] as const)('PDF %s original image resources retain MIME and bytes in confirmed and offline snapshots', async format => {
+  const server = new ServerStub(), client = server.connect(), transport = new OfficeServerPdfTransport(client)
+  const blob = new Blob([`${format} media-binding fixture`], { type: `image/${format}` })
+  const cache: OfficePdfResourceCache = {
+    read: async reference => server.media.get(reference.mediaId),
+    write: async (reference, value) => { server.media.set(reference.mediaId, value) },
+  }
+  try {
+    const snapshot = { ...original, imageAssets: [{ id: 'original-image', format, blob }] }
+    const model = await transport.encodeLocal(snapshot, cache)
+    const confirmed: SyncSnapshot = { protocolVersion: 1, unitId, revision: 0, timestamp: 0, model }
+    const restored = await transport.hydrate(confirmed, {}, cache, true)
+    assert.equal(restored.imageAssets?.[0]?.format, format)
+    assert.equal(restored.imageAssets?.[0]?.blob.type, `image/${format}`)
+    assert.equal(await restored.imageAssets?.[0]?.blob.text(), await blob.text())
+    const asset = (model.imageAssets as Array<{ reference: { mediaId: string } }>)[0]!
+    assert.ok(asset.reference.mediaId.includes(`-${format}-`))
+    const bad = { ...model, imageAssets: [{ id: 'original-image', format: 'svg', reference: asset.reference }] }
+    await assert.rejects(transport.hydrate({ ...confirmed, model: bad }, {}, cache, true), { code: 'PROTOCOL_INVALID' })
+  } finally { client.dispose() }
+})

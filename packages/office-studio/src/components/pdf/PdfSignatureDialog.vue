@@ -4,11 +4,14 @@ import { Alert, Button, Checkbox, ColorPicker, Form, FormItem, Input, Modal, Seg
 import { Eraser, Redo2, Undo2, Upload as UploadIcon } from 'lucide-vue-next'
 import { paintDocumentSignatureArtwork } from '../../platform/dom/document-signature-artwork.ts'
 import { type DocumentSignatureArtwork, type DocumentSignatureStroke, validateDocumentSignatureArtwork } from '../../features/document/services/document-signature-artwork.ts'
-import { decodeSheetImageSource, inspectSheetImageBytes } from '../../features/sheet-images/sheet-image-io.ts'
-import { SHEET_IMAGE_MAX_FILE_BYTES } from '../../features/sheet-images/sheet-image-bytes.ts'
+import { PDF_IMAGE_FILE_ACCEPT } from '../../features/pdf/pdf-image-bytes.ts'
+import { decodePdfSignatureImagePreview, PDF_SIGNATURE_MAX_FILE_BYTES, type PdfSignatureImageInspector, type PdfSignatureImagePreview } from '../../features/pdf/pdf-signature-image.ts'
+import { pdfSignatureFontFamilyOptions } from '../../features/pdf/pdf-font-controls.ts'
+import type { OfficeFontList } from '../../platform/ribbon/ribbon-fonts.ts'
 import { encodePdfSignatureArtwork, PDF_SIGNATURE_PREVIEW_HEIGHT, PDF_SIGNATURE_PREVIEW_WIDTH, type PdfSignatureImage } from './pdf-signature-artwork.ts'
 
-const props = defineProps<{ open: boolean; busy: boolean; error: string; fonts?: readonly { value: string; label?: string }[] }>()
+const props = defineProps<{ open: boolean; busy: boolean; error: string; inspectImage: PdfSignatureImageInspector;
+  fontList?: OfficeFontList; fonts?: readonly { value: string; label?: string }[] }>()
 const emit = defineEmits<{ submit: [image: PdfSignatureImage]; close: []; closed: [] }>()
 const modes = [{ value: 'type', label: '键入' }, { value: 'draw', label: '手写' }, { value: 'upload', label: '图片' }]
 type Mode = 'type' | 'draw' | 'upload'
@@ -16,9 +19,8 @@ const { token } = theme.useToken()
 const id = useId()
 const mode = ref<Mode>('type')
 const text = ref(''), font = ref('Arial'), color = ref('#111111'), bold = ref(false), italic = ref(true), width = ref(2)
-const fonts = computed(() => Array.from(new Map([
-  ...['Arial', 'Georgia', 'Times New Roman', 'Segoe Script'].map(value => ({ value, label: value })), ...(props.fonts ?? []),
-].map(option => [option.value, { value: option.value, label: option.label || option.value }])).values()))
+const fontList = computed(() => props.fontList ?? { families: props.fonts ?? [] })
+const fonts = computed(() => pdfSignatureFontFamilyOptions(font.value, fontList.value))
 const canvas = ref<HTMLCanvasElement>()
 const composing = ref(false)
 const drawing = ref(false)
@@ -38,8 +40,7 @@ const ready = computed(() => {
 let active: AbortController | undefined
 let pointer: number | undefined
 let points = 0
-let preview: HTMLImageElement | undefined
-let previewUrl: string | undefined
+let preview: PdfSignatureImagePreview | undefined
 let frame: number | undefined
 
 function paint(): void {
@@ -52,9 +53,9 @@ function paint(): void {
   target.width = PDF_SIGNATURE_PREVIEW_WIDTH
   target.height = PDF_SIGNATURE_PREVIEW_HEIGHT
   if (!preview || mode.value !== 'upload') return
-  const scale = Math.min(target.width / preview.naturalWidth, target.height / preview.naturalHeight)
-  const w = preview.naturalWidth * scale, h = preview.naturalHeight * scale
-  target.getContext('2d')?.drawImage(preview, (target.width - w) / 2, (target.height - h) / 2, w, h)
+  const scale = Math.min(target.width / preview.width, target.height / preview.height)
+  const w = preview.width * scale, h = preview.height * scale
+  target.getContext('2d')?.drawImage(preview.image, (target.width - w) / 2, (target.height - h) / 2, w, h)
 }
 
 function schedulePaint(): void {
@@ -128,10 +129,8 @@ function redo(): void {
 }
 
 function clearUpload(): void {
-  if (preview) preview.src = ''
-  if (previewUrl) URL.revokeObjectURL(previewUrl)
+  preview?.dispose()
   preview = undefined
-  previewUrl = undefined
   upload.value = undefined
   uploadedName.value = ''
 }
@@ -151,32 +150,29 @@ function setColor(value: ColorValueType): void {
 
 async function readUpload(file: File): Promise<void> {
   if (!props.open || working.value || mode.value !== 'upload') return
-  if (!file.size || file.size > SHEET_IMAGE_MAX_FILE_BYTES) { error.value = '签名图片须非空且不超过 8 MiB。'; return }
+  if (!file.size || file.size > PDF_SIGNATURE_MAX_FILE_BYTES) { error.value = '签名图片须非空且不超过 8 MiB。'; return }
+  const owner = canvas.value?.ownerDocument
+  if (!owner) return
   const execution = new AbortController()
   active = execution
   preparing.value = true
   error.value = ''
-  let url: string | undefined
-  let decoded: HTMLImageElement | undefined
+  let decoded: PdfSignatureImagePreview | undefined
   try {
-    const image = inspectSheetImageBytes(new Uint8Array(await file.arrayBuffer()))
+    const image = await props.inspectImage(file, execution.signal)
     execution.signal.throwIfAborted()
-    if (image.mimeType !== 'image/png' && image.mimeType !== 'image/jpeg') throw new TypeError('请选择 PNG 或 JPEG 签名图片。')
-    url = URL.createObjectURL(file)
-    decoded = await decodeSheetImageSource(url, execution.signal)
+    decoded = await decodePdfSignatureImagePreview(owner, file, image, execution.signal)
     execution.signal.throwIfAborted()
+    if (active !== execution || !props.open || mode.value !== 'upload') return
     clearUpload()
     preview = decoded
-    previewUrl = url
-    url = undefined
     upload.value = { method: 'image', file, width: image.width, height: image.height }
     uploadedName.value = file.name
     schedulePaint()
   } catch (reason) {
     if (active === execution) error.value = reason instanceof Error ? reason.message : '无法读取签名图片。'
   } finally {
-    if (url) URL.revokeObjectURL(url)
-    if (decoded && decoded !== preview) decoded.src = ''
+    if (decoded && decoded !== preview) decoded.dispose()
     if (active === execution) { active = undefined; preparing.value = false }
   }
 }
@@ -213,7 +209,8 @@ function reset(): void {
   mode.value = 'type'
   text.value = ''
   strokes.value = []; undone.value = []; points = 0
-  font.value = 'Arial'; color.value = '#111111'; bold.value = false; italic.value = true; width.value = 2
+  font.value = fontList.value.override ? fontList.value.families.find(option => option.value.trim())?.value ?? 'Arial' : 'Arial'
+  color.value = '#111111'; bold.value = false; italic.value = true; width.value = 2
   error.value = ''
   composing.value = false
 }
@@ -232,7 +229,7 @@ onBeforeUnmount(reset)
     :ok-button-props="{ loading: working, disabled: composing || drawing || !ready }" :cancel-button-props="{ disabled: composing }"
     ok-text="应用签名" :cancel-text="working ? '取消处理' : '取消'" destroy-on-hidden
     @ok="confirm" @cancel="() => { if (!composing) emit('close') }">
-    <!-- ONLYOFFICE web-apps f79972a4 common/main/lib/view/PdfSignDialog.js represents three visual signature input modes. -->
+    <!-- Accepted visual-signature extension; shared catalog and image decoding follow fixed Univer 1.6.3. -->
     <Form v-if="open" layout="vertical" :disabled="working" @finish="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="签名方式"><Segmented v-model:value="mode" :options="modes" :disabled="working || composing || drawing" block aria-label="签名方式" /></FormItem>
       <template v-if="mode === 'type'">
@@ -242,9 +239,9 @@ onBeforeUnmount(reset)
       </template>
       <FormItem v-if="mode !== 'upload'" label="颜色"><ColorPicker :value="color" :disabled="working || drawing" aria-label="签名颜色" disabled-alpha @change="setColor" /></FormItem>
       <FormItem v-if="mode === 'draw'" label="笔画粗细"><Slider v-model:value="width" :disabled="working || drawing" :min=".5" :max="12" :step=".5" aria-label="签名笔画粗细" /></FormItem>
-      <FormItem v-if="mode === 'upload'" label="签名图片">
+      <FormItem v-if="mode === 'upload'" label="签名图片（AVIF、BMP、GIF、JPEG、PNG 或 WebP）">
         <Space wrap>
-          <Upload accept=".png,.jpg,.jpeg,image/png,image/jpeg" :show-upload-list="false" :before-upload="chooseUpload" :disabled="working">
+          <Upload :accept="PDF_IMAGE_FILE_ACCEPT" :show-upload-list="false" :before-upload="chooseUpload" :disabled="working">
             <Button :disabled="working"><template #icon><UploadIcon :size="16" /></template>选择签名图片</Button>
           </Upload>
           <span v-if="uploadedName" class="pdf-signature-file">{{ uploadedName }}</span>

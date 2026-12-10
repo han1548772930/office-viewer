@@ -110,6 +110,8 @@ export interface PivotChartPanelOpenInput {
   createMode?: PivotChartCreationMode
   pivotTableSheetId?: string
   pivotTableAddress?: string
+  /** Existing-chart settings use the workbench sidebar; authoring keeps its dialog. */
+  sidebar?: boolean
 }
 
 export interface PivotChartPanelSource {

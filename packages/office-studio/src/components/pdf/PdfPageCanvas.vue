@@ -76,6 +76,9 @@ const props = defineProps<{
   paintingFormat?: boolean
   objects?: readonly PdfContentObject[]
   editingTextBoxId?: string
+  editingContentObjectId?: string
+  editingContentObjectBody?: PdfContentObject['body']
+  editingContentObjectBounds?: PdfContentObject['bounds']
   selectedObject?: PdfContentObject
   interactionOwner?: unknown
   interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
@@ -500,7 +503,10 @@ const canvasStyle = computed(() => ({
 }))
 
 const raster = usePdfPageRaster({
-  editingTextBoxId: () => props.editingTextBoxId, pdf: () => props.pdf, page: () => props.page, owner: () => props.interactionOwner ?? props.pdf,
+  editingTextBoxId: () => props.editingTextBoxId, editingContentObjectId: () => props.editingContentObjectId,
+  editingContentObjectBody: () => props.editingContentObjectBody,
+  editingContentObjectBounds: () => props.editingContentObjectBounds,
+  pdf: () => props.pdf, page: () => props.page, owner: () => props.interactionOwner ?? props.pdf,
   revision: () => props.revision, dpi: () => geometry.value.dpi,
   includeAnnotations: () => props.includeAnnotations ?? true, queue: () => props.queue,
   background: () => !!(props.thumbnail || props.backgroundPage), enabled: () => !!surface.value,
@@ -681,7 +687,7 @@ onBeforeUnmount(() => {
       :menu="{ items: menuItems, onClick: ({ key }) => runPageMenu(key) }" @open-change="open => { if (!open) pageMenu = undefined }">
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>
-    <slot :text-backdrop-id="raster.frame.value?.editingTextBoxId" />
+    <slot :text-backdrop-id="raster.frame.value?.editingContentObjectId ?? raster.frame.value?.editingTextBoxId" />
     <PdfTransformControls v-if="painted && objectControls && (!objectPointer.preview.value || objectPointer.preview.value.moving)" :controls="objectControls" :dpr="displayDpr"
       :region="viewportRegion" :bounds="objectPointer.preview.value?.bounds ?? selectedObject!.bounds" :angle="objectPointer.preview.value?.angle ?? selectedObject!.angle"
       :color="token.colorPrimary" :paper="token.colorBgContainer" :handles="!transformLocked && !paintingFormat" />

@@ -544,6 +544,14 @@ export type PivotTableLayout = 'compact' | 'outline' | 'tabular'
 
 export interface PivotTableOptions {
   repeatRowLabels: boolean
+  /** Repeat column item labels; omitted is false. */
+  repeatColLabels?: boolean
+  /** Outline row subtotals; omitted selects the top position. */
+  rowSubtotalPosition?: 'top' | 'bottom'
+  /** Page-filter fields before wrapping; omitted is one. */
+  pageWrap?: number
+  /** Lay out page-filter fields across before descending; omitted is false. */
+  pageOverThenDown?: boolean
   showRowGrandTotal: boolean
   showColGrandTotal: boolean
   showRowSubtotals: boolean
@@ -598,7 +606,12 @@ export interface PivotTableModel {
   outputRange?: CellRange
   generatedCellKeys?: string[]
   /** Derived worksheet output hit/projection metadata; never an independent aggregation state. */
-  axisOutput?: { rowAxis: PivotAxisOutputEntry[]; columnAxis: PivotAxisOutputEntry[] }
+  axisOutput?: {
+    rowAxis: PivotAxisOutputEntry[]
+    columnAxis: PivotAxisOutputEntry[]
+    /** Derived data-row offset including page filters; absent in older snapshots. */
+    headerRows?: number
+  }
   /** The last successful owned-chart report is a retained cache of this
    * report revision; it never creates an independent aggregation engine. */
   calculatedReport?: PivotCalculatedReport

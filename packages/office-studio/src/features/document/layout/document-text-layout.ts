@@ -55,6 +55,9 @@ export interface TextWrappingOptions {
    * smaller fonts while sharing the same shaping and paragraph engine. */
   minimumRunFontPoints?: number
   codeTabGrid?: DocumentCodeTabGrid
+  /** Native paragraph grids reuse the same tab measurement as code containers. */
+  paragraphTabGrid?: DocumentCodeTabGrid
+  paragraphTabOffsets?: ReadonlySet<number>
   tabOriginPx?: (line: number) => number
   direction?: DocumentTextDirection
   runRightToLeft?(run: DocumentRun): boolean | undefined
@@ -283,8 +286,50 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   let glyphs: RawGlyph[] = []
   let lineStart = 0
   let lineWidth = 0
+  const tabGrid = options.codeTabGrid ?? options.paragraphTabGrid
   const implicit = options.codeTabGrid?.implicitDecimal && options.codeTabGrid.decimal && options.codeTabGrid.nativeStops?.find(stop => stop.alignment === 'decimal')
   const availableWidth = () => Math.max(1, typeof width === 'number' ? width : width(lines.length))
+  const resolveTabPlacement = (grid: DocumentCodeTabGrid, position: number, origin: number, following: readonly RawGlyph[]) => {
+    const followingWidth = following.reduce((sum, glyph) => sum + glyph.width, 0)
+    const decimalWidth = grid.decimal ? decimalAnchorWidth(following, grid.decimal, measurer) : followingWidth
+    const stop = grid.nativeStops?.find(stop => stop.positionPx > position + origin + 1e-7), rtl = grid.direction === 'rtl'
+    const anchor = stop?.alignment === 'center' ? followingWidth / 2 : stop?.alignment === 'decimal' ? rtl ? followingWidth - decimalWidth : decimalWidth
+      : stop?.alignment === (rtl ? 'left' : 'right') ? followingWidth : 0
+    const advance = stop ? stop.positionPx - origin - position - anchor : documentCodeTabAdvance(grid, position, origin)
+    return { advance, leader: stop?.leader ?? 'none', aligned: anchor > 0,
+      positionPx: stop?.positionPx ?? position + origin + advance,
+      alignment: stop?.alignment ?? 'left' as NonNullable<LayoutTabGlyph['alignment']> }
+  }
+  const repositionParagraphTabs = (input: RawGlyph[]): RawGlyph[] => {
+    if (!options.paragraphTabGrid || options.codeTabGrid) return input
+    const origin = options.tabOriginPx?.(lines.length) ?? 0
+    let position = 0
+    return input.map((glyph, index) => {
+      let next = glyph
+      if (glyph.text === '\t') {
+        const following: RawGlyph[] = []
+        for (let cursor = index + 1; cursor < input.length; cursor++) {
+          const item = input[cursor]!
+          if (['\t', '\n', '\u2028'].includes(item.text)) break
+          following.push(item)
+        }
+        const explicit = currentRightTab(glyph.offset, position)
+        if (explicit) {
+          const target = Math.min(explicit.right ?? availableWidth(), availableWidth())
+          const anchor = explicit.alignment === 'left' ? 0 : following.reduce((sum, item) => sum + item.width, 0)
+          const advance = Math.max(0, target - position - anchor)
+          next = { ...glyph, width: advance, tab: { ...tabLeaderGlyph(advance, explicit.leader, glyph.font, measurer),
+            positionPx: origin + target, alignment: explicit.alignment ?? 'right' } }
+        } else if (options.paragraphTabOffsets?.has(glyph.offset)) {
+          const target = resolveTabPlacement(options.paragraphTabGrid, position, origin, following), advance = Math.max(0, target.advance)
+          next = { ...glyph, width: advance, tab: { ...tabLeaderGlyph(advance, target.leader, glyph.font, measurer),
+            positionPx: target.positionPx, alignment: target.alignment } }
+        }
+      }
+      position += next.width
+      return next
+    })
+  }
   const commit = (end: number, force = false) => {
     const requestedEnd = end
     do {
@@ -300,7 +345,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
         input[count - 1] = { ...last, displayText: '-', width: measurer.measure('-', last.font, direction), shaped: undefined,
           direction, bidiLevel: previous?.bidiLevel ?? last.bidiLevel }
       }
-      return prepareGlyphs(input, true, true)
+      return repositionParagraphTabs(prepareGlyphs(input, true, true))
     }
     let cut = source.length, painted = prepareLine(cut), paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
     if (options.softWrap !== false) while (paintedWidth > availableWidth() && cut > 1 && source.slice(0, cut - 1).some(glyph => glyph.note?.role !== 'bodyLabel')) {
@@ -345,17 +390,17 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     }
     lines.push({ glyphs, start: lineStart, end: lineEnd, width: lineWidth + (leadingAdvance ?? 0), fontHeight: hasObject ? ascent + descent : textHeight,
       bidiBaseLevel: glyphs.find(glyph => glyph.note?.role !== 'bodyLabel')?.bidiBaseLevel ?? bidi?.paragraphLevel ?? fallbackBase,
-      ...(hasObject ? { ascent } : {}), ...(options.codeTabGrid?.barsPx?.length ? {
-        tabBars: options.codeTabGrid.barsPx.map(position => position - (options.tabOriginPx?.(lines.length) ?? 0)) } : {}),
-      ...(options.codeTabGrid?.direction ? { tabDirection: options.codeTabGrid.direction } : {}), ...(leadingAdvance !== undefined ? { leadingAdvance } : {}) })
-    glyphs = overflow; lineWidth = overflow.reduce((sum, glyph) => sum + glyph.width, 0); lineStart = lineEnd
+      ...(hasObject ? { ascent } : {}), ...(tabGrid?.barsPx?.length ? {
+        tabBars: tabGrid.barsPx.map(position => position - (options.tabOriginPx?.(lines.length) ?? 0)) } : {}),
+      ...(tabGrid?.direction ? { tabDirection: tabGrid.direction } : {}), ...(leadingAdvance !== undefined ? { leadingAdvance } : {}) })
+    glyphs = repositionParagraphTabs(overflow); lineWidth = glyphs.reduce((sum, glyph) => sum + glyph.width, 0); lineStart = lineEnd
     } while (force && glyphs.length)
   }
-  const currentRightTab = (offset: number): LayoutRightTabStop | undefined => {
+  const currentRightTab = (offset: number, position = lineWidth): LayoutRightTabStop | undefined => {
     const stops = (typeof rightTabs === 'function' ? rightTabs(lines.length) : rightTabs ?? [])
       .filter(stop => stop.offset === offset && (stop.right === undefined || Number.isFinite(stop.right) && stop.right >= 0))
       .sort((a, b) => (a.right ?? availableWidth()) - (b.right ?? availableWidth()))
-    return stops.find(stop => Math.min(stop.right ?? availableWidth(), availableWidth()) > lineWidth) ?? stops.at(-1)
+    return stops.find(stop => Math.min(stop.right ?? availableWidth(), availableWidth()) > position) ?? stops.at(-1)
   }
   const joinsWord = (token: RawGlyph) => !token.note && (documentWordJoiningCharacter(token.text)
     || /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text))
@@ -363,30 +408,24 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     const token = tokens[index]!
     if (token.note?.markerId && token.offset === textUnits) { glyphs.push(token); lineWidth += token.width; index++; continue }
     if (token.text === '\n' || token.text === '\u2028') { commit(token.offset, true); lineStart = token.end; index++; continue }
-    if (token.text === '\t' && options.tabSize !== undefined) {
-      const grid: DocumentCodeTabGrid = options.codeTabGrid ?? { stepPx: Math.max(1, Math.round(measurer.measure(' '.repeat(options.tabSize), runFont(runs[0] ?? token.run)) * 15)) / 15 }
-      let followingWidth = 0
+    if (token.text === '\t' && (options.tabSize !== undefined || options.paragraphTabGrid
+      && options.paragraphTabOffsets?.has(token.offset) && !currentRightTab(token.offset))) {
+      const grid: DocumentCodeTabGrid = tabGrid ?? { stepPx: Math.max(1, Math.round(measurer.measure(' '.repeat(options.tabSize!), runFont(runs[0] ?? token.run)) * 15)) / 15 }
       const followingGlyphs: RawGlyph[] = []
       for (let next = index + 1; next < tokens.length; next++) {
         const glyph = tokens[next]!
         if (glyph.text === '\t' || glyph.text === '\n' || glyph.text === '\u2028') break
-        followingWidth += glyph.width; followingGlyphs.push(glyph)
+        followingGlyphs.push(glyph)
       }
-      const decimalWidth = grid.decimal ? decimalAnchorWidth(followingGlyphs, grid.decimal, measurer) : followingWidth
-      const placement = (): { advance: number; leader: LayoutTabLeader; aligned: boolean } => {
-        const origin = options.tabOriginPx?.(lines.length) ?? 0
-        const stop = grid.nativeStops?.find(stop => stop.positionPx > lineWidth + origin + 1e-7)
-        const rtl = grid.direction === 'rtl'
-        const anchor = stop?.alignment === 'center' ? followingWidth / 2 : stop?.alignment === 'decimal' ? rtl ? followingWidth - decimalWidth : decimalWidth
-          : stop?.alignment === (rtl ? 'left' : 'right') ? followingWidth : 0
-        return { advance: stop ? stop.positionPx - origin - lineWidth - anchor : documentCodeTabAdvance(grid, lineWidth, origin), leader: stop?.leader ?? 'none', aligned: anchor > 0 }
-      }
+      const followingWidth = followingGlyphs.reduce((sum, glyph) => sum + glyph.width, 0)
+      const placement = () => resolveTabPlacement(grid, lineWidth, options.tabOriginPx?.(lines.length) ?? 0, followingGlyphs)
       let target = placement()
       if (options.softWrap !== false && lineWidth > 0 && (target.advance < -1e-7 || lineWidth + target.advance + (target.aligned ? followingWidth : 0) > availableWidth())) {
         commit(token.offset); target = placement()
       }
       const advance = Math.max(0, target.advance)
-      glyphs.push({ ...token, width: advance, tab: tabLeaderGlyph(advance, target.leader, token.font, measurer) })
+      glyphs.push({ ...token, width: advance, tab: { ...tabLeaderGlyph(advance, target.leader, token.font, measurer),
+        ...(options.paragraphTabGrid ? { positionPx: target.positionPx, alignment: target.alignment } : {}) } })
       lineWidth += advance; index++; continue
     }
     let tab = token.text === '\t' ? currentRightTab(token.offset) : undefined
@@ -397,13 +436,14 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
         if (glyph.text === '\t' || glyph.text === '\n' || glyph.text === '\u2028') break
         followingWidth += glyph.width
       }
+      const followingAnchor = tab.alignment === 'left' ? 0 : followingWidth
       let target = Math.min(tab.right ?? availableWidth(), availableWidth())
-      if (lineWidth > 0 && target - lineWidth - followingWidth < -1e-6) {
+      if (lineWidth > 0 && target - lineWidth - followingAnchor < -1e-6) {
         commit(token.offset)
         tab = currentRightTab(token.offset) ?? tab
         target = Math.min(tab.right ?? availableWidth(), availableWidth())
       }
-      const gap = Math.max(0, target - lineWidth - followingWidth)
+      const gap = Math.max(0, target - lineWidth - followingAnchor)
       glyphs.push({ ...token, width: gap, tab: tabLeaderGlyph(gap, tab.leader, token.font, measurer) })
       lineWidth += gap; index++
       continue

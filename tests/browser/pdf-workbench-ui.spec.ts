@@ -140,6 +140,73 @@ async function saveAndReopenPdf(page: Page, viewport: Locator, artifactPath?: st
   await expect(viewport.locator(activePaperSelector)).toHaveAttribute('aria-busy', 'false')
 }
 
+test('PDF thumbnail copy retains the source page and preserves one undo history through native saving', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const thumbnails = workbench.getByRole('complementary', { name: '页面缩略图' })
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => ({ ids: officeAPI.getActivePdf()!.getPages().map(page => page.id), revision: officeAPI.getActivePdf()!.getRevision() }))
+  await thumbnails.getByRole('button', { name: '第 1 页', exact: true }).click({ button: 'right' })
+  const copy = page.getByRole('menuitem', { name: '复制页面', exact: true })
+  await expect(copy).toBeEnabled()
+  await copy.click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 3 页')
+  const copied = await evaluateWorkbench(page, ({ officeAPI }) => ({ ids: officeAPI.getActivePdf()!.getPages().map(page => page.id), revision: officeAPI.getActivePdf()!.getRevision() }))
+  expect(copied.ids[0]).toBe(before.ids[0])
+  expect(copied.ids[2]).toBe(before.ids[1])
+  expect(copied.ids[1]).not.toBe(before.ids[0])
+  expect(copied.revision).toBe(before.revision + 1)
+  await viewport.press('ControlOrMeta+z')
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+  await viewport.press('ControlOrMeta+y')
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 3 页')
+  await saveAndReopenPdf(page, viewport)
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 3 页')
+  const text = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return await Promise.all(pdf.getPages().map(page => pdf.getPageText(page.id)))
+  })
+  expect(text[0]!.map(span => span.text)).toEqual(text[1]!.map(span => span.text))
+  expect(text[2]!.some(span => span.text.includes('alphabet Alpha'))).toBe(true)
+})
+
+test('PDF organizer accepts single-page copy and keeps its grid open', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+  const organizer = page.getByRole('dialog', { name: '组织页面', exact: true })
+  await organizer.getByRole('button', { name: '第 2 页', exact: true }).click({ modifiers: ['ControlOrMeta'] })
+  await expect(organizer.getByRole('button', { name: '复制页面', exact: true })).toBeDisabled()
+  await organizer.getByRole('button', { name: '第 1 页', exact: true }).click()
+  await expect(organizer.getByRole('button', { name: '复制页面', exact: true })).toBeEnabled()
+  await organizer.getByRole('button', { name: '复制页面', exact: true }).click()
+  await expect(organizer.getByRole('status')).toHaveText('共 3 页')
+  await expect(organizer).toBeVisible()
+  await expect(workbench.locator('.pdf-viewport')).toHaveAccessibleName('PDF 第 1 页，共 3 页')
+  await page.keyboard.press('Escape')
+  await expect(organizer).toBeHidden()
+})
+
+test('native PDF page copies own independent widgets while the original cross-page radio group remains intact', async ({ page }) => {
+  await openSource(page, formPdfFixture())
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, original = pdf.getPageByIndex(0)!, originalId = original.getId()
+    const copy = await original.copyAsync()
+    if (!copy) throw new Error('The native copy was not accepted')
+    const copiedFields = pdf.getFormFields(copy.pageId)
+    const name = copiedFields.find(field => field.name.endsWith('.Name'))!
+    const changed = pdf.setFormFieldValue(name.fieldId, { kind: 'text', text: 'Independent name' })
+    const originalName = pdf.getFormFields(originalId).find(field => field.name === 'Name')!.value
+    const originalOption = pdf.getFormFields().filter(field => field.name === 'Option').map(field => field.pageId)
+    const copiedOption = copiedFields.filter(field => field.name.endsWith('.Option')).map(field => field.pageId)
+    const reopened = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    return { changed, originalName, copied: reopened.getPageByIndex(1)!.getFormFields().find(field => field.name.endsWith('.Name'))!.value,
+      originalOptionCount: originalOption.length, copiedOptionCount: copiedOption.length,
+      copyOnly: copiedOption.every(id => id === copy.pageId), copiedCount: copiedFields.length }
+  })
+  expect(result).toEqual({ changed: true, originalName: { kind: 'text', text: 'Initial' }, copied: { kind: 'text', text: 'Independent name' },
+    originalOptionCount: 2, copiedOptionCount: 1, copyOnly: true, copiedCount: 3 })
+})
+
 test('PDF thumbnail navigation, page edit, undo and native download use the same page model', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -313,6 +380,33 @@ test('PDF current-page bookmark can be edited directly from the outline and save
   await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
   await outline.getByText('First chapter updated', { exact: true }).click()
   await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+})
+
+test('PDF bookmark command locking retains the Ant draft for a later native save and reopen', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
+  await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
+  const outline = workbench.getByRole('complementary', { name: 'PDF 目录' })
+  await outline.getByRole('button', { name: '编辑书签', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑书签', exact: true }), title = dialog.getByRole('textbox', { name: '书签标题', exact: true })
+  await title.fill('Retained native bookmark')
+  const before = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const lock = studio.acquireCommandLock(['pdf.command.edit-outline'], { id: 'outline-draft', message: '暂时锁定书签' }, { unitId: pdf.getId() })
+    Object.assign(window, { releaseOutlineDraftLock: () => lock.dispose() })
+    return pdf.getRevision()
+  })
+  await expect(dialog).toBeVisible(); await expect(title).toHaveValue('Retained native bookmark')
+  await expect(title).toBeDisabled(); await expect(dialog.getByRole('button', { name: '应用书签设置', exact: true })).toBeDisabled()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
+  await page.evaluate(() => (window as Window & { releaseOutlineDraftLock: () => void }).releaseOutlineDraftLock())
+  await expect(title).toBeEnabled(); await expect(title).toHaveValue('Retained native bookmark')
+  await dialog.getByRole('button', { name: '应用书签设置', exact: true }).click()
+  await expect(dialog).toBeHidden(); await expect(outline.getByText('Retained native bookmark', { exact: true })).toBeVisible()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before + 1)
+  await saveAndReopenPdf(page, viewport)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getOutline().some(entry => entry.title === 'Retained native bookmark'))).toBe(true)
 })
 
 test('PDF page organizer honors cancelled commands and locks before one-transaction batch edits', async ({ page }) => {
@@ -1497,6 +1591,41 @@ async function pdfStamps(page: Page) {
   return (await pageAnnotations(page)).filter(annotation => annotation.kind === 'stamp')
 }
 
+for (const invalidGeometry of ['zero-size', 'offscreen'] as const)
+test(`PDF stamp refuses a ${invalidGeometry} current page without clearing the pending text tool`, async ({ page }) => {
+  await openSource(page, singlePagePdfFixture('Visible stamp owner'))
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  const paper = viewport.locator(activePaperSelector)
+  const revision = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    if (!studio.executeCommandSync('pdf.ui.insert-text-box', { unitId: pdf.getId() })) throw new Error('Text insertion was refused')
+    return pdf.getRevision()
+  })
+  await paper.evaluate((element, invalidGeometry) => {
+    if (invalidGeometry === 'zero-size') (element as HTMLElement).style.display = 'none'
+    else (element as HTMLElement).style.transform = 'translate(6000px, 6000px)'
+  }, invalidGeometry)
+  try {
+    const refused = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+      const pdf = officeAPI.getActivePdf()!
+      return { accepted: studio.executeCommandSync('pdf.ui.annotation-stamp', { unitId: pdf.getId(), stampName: 'SB_Draft' }),
+        revision: pdf.getRevision(), stamps: pdf.getPageByIndex(0)!.getAnnotations().filter(annotation => annotation.kind === 'stamp').length,
+        objects: pdf.getPageByIndex(0)!.getContentObjects().length }
+    })
+    expect(refused).toEqual({ accepted: false, revision, stamps: 0, objects: 0 })
+  } finally {
+    await paper.evaluate(element => { (element as HTMLElement).style.display = ''; (element as HTMLElement).style.transform = '' })
+  }
+  const size = (await paper.boundingBox())!
+  await paper.click({ position: { x: size.width * .3, y: size.height * .3 } })
+  await expect(paper.getByRole('textbox', { name: '编辑页内文字' })).toBeFocused()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), kinds: pdf.getPageByIndex(0)!.getContentObjects().map(object => object.kind) }
+  })).toEqual({ revision: revision + 1, kinds: ['text'] })
+  expect(await pdfStamps(page)).toHaveLength(0)
+})
+
 test('PDF stamp presets place on a rotated page, move with one history entry and reopen as native annotations', async ({ page }, testInfo) => {
   await openSource(page, singlePagePdfFixture('Stamp review'))
   const workbench = page.locator('.pdf-workbench')
@@ -2057,18 +2186,27 @@ test('PDF image insertion, crop and replacement keep the native object geometry 
   const source = await pngPdfFixture(page, 12, 8), replacement = await pngPdfFixture(page, 8, 12)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator(activePaperSelector)
+  const revision = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '插入图片', exact: true }).click()
   const insert = page.getByRole('dialog', { name: '插入 PDF 图片' })
   await insert.locator('input[type=file]').setInputFiles({ name: 'source.png', mimeType: 'image/png', buffer: source })
-  await insert.getByRole('button', { name: '放置图片' }).click()
+  await insert.getByRole('button', { name: '插入图片', exact: true }).click()
   await expect(insert).toBeHidden()
-  await dragPageRegion(page, paper, [.2, .42], [.55, .63])
+  await expect.poll(async () => (await pdfContentObjects(page)).length).toBe(1)
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
-  await expect(panel.getByText('12 × 8 px')).toBeVisible()
+  await expect(panel).toBeHidden()
   const first = (await pdfContentObjects(page))[0]!
+  const frame = await visiblePdfPageFrame(page)
+  expect((first.bounds[2] - first.bounds[0]) * frame.width).toBeCloseTo(9)
+  expect((first.bounds[3] - first.bounds[1]) * frame.height).toBeCloseTo(6)
+  expect(first.bounds[0] + first.bounds[2]).toBeCloseTo(1)
+  expect(first.bounds[1] + first.bounds[3]).toBeCloseTo(1)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision + 1)
   expect(first.image?.crop).toEqual([0, 0, 1, 1])
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
+  await workbench.getByRole('button', { name: '属性', exact: true }).click()
+  await expect(panel.getByText('12 × 8 px')).toBeVisible()
   await panel.getByRole('spinbutton', { name: '左侧裁剪' }).fill('25')
   await panel.getByRole('spinbutton', { name: '底部裁剪' }).fill('12.5')
   await panel.getByRole('button', { name: '应用属性' }).click()
@@ -2095,6 +2233,251 @@ test('PDF image insertion, crop and replacement keep the native object geometry 
   await saveAndReopenPdf(page, viewport)
   await expect.poll(async () => (await pdfContentObjects(page))[0]?.image).toMatchObject({ width: 8, height: 12, crop: [.25, 0, 1, .875] })
 })
+
+test('PDF image manual placement remains an explicit canvas option', async ({ page }) => {
+  await openSource(page)
+  const source = await pngPdfFixture(page, 12, 8), workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ }), paper = viewport.locator(activePaperSelector)
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入图片', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入 PDF 图片' })
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'manual.png', mimeType: 'image/png', buffer: source })
+  await dialog.getByRole('combobox', { name: '放置方式' }).click()
+  await page.getByRole('option', { name: '在页面上拖框放置', exact: true }).click()
+  await dialog.getByRole('button', { name: '放置图片', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(await pdfContentObjects(page)).toHaveLength(0)
+  await dragPageRegion(page, paper, [.2, .42], [.55, .63])
+  await expect.poll(async () => (await pdfContentObjects(page)).length).toBe(1)
+  const image = (await pdfContentObjects(page))[0]!
+  for (const [index, value] of [.2, .42, .55, .63].entries()) expect(image.bounds[index]).toBeCloseTo(value, 2)
+  expect(image.image).toMatchObject({ width: 12, height: 8, crop: [0, 0, 1, 1] })
+  await viewport.press('ControlOrMeta+z')
+  expect(await pdfContentObjects(page)).toHaveLength(0)
+})
+
+test('PDF image default insertion keeps a refused request ready for retry', async ({ page }) => {
+  await openSource(page)
+  const source = await pngPdfFixture(page, 12, 8), workbench = page.locator('.pdf-workbench')
+  const before = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.command.add-image') event.cancel = true
+    })
+    Object.assign(window, { releaseImageVeto: () => veto.dispose() })
+    return pdf.getRevision()
+  })
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入图片', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入 PDF 图片' })
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'retry.png', mimeType: 'image/png', buffer: source })
+  await dialog.getByRole('button', { name: '插入图片', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('图片命令未提交。')
+  expect(await pdfContentObjects(page)).toHaveLength(0)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
+  await page.evaluate(() => (window as Window & { releaseImageVeto(): void }).releaseImageVeto())
+  await dialog.getByRole('button', { name: '插入图片', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(async () => (await pdfContentObjects(page)).length).toBe(1)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before + 1)
+})
+
+test('PDF large image insertion respects the rotated visible page and survives native reopening', async ({ page }) => {
+  await openSource(page)
+  const source = await pngPdfFixture(page, 800, 400), workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('button', { name: '向右旋转', exact: true }).click()
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入图片', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入 PDF 图片' })
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'large.png', mimeType: 'image/png', buffer: source })
+  await dialog.getByRole('button', { name: '插入图片', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  const image = (await pdfContentObjects(page))[0]!, frame = await visiblePdfPageFrame(page)
+  const width = (image.bounds[2] - image.bounds[0]) * frame.width, height = (image.bounds[3] - image.bounds[1]) * frame.height
+  expect(width / height).toBeCloseTo(2)
+  expect(width / frame.width).toBeCloseTo(.6)
+  expect(height / frame.height).toBeLessThanOrEqual(.6)
+  expect(image.bounds[0] + image.bounds[2]).toBeCloseTo(1)
+  expect(image.bounds[1] + image.bounds[3]).toBeCloseTo(1)
+  await saveAndReopenPdf(page, viewport)
+  const reopened = (await pdfContentObjects(page))[0]!
+  expect(reopened.id).toBe(image.id)
+  expect(reopened.image).toMatchObject({ width: 800, height: 400 })
+  for (const [index, value] of image.bounds.entries()) expect(reopened.bounds[index]).toBeCloseTo(value)
+})
+
+function gifPdfImageFixture(): Buffer {
+  // Two frames, including a transparent pixel. This is an actual GIF stream;
+  // comparison uses the browser's default decode, as the fixed release does.
+  const frame = (data: readonly number[]) => [33, 249, 4, 5, 10, 0, 1, 0, 44, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, ...data, 0]
+  return Buffer.from([...Buffer.from('GIF89a'), 2, 0, 1, 0, 128, 0, 0, 255, 0, 0, 0, 0, 255,
+    ...frame([68, 10]), ...frame([12, 10]), 59])
+}
+
+function bmpPdfImageFixture(): Buffer {
+  const bytes = Buffer.alloc(62)
+  bytes.write('BM'); bytes.writeUInt32LE(bytes.length, 2); bytes.writeUInt32LE(54, 10); bytes.writeUInt32LE(40, 14)
+  bytes.writeInt32LE(2, 18); bytes.writeInt32LE(1, 22); bytes.writeUInt16LE(1, 26); bytes.writeUInt16LE(24, 28)
+  bytes.writeUInt32LE(8, 34); bytes.set([0, 0, 255, 255, 0, 0, 0, 0], 54)
+  return bytes
+}
+
+async function signaturePdfImageFixture(page: Page, format: 'avif' | 'bmp' | 'gif' | 'jpeg' | 'png' | 'webp'): Promise<Buffer> {
+  if (format === 'bmp') return bmpPdfImageFixture()
+  if (format === 'gif') return gifPdfImageFixture()
+  if (format === 'avif') return readFile(new URL('../fixtures/pdf-images/draw_points_idat.avif', import.meta.url))
+  return Buffer.from(await page.evaluate(async format => {
+    const canvas = new OffscreenCanvas(160, 60), context = canvas.getContext('2d')!
+    try {
+      context.fillStyle = '#111111'; context.fillRect(20, 15, 120, 5); context.fillRect(70, 20, 5, 30)
+      const blob = await canvas.convertToBlob({ type: 'image/' + format, quality: 1 })
+      if (blob.type !== 'image/' + format) throw new Error('Expected the requested browser image encoder')
+      return Array.from(new Uint8Array(await blob.arrayBuffer()))
+    } finally { canvas.width = 0; canvas.height = 0 }
+  }, format))
+}
+
+for (const format of ['avif', 'bmp', 'gif', 'jpeg', 'png', 'webp'] as const) {
+  test(`PDF ${format} signature previews the original source and writes once through native history and reopening`, async ({ page }, testInfo) => {
+    await openSource(page, singlePagePdfFixture('Image signature source'))
+    const bytes = await signaturePdfImageFixture(page, format), workbench = page.locator('.pdf-workbench')
+    const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+    const revision = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+    await workbench.getByRole('tab', { name: '批注', exact: true }).click()
+    await workbench.getByRole('button', { name: '插入签名', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '插入签名' })
+    await dialog.getByText('图片', { exact: true }).click()
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'signature-source.dat', mimeType: 'application/octet-stream', buffer: bytes })
+    await expect(dialog.getByText('signature-source.dat', { exact: true })).toBeVisible()
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
+    expect(await pdfContentObjects(page)).toHaveLength(0)
+    await dialog.getByRole('button', { name: '应用签名', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect(viewport).toBeFocused()
+    const original = (await pdfContentObjects(page))[0]!
+    expect(original.image?.visualSignature).toBe('image')
+    const asset = await evaluateWorkbench(page, async ({ officeAPI }) => {
+      const asset = officeAPI.getActivePdf()!.save().imageAssets![0]!
+      return { format: asset.format, bytes: Array.from(new Uint8Array(await asset.blob.arrayBuffer())) }
+    })
+    expect(asset).toEqual({ format, bytes: Array.from(bytes) })
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision + 1)
+    await viewport.press('ControlOrMeta+z')
+    await expect.poll(() => pdfContentObjects(page)).toHaveLength(0)
+    await viewport.press('ControlOrMeta+y')
+    await expect.poll(async () => (await pdfContentObjects(page))[0]?.id).toBe(original.id)
+    await saveAndReopenPdf(page, viewport, testInfo.outputPath(`pdf-signature-${format}.pdf`))
+    const reopened = (await pdfContentObjects(page))[0]!
+    expect(reopened).toMatchObject({ id: original.id, image: { width: original.image!.width, height: original.image!.height, visualSignature: 'image' } })
+    for (const [index, value] of original.bounds.entries()) expect(reopened.bounds[index]).toBeCloseTo(value)
+  })
+}
+
+test('PDF signature invalid and over-budget sources retain the dialog without writing content', async ({ page }) => {
+  await openSource(page, singlePagePdfFixture('Signature validation'))
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('tab', { name: '批注', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入签名', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入签名' }), apply = dialog.getByRole('button', { name: '应用签名', exact: true })
+  await dialog.getByText('图片', { exact: true }).click()
+  const source = dialog.locator('input[type=file]')
+  await source.setInputFiles({ name: 'unrecognized.png', mimeType: 'image/png', buffer: Buffer.from('unrecognized image') })
+  await expect(dialog.getByRole('alert')).toContainText('AVIF、BMP、GIF、JPEG、PNG 或 WebP')
+  await expect(apply).toBeDisabled()
+  await source.setInputFiles({ name: 'too-large.png', mimeType: 'image/png', buffer: Buffer.alloc(8 * 1024 * 1024 + 1) })
+  await expect(dialog.getByRole('alert')).toContainText('8 MiB')
+  await expect(apply).toBeDisabled()
+  expect(await pdfContentObjects(page)).toHaveLength(0)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.canUndo())).toBe(false)
+  await source.setInputFiles({ name: 'valid-signature.png', mimeType: 'image/png', buffer: await pngPdfFixture(page, 160, 60) })
+  await expect(dialog.getByText('valid-signature.png', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await expect(apply).toBeEnabled()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(await pdfContentObjects(page)).toHaveLength(0)
+})
+
+test('PDF typed signatures keep the shared plugin catalog, localized choices and selected font after release', async ({ page }) => {
+  await openSource(page, singlePagePdfFixture('Signature font catalog'))
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const registration = officeAPI.addFonts([{ name: 'PDF Signature Font', label: '签署插件字体' },
+      { name: 'Unused Signature Font', label: '未选签署字体' }])
+    Object.assign(window, { releaseSignatureFonts: () => registration.dispose() })
+  })
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('tab', { name: '批注', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入签名', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入签名' }), font = dialog.getByRole('combobox', { name: '字体', exact: true })
+  await dialog.getByRole('textbox', { name: '签名文字', exact: true }).fill('Signature catalog')
+  await font.click()
+  await page.getByRole('option', { name: '签署插件字体', exact: true }).click()
+  await page.evaluate(() => (window as Window & { releaseSignatureFonts(): void }).releaseSignatureFonts())
+  await font.click()
+  await expect(page.getByRole('option', { name: '未选签署字体', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('option', { name: 'PDF Signature Font', exact: true })).toBeVisible()
+  await font.press('Escape')
+  expect(await pdfContentObjects(page)).toHaveLength(0)
+  await dialog.getByRole('button', { name: '应用签名', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect((await pdfContentObjects(page))[0]?.image?.visualSignature).toBe('typed')
+})
+
+for (const format of ['bmp', 'gif', 'webp', 'avif'] as const) {
+  test(`PDF ${format} media retains its source, alpha and decoded pixels through native saving and reopening`, async ({ page }) => {
+    await openSource(page)
+    const bytes = format === 'bmp' ? bmpPdfImageFixture() : format === 'gif' ? gifPdfImageFixture()
+      : format === 'avif' ? await readFile(new URL('../fixtures/pdf-images/draw_points_idat.avif', import.meta.url))
+        : Buffer.from(await page.evaluate(async () => {
+          const canvas = new OffscreenCanvas(12, 8), context = canvas.getContext('2d')!
+          try {
+            context.fillStyle = '#ff0000'; context.fillRect(0, 0, 6, 8)
+            context.fillStyle = '#0000ff80'; context.fillRect(6, 0, 3, 8)
+            const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 1 })
+            if (blob.type !== 'image/webp') throw new Error('Expected the browser WebP encoder')
+            return Array.from(new Uint8Array(await blob.arrayBuffer()))
+          } finally { canvas.width = 0; canvas.height = 0 }
+        }))
+    const workbench = page.locator('.pdf-workbench')
+    await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+    await workbench.getByRole('button', { name: '插入图片', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '插入 PDF 图片' })
+    await dialog.locator('input[type=file]').setInputFiles({ name: `sample.${format}`, mimeType: `image/${format}`, buffer: bytes })
+    await dialog.getByRole('button', { name: '插入图片', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    const result = await evaluateWorkbench(page, async ({ officeAPI }, { format, bytes }) => {
+      const pdf = officeAPI.getActivePdf()!, page = pdf.getPageByIndex(0)!, object = page.getContentObjects()[0]!
+      const asset = pdf.save().imageAssets![0]!, metrics: Array<{ normalizedImages?: number }> = []
+      const source = new Blob([new Uint8Array(bytes)], { type: `image/${format}` })
+      const pixels = async (image: Blob) => {
+        const bitmap = await createImageBitmap(image), canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+        try {
+          const context = canvas.getContext('2d')!
+          context.drawImage(bitmap, 0, 0)
+          return { width: bitmap.width, height: bitmap.height, pixels: Array.from(context.getImageData(0, 0, bitmap.width, bitmap.height).data) }
+        } finally { bitmap.close(); canvas.width = 0; canvas.height = 0 }
+      }
+      const expected = await pixels(source), raw = Array.from(new Uint8Array(await asset.blob.arrayBuffer()))
+      const snapshot = await officeAPI.createPdf({ ...pdf.save(), id: 'pdf-image-snapshot-' + format }), snapshotAsset = snapshot.save().imageAssets![0]!
+      const file = await pdf.exportPdf({ onMetrics: value => { if (value.imagePreparation) metrics.push(value.imagePreparation) } })
+      const reopened = await officeAPI.openPdf(file), restored = reopened.getPageByIndex(0)!.getContentObjects()[0]!
+      const copied = await reopened.getPageByIndex(0)!.copyContentObject(restored.id)
+      if (!copied?.image) throw new Error('Expected the embedded native image and alpha mask')
+      return { format: asset.format, raw, expected, original: { id: object.id, bounds: object.bounds, image: object.image },
+        snapshot: { format: snapshotAsset.format, bytes: Array.from(new Uint8Array(await snapshotAsset.blob.arrayBuffer())) },
+        restored: { id: restored.id, bounds: restored.bounds, image: restored.image },
+        actual: await pixels(copied.image), metrics }
+    }, { format, bytes: Array.from(bytes) })
+    expect(result.format).toBe(format)
+    expect(result.raw).toEqual(Array.from(bytes))
+    expect(result.snapshot).toEqual({ format, bytes: Array.from(bytes) })
+    expect(result.restored.id).toBe(result.original.id)
+    expect(result.restored.image).toMatchObject({ width: result.expected.width, height: result.expected.height })
+    for (const [index, value] of result.original.bounds.entries()) expect(result.restored.bounds[index]).toBeCloseTo(value)
+    expect(result.actual).toEqual(result.expected)
+    expect(result.metrics.some(value => value.normalizedImages === 1)).toBe(true)
+  })
+}
 
 function pdfSanitizeState(page: Page) {
   return evaluateWorkbench(page, ({ officeAPI }) => {

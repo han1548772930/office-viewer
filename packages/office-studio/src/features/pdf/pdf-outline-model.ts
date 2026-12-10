@@ -70,3 +70,18 @@ export function nativePdfOutlineEdits(changes: readonly PdfOutlineChange[], page
     throw new TypeError('Invalid PDF bookmark edit type.')
   })
 }
+
+/** Copy a queued UI edit through the same canonical validation as native IO. */
+export function snapshotPdfOutlineChange(change: PdfOutlineChange, pages: readonly PdfPage[]): PdfOutlineChange {
+  const native = nativePdfOutlineEdits([change], pages)[0]!
+  if (native.kind === 'add') {
+    const { pageIndex, ...entry } = native
+    return Object.freeze({ ...entry, pageId: pageIndex === null ? null : pages[pageIndex]!.id })
+  }
+  if (native.kind === 'update') {
+    const { target, ...entry } = native
+    return Object.freeze({ ...entry, ...(target === undefined ? {} : target.kind === 'none' ? { pageId: null }
+      : { pageId: pages[target.pageIndex]!.id, ...(target.destination === undefined ? {} : { destination: target.destination }) }) })
+  }
+  return Object.freeze({ ...native })
+}

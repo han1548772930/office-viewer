@@ -17,6 +17,7 @@ use crate::content::content_images::{
 use crate::content::divider::PdfDividerStrokeStyle;
 use crate::content::structured_content::{MAX_BODY_BYTES, PdfStructuredContent};
 use crate::content::structured_layout;
+use crate::content::text_style::{PdfTextAutoFit, PdfTextBaseline, PdfTextSpacing};
 use crate::content::word_art::{self, PdfWordArtStyle};
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
@@ -154,12 +155,27 @@ pub struct PdfContentObjectSpec {
     pub text: String,
     pub font_name: String,
     pub font_size: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_fit: Option<PdfTextAutoFit>,
+    /// Minimum authored height in physical points, independent of UserUnit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_fit_min_height: Option<f64>,
+    /// Authored percentage. Omission preserves the legacy 100% fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizontal_scale: Option<f64>,
+    /// Physical points, independent of the PDF page's UserUnit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_spacing: Option<f64>,
     pub bold: bool,
     pub italic: bool,
     #[serde(default)]
     pub underline: bool,
     #[serde(default)]
     pub strikeout: bool,
+    #[serde(default, skip_serializing_if = "PdfTextBaseline::is_normal")]
+    pub baseline: PdfTextBaseline,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_background_color: Option<[f64; 3]>,
     pub text_color: [f64; 3],
     pub alignment: PdfContentAlignment,
     pub wrap: bool,
@@ -232,11 +248,29 @@ pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Resul
         || !spec.fill.is_none_or(rgb)
         || !spec.stroke.is_none_or(rgb)
         || !rgb(spec.text_color)
+        || !spec.text_background_color.is_none_or(rgb)
         || !(0.0..=72.0).contains(&spec.line_width)
         || !(1.0..=288.0).contains(&spec.font_size)
+        || !spec.horizontal_scale.is_none_or(f64::is_finite)
+        || !spec.char_spacing.is_none_or(f64::is_finite)
+        || !spec
+            .auto_fit_min_height
+            .is_none_or(|height| height.is_finite() && (0.0..=1e6).contains(&height))
         || !spec.basis_rotation.is_none_or(rotation_valid)
     {
         return Err(PdfError::Invalid("Invalid PDF content object"));
+    }
+    if (spec.auto_fit.is_some() || spec.auto_fit_min_height.is_some())
+        && (!matches!(
+            spec.kind,
+            PdfContentObjectKind::Text
+                | PdfContentObjectKind::Paragraph
+                | PdfContentObjectKind::List
+        ) || spec.word_art.is_some())
+    {
+        return Err(PdfError::Invalid(
+            "PDF auto-fit requires an editable text object",
+        ));
     }
     if spec.kind == PdfContentObjectKind::Line && spec.stroke.is_none() {
         return Err(PdfError::Invalid("PDF line object requires a stroke"));
@@ -249,18 +283,26 @@ pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Resul
             for (index, block) in blocks.iter().enumerate() {
                 if index > 0 {
                     if spec.text.as_bytes().get(offset) != Some(&b'\n') {
-                        return Err(PdfError::Invalid("PDF text-box story differs from its text"));
+                        return Err(PdfError::Invalid(
+                            "PDF text-box story differs from its text",
+                        ));
                     }
                     offset += 1;
                 }
-                let end = offset.checked_add(block.text.len()).ok_or(PdfError::Limit)?;
+                let end = offset
+                    .checked_add(block.text.len())
+                    .ok_or(PdfError::Limit)?;
                 if spec.text.as_bytes().get(offset..end) != Some(block.text.as_bytes()) {
-                    return Err(PdfError::Invalid("PDF text-box story differs from its text"));
+                    return Err(PdfError::Invalid(
+                        "PDF text-box story differs from its text",
+                    ));
                 }
                 offset = end;
             }
             if offset != spec.text.len() {
-                return Err(PdfError::Invalid("PDF text-box story differs from its text"));
+                return Err(PdfError::Invalid(
+                    "PDF text-box story differs from its text",
+                ));
             }
             body.validate(budget)?;
         }
@@ -285,13 +327,9 @@ pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Resul
         _ => {}
     }
     if spec.kind == PdfContentObjectKind::Divider {
-        if spec.stroke.is_none()
-            || spec.fill.is_some()
-            || spec.line_width <= 0.0
-            || !spec.text.is_empty()
-        {
+        if spec.fill.is_some() || spec.line_width <= 0.0 || !spec.text.is_empty() {
             return Err(PdfError::Invalid(
-                "PDF divider requires an unfilled vector stroke",
+                "PDF divider requires an unfilled vector with a positive stroke width",
             ));
         }
         if let Some(style) = &spec.divider_style {
@@ -603,10 +641,36 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         text: embedded_string(document, owner, b"Text", MAX_TEXT_BYTES)?,
         font_name: embedded_string(document, owner, b"FontName", MAX_FONT_NAME_BYTES)?,
         font_size: number(b"FontSize")?,
+        auto_fit: if owner.has(b"AutoFit") {
+            Some(PdfTextAutoFit::parse(name(b"AutoFit")?).ok_or_else(invalid)?)
+        } else {
+            None
+        },
+        auto_fit_min_height: if owner.has(b"AutoFitMinHeight") {
+            Some(number(b"AutoFitMinHeight")?)
+        } else {
+            None
+        },
+        horizontal_scale: if owner.has(b"HorizontalScale") {
+            Some(number(b"HorizontalScale")?)
+        } else {
+            None
+        },
+        char_spacing: if owner.has(b"CharSpacing") {
+            Some(number(b"CharSpacing")?)
+        } else {
+            None
+        },
         bold: boolean(b"Bold")?,
         italic: boolean(b"Italic")?,
         underline: owner.has(b"Underline") && boolean(b"Underline")?,
         strikeout: owner.has(b"Strikeout") && boolean(b"Strikeout")?,
+        baseline: if owner.has(b"TextBaseline") {
+            PdfTextBaseline::parse(name(b"TextBaseline")?).ok_or_else(invalid)?
+        } else {
+            PdfTextBaseline::Normal
+        },
+        text_background_color: optional_color(document, owner, b"TextBackgroundColor")?,
         text_color: numeric_array(document, owner, b"TextColor")?,
         alignment: PdfContentAlignment::parse(name(b"Alignment")?).ok_or_else(invalid)?,
         wrap: boolean(b"Wrap")?,
@@ -735,6 +799,24 @@ fn write_spec(
     };
     if let Some(fill) = spec.fill {
         metadata.set("Fill", numbers(fill));
+    }
+    if !spec.baseline.is_normal() {
+        metadata.set("TextBaseline", spec.baseline.name());
+    }
+    if let Some(background) = spec.text_background_color {
+        metadata.set("TextBackgroundColor", numbers(background));
+    }
+    if let Some(scale) = spec.horizontal_scale {
+        metadata.set("HorizontalScale", scale);
+    }
+    if let Some(spacing) = spec.char_spacing {
+        metadata.set("CharSpacing", spacing);
+    }
+    if let Some(fit) = spec.auto_fit {
+        metadata.set("AutoFit", fit.name());
+    }
+    if let Some(height) = spec.auto_fit_min_height {
+        metadata.set("AutoFitMinHeight", height);
     }
     if let Some(stroke) = spec.stroke {
         metadata.set("Stroke", numbers(stroke));
@@ -1330,6 +1412,30 @@ pub(super) fn show_text(
     font_key: &str,
     spacing: f64,
 ) {
+    show_spaced_text(
+        output,
+        bytes,
+        x,
+        y,
+        size,
+        font,
+        font_key,
+        spacing,
+        PdfTextSpacing::default(),
+    );
+}
+
+pub(super) fn show_spaced_text(
+    output: &mut String,
+    bytes: &[u8],
+    x: f64,
+    y: f64,
+    size: f64,
+    font: &FontPlan,
+    font_key: &str,
+    spacing: f64,
+    text_spacing: PdfTextSpacing,
+) {
     let shear = if font.synthetic_italic { 0.2 } else { 0.0 };
     let render_mode = if font.synthetic_bold { 2 } else { 0 };
     if font.synthetic_bold {
@@ -1337,7 +1443,8 @@ pub(super) fn show_text(
     }
     write!(
         output,
-        "BT /{font_key} {size:.6} Tf {render_mode} Tr {spacing:.6} Tw 1 0 {shear:.6} 1 {x:.6} {y:.6} Tm "
+        "BT /{font_key} {size:.6} Tf {render_mode} Tr {spacing:.6} Tw {:.6} Tc {:.6} Tz 1 0 {shear:.6} 1 {x:.6} {y:.6} Tm ",
+        text_spacing.char_spacing, text_spacing.horizontal_scale
     )
     .expect("writing a String cannot fail");
     font.emit(output, bytes, font_key, size, spacing);
@@ -1457,19 +1564,18 @@ fn object_form(
     let mut output = String::from("q\n");
     let mut resources = Dictionary::new();
     if spec.kind == PdfContentObjectKind::Divider {
-        let color = spec
-            .stroke
-            .ok_or(PdfError::Invalid("Missing PDF divider color"))?;
-        paint_color(&mut output, color, true);
-        let default_style = PdfDividerStrokeStyle::default();
-        spec.divider_style.as_ref().unwrap_or(&default_style).paint(
-            &mut output,
-            &mut resources,
-            [w, h],
-            line_width,
-            placement.user_unit,
-            spec.flip_x,
-        );
+        if let Some(color) = spec.stroke {
+            paint_color(&mut output, color, true);
+            let default_style = PdfDividerStrokeStyle::default();
+            spec.divider_style.as_ref().unwrap_or(&default_style).paint(
+                &mut output,
+                &mut resources,
+                [w, h],
+                line_width,
+                placement.user_unit,
+                spec.flip_x,
+            );
+        }
     } else {
         paint_shape(&mut output, spec, placement);
     }
@@ -1514,7 +1620,13 @@ fn object_form(
         )?;
         resources.set("Font", fonts);
         output.push_str("Q\n");
-    } else if spec.kind == PdfContentObjectKind::Text && !spec.text.is_empty() {
+    } else if matches!(
+        spec.kind,
+        PdfContentObjectKind::Text
+            | PdfContentObjectKind::Rectangle
+            | PdfContentObjectKind::Ellipse
+    ) && !spec.text.is_empty()
+    {
         writeln!(&mut output, "q 0 0 {w:.6} {h:.6} re W n").expect("writing a String cannot fail");
         let font = structured_layout::paint_text_box(
             document,
@@ -2110,10 +2222,16 @@ mod tests {
             },
             font_name: "Times New Roman".into(),
             font_size: 16.0,
+            auto_fit: None,
+            auto_fit_min_height: None,
+            horizontal_scale: None,
+            char_spacing: None,
             bold: true,
             italic: false,
             underline: false,
             strikeout: false,
+            baseline: super::PdfTextBaseline::Normal,
+            text_background_color: None,
             text_color: [0.0, 0.0, 0.0],
             alignment: PdfContentAlignment::Center,
             wrap: true,
@@ -2367,6 +2485,233 @@ mod tests {
     }
 
     #[test]
+    fn text_context_baseline_highlight_and_record_lists_survive_native_write_reopen() {
+        let Fixture {
+            mut document,
+            pages,
+            ..
+        } = fixture();
+        let source = bytes(&mut document);
+        let body: PdfStructuredContent = serde_json::from_value(serde_json::json!({
+            "kind":"paragraph","blocks":[
+                {"id":"ordered","text":"A2","list":{"kind":"ordered","preset":"orderedDecimalDot","startNumber":4},
+                    "textRuns":[{"start":0,"end":1,"textStyle":{"baseline":"normal","textBackgroundColor":null}},
+                        {"start":1,"end":2,"textStyle":{"baseline":"superscript"}}]},
+                {"id":"cleared","text":"B","list":null,"textStyle":{"baseline":"subscript","textBackgroundColor":null}}
+            ]
+        })).expect("valid text context native fixture");
+        let expected_body =
+            serde_json::to_value(&body).expect("capture explicit missing and null fields");
+        let mut authored = spec("script-list", PdfContentObjectKind::Paragraph);
+        authored.font_name = "Helvetica".into();
+        authored.font_size = 12.0;
+        authored.bold = false;
+        authored.fill = None;
+        authored.stroke = None;
+        authored.baseline = super::PdfTextBaseline::Normal;
+        authored.text_background_color = Some([1.0, 1.0, 0.0]);
+        authored.body = Some(body);
+        let before_layout =
+            crate::content::structured_layout::layout_content_records(&authored, 300.0, 180.0)
+                .expect("capture source Canvas geometry");
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.content_objects = Some(vec![authored]);
+        let saved = page_tree::write_pdf(
+            Some(&source),
+            &[first, PdfPageSpec::new(Some(1), 400.0, 600.0, 0)],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("write structured PDF text context");
+        let reopened = Document::load_mem(&saved).expect("reopen native PDF text context");
+        let objects = read_content_objects(&reopened, &pages)
+            .expect("recover authored text context metadata");
+        assert_eq!(
+            objects.len(),
+            1,
+            "all context changes retain one durable element"
+        );
+        let restored = &objects[0].object;
+        assert_eq!(
+            restored.id, "script-list",
+            "native reopen preserves element identity"
+        );
+        assert_eq!(
+            restored.baseline,
+            super::PdfTextBaseline::Normal,
+            "root baseline survives independently of local scripts"
+        );
+        assert_eq!(
+            restored.text_background_color,
+            Some([1.0, 1.0, 0.0]),
+            "root highlighting is persisted"
+        );
+        assert_eq!(
+            serde_json::to_value(&restored.body).expect("serialize restored text context"),
+            expected_body,
+            "missing inheritance and explicit null list/background values are not flattened"
+        );
+        let after_layout =
+            crate::content::structured_layout::layout_content_records(restored, 300.0, 180.0)
+                .expect("reopened Canvas geometry");
+        assert_eq!(
+            serde_json::to_value(&after_layout).expect("serialize reopened layout"),
+            serde_json::to_value(&before_layout).expect("serialize original layout"),
+            "native glyphs, caret segments and markers use the same semantic snapshot after reopen"
+        );
+        let native_objects = layer(&reopened, pages[0])
+            .get_deref(b"Objects", &reopened)
+            .and_then(Object::as_array)
+            .expect("native authored objects");
+        let form = native_objects[0]
+            .as_dict()
+            .expect("native object metadata")
+            .get_deref(b"Form", &reopened)
+            .and_then(Object::as_stream)
+            .expect("native authored Form");
+        assert!(
+            content_operations(form)
+                .operations
+                .iter()
+                .any(|operation| operation.operator == "f"),
+            "text highlighting is rendered into a real native PDF path"
+        );
+    }
+
+    #[test]
+    fn preset_and_custom_table_themes_survive_native_reopen_and_paint_their_real_appearance() {
+        let Fixture {
+            mut document,
+            pages,
+            ..
+        } = fixture();
+        let source = bytes(&mut document);
+        let themes = [
+            serde_json::json!({"styleId":"univerPrimaryHeaderBandedRows",
+                "options":{"firstRow":true,"bandRow":true,"bandCol":false}}),
+            serde_json::json!({"styleId":"author.palette","options":{"firstRow":true,"bandRow":false},
+                "snapshot":{"id":"author.palette","name":"Author palette",
+                    "wholeTable":{"fill":[0.2,0.3,0.4],"fontFamily":"Courier","bold":false,
+                        "borders":{"bottom":{"color":[1,0,0],"width":2}}},
+                    "firstRow":{"fill":[0.1,0.2,0.3],"fontColor":[1,1,1]}}}),
+        ];
+        let expected: Vec<_> = themes.into_iter().map(|theme| serde_json::json!({
+            "kind":"table","rowCount":2,"columnCount":2,"rowSizes":[1,1],"columnSizes":[1,1],
+            "cells":[{"id":"heading","text":"Heading"},{"id":"covered","text":"Retain after split"},
+                {"id":"body","text":"Body"},{"id":"local","text":"Local","style":{"fill":[0.9,0.8,0.7],"fontColor":[1,0,0]}}],
+            "merges":[{"top":0,"left":0,"bottom":0,"right":1}],
+            "defaultCellStyle":{"padding":{"top":4.5,"right":4.5,"bottom":4.5,"left":4.5}},"theme":theme
+        })).collect();
+        let objects = expected
+            .iter()
+            .enumerate()
+            .map(|(index, body)| {
+                let mut object = spec(
+                    if index == 0 { "preset" } else { "custom" },
+                    PdfContentObjectKind::Table,
+                );
+                let top = 0.08 + index as f64 * 0.42;
+                object.bounds = [0.08, top, 0.92, top + 0.32];
+                object.stroke = None;
+                object.fill = None;
+                object.font_name = "Helvetica".into();
+                object.bold = false;
+                object.body = Some(serde_json::from_value(body.clone()).expect("table theme DTO"));
+                object
+            })
+            .collect();
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.content_objects = Some(objects);
+        let saved = page_tree::write_pdf(
+            Some(&source),
+            &[first, PdfPageSpec::new(Some(1), 400.0, 600.0, 0)],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("native themed table write");
+        let reopened = Document::load_mem(&saved).expect("reopen native themed tables");
+        let objects = read_content_objects(&reopened, &pages).expect("native table metadata");
+        assert_eq!(objects.len(), expected.len());
+        for (object, expected) in objects.iter().zip(&expected) {
+            assert_eq!(
+                serde_json::to_value(&object.object.body).unwrap(),
+                *expected
+            );
+            assert_eq!(object.object.basis_rotation, Some(90));
+        }
+        let records = layer(&reopened, pages[0])
+            .get_deref(b"Objects", &reopened)
+            .unwrap()
+            .as_array()
+            .unwrap();
+        for (index, expected_fill, expected_width) in [
+            (0, [247.0 / 255.0, 250.0 / 255.0, 1.0], 0.75),
+            (1, [0.1, 0.2, 0.3], 2.0),
+        ] {
+            let stream = records[index]
+                .as_dict()
+                .unwrap()
+                .get_deref(b"Form", &reopened)
+                .unwrap()
+                .as_stream()
+                .unwrap();
+            let native = content_operations(stream);
+            assert!(
+                native
+                    .operations
+                    .iter()
+                    .filter(|operation| operation.operator == "rg")
+                    .any(|operation| {
+                        operation
+                            .operands
+                            .iter()
+                            .zip(expected_fill)
+                            .all(|(operand, expected)| {
+                                (operand.as_float_f64().unwrap() - expected).abs() < 1e-6
+                            })
+                    }),
+                "selected theme colors paint native PDF paths"
+            );
+            assert!(
+                native
+                    .operations
+                    .iter()
+                    .any(|operation| operation.operator == "w"
+                        && (operation.operands[0].as_float_f64().unwrap() - expected_width).abs()
+                            < 1e-6),
+                "PDF point border widths survive the appearance writer"
+            );
+            assert!(
+                native
+                    .operations
+                    .iter()
+                    .filter(|operation| operation.operator == "Tj")
+                    .all(|operation| operation.operands[0].as_str().unwrap()
+                        != b"Retain after split"),
+                "covered content stays in editable metadata without duplicate native painting"
+            );
+        }
+        let rotated = page_tree::write_pdf(
+            Some(&saved),
+            &[
+                PdfPageSpec::new(Some(0), 400.0, 600.0, 180),
+                PdfPageSpec::new(Some(1), 400.0, 600.0, 0),
+            ],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("rotate saved themed tables");
+        let rotated = Document::load_mem(&rotated).unwrap();
+        let objects = read_content_objects(&rotated, &pages).unwrap();
+        for (object, expected) in objects.iter().zip(&expected) {
+            assert_eq!(
+                serde_json::to_value(&object.object.body).unwrap(),
+                *expected
+            );
+        }
+    }
+
+    #[test]
     fn structured_vertical_objects_write_upright_glyph_columns_and_keep_their_direction() {
         let Fixture {
             mut document,
@@ -2589,6 +2934,71 @@ mod tests {
             operation("S").operands.is_empty(),
             "the path uses native stroke semantics"
         );
+    }
+
+    #[test]
+    fn divider_without_a_stroke_reopens_and_can_be_painted_again() {
+        let Fixture {
+            mut document,
+            pages,
+            ..
+        } = fixture();
+        let source = bytes(&mut document);
+        let mut divider = spec("hidden-divider", PdfContentObjectKind::Divider);
+        divider.bounds = [0.125, 0.25, 0.75, 0.255];
+        divider.stroke = None;
+        divider.fill = None;
+        divider.line_width = 1.5;
+        divider.divider_style = Some(PdfDividerStrokeStyle {
+            dash: vec![4.0, 2.0],
+            ..PdfDividerStrokeStyle::default()
+        });
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.content_objects = Some(vec![divider]);
+        let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+        let output = page_tree::write_pdf(
+            Some(&source),
+            &[first, second.clone()],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("save an editable divider without painting a stroke");
+        let reopened = Document::load_mem(&output).expect("reopen hidden divider");
+        let mut objects = read_content_objects(&reopened, &pages).expect("recover hidden divider");
+        let hidden = &objects[0].object;
+        assert_eq!(hidden.id, "hidden-divider");
+        assert_eq!(hidden.stroke, None);
+        assert_eq!(hidden.line_width, 1.5);
+        assert_eq!(hidden.bounds, [0.125, 0.25, 0.75, 0.255]);
+        let records = layer(&reopened, pages[0])
+            .get_deref(b"Objects", &reopened)
+            .and_then(Object::as_array)
+            .expect("hidden divider keeps its author record");
+        let form = records[0]
+            .as_dict()
+            .expect("hidden divider metadata")
+            .get_deref(b"Form", &reopened)
+            .and_then(Object::as_stream)
+            .expect("hidden divider keeps its native form");
+        let operators = content_operations(form).operations;
+        assert!(
+            operators
+                .iter()
+                .all(|op| matches!(op.operator.as_str(), "q" | "Q")),
+            "a divider with no stroke must not paint or allocate color resources"
+        );
+        let mut restored = objects.remove(0).object;
+        restored.stroke = Some([0.1, 0.2, 0.3]);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.content_objects = Some(vec![restored]);
+        let output =
+            page_tree::write_pdf(Some(&output), &[first, second], WORKING_BYTES, OUTPUT_BYTES)
+                .expect("restore the divider stroke in the existing native layer");
+        let reopened = Document::load_mem(&output).expect("reopen restored divider");
+        let objects = read_content_objects(&reopened, &pages).expect("recover restored divider");
+        assert_eq!(objects[0].object.id, "hidden-divider");
+        assert_eq!(objects[0].object.stroke, Some([0.1, 0.2, 0.3]));
+        assert_eq!(objects[0].object.bounds, [0.125, 0.25, 0.75, 0.255]);
     }
 
     #[test]

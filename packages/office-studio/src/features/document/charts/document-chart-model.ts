@@ -28,7 +28,7 @@ export function documentChartPlaceholderIndex(model:DocumentModel){const output=
   const index=(blocks:DocumentModel['blocks'],host?:DocumentDrawingHost)=>visitDocumentBlocks(blocks,paragraph=>{let offset=0;for(const run of paragraph.runs){const atom=documentChartAtom(run);if(atom){if(output.has(atom.chartId))throw new RangeError('文档图表在多个宿主复用同一身份。');output.set(atom.chartId,{paragraph,run,offset,...(host?{host}:{})})}offset+=run.text.length}})
   index(model.blocks,marker===undefined?documentEditingBlockHost(model):normalizeDocumentDrawingHost(marker));for(const host of documentStoredBlockHosts(model))index(host.blocks,host.host);return output
 }
-export function normalizeDocumentChartData(value:unknown):DocumentChartData{
+export function assertDocumentChartData(value:unknown):asserts value is DocumentChartData{
   assertSheetShapeJson(value);if(!value||typeof value!=='object'||Array.isArray(value))throw new TypeError('图表数据源无效。')
   const data=value as DocumentChartData;if(Object.keys(value).some(key=>!['fields','records','formattedRecords','cells','date1904'].includes(key))||!Array.isArray(data.fields)||!data.fields.length||data.fields.length>DOCUMENT_CHART_MAX_FIELDS||data.fields.some(field=>typeof field!=='string'||field.length>32768)||!Array.isArray(data.records)||data.records.length>DOCUMENT_CHART_MAX_ROWS||data.records.length*data.fields.length>DOCUMENT_CHART_MAX_CELLS)throw new RangeError('图表数据源超出预算或字段无效。')
   for(const row of data.records)if(!Array.isArray(row)||row.length!==data.fields.length||row.some(value=>value!==null&&typeof value!=='string'&&typeof value!=='boolean'&&typeof value!=='number'))throw new TypeError('图表数据单元格必须为标量。')
@@ -47,7 +47,10 @@ export function normalizeDocumentChartData(value:unknown):DocumentChartData{
     }
   }
   if(data.date1904!==undefined&&typeof data.date1904!=='boolean')throw new TypeError('图表日期系统无效。')
-  return JSON.parse(JSON.stringify(data)) as DocumentChartData
+}
+export function normalizeDocumentChartData(value:unknown):DocumentChartData{
+  assertDocumentChartData(value)
+  return JSON.parse(JSON.stringify(value)) as DocumentChartData
 }
 export function normalizeDocumentCharts(value:unknown,model?:DocumentModel):DocumentDrawingChartDTO[]{
   if(value===undefined)return [];assertSheetShapeJson(value);if(!Array.isArray(value)||value.length>10000)throw new RangeError('文档图表数量超过预算。')

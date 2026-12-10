@@ -27,6 +27,8 @@ export interface DocumentOutlineBlockBound {
   blockId: string
   top: number
   bottom: number
+  /** Per-page regions are needed when different physical pages share Y. */
+  regions?: DocumentOutlineRect[]
 }
 
 export interface DocumentOutlineRect {
@@ -139,19 +141,44 @@ export function activeOutlineIdForBlock(items: readonly DocumentOutlineItem[], m
 }
 
 /** Preserve paragraph order across table cells, columns, wrapping and page splits. */
-export function documentOutlineParagraphBounds(model: DocumentModel, lines: readonly Pick<LayoutLine, 'target' | 'y' | 'height'>[]): DocumentOutlineBlockBound[] {
+export function documentOutlineParagraphBounds(model: DocumentModel,
+  lines: readonly (Pick<LayoutLine, 'target' | 'y' | 'height'> & Partial<Pick<LayoutLine, 'x' | 'width' | 'page'>>)[],
+  horizontal = false): DocumentOutlineBlockBound[] {
   const bounds = new Map<string, DocumentOutlineBlockBound>()
+  const regions = horizontal ? new Map<string, Map<number, DocumentOutlineRect>>() : undefined
   for (const line of lines) {
     if (!Number.isFinite(line.y) || !Number.isFinite(line.height) || line.height <= 0) continue
     const id = line.target.cellBlockId ?? line.target.blockId
     const bound = bounds.get(id)
     if (bound) { bound.top = Math.min(bound.top, line.y); bound.bottom = Math.max(bound.bottom, line.y + line.height) }
     else bounds.set(id, { blockId: id, top: line.y, bottom: line.y + line.height })
+    if (regions && Number.isFinite(line.x) && Number.isFinite(line.width) && line.width! >= 0 && Number.isSafeInteger(line.page)) {
+      let pages = regions.get(id)
+      if (!pages) { pages = new Map(); regions.set(id, pages) }
+      const region = pages.get(line.page!)
+      if (region) {
+        const right = Math.max(region.x + region.width, line.x! + line.width!), bottom = Math.max(region.y + region.height, line.y + line.height)
+        region.x = Math.min(region.x, line.x!); region.y = Math.min(region.y, line.y)
+        region.width = right - region.x; region.height = bottom - region.y
+      } else pages.set(line.page!, { x: line.x!, y: line.y, width: line.width!, height: line.height })
+    }
   }
   return textTargets(model).flatMap(target => {
     const bound = bounds.get(target.cellBlockId ?? target.blockId)
+    if (bound && regions) bound.regions = [...(regions.get(bound.blockId)?.values() ?? [])]
     return bound ? [bound] : []
   })
+}
+
+export function documentOutlineBoundVisible(bound: DocumentOutlineBlockBound, top: number, bottom: number,
+  horizontal?: { left: number; right: number }): boolean {
+  if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top
+    || !Number.isFinite(bound.top) || !Number.isFinite(bound.bottom) || bound.bottom <= bound.top
+    || bound.top >= bottom || bound.bottom <= top) return false
+  if (!horizontal) return true
+  if (!Number.isFinite(horizontal.left) || !Number.isFinite(horizontal.right) || horizontal.right <= horizontal.left) return false
+  return bound.regions?.some(region => region.x < horizontal.right && region.x + region.width > horizontal.left
+    && region.y < bottom && region.y + region.height > top) ?? false
 }
 
 /**
@@ -165,11 +192,12 @@ export function activeOutlineIdInViewport(
   bounds: readonly DocumentOutlineBlockBound[],
   top: number,
   bottom: number,
+  horizontal?: { left: number; right: number },
 ): string | undefined {
   if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return undefined
   const headings = new Map(items.filter((item) => item.blockId).map((item) => [item.blockId, item.id]))
   const valid = (bound: DocumentOutlineBlockBound): boolean => Number.isFinite(bound.top) && Number.isFinite(bound.bottom) && bound.bottom > bound.top
-  const visible = (bound: DocumentOutlineBlockBound): boolean => valid(bound) && bound.top < bottom && bound.bottom > top
+  const visible = (bound: DocumentOutlineBlockBound): boolean => documentOutlineBoundVisible(bound, top, bottom, horizontal)
   let firstVisible = -1
   let lastVisible = -1
   for (const [index, bound] of bounds.entries()) {

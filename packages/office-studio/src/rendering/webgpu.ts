@@ -149,7 +149,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       width = cssWidth; height = cssHeight; scaleX = nextScaleX; scaleY = nextScaleY
       strokeRatio = backingWidth < requestedWidth || backingHeight < requestedHeight ? Math.min(pixelRatio, scaleX, scaleY) : pixelRatio
       canvas.width = backingWidth; canvas.height = backingHeight
-      context.configure({ device, format, alphaMode: 'opaque' })
+      context.configure({ device, format, alphaMode: 'premultiplied' })
     },
     // Surface recovery releases the GPU/WASM owners and redraws with Canvas2D.
     // Do not retry a failed allocation by rebuilding a second complete frame.
@@ -365,7 +365,8 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       if (byteLength) vertices.upload(device.queue, buffer!)
       const encoder = device.createCommandEncoder({ label: 'office-scene-frame' })
       const bg = parseColor(scene.background ?? '#ffffff')
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderTarget ?? canvasContext.getCurrentTexture().createView(), clearValue: { r: bg[0], g: bg[1], b: bg[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }] })
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderTarget ?? canvasContext.getCurrentTexture().createView(),
+        clearValue: { r: bg[0] * bg[3], g: bg[1] * bg[3], b: bg[2] * bg[3], a: bg[3] }, loadOp: 'clear', storeOp: 'store' }] })
       if (byteLength) {
         pass.setPipeline(pipeline); pass.setVertexBuffer(0, buffer!)
         for (const batch of batches) {

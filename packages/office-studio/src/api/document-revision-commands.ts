@@ -27,11 +27,14 @@ export type DocumentReviewPanelAction = typeof DOCUMENT_REVIEW_PANEL_ACTIONS[num
 export function isDocumentReviewPanelAction(value: unknown): value is DocumentReviewPanelAction {
   return DOCUMENT_REVIEW_PANEL_ACTIONS.some(action => action === value)
 }
+/** Reading, locating and previewing revisions remain available in a readonly document. */
+export function documentReviewActionRequiresWrite(action: DocumentReviewPanelAction): boolean {
+  return !['open', 'previous', 'next', 'original', 'final', 'markup', 'autocorrect'].includes(action)
+}
 export interface DocumentReviewExecutionContext { unitId: string; expectedRevision?: number; expectedHistoryGeneration?: number }
 
-// ONLYOFFICE web-apps f79972a, ReviewChanges.js:641-665 distinguishes
-// local session preferences from the document's persistable global flag.
-// History owner identity prevents a closed/reopened document inheriting it.
+// Accepted project extension: a user's session preference is separate from the
+// document's persistent flag. A reopened history owner cannot inherit it.
 const localRevisionTracking = new WeakMap<object, Map<string, boolean>>()
 function trackingPreferences(api: OfficeStudio, unitId: string): Map<string, boolean> | undefined {
   const owner = api.editor.history.units[unitId]

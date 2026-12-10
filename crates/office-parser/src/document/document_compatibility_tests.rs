@@ -62,3 +62,42 @@ fn unrelated_compatibility_options_survive_native_save_and_reopen() {
         "unknown native extensions remain authored source"
     );
 }
+
+#[test]
+fn native_hanging_tab_flag_survives_typed_writer_parser_and_old_snapshot_sources() {
+    for enabled in [true, false] {
+        let xml = r#"<w:compat xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:e="urn:example"><w:noTabHangInd e:owner="keep"><e:child/></w:noTabHangInd><w:useFELayout/><e:flag/></w:compat>"#;
+        let parsed =
+            roundtrip(json!({"version":1,"mode":14,"noTabHangInd":enabled,"sourceXml":xml}));
+        assert_eq!(parsed["noTabHangInd"], enabled);
+        let retained = parsed["sourceXml"]
+            .as_str()
+            .expect("native compatibility subtree");
+        assert!(
+            retained.contains("e:owner=\"keep\"") && retained.contains("e:child"),
+            "native setting foreign content survives"
+        );
+        assert!(
+            retained.contains("useFELayout") && retained.contains("e:flag"),
+            "unrelated compatibility settings survive"
+        );
+        let parsed = roundtrip(json!({"version":1,"noTabHangInd":enabled}));
+        assert_eq!(
+            parsed["noTabHangInd"], enabled,
+            "a typed setting does not require old XML"
+        );
+    }
+    let old = roundtrip(
+        json!({"version":1,"sourceXml":"<w:compat xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:noTabHangInd/></w:compat>"}),
+    );
+    assert_eq!(
+        old["noTabHangInd"], true,
+        "an older snapshot retains its native setting when the new field is omitted"
+    );
+    assert!(
+        roundtrip(json!({"version":1}))
+            .get("noTabHangInd")
+            .is_none(),
+        "absence is not rewritten as a new authored flag"
+    );
+}

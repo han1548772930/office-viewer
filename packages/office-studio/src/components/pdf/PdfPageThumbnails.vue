@@ -3,16 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
 import { Plus, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
-import { pdfThumbnailSelection } from '../../features/pdf/pdf-page-selection.ts'
+import { pdfThumbnailSelection, reconcilePdfThumbnailSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
-import type { PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.ts'
+import { validPdfVisiblePageRegion, type PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import { PDF_WORKBENCH_ACTIONS as actions } from '../../features/pdf/pdf-workbench-actions.ts'
 import { usePdfThumbnailResize, type PdfThumbnailZoomSession } from './use-pdf-thumbnail-resize.ts'
 import { usePdfThumbnailDrag } from './use-pdf-thumbnail-drag.ts'
-import { bindPdfPointerLifetime, capturePdfPointer, releasePdfPointer, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
+import { usePdfThumbnailPan } from './use-pdf-thumbnail-pan.ts'
 import { usePdfThumbnailNavigation } from './use-pdf-thumbnail-navigation.ts'
 
 const props = defineProps<{
@@ -24,6 +24,7 @@ const props = defineProps<{
   revision: number
   queue: PdfRasterQueue
   editable: boolean
+  copyable?: boolean
   exportable: boolean
   frameEditable?: boolean
   includeAnnotations?: boolean
@@ -31,7 +32,7 @@ const props = defineProps<{
   isActionDisabled?: (action: string, pageId: string) => boolean
   beginZoom?: (pageId: string) => PdfThumbnailZoomSession | undefined
   navigateRegion?: (pageId: string, x: number, y: number) => boolean
-  navigatePage?: (pageId: string) => boolean
+  navigatePage?: (pageId: string, fit?: boolean) => boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -41,10 +42,14 @@ const emit = defineEmits<{
   move: [pageId: string, finalIndex: number]
 }>()
 
-const { start: resizeRegion, preview: resizePreview, cancel: cancelResize } = usePdfThumbnailResize(id => props.beginZoom?.(id))
+const { start: resizeRegion, preview: resizePreview, cancel: cancelResize } = usePdfThumbnailResize(id => {
+  cancelPan()
+  return props.beginZoom?.(id)
+})
 function activeRegion(id: string) {
   if (id !== props.currentId) return
-  return resizePreview.value?.id === id ? resizePreview.value.region : props.viewportRegions?.get(id)
+  const region = resizePreview.value?.id === id ? resizePreview.value.region : props.viewportRegions?.get(id)
+  return region && validPdfVisiblePageRegion(region) ? region : undefined
 }
 function panPosition(region: PdfVisiblePageRegion) {
   return { left: region.x * 100 + '%', top: region.y * 100 + '%', width: region.width * 100 + '%', height: region.height * 100 + '%' }
@@ -53,50 +58,21 @@ function gripPosition(region: PdfVisiblePageRegion) {
   return { left: (region.x + region.width) * 100 + '%', top: (region.y + region.height) * 100 + '%' }
 }
 watch([() => props.pdf, () => props.currentId, () => props.revision, () => props.userId], cancelResize, { flush: 'sync' })
-// Only the active viewport marker pans. The rest of each thumbnail remains a page selection / reorder target.
-let pan: { id: string; pointer: number; target: HTMLElement; dx: number; dy: number; width: number; height: number; owner: FPdf; revision: number; user: string; lastX: number; lastY: number; lifetime: PdfPointerLifetime } | undefined
-function stopPan() {
-  const old = pan
-  pan = undefined
-  if (old) { old.lifetime.release(); releasePdfPointer(old.target, old.pointer) }
-}
-function moveRegion(event: PointerEvent) {
-  const p = pan
-  if (!p || p.pointer !== event.pointerId) return
-  if (!p.lifetime.current() || !p.target.getClientRects().length || props.pdf !== p.owner || props.revision !== p.revision || props.userId !== p.user || props.isActionDisabled?.(actions.goToPage, p.id)) { stopPan(); return }
-  const rect = p.target.parentElement!.getBoundingClientRect()
-  if (!rect.width || !rect.height || p.lastX === event.clientX && p.lastY === event.clientY) return
-  p.lastX = event.clientX; p.lastY = event.clientY
-  const clamp = (n: number, span: number) => Math.max(0, Math.min(1 - span, n))
-  const x = clamp((event.clientX - rect.left) / rect.width - p.dx, p.width)
-  const y = clamp((event.clientY - rect.top) / rect.height - p.dy, p.height)
-  if (!props.navigateRegion?.(p.id, x, y)) stopPan()
-}
-function startRegion(event: PointerEvent, id: string) {
-  if (!event.isPrimary || event.button !== 0 || !props.navigateRegion || props.isActionDisabled?.(actions.goToPage, id)) return
-  const target = event.currentTarget as HTMLElement, rect = target.parentElement!.getBoundingClientRect()
-  if (!rect.width || !rect.height) return
-  const r = activeRegion(id)
-  if (!r || !event.currentTarget) return
-  const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height
-  if (x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height) return
-  stopPan()
-  const lifetime = bindPdfPointerLifetime(target, stopPan, event.pointerId)
-  pan = { id, pointer: event.pointerId, target, dx: x - r.x, dy: y - r.y, width: r.width, height: r.height,
-    lifetime, lastX: event.clientX, lastY: event.clientY,
-    owner: props.pdf, revision: props.revision, user: props.userId }
-  event.preventDefault()
-  if (!lifetime.current() || !capturePdfPointer(target, event.pointerId)) { stopPan(); return }
-}
-function finishRegion(event: PointerEvent, commit: boolean) {
-  if (pan?.pointer !== event.pointerId || pan.target !== event.currentTarget) return
-  if (commit) moveRegion(event)
-  stopPan()
-}
-watch([() => props.pdf, () => props.userId, () => props.revision, () => props.currentId], stopPan, { flush: 'sync' })
-onBeforeUnmount(stopPan)
+// The active marker uses the same cancellable page command as other navigation.
+const { start: panRegion, cancel: cancelPan } = usePdfThumbnailPan(id => {
+  const owner = props.pdf, revision = props.revision, user = props.userId, navigate = props.navigateRegion
+  if (!navigate) return
+  const current = () => {
+    try { return props.pdf === owner && props.revision === revision && owner.getRevision() === revision && props.userId === user
+      && props.currentId === id && props.navigateRegion === navigate && !props.isActionDisabled?.(actions.goToPage, id) } catch { return false }
+  }
+  if (!current()) return
+  cancelResize()
+  return { current, apply: (x, y) => current() && navigate(id, x, y) && current() }
+})
+watch([() => props.pdf, () => props.userId, () => props.revision, () => props.currentId], cancelPan, { flush: 'sync' })
 
-// The Univer PDF demo uses its own 210px thumbnail rows and an independent scroll area.
+// pdfs-ui 1.6.3 tf uses 210px rows and an independent scroll area.
 const ROW_HEIGHT = 210
 const PREVIEW_WIDTH = 148
 const PREVIEW_HEIGHT = 156
@@ -115,11 +91,11 @@ function selectIds(id: string, toggle = false, range = false) {
   selection.value = next.ids; anchor = next.anchor
 }
 watch(rasterOwner, () => { selection.value = new Set(); anchor = '' }, { flush: 'sync' })
-watch(() => props.pages, pages => {
-  const next = pages.filter(page => selection.value.has(page.id)).map(page => page.id)
-  if (next.length !== selection.value.size) selection.value = new Set(next)
-  if (!pages.some(page => page.id === anchor)) anchor = ''
-}, { flush: 'sync' })
+watch([rasterOwner, () => props.currentId, () => props.pages], () => {
+  const next = reconcilePdfThumbnailSelection(props.pages, selection.value, anchor, props.currentId)
+  if (next.ids.size !== selection.value.size || [...next.ids].some(id => !selection.value.has(id))) selection.value = next.ids
+  anchor = next.anchor
+}, { flush: 'sync', immediate: true })
 const { dragId, drop, start: startDrag, over: dragOver, finish: dropPage, leave: leaveDrag, cancel: finishDrag } = usePdfThumbnailDrag({
   context: () => ({ owner: rasterOwner.value, revision: props.revision, pages: props.pages, enabled: props.editable, selection: selection.value }),
   valid: context => {
@@ -207,12 +183,10 @@ type ThumbnailMenuItem = {
 function menuItems(index: number, pageId: string): ThumbnailMenuItem[] {
   const group = selection.value.has(pageId) ? selection.value : undefined
   const atFirst = !!group?.has(props.pages[0]?.id ?? ''), atLast = !!group?.has(props.pages.at(-1)?.id ?? '')
+  const single = !group || group.size === 1
   const pageActions: ThumbnailMenuItem[] = []
   if (props.editable) pageActions.push(
-    { key: actions.insertBefore, label: '在前面插入空白页', disabled: props.pages.length === 4000 },
-    { key: actions.insertAfter, label: '在后面插入空白页', disabled: props.pages.length === 4000 },
-    { key: actions.appendBefore, label: '从 PDF 插入到前面', disabled: props.pages.length === 4000 },
-    { key: actions.appendAfter, label: '从 PDF 插入到后面', disabled: props.pages.length === 4000 },
+    { key: actions.copyPage, label: '复制页面', disabled: !props.copyable || !single || props.pages.length >= 4000 },
     { key: actions.rotateLeft, label: '向左旋转' },
     { key: actions.rotateRight, label: '向右旋转' },
   )
@@ -221,15 +195,55 @@ function menuItems(index: number, pageId: string): ThumbnailMenuItem[] {
     { key: actions.pageSize, label: '页面尺寸' },
   )
   if (props.editable) pageActions.push(
-    { key: actions.moveEarlier, label: '向前移动', disabled: index === 0 || atFirst },
-    { key: actions.moveLater, label: '向后移动', disabled: index === props.pages.length - 1 || atLast },
+    { key: actions.moveEarlier, label: '向前移动', disabled: !single || index === 0 || atFirst },
+    { key: actions.moveLater, label: '向后移动', disabled: !single || index === props.pages.length - 1 || atLast },
     { key: actions.remove, label: '删除页面', danger: true, disabled: props.pages.length <= 1 || group?.size === props.pages.length },
+    { key: actions.insertBefore, label: '在前面插入空白页', disabled: props.pages.length >= 4000 },
+    { key: actions.insertAfter, label: '在后面插入空白页', disabled: props.pages.length >= 4000 },
+    { key: actions.appendBefore, label: '从 PDF 插入到前面', disabled: props.pages.length >= 4000 },
+    { key: actions.appendAfter, label: '从 PDF 插入到后面', disabled: props.pages.length >= 4000 },
   )
   if (props.exportable) pageActions.push({ key: actions.extractPages, label: '提取页面' })
   return pageActions.map(item => ({ ...item, disabled: item.disabled || props.isActionDisabled?.(item.key, pageId) }))
 }
 
-function executeAction(action: string, pageId: string): void {
+interface ThumbnailMenuContext { owner: typeof rasterOwner.value; pageId: string; revision: number }
+const menuContext = shallowRef<ThumbnailMenuContext>()
+const menuOpen = ref<string>()
+function closeMenu(): void { menuOpen.value = undefined; menuContext.value = undefined }
+function currentMenu(context: ThumbnailMenuContext): boolean {
+  try {
+    return context === menuContext.value && context.owner === rasterOwner.value && context.revision === props.pdf.getRevision()
+      && props.pages.some(page => page.id === context.pageId)
+  } catch { return false }
+}
+function prepareMenu(event: MouseEvent, pageId: string): void {
+  closeMenu()
+  const owner = rasterOwner.value
+  if (props.isActionDisabled?.(actions.goToPage, pageId) || props.navigatePage?.(pageId, false) === false || rasterOwner.value !== owner) {
+    event.preventDefault(); event.stopImmediatePropagation(); return
+  }
+  if (!props.navigatePage) emit('select', pageId)
+  if (!selection.value.has(pageId)) selectIds(pageId)
+  menuContext.value = { owner, pageId, revision: props.pdf.getRevision() }
+}
+function changeMenu(open: boolean, pageId: string): void {
+  if (!open) { if (menuContext.value?.pageId === pageId) closeMenu(); return }
+  const context = menuContext.value
+  if (context?.pageId === pageId && currentMenu(context)) menuOpen.value = pageId
+}
+function menuProps(index: number, pageId: string) {
+  const context = menuContext.value
+  return { items: menuItems(index, pageId), onClick: ({ key }: { key: string | number }) => executeAction(String(key), pageId, context) }
+}
+watch([rasterOwner, () => props.revision, () => props.currentId], () => {
+  const context = menuContext.value
+  if (context && (!currentMenu(context) || props.currentId !== context.pageId)) closeMenu()
+}, { flush: 'sync' })
+onBeforeUnmount(closeMenu)
+
+function executeAction(action: string, pageId: string, context?: ThumbnailMenuContext): void {
+  if (!context || context.pageId !== pageId || !currentMenu(context) || props.currentId !== pageId) return
   const index = props.pages.findIndex(page => page.id === pageId)
   if (index < 0) return
   const item = menuItems(index, pageId).find(item => item.key === action)
@@ -237,6 +251,7 @@ function executeAction(action: string, pageId: string): void {
   const batch = action === actions.rotateLeft || action === actions.rotateRight || action === actions.remove
     || action === actions.moveEarlier || action === actions.moveLater
   emit('execute', action, pageId, batch && selection.value.has(pageId) && selection.value.size > 1 ? Array.from(selection.value) : undefined)
+  closeMenu()
 }
 
 function canMove(pageId: string): boolean {
@@ -273,19 +288,18 @@ onBeforeUnmount(() => observer?.disconnect())
           :aria-posinset="item.index + 1" :aria-setsize="pages.length" :draggable="canMove(item.page.id)" @dragstart="beginDrag($event, item.page.id)"
           @dragend="finishDrag">
           <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable"
-            :menu="{ items: menuItems(item.index, item.page.id), onClick: ({ key }) => executeAction(String(key), item.page.id) }">
+            :open="menuOpen === item.page.id" @open-change="open => changeMenu(open, item.page.id)" :menu="menuProps(item.index, item.page.id)">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
               :disabled="isActionDisabled?.(actions.goToPage, item.page.id)"
               @keydown="onPageKey($event, item.index)" :aria-pressed="selection.has(item.page.id)"
-              @contextmenu.capture="!selection.has(item.page.id) && selectIds(item.page.id)"
+              @contextmenu.capture="prepareMenu($event, item.page.id)"
               :aria-label="item.caption.title" :title="item.caption.title" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="selectThumbnail(item.page.id, $event)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">
                 <span class="pdf-region-control" :style="{ width: item.width + 'px', height: item.height + 'px' }">
                 <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"
                   :interaction-owner="rasterOwner" :include-annotations="includeAnnotations" :viewport-region="activeRegion(item.page.id)" thumbnail />
                 <span v-if="navigateRegion && activeRegion(item.page.id)" class="pdf-region-pan" data-pdf-thumbnail-viewport-selection="true"
-                  :style="panPosition(activeRegion(item.page.id)!)" @pointerdown="startRegion($event, item.page.id)" @pointermove="moveRegion"
-                  @pointerup="finishRegion($event, true)" @pointercancel="finishRegion($event, false)" @lostpointercapture="finishRegion($event, false)"
+                  :style="panPosition(activeRegion(item.page.id)!)" @pointerdown="panRegion($event, item.page.id, activeRegion(item.page.id))"
                   @click.stop.prevent @dragstart.stop.prevent />
                 <span v-if="beginZoom && activeRegion(item.page.id) && !isActionDisabled?.(actions.setZoom, item.page.id)"
                   class="pdf-region-resize" data-pdf-thumbnail-viewport-resize-handle="true" :style="gripPosition(activeRegion(item.page.id)!)"

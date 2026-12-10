@@ -8,6 +8,7 @@ import { sameDocumentBlockHost } from '../model/document-block-host'
 import { documentShapePermissionTargets } from './document-shape-permissions'
 import { resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentDrawingEffectiveProperties } from './document-drawing-state'
+import { documentVisiblePageIndices } from '../layout/document-viewport'
 
 export interface DocumentShapeRasterSource { shape: DocumentLayoutShape; raster: SheetShapeRaster; rank?: number }
 export type DocumentShapeRasterSources = ReadonlyMap<string, DocumentShapeRasterSource>
@@ -38,8 +39,8 @@ export class DocumentShapeRasterOwner {
     }
   sync(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, permission?: DocumentPermissionContext, options: DocumentShapeRasterSyncOptions = {}): void {
     if (this.disposed) return
-    const scale = viewport.zoom / 100, dpr = options.dpr ?? Math.max(1, Math.min(2, (globalThis.devicePixelRatio ?? 1) * scale)), visiblePages = options.pages ?? new Set(layout.pages.filter(page => page.y * scale <= viewport.scrollTop + viewport.height + 64
-      && (page.y + page.height) * scale >= viewport.scrollTop - 64).map(page => page.index))
+    const scale = viewport.zoom / 100, dpr = options.dpr ?? Math.max(1, Math.min(2, (globalThis.devicePixelRatio ?? 1) * scale)),
+      visiblePages = options.pages ?? documentVisiblePageIndices(layout, viewport)
     const properties = documentDrawingEffectiveProperties(model), all = documentLayoutShapes(layout).map(shape => properties.get('shape:' + shape.shape.id)?.selectable === false ? { ...shape, shape: { ...shape.shape, selectable: false } } : shape),
       visible = all.filter(shape => visiblePages.has(shape.page) && properties.get('shape:' + shape.shape.id)?.visible !== false
       && (!permission || resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', documentShapePermissionTargets(model, shape.shape.id)).allowed))

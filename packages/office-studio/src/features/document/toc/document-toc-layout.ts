@@ -1,6 +1,7 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
-import type { DocumentLayout, LayoutRect, LayoutRightTabStop, LayoutTabLeader } from '../layout/document-layout-types'
-import { blockAtPoint, runText, type DocumentSelection } from '../model/document-model'
+import type { DocumentLayout, LayoutMeasurer, LayoutRect, LayoutRightTabStop, LayoutTabLeader } from '../layout/document-layout-types'
+import { blockAtPoint, runText, sliceRuns, type DocumentSelection } from '../model/document-model'
+import { wrapRuns } from '../layout/document-text-layout'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentTextFields } from '../model/document-text-fields'
 import { documentTocBlocks, documentTocIdForSelection, documentTocOptionsAtBlock } from './document-toc'
@@ -43,6 +44,48 @@ export function documentTocPageTab(block: DocumentBlock): DocumentTocPageTab | u
   // An unsupported explicit stop must not silently become a generated dot leader.
   if (sourceStops.length || !options.rightAlignPageNumbers) return undefined
   return { offset: page.startOffset - 1, stops: [{ leader: options.tabLeader }] }
+}
+
+export interface DocumentTocEntryTabContext {
+  titleTabOffsets?: readonly number[]
+  noTabHangIndent?: boolean
+}
+
+/** Fixed v1.6.3 formatEntryTab: measure the actual marker runs and position its
+ * left stop independently from the following right-aligned PAGEREF stop. */
+export function documentTocEntryTab(block: DocumentBlock, measurer: LayoutMeasurer, available: number,
+  context: DocumentTocEntryTabContext = {}): LayoutRightTabStop | undefined {
+  const metadata = record(block.metadata.documentToc), text = runText(block.runs), numbered = typeof metadata.numberingText === 'string' && !!metadata.numberingText
+  const firstTab = text.indexOf('\t'), pageTab = documentTocPageTab(block)
+  const prefix = numbered ? metadata.numberingText as string : metadata.native && firstTab > 0 && firstTab !== pageTab?.offset ? text.slice(0, firstTab) : undefined
+  if (metadata.role !== 'entry' || !prefix || !text.startsWith(prefix + '\t')) return undefined
+  const width = wrapRuns(sliceRuns(block.runs, 0, prefix.length), Number.MAX_SAFE_INTEGER, measurer, false, undefined, undefined, undefined,
+    { softWrap: false })[0]?.width ?? 0
+  if (!Number.isFinite(width) || !Number.isFinite(available) || available <= 0) return undefined
+  const first = block.style.indentFirstLine ?? 0, start = block.style.indentStart ?? block.style.indent * 24
+  const hanging = first > 0 ? 0 : block.style.hanging ?? 0, numberEnd = start + Math.max(first, 0) - hanging + width
+  const style = record(record(record(block.metadata.source).details).style)
+  const resetNumberedEntry = numbered && record(metadata.numberingTabContext).resetEntryParagraphFormatting === true
+    && record(metadata.numberingTabContext).resolvedParagraphFormatting !== true
+  const stops = (Array.isArray(style.tabStops) ? style.tabStops : []).flatMap(value => {
+    const stop = record(value)
+    return stop.clear === true || stop.alignment === 'clear' || resetNumberedEntry && stop.alignment !== 'right'
+      || typeof stop.positionTwips !== 'number' || !Number.isSafeInteger(stop.positionTwips) || stop.positionTwips < 0
+      ? [] : [{ position: stop.positionTwips / 15, alignment: stop.alignment }]
+  }).sort((a, b) => a.position - b.position)
+  const next = stops.find(stop => stop.position > numberEnd)
+  if (next && (next.alignment === 'left' || next.alignment === undefined) && next.position < available)
+    return { offset: prefix.length, right: next.position, leader: 'none', alignment: 'left' }
+  const resetEntry = record(metadata.numberingTabContext).resetEntryParagraphFormatting === true
+  if (!numbered && !resetEntry) return undefined
+  const limit = Math.min(next?.position ?? Infinity, available)
+  const noTabHangIndent = context.noTabHangIndent ?? record(metadata.numberingTabContext).noTabHangIndent === true
+  const hangingStop = hanging > 0 && !noTabHangIndent && start > numberEnd && start < limit
+  const interval = 11 * 4 / 3
+  const styleStop = (resetEntry ? context.titleTabOffsets : undefined)?.filter(offset => Number.isFinite(offset) && offset > 0).sort((a, b) => a - b)
+    .find(offset => offset >= numberEnd + interval - 1e-6 && offset < limit)
+  const position = hangingStop ? start : styleStop ?? (Math.floor(numberEnd / interval + 1e-6) + 2) * interval
+  return { offset: prefix.length, right: position, leader: 'none', alignment: 'left' }
 }
 
 export interface DocumentTocHighlightRect extends LayoutRect { page: number }

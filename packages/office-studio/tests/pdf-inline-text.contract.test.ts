@@ -1,6 +1,6 @@
 import { effectScope, nextTick, ref, shallowRef, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import type { FPdf, PdfContentObject } from '../src/api/pdf-facade.ts'
+import type { FPdf, PdfContentObject, PdfContentAutoFitLayout } from '../src/api/pdf-facade.ts'
 import type { OfficeStudio } from '../src/api/office-studio.ts'
 import type { PdfContentRecordLayout } from '../src/features/pdf/pdf-native-client.ts'
 import type { PdfStructuredContent } from '../src/features/pdf/pdf-structured-content.ts'
@@ -11,20 +11,23 @@ import { pdfTextRecordRuns, validatePdfTextRecordSelection } from '../src/featur
 function fixture() {
   const body = { kind: 'paragraph' as const, blocks: [{ id: 'first', text: 'BeforeAfter', textStyle: { bold: true } }] }
   const object = shallowRef<PdfContentObject>({ ...normalizeContentObject({ kind: 'paragraph', bounds: [.1, .1, .7, .5], body }), id: 'object', basisRotation: 0 })
-  const revision = ref(0), pageId = ref('p1'), allowed = ref(true), selected = ref('object'), locked = ref(false)
+  const revision = ref(0), pageId = ref('p1'), allowed = ref(true), selected = ref('object'), locked = ref(false), userId = ref('author')
   let accept = true
   const patches: unknown[] = [], errors: unknown[] = []
   const requests: { body: PdfStructuredContent; signal: AbortSignal; resolve: (records: readonly PdfContentRecordLayout[]) => void }[] = []
+  const fitRequests: { body: PdfStructuredContent; signal: AbortSignal; resolve: (layout: PdfContentAutoFitLayout) => void }[] = []
   const pdf = { can: () => allowed.value, getId: () => 'pdf', getRevision: () => revision.value,
     getPageById: () => ({ getGeometry: () => ({ width: 600, height: 800, rotation: 0 }) }),
     getContentLayout: (_page: string, _id: string, options: { signal: AbortSignal; body?: PdfStructuredContent }) =>
       new Promise<readonly PdfContentRecordLayout[]>(resolve => requests.push({ body: options.body ?? object.value.body!, signal: options.signal, resolve })),
+    getContentAutoFitLayout: (_page: string, _id: string, options: { signal: AbortSignal; body?: PdfStructuredContent }) =>
+      new Promise<PdfContentAutoFitLayout>(resolve => fitRequests.push({ body: options.body ?? object.value.body!, signal: options.signal, resolve })),
     updateContentObject: (_page: string, _id: string, patch: Partial<PdfContentObject>) => {
       if (!accept) return false
       patches.push(patch); object.value = { ...object.value, ...patch }; revision.value++; return true
     },
   } as unknown as FPdf
-  const studio = { isDisposed: false, currentUserId: 'author', getCommandDisabledReasons: () => locked.value ? [{ id: 'locked' }] : [] } as unknown as OfficeStudio
+  const studio = { isDisposed: false, get currentUserId() { return userId.value }, getCommandDisabledReasons: () => locked.value ? [{ id: 'locked' }] : [] } as unknown as OfficeStudio
   const scope = effectScope()
   const editor = scope.run(() => usePdfInlineText({ pdf: () => pdf, studio: () => studio, pageId: () => pageId.value,
     revision: () => revision.value, selectedId: () => selected.value, allowed: () => allowed.value, focus: () => {}, report: e => errors.push(e) }))!
@@ -33,10 +36,66 @@ function fixture() {
     const records = body.kind === 'paragraph' ? body.blocks : body.kind === 'table' ? body.cells : body.items
     request.resolve(records.map((record, index) => ({ id: record.id, bounds: [0, index / records.length, 1, (index + 1) / records.length] })))
   }
-  return { editor, scope, pdf, object, revision, pageId, selected, allowed, locked, requests, resolve, patches, errors, deny: () => { accept = false } }
+  return { editor, scope, pdf, object, revision, pageId, selected, allowed, locked, userId, requests, fitRequests, resolve, patches, errors, deny: () => { accept = false } }
 }
 
 describe('PDF native record input sessions', () => {
+  it('waits for an auto-fit preview and publishes text and frame in one edit', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, autoFit: 'resizeShape', autoFitMinHeight: 320 }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.change('Expanded paragraph')
+      expect(h.editor.commit()).toBe(false)
+      expect(h.fitRequests).toHaveLength(1)
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.draft.value?.object.bounds).toEqual([.1, .1, .7, .5])
+      h.fitRequests[0]!.resolve({ bounds: [.1, .1, .7, .7], requiredHeight: 480, appliedHeight: 480,
+        overflow: false, records: [{ id: 'first', bounds: [0, 0, 1, 1] }] })
+      await nextTick()
+      expect(h.patches).toEqual([expect.objectContaining({ bounds: [.1, .1, .7, .7],
+        body: expect.objectContaining({ blocks: [expect.objectContaining({ text: 'Expanded paragraph' })] }) })])
+      expect(h.revision.value).toBe(1)
+      expect(h.editor.draft.value).toBeUndefined()
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+  it.each(['selection', 'revision', 'permission', 'user', 'dispose'])('rejects a late auto-fit result after %s changes', async change => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, autoFit: 'resizeShape', autoFitMinHeight: 320 }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.change('Late paragraph'); expect(h.editor.commit()).toBe(false)
+      const request = h.fitRequests[0]!
+      if (change === 'selection') h.selected.value = 'another'
+      if (change === 'revision') h.revision.value++
+      if (change === 'permission') h.allowed.value = false
+      if (change === 'user') h.userId.value = 'another'
+      if (change === 'dispose') h.scope.stop()
+      await nextTick()
+      request.resolve({ bounds: [.1, .1, .7, .7], requiredHeight: 480, appliedHeight: 480,
+        overflow: false, records: [{ id: 'first', bounds: [0, 0, 1, 1] }] })
+      await nextTick()
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.draft.value).toBeUndefined()
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+  it('keeps an overflowing logical story when the final active record is clipped by the page', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, autoFit: 'resizeShape', autoFitMinHeight: 320 }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.change('Overflowing paragraph'); expect(h.editor.commit()).toBe(false)
+      h.fitRequests[0]!.resolve({ bounds: [.1, .1, .7, 1], requiredHeight: 1000, appliedHeight: 720, overflow: true, records: [] })
+      await nextTick()
+      expect(h.patches).toHaveLength(1)
+      expect(h.object.value.bounds).toEqual([.1, .1, .7, 1])
+      expect(h.object.value.body).toMatchObject({ blocks: [{ text: 'Overflowing paragraph' }] })
+      expect(h.revision.value).toBe(1)
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
   it('does not cancel the pending first layout to satisfy a concurrent commit', async () => {
     const h = fixture()
     try {

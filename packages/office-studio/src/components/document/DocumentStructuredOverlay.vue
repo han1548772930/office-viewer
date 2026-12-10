@@ -19,19 +19,21 @@ import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCu
   type DocumentStructuredCanvasTarget, type DocumentStructuredCanvasCommandRequest, type DocumentStructuredCanvasOperationRequest,
   type DocumentColumnResizeResult } from '../../features/document/controllers/document-structured-canvas'
 import type { DocumentStructureRibbonContext, DocumentStructuredParagraphMenuContext } from './document-structure-ribbon'
+import { documentChartMenuState } from './document-chart-menu.ts'
 import DocumentStructuredPopMenus from './DocumentStructuredPopMenus.vue'
 import { selectedLatexFormula } from '../../features/document/latex/latex-formula'
 import { documentLatexSelectionState } from '../../features/document/commands/document-latex-commands'
 import { documentLatexContextItems, documentLatexMountedMenuItem } from './document-latex-menu'
 import { useI18n } from 'vue-i18n'
+import { createRibbonTranslator, type OfficeLocale } from '../../i18n/office-i18n'
 
 const props = defineProps<{ source: DocumentModel; model: DocumentModel; layout: DocumentLayout; sourceLayout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   host?: DocumentAuxiliaryBlockHost; permission?: DocumentPermissionContext; captureInputSession?: (source?: DocumentModel) => DocumentInputSession | undefined;
-  codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; contentControlLabel?: boolean; disabled?: boolean; inactive?: boolean }>()
+  codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; contentControlLabel?: boolean; disabled?: boolean; inactive?: boolean; chartCommandDisabled?: boolean }>()
 const emit = defineEmits<{ command: [request: DocumentStructuredCanvasCommandRequest]; operation: [request: DocumentStructuredCanvasOperationRequest];
   'code-scroll': [request: { source: DocumentModel; key: string; value: number }]; focus: [target: DocumentStructuredCanvasTarget] }>()
 const { token } = theme.useToken()
-const { t } = useI18n({ useScope: 'global' })
+const { t, locale } = useI18n({ useScope: 'global' })
 const root = ref<HTMLDivElement>()
 const popMenus = ref<{ cancelInteraction: (refocus?: boolean) => void; hasInteraction: () => boolean }>()
 const offset = computed(() => sceneOffset(props.layout, props.viewport)), scale = computed(() => props.viewport.zoom / 100)
@@ -92,9 +94,10 @@ const paragraphStyle = computed(() => {
   return { left: `${Math.max(4, offset.value.x + gutter * scale.value - 30 - markerGutter)}px`, top: `${offset.value.y + line.y * scale.value}px` }
 })
 function capture(): DocumentStructuredCanvasTarget {
-  return captureDocumentStructuredCanvasTarget(props.source, props.selection, props.host, props.captureInputSession?.(props.source))
+  return captureDocumentStructuredCanvasTarget(props.source, props.selection, props.host, props.captureInputSession?.(props.source), context.value.userId)
 }
 function current(target: DocumentStructuredCanvasTarget): boolean {
+  if (target.userId !== undefined && target.userId !== context.value.userId) return false
   return documentStructuredCanvasTargetCurrent(target, { source: props.source, selection: props.selection, host: props.host,
     session: props.captureInputSession?.(), requireSession: !!props.captureInputSession, disabled: disabled.value })
 }
@@ -110,7 +113,9 @@ const paragraphContext = computed<DocumentStructuredParagraphMenuContext>(() => 
   return { paragraphId: focusId.value, afterBlockId, disabled: disabled.value, inColumns: !!columnBlock.value, belowInColumns: belowInColumns(afterBlockId),
     activeBlockId: active?.id, activeType: activeMenu.value?.type,
     codeAllowed: active?.children ? active.children.every(isDocumentTextBlock) : !!block && isDocumentTextBlock(block),
-    columns: columnBlock.value?.columns, columnId: columnId.value, columnGroupId: columnBlock.value?.id }
+    columns: columnBlock.value?.columns, columnId: columnId.value, columnGroupId: columnBlock.value?.id,
+    chartInsertion: { ...documentChartMenuState(props.source, props.selection, props.host, afterBlockId, context.value,
+      disabled.value || props.chartCommandDisabled), title: createRibbonTranslator(locale.value as OfficeLocale, 'doc')('doc.items.doc-insert-chart', '图表') } }
 })
 const paragraphControl = computed(() => {
   const line = paragraphLine.value, block = findDocumentBlock(props.model, focusId.value)

@@ -1,6 +1,6 @@
 import type { PdfPage } from './pdf-page-plan.ts'
 
-/** pdfs-ui Mv / y_: selection and reading page are independent; Shift wins
+/** pdfs-ui 1.6.3 tf / Vd: selection and reading page are independent; Shift wins
  * over toggle and keeps the anchor, even after selecting a backwards range. */
 export function pdfThumbnailSelection(pages: readonly PdfPage[], previous: ReadonlySet<string>, anchor: string,
   id: string, toggle = false, range = false) {
@@ -8,6 +8,14 @@ export function pdfThumbnailSelection(pages: readonly PdfPage[], previous: Reado
   if (range && a >= 0 && b >= 0) return { ids: new Set(ids.slice(Math.min(a, b), Math.max(a, b) + 1)), anchor }
   if (!toggle) return { ids: new Set([id]), anchor: id }
   return { ids: new Set(ids.filter(pageId => pageId === id ? !previous.has(id) : previous.has(pageId))), anchor: id }
+}
+
+/** Reconcile only when the active page or document order changes, preserving a
+ * deliberate Ctrl deselection until that next change (pdfs-ui 1.6.3 tf). */
+export function reconcilePdfThumbnailSelection(pages: readonly PdfPage[], previous: ReadonlySet<string>, anchor: string, currentId: string) {
+  const ids = pages.filter(page => previous.has(page.id)).map(page => page.id)
+  if (!ids.length && pages.some(page => page.id === currentId)) ids.push(currentId)
+  return { ids: new Set(ids), anchor: pages.some(page => page.id === anchor) ? anchor : ids.at(-1) ?? '' }
 }
 
 /** Move a selected group past its nearest unselected neighbor, retaining document order. */

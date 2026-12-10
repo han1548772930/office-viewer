@@ -6,14 +6,14 @@ use super::{
 };
 use serde_json::Value;
 
-fn metadata_source_format(provenance: &Value) -> &Value {
+pub(super) fn metadata_source_format(provenance: &Value) -> &Value {
     let source = get(get(provenance, "metadata"), "source");
     source
         .get("sourceFormat")
         .unwrap_or_else(|| get(get(source, "details"), "sourceFormat"))
 }
 
-fn read_properties(format: &Value, local: &str) -> Result<Option<Element>, String> {
+pub(super) fn read_properties(format: &Value, local: &str) -> Result<Option<Element>, String> {
     if format.is_null() {
         return Ok(None);
     }
@@ -73,7 +73,7 @@ fn read_properties(format: &Value, local: &str) -> Result<Option<Element>, Strin
 }
 
 /// Input is a fragment of property children; output is one complete pPr/rPr.
-fn generated_properties(xml: &str, local: &str) -> Result<Element, String> {
+pub(super) fn generated_properties(xml: &str, local: &str) -> Result<Element, String> {
     let result = parse_xml(
         &format!("<w:{local} xmlns:w=\"{WORD_NAMESPACE}\">{xml}</w:{local}>"),
         false,
@@ -193,7 +193,7 @@ fn changed(current: &Value, baseline: &Value, fields: &[&str]) -> bool {
         .any(|field| get(current, field) != get(baseline, field))
 }
 
-fn overlay_properties(result: &mut Element, generated: &Element, selected: &[&str]) {
+pub(super) fn overlay_properties(result: &mut Element, generated: &Element, selected: &[&str]) {
     for name in selected {
         result.content.retain(
             |content| !matches!(content, Content::Element(property) if property.is_word(name)),
@@ -264,7 +264,7 @@ fn overlay_spacing(result: &mut Element, generated: &Element, current: &Value, b
 
 // ONLYOFFICE core 17bd0351, ParagraphProperty.cpp CParagraphProperty / CPPrChange:
 // explicit on/off pagination values belong to both live and prior paragraph pPr.
-fn apply_pagination(
+pub(super) fn apply_pagination(
     properties: &mut Element,
     current: &Value,
     metadata: &Value,
@@ -347,7 +347,7 @@ impl SourceStyles {
         Ok(result)
     }
 
-    fn resolved_story_paragraph(
+    pub(super) fn resolved_story_paragraph(
         &mut self,
         original: &Element,
         paragraph_id: Option<&str>,

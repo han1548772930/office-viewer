@@ -59,6 +59,8 @@ export function sheetNumberFormatPreviewPatternAt(preview: SheetNumberFormatPrev
 export interface SpreadsheetSceneOptions {
   /** Canvas-owned presentation reader; detached renders resolve directly. */
   cellAt?: (row: number, column: number) => ExcelCellView
+  /** Visible editor controls reserve logical CSS pixels; detached output has no controls. */
+  cellControlInsets?: (row: number, column: number) => { left: number; right: number; align?: 'left' | 'right' } | undefined
   suppressFreezeGuides?: boolean
   chartPageTheme?: { canvas: string; paper: string; border: string }
   /** Host appearance only; author cell colors and printed content are separate. */
@@ -127,7 +129,7 @@ export function displayCell(cell: ExcelCellView | undefined, date1904 = false, r
 export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> }
 export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
 export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground }
-type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'cellAt' | 'interactionTheme' | 'gridlinesColor' | 'sparklineContext' | 'region'
+type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'cellAt' | 'cellControlInsets' | 'interactionTheme' | 'gridlinesColor' | 'sparklineContext' | 'region'
   | 'searchMatchAt' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
   | 'backgroundImageVersion' | 'validationTagTheme' | 'validationTagOptions' | 'checkboxRenderable' | 'checkboxStaticState'
   | 'validationInvalid' | 'validationInvalidColor' | 'cellNoteAt' | 'cellNoteColor' | 'cellThreadStateAt' | 'cellThreadColor'
@@ -191,7 +193,9 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       date1904: geometry.sheet.date1904 ?? false, modified: false, pivotTables: [] }
   }
   const paintCell = (row: number, column: number, clip: RenderRect, foreground: DrawCommand[], borders: DrawCommand[], visibleRange: CellRange, foregroundOnly = false) => {
-    const key = cellAddress(row, column), cell = cellAt(row, column), rect = geometry.cellRect(row, column, viewport)
+    const key = cellAddress(row, column), controlInsets = options.cellControlInsets?.(row, column), originalCell = cellAt(row, column)
+    const cell = controlInsets?.align ? { ...originalCell, align: controlInsets.align } : originalCell
+    const rect = geometry.cellRect(row, column, viewport)
     const merge = geometry.mergeAt(row, column)
     // A merged owner can contribute to several frozen panes. Paint its full
     // frame in the receiving pane, then clip, just like its selection outline.
@@ -253,7 +257,6 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       } else commands.push({ kind: 'rect', x, y: rect.y + rect.height * 0.18, width, height: rect.height * 0.64, fill: bar.color, clip })
     }
     const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
-    if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: rect.x + 10 * z, y: rect.y + rect.height / 2, text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color, align: 'center', baseline: 'middle', clip: intersectRect(rect, clip) })
     if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
     const authoredBody = sheetCellBodyContent(cell)
     const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
@@ -295,7 +298,12 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const filter = geometry.sheet.autoFilter
     const filterSpace = tableFilterHeaders.has(`${row}:${column}`) ? 19 * z
       : filter && row === filter.range.startRow && column >= filter.range.startCol && column <= filter.range.endCol ? SHEET_FILTER_ICON_SIZE * z : 0
-    const contentRect = filterSpace ? { ...rect, width: Math.max(0, rect.width - filterSpace) } : rect
+    const leftInset = Math.min(rect.width, Math.max(0, controlInsets?.left ?? 0) * z)
+    const rightInset = Math.min(rect.width - leftInset, Math.max(filterSpace, Math.max(0, controlInsets?.right ?? 0) * z))
+    const contentRect = leftInset || rightInset ? { ...rect, x: rect.x + leftInset, width: rect.width - leftInset - rightInset } : rect
+    if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: contentRect.x + 10 * z, y: contentRect.y + contentRect.height / 2,
+      text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color,
+      align: 'center', baseline: 'middle', clip: intersectRect(contentRect, clip) })
     if (!foregroundOnly && options.searchMatchAt?.(key)) commands.push({ kind: 'rect', ...rect, fill: interaction.searchFill, clip })
     const validationTags = !hideValue && (!options.canViewCell || options.canViewCell(row, column))
       ? createSheetValidationTagCommands(validationRule, { ...cell, value: cell?.value ?? '', color: conditionalStyle.fontColor ?? cell?.color,
@@ -326,8 +334,8 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       const iconPadding = conditionalIcon ? 18 * z : 0
       const arrowSpace = sheetValidationCellArrowSpace(validationRule, z)
       const textRect = arrowSpace ? { ...contentRect, width: Math.max(0, contentRect.width - arrowSpace) } : contentRect
-      let start = rect.x + 3 * z + iconPadding, end = textRect.x + textRect.width - 3 * z
-      if (!validationRule && !filterSpace && canSheetCellTextOverflow(cell) && !merge) {
+      let start = textRect.x + 3 * z + iconPadding, end = textRect.x + textRect.width - 3 * z
+      if (!validationRule && !leftInset && !rightInset && canSheetCellTextOverflow(cell) && !merge) {
         const bounds = geometry.overflowColumnBounds(row, column)
         if (align !== 'left') start = geometry.cellRect(row, bounds.startColumn, viewport, false).x + 3 * z + iconPadding
         if (align !== 'right') {

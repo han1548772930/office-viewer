@@ -115,8 +115,14 @@ test('object property conflicts keep the local input until an explicit reload wi
   expect((await objects(page)).find(object => object.id === id)?.text).toBe('Changed through API')
 })
 
-test('dragging the ribbon text box places once at release; dropping off page cancels', async ({ page }) => {
-  const { workbench, canvas } = await open(page)
+for (const rotation of [0, 90] as const) test(`ribbon text drag on a ${rotation}-degree page places once at release and survives native history and reopening`, async ({ page }) => {
+  const { workbench, canvas, viewport } = await open(page)
+  const before = await evaluateWorkbench(page, ({ officeAPI }, rotation) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    if (rotation) target.rotate(rotation)
+    return { revision: pdf.getRevision(), geometry: target.getGeometry() }
+  }, rotation)
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   const button = workbench.getByRole('button', { name: '插入文本框', exact: true })
   const r = (await button.boundingBox())!, paper = (await canvas.boundingBox())!
@@ -128,12 +134,71 @@ test('dragging the ribbon text box places once at release; dropping off page can
   await expect(button).toHaveAttribute('aria-pressed', 'false')
   await down()
   await page.mouse.move(paper.x + paper.width * .2, paper.y + paper.height * .25, { steps: 8 })
+  expect(await objects(page)).toHaveLength(0)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision)
+  await page.mouse.move(paper.x + paper.width * .4, paper.y + paper.height * .3)
   await page.mouse.up()
-  await expect(canvas.getByRole('textbox', { name: '编辑页内文字' })).toBeFocused()
+  const editor = canvas.getByRole('textbox', { name: '编辑页内文字' })
+  await expect(editor).toBeFocused()
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
   const boxes = await objects(page)
   expect(boxes).toHaveLength(1)
-  expect(boxes[0]!.bounds[0]).toBeCloseTo(.2, 2)
-  expect(boxes[0]!.bounds[1]).toBeCloseTo(.25, 2)
+  const box = boxes[0]!, { width, height } = before.geometry
+  expect(box.bounds[rotation ? 2 : 0]).toBeCloseTo(.4, 2)
+  expect(box.bounds[1]).toBeCloseTo(.3, 2)
+  expect(box.bounds[2] - box.bounds[0]).toBeCloseTo(rotation ? 33 / height : 132 / width, 4)
+  expect(box.bounds[3] - box.bounds[1]).toBeCloseTo(rotation ? 132 / width : 33 / height, 4)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision + 1)
+  await editor.press('Escape')
+  await viewport.press('ControlOrMeta+z')
+  expect(await objects(page)).toHaveLength(0)
+  await viewport.press('ControlOrMeta+y')
+  expect(await objects(page)).toEqual(boxes)
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, copy = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    try { return { geometry: copy.getPageByIndex(0)!.getGeometry(), objects: copy.getPageByIndex(0)!.getContentObjects() } }
+    finally { officeAPI.closePdf(copy.getId()) }
+  })
+  expect(reopened.geometry.rotation).toBe(rotation)
+  expect(reopened.objects).toHaveLength(1)
+  expect(reopened.objects[0]!.id).toBe(box.id)
+  reopened.objects[0]!.bounds.forEach((value, index) => expect(value).toBeCloseTo(box.bounds[index]!, 5))
+})
+
+for (const reason of ['blur', 'Escape', 'pagehide', 'revision', 'permission', 'command-lock', 'page-switch'] as const)
+test(`ribbon text drag cancelled by ${reason} preserves the current model and cannot place a stale box`, async ({ page }) => {
+  const { workbench, canvas } = await open(page)
+  const before = await evaluateWorkbench(page, ({ officeAPI }, reason) => {
+    const pdf = officeAPI.getActivePdf()!
+    if (reason === 'page-switch') pdf.insertPage(1)
+    return pdf.getRevision()
+  }, reason)
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  const button = workbench.getByRole('button', { name: '插入文本框', exact: true }), paper = (await canvas.boundingBox())!
+  await button.hover(); await page.mouse.down()
+  await page.mouse.move(paper.x + paper.width * .3, paper.y + paper.height * .3, { steps: 8 })
+  expect(await objects(page)).toHaveLength(0)
+  if (reason === 'Escape') await page.keyboard.press('Escape')
+  else if (reason === 'blur' || reason === 'pagehide') await page.evaluate(reason => window.dispatchEvent(new Event(reason)), reason)
+  else await evaluateWorkbench(page, ({ officeAPI, studio }, reason) => {
+    const pdf = officeAPI.getActivePdf()!
+    if (reason === 'revision') pdf.getPageByIndex(0)!.addContentObject({ kind: 'rectangle', bounds: [.65, .6, .85, .8] })
+    else if (reason === 'page-switch') {
+      if (!studio.executeCommandSync('pdf.ui.go-to-page', { unitId: pdf.getId(), pageId: pdf.getPageByIndex(1)!.id })) throw new Error('Page navigation was refused')
+    } else {
+      const lease = reason === 'permission' ? officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'edit')
+        : studio.acquireCommandLock(['pdf.command.add-content-object'], { id: 'palette-drop', message: '锁定插入' }, { unitId: pdf.getId() })
+      Object.assign(window, { releasePdfPaletteLease: () => lease.dispose() })
+    }
+  }, reason)
+  await page.mouse.up()
+  const after = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), kinds: pdf.getPages().flatMap(target => pdf.getPageById(target.id)!.getContentObjects().map(object => object.kind)) }
+  })
+  expect(after).toEqual({ revision: before + (reason === 'revision' ? 1 : 0), kinds: reason === 'revision' ? ['rectangle'] : [] })
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await page.evaluate(() => (window as Window & { releasePdfPaletteLease?: () => void }).releasePdfPaletteLease?.())
 })
 
 test('Enter places the pending horizontal text box at the last hovered page point', async ({ page }) => {

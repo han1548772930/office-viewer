@@ -1,6 +1,7 @@
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { pdfTableCellAtOffset, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { hitPdfWordArt } from '../../features/pdf/pdf-word-art.ts'
+import { pdfDefaultElementInsertionFrame } from '../../features/pdf/pdf-content-placement.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import { rotatedObjectPoint as rotatedPoint, type PdfObjectBounds, type PdfObjectHandle } from './pdf-object-controls.ts'
@@ -14,19 +15,18 @@ export type PdfPlacement = { kind: 'text'; vertical?: boolean } | { kind: 'parag
   { kind: 'list'; preset: import('../../features/pdf/pdf-structured-content.ts').PdfListPreset } |
   { kind: 'table'; rows: number; columns: number }
 
-/** pdfs-ui es + pdfs Xg / Yg: preset sizes and minimum drag sizes are in
+/** PDF 1.6.3 pdfs-ui tc + pdfs w_/T_/E_/O_: preset and minimum sizes are in
  * unrotated PDF points. Canvas consumes normalized, rotated display bounds. */
 export function pdfPlacementBounds(spec: PdfPlacement, start: PdfPagePoint, displayWidth: number, displayHeight: number,
   end?: PdfPagePoint, rotation = 0): PdfObjectBounds | undefined {
   if ([start, ...(end ? [end] : [])].some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1)) return
+  if (spec.kind === 'table' && ![spec.rows, spec.columns].every(value => Number.isInteger(value) && value >= 1 && value <= 50)) return
   const turned = rotation % 180 !== 0, width = turned ? displayHeight : displayWidth, height = turned ? displayWidth : displayHeight
   const minW = spec.kind === 'table' ? spec.columns * 24 : 12, minH = spec.kind === 'table' ? spec.rows * 18 : 15
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width < minW || height < minH) return
-  const mx = Math.min(36, Math.max(0, (width - 1 / 12700) / 2)), my = Math.min(36, Math.max(0, (height - 1 / 12700) / 2))
-  const available = width - 2 * mx
-  let w = Math.min(available, spec.kind === 'text' ? 132 : spec.kind === 'list' ? 270 : spec.kind === 'table' ? spec.columns * 72 : Infinity)
-  let h = spec.kind === 'table' ? Math.min(spec.rows * 27, Math.max(0, height - my - clamp(height * .28, my, height - my)))
-    : Math.min(height - 2 * my, spec.kind === 'text' ? 33 : spec.kind === 'paragraph' ? 54 : 135)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < minW || height < minH
+    || ![width, height].every(value => Number.isSafeInteger(Math.round(value * 12_700)))) return
+  const frame = pdfDefaultElementInsertionFrame(width, height, spec)
+  let w = frame[2] - frame[0], h = frame[3] - frame[1]
   if (spec.kind === 'text' && spec.vertical) [w, h] = [h, w]
   const a = rotateFraction(start, -rotation), b = end ? rotateFraction(end, -rotation) : a
   w = clamp(end ? Math.abs(b.x - a.x) : w / width, minW / width, 1)
@@ -214,7 +214,7 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
   }
 }
 
-/** Pending text placement in the shipped PDF UI (N_): transparent
+/** Pending text placement in PDF 1.6.3 pdfs-ui Ry: transparent
  * interior, dashed perimeter and an I-beam sized in document space. */
 export function pdfTextPreviewCommands(bounds: PdfObjectBounds, width: number, height: number, cssScale: number, pointScale: number, color: string, vertical = false): DrawCommand[] {
   const x = bounds[0] * width, y = bounds[1] * height
@@ -229,7 +229,7 @@ export function pdfTextPreviewCommands(bounds: PdfObjectBounds, width: number, h
     })() : [line(cx, start, cx, end), line(cx - cap, start, cx + cap, start), line(cx - cap, end, cx + cap, end)])]
 }
 
-/** N_ preview marks are constructed in page orientation and then projected into the Canvas. */
+/** PDF 1.6.3 Ry preview marks are constructed in page orientation and projected into the Canvas. */
 export function pdfPlacementPreview(spec: PdfPlacement, bounds: PdfObjectBounds, width: number, height: number,
   css: number, point: number, color: string, tint: string, muted: string, rotation: number): DrawCommand[] {
   const x = bounds[0] * width, y = bounds[1] * height, w = (bounds[2] - bounds[0]) * width, h = (bounds[3] - bounds[1]) * height

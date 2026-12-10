@@ -9,7 +9,8 @@ export const PDF_STAMP_GROUPS = [
   { id: 'expired', title: '状态图章' },
 ] as const
 
-// ONLYOFFICE web-comp 99dbe255, SDK PDF annotation stamps/en-EN.json, xfrm.ext rounded to PDF points.
+// Accepted physical sizes for the supplemental catalog. Page projection and
+// bounds share the existing PDF insertion model; these are not Univer defaults.
 const stampSize: Readonly<Record<PdfBuiltinStamp, readonly [number, number]>> = {
   D_Approved: [328, 58],
   D_Received: [328, 58],
@@ -36,20 +37,29 @@ const stampSize: Readonly<Record<PdfBuiltinStamp, readonly [number, number]>> = 
 
 type ClientRect = Readonly<Pick<DOMRectReadOnly, 'left' | 'top' | 'right' | 'bottom'>>
 
-export function pdfStampCenter(paper: ClientRect, viewport: ClientRect): PdfPoint {
-  const left = Math.max(paper.left, viewport.left), right = Math.min(paper.right, viewport.right)
-  const top = Math.max(paper.top, viewport.top), bottom = Math.min(paper.bottom, viewport.bottom)
-  if (left >= right || top >= bottom) return [.5, .5]
-  return [((left + right) / 2 - paper.left) / (paper.right - paper.left),
-    ((top + bottom) / 2 - paper.top) / (paper.bottom - paper.top)]
+function validClientRect(rect: ClientRect): boolean {
+  return [rect.left, rect.top, rect.right, rect.bottom, rect.right - rect.left, rect.bottom - rect.top].every(Number.isFinite)
+    && rect.left < rect.right && rect.top < rect.bottom
 }
 
-export function pdfStampBounds(name: PdfBuiltinStamp, [x, y]: PdfPoint, page: PdfPage): PdfAnnotationBounds {
+export function pdfStampCenter(paper: ClientRect, viewport: ClientRect): PdfPoint | undefined {
+  if (!validClientRect(paper) || !validClientRect(viewport)) return
+  const left = Math.max(paper.left, viewport.left), right = Math.min(paper.right, viewport.right)
+  const top = Math.max(paper.top, viewport.top), bottom = Math.min(paper.bottom, viewport.bottom)
+  if (left >= right || top >= bottom) return
+  return [(left / 2 + right / 2 - paper.left) / (paper.right - paper.left),
+    (top / 2 + bottom / 2 - paper.top) / (paper.bottom - paper.top)]
+}
+
+export function pdfStampBounds(name: PdfBuiltinStamp, [x, y]: PdfPoint, page: PdfPage): PdfAnnotationBounds | undefined {
+  if (![x, y, page.width, page.height].every(Number.isFinite) || x < 0 || x > 1 || y < 0 || y > 1
+    || page.width <= 0 || page.height <= 0 || ![0, 90, 180, 270].includes(page.rotation) || !stampSize[name]) return
   const turned = page.rotation % 180 !== 0
   const width = turned ? page.height : page.width, height = turned ? page.width : page.height
   const [sizeX, sizeY] = stampSize[name]
   const scale = Math.min(1, .95 * width / sizeX, .95 * height / sizeY)
   const w = sizeX * scale / width, h = sizeY * scale / height
+  if (![w, h].every(value => Number.isFinite(value) && value > 0 && value <= 1)) return
   const left = Math.max(0, Math.min(1 - w, x - w / 2)), top = Math.max(0, Math.min(1 - h, y - h / 2))
   return [left, top, Math.min(1, left + w), Math.min(1, top + h)]
 }

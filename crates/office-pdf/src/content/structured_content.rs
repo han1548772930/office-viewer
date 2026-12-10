@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::content::content_objects::PdfContentAlignment;
+use crate::content::text_style::{self, PdfTextBaseline};
 use crate::document::page_tree::PdfError;
 
 const MAX_BLOCKS: usize = 1_024;
@@ -13,13 +14,25 @@ const MAX_TEXT_RUNS: usize = 4_096;
 const MAX_POINTS: f64 = 14_400.0;
 pub(super) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// Optional physical-point paragraph layout overrides.
+/// Authored line spacing. An absent mode preserves existing physical-point line heights.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfParagraphLineHeightMode {
+    Multiple,
+    Exact,
+}
+
+/// Optional paragraph layout overrides, with signed physical-point distances.
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PdfParagraphStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<PdfContentAlignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_height_mode: Option<PdfParagraphLineHeightMode>,
+    /// A font-size multiplier in multiple mode, otherwise physical PDF points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +56,12 @@ pub struct PdfBlockTextStyle {
     pub font_family: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f64>,
+    /// PDF percentage; missing values inherit the page object's text state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub horizontal_scale: Option<f64>,
+    /// Physical points, including negative spacing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub char_spacing: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +72,15 @@ pub struct PdfBlockTextStyle {
     pub underline: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strikeout: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<PdfTextBaseline>,
+    /// Explicit null clears inherited highlighting; absence retains inheritance.
+    #[serde(
+        default,
+        deserialize_with = "text_style::deserialize_present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub text_background_color: Option<Option<[f64; 3]>>,
 }
 
 /// One UTF-16 half-open range whose style inherits directly from its page object.
@@ -80,6 +108,12 @@ pub struct PdfParagraphBlock {
     /// Present ranges continuously cover the full text without splitting a surrogate pair.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_runs: Option<Vec<PdfTextRun>>,
+    #[serde(
+        default,
+        deserialize_with = "text_style::deserialize_present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub list: Option<Option<PdfTextListStyle>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<usize>,
     /// Ordinary, unnumbered paragraph within a list; absent in legacy snapshots.
@@ -98,6 +132,19 @@ fn is_false(value: &bool) -> bool {
 pub enum PdfListKind {
     Unordered,
     Ordered,
+}
+
+/// List membership of one paragraph or table cell, independent of its page object kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTextListStyle {
+    pub kind: PdfListKind,
+    pub preset: PdfListPreset,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_number: Option<usize>,
 }
 
 /// Stable marker preset persisted with the editor's numbered/bulleted lists.
@@ -200,6 +247,10 @@ pub struct PdfTableCellStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub horizontal_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub char_spacing: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bold: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
@@ -207,6 +258,14 @@ pub struct PdfTableCellStyle {
     pub underline: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strikeout: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<PdfTextBaseline>,
+    #[serde(
+        default,
+        deserialize_with = "text_style::deserialize_present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub text_background_color: Option<Option<[f64; 3]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,6 +289,12 @@ pub struct PdfTableCell {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<PdfTableCellStyle>,
+    #[serde(
+        default,
+        deserialize_with = "text_style::deserialize_present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub list: Option<Option<PdfTextListStyle>>,
 }
 
 /// Table style identity, retaining the four legacy palette names.
@@ -262,7 +327,7 @@ impl PdfTableThemeId {
 
 /// Table regions optionally styled by the selected palette.
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(from = "PdfTableThemeOptionsDto", into = "PdfTableThemeOptionsDto")]
 #[non_exhaustive]
 pub struct PdfTableThemeOptions {
     pub first_row: bool,
@@ -271,6 +336,91 @@ pub struct PdfTableThemeOptions {
     pub last_col: bool,
     pub band_row: bool,
     pub band_col: bool,
+    /// Tracks authored false values without filling absent switches during native save.
+    pub(crate) present_fields: u8,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct PdfTableThemeOptionsDto {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "table_theme_switch"
+    )]
+    first_row: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "table_theme_switch"
+    )]
+    first_col: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "table_theme_switch"
+    )]
+    last_row: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "table_theme_switch"
+    )]
+    last_col: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "table_theme_switch"
+    )]
+    band_row: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "table_theme_switch"
+    )]
+    band_col: Option<bool>,
+}
+
+fn table_theme_switch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
+}
+
+impl From<PdfTableThemeOptionsDto> for PdfTableThemeOptions {
+    fn from(dto: PdfTableThemeOptionsDto) -> Self {
+        let switches = [
+            dto.first_row,
+            dto.first_col,
+            dto.last_row,
+            dto.last_col,
+            dto.band_row,
+            dto.band_col,
+        ];
+        Self {
+            first_row: dto.first_row.unwrap_or(false),
+            first_col: dto.first_col.unwrap_or(false),
+            last_row: dto.last_row.unwrap_or(false),
+            last_col: dto.last_col.unwrap_or(false),
+            band_row: dto.band_row.unwrap_or(false),
+            band_col: dto.band_col.unwrap_or(false),
+            present_fields: switches
+                .into_iter()
+                .enumerate()
+                .fold(0, |bits, (index, value)| {
+                    bits | u8::from(value.is_some()) << index
+                }),
+        }
+    }
+}
+
+impl From<PdfTableThemeOptions> for PdfTableThemeOptionsDto {
+    fn from(options: PdfTableThemeOptions) -> Self {
+        let present =
+            |index, value| (value || options.present_fields & (1 << index) != 0).then_some(value);
+        Self {
+            first_row: present(0, options.first_row),
+            first_col: present(1, options.first_col),
+            last_row: present(2, options.last_row),
+            last_col: present(3, options.last_col),
+            band_row: present(4, options.band_row),
+            band_col: present(5, options.band_col),
+        }
+    }
 }
 
 /// Palette and named regions of one editable table.
@@ -370,6 +520,9 @@ fn record<'a>(
 }
 
 fn block_style(block: &PdfParagraphBlock, remaining: &mut usize) -> Result<(), PdfError> {
+    if let Some(Some(list)) = &block.list {
+        text_list(list)?;
+    }
     if let Some(style) = &block.style {
         let distances = [
             style.indent,
@@ -378,13 +531,18 @@ fn block_style(block: &PdfParagraphBlock, remaining: &mut usize) -> Result<(), P
             style.spacing_before,
             style.spacing_after,
         ];
-        if style
-            .line_height
-            .is_some_and(|n| !(0.001..=MAX_POINTS).contains(&n))
+        let valid_line_height = style.line_height.is_none_or(|height| {
+            if style.line_height_mode == Some(PdfParagraphLineHeightMode::Multiple) {
+                height.is_finite() && height > 0.0 && height <= 4.0
+            } else {
+                (0.001..=MAX_POINTS).contains(&height)
+            }
+        });
+        if !valid_line_height
             || distances
                 .into_iter()
                 .flatten()
-                .any(|n| !(0.0..=MAX_POINTS).contains(&n))
+                .any(|n| !(-MAX_POINTS..=MAX_POINTS).contains(&n))
         {
             return Err(PdfError::Invalid("Invalid PDF paragraph layout"));
         }
@@ -434,8 +592,24 @@ fn block_style(block: &PdfParagraphBlock, remaining: &mut usize) -> Result<(), P
 
 fn text_style(style: &PdfBlockTextStyle) -> Result<(), PdfError> {
     text_font(style.font_family.as_deref(), style.font_size)?;
-    if !style.fill.is_none_or(rgb) {
+    if !style.horizontal_scale.is_none_or(f64::is_finite)
+        || !style.char_spacing.is_none_or(f64::is_finite)
+        || !style.fill.is_none_or(rgb)
+        || !style.text_background_color.flatten().is_none_or(rgb)
+    {
         return Err(PdfError::Invalid("Invalid PDF paragraph text style"));
+    }
+    Ok(())
+}
+
+fn text_list(style: &PdfTextListStyle) -> Result<(), PdfError> {
+    if style.preset.ordered() != (style.kind == PdfListKind::Ordered)
+        || style.level.is_some_and(|level| level > 8)
+        || style.start_number.is_some_and(|start| {
+            !(1..=1_000_000).contains(&start) || style.kind == PdfListKind::Unordered && start != 1
+        })
+    {
+        return Err(PdfError::Invalid("Invalid PDF paragraph list style"));
     }
     Ok(())
 }
@@ -451,8 +625,11 @@ fn text_font(family: Option<&str>, size: Option<f64>) -> Result<(), PdfError> {
 
 fn cell_style(style: &PdfTableCellStyle) -> Result<(), PdfError> {
     text_font(style.font_family.as_deref(), style.font_size)?;
-    if !style.fill.is_none_or(rgb)
+    if !style.horizontal_scale.is_none_or(f64::is_finite)
+        || !style.char_spacing.is_none_or(f64::is_finite)
+        || !style.fill.is_none_or(rgb)
         || !style.font_color.is_none_or(rgb)
+        || !style.text_background_color.flatten().is_none_or(rgb)
         || style.padding.is_some_and(|p| {
             [p.top, p.right, p.bottom, p.left]
                 .iter()
@@ -471,20 +648,38 @@ fn cell_style(style: &PdfTableCellStyle) -> Result<(), PdfError> {
 }
 
 fn table_theme(theme: &PdfTableTheme, remaining: &mut usize) -> Result<(), PdfError> {
-    if theme.style_id.as_ref().is_some_and(|id| {
-        id.as_str().trim().is_empty() || id.as_str().len() > 256
-    }) {
+    if theme
+        .style_id
+        .as_ref()
+        .is_some_and(|id| id.as_str().trim().is_empty() || id.as_str().len() > 256)
+    {
         return Err(PdfError::Invalid("Invalid PDF table theme identity"));
     }
-    let Some(snapshot) = &theme.snapshot else { return Ok(()); };
-    if snapshot.id.trim().is_empty() || snapshot.id.len() > 256 || snapshot.name.len() > 1024
-        || theme.style_id.as_ref().is_some_and(|id| id.as_str() != snapshot.id)
+    let Some(snapshot) = &theme.snapshot else {
+        return Ok(());
+    };
+    if snapshot.id.trim().is_empty()
+        || snapshot.id.len() > 256
+        || snapshot.name.len() > 1024
+        || theme
+            .style_id
+            .as_ref()
+            .is_some_and(|id| id.as_str() != snapshot.id)
     {
         return Err(PdfError::Invalid("Invalid PDF table theme snapshot"));
     }
-    *remaining = remaining.checked_sub(snapshot.id.len() + snapshot.name.len()).ok_or(PdfError::Limit)?;
-    let regions = [&snapshot.whole_table, &snapshot.band_row, &snapshot.band_col,
-        &snapshot.first_col, &snapshot.last_col, &snapshot.first_row, &snapshot.last_row];
+    *remaining = remaining
+        .checked_sub(snapshot.id.len() + snapshot.name.len())
+        .ok_or(PdfError::Limit)?;
+    let regions = [
+        &snapshot.whole_table,
+        &snapshot.band_row,
+        &snapshot.band_col,
+        &snapshot.first_col,
+        &snapshot.last_col,
+        &snapshot.first_row,
+        &snapshot.last_row,
+    ];
     for style in regions.into_iter().flatten() {
         cell_style(style)?;
         if let Some(family) = &style.font_family {
@@ -586,12 +781,19 @@ impl PdfStructuredContent {
                 }
                 for cell in cells {
                     record(&cell.id, &cell.text, &mut ids, remaining)?;
+                    if let Some(Some(list)) = &cell.list {
+                        text_list(list)?;
+                    }
                     if let Some(style) = &cell.style {
                         cell_style(style)?;
                     }
                 }
-                if let Some(style) = default_cell_style { cell_style(style)?; }
-                if let Some(theme) = theme { table_theme(theme, remaining)?; }
+                if let Some(style) = default_cell_style {
+                    cell_style(style)?;
+                }
+                if let Some(theme) = theme {
+                    table_theme(theme, remaining)?;
+                }
                 return Ok(());
             }
         };
@@ -603,6 +805,104 @@ impl PdfStructuredContent {
             block_style(block, remaining)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod table_theme_tests {
+    use super::{PdfStructuredContent, PdfTableThemeId, PdfTableThemeOptions};
+    use serde_json::{Value, json};
+
+    fn table(theme: Value) -> PdfStructuredContent {
+        serde_json::from_value(json!({ "kind":"table", "rowCount":1, "columnCount":1,
+            "rowSizes":[1], "columnSizes":[1], "cells":[{"id":"cell","text":"Kept"}],
+            "merges":[], "theme":theme }))
+        .expect("editable table DTO")
+    }
+
+    #[test]
+    fn table_style_id_serializes_legacy_and_named_variants_as_the_original_string() {
+        for id in [
+            "plain",
+            "light",
+            "medium",
+            "dark",
+            "univerPrimaryPlainGrid",
+            "author.palette",
+        ] {
+            let value: PdfTableThemeId =
+                serde_json::from_value(json!(id)).expect("string theme identity");
+            assert_eq!(value.as_str(), id);
+            assert_eq!(
+                serde_json::to_value(&value).expect("serialize identity"),
+                json!(id)
+            );
+            assert_eq!(
+                matches!(value, PdfTableThemeId::Named(_)),
+                !["plain", "light", "medium", "dark"].contains(&id)
+            );
+        }
+        for invalid in [json!(null), json!(4), json!([]), json!({"named":"custom"})] {
+            assert!(serde_json::from_value::<PdfTableThemeId>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn theme_switches_keep_absence_and_explicit_false_through_native_serialization() {
+        for raw in [
+            json!({}),
+            json!({"bandRow":true}),
+            json!({"firstRow":true,"bandRow":false,"lastCol":false}),
+        ] {
+            let options: PdfTableThemeOptions =
+                serde_json::from_value(raw.clone()).expect("authored switches");
+            assert_eq!(
+                serde_json::to_value(options).expect("native switch snapshot"),
+                raw
+            );
+        }
+        for invalid in [
+            json!({"bandRow":null}),
+            json!({"firstRow":1}),
+            json!({"bandCol":"true"}),
+            json!({"unknown":false}),
+        ] {
+            assert!(serde_json::from_value::<PdfTableThemeOptions>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn custom_theme_regions_validate_identity_style_and_the_shared_budget() {
+        let theme = json!({"styleId":"author.palette", "options":{"firstRow":true,"bandRow":false},
+            "snapshot":{"id":"author.palette","name":"Author palette",
+                "wholeTable":{"fill":[0.2,0.3,0.4],"fontFamily":"Courier","bold":false},
+                "firstRow":{"fontColor":[1,1,1],"borders":{"bottom":{"color":[1,0,0],"width":2}}}}});
+        let body = table(theme.clone());
+        body.validate(&mut 2_097_152).expect("valid custom theme");
+        assert_eq!(
+            serde_json::to_value(&body).expect("native metadata")["theme"],
+            theme
+        );
+        assert!(
+            body.validate(&mut 4).is_err(),
+            "custom names and styles consume the shared metadata budget"
+        );
+        for invalid in [
+            json!({"styleId":" ","snapshot":{"id":" ","name":"Invalid"}}),
+            json!({"styleId":"other","snapshot":{"id":"author.palette","name":"Mismatch"}}),
+            json!({"snapshot":{"id":"author.palette","name":"Invalid color","firstRow":{"fill":[1.1,0,0]}}}),
+            json!({"snapshot":{"id":"author.palette","name":"Invalid width","wholeTable":{"borders":{"top":{"color":[0,0,0],"width":73}}}}}),
+        ] {
+            assert!(table(invalid).validate(&mut 2_097_152).is_err());
+        }
+        assert!(
+            serde_json::from_value::<PdfStructuredContent>(
+                json!({"kind":"table","rowCount":1,"columnCount":1,
+            "rowSizes":[1],"columnSizes":[1],"cells":[{"id":"cell","text":"Kept"}],"merges":[],
+            "theme":{"snapshot":{"id":"author","name":"Author","unknown":{}}}})
+            )
+            .is_err()
+        );
     }
 }
 

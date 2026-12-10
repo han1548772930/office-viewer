@@ -21,6 +21,11 @@ import { isDocumentClipboardImageType, type DocumentClipboardData, type Document
 import { sceneFromDocument, sceneOffset, type DocumentSceneInteractionTheme, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import { documentPageAtPoint, documentRectScrollOffset, documentViewportLocation, zoomedDocumentScrollOffset, type DocumentScrollOffset, type DocumentViewportLocation } from '../../features/document/layout/document-viewport'
+import { projectDocumentPagePresentation } from '../../features/document/layout/document-page-presentation'
+import { calcDocumentFitToWidthScale, documentFitHorizontalScrollbarEnabled, documentHorizontalSceneExtent, normalizeDocumentFitToWidthOptions,
+  resolveDocumentFitBaseWidth, resolveDocumentFitContainer, resolveDocumentFitPaddingX, resolveDocumentViewScale,
+  type DocumentFitToWidthOptions } from '../../features/document/layout/document-view-scale'
+import type { DocumentPageLayoutType } from '../../features/document/layout/document-layout-types'
 import { codeBlockData } from '../../features/document/code-blocks/code-blocks.ts'
 import { documentStructuredBlockAtSelection } from '../../features/document/commands/document-structure-commands'
 import { clampDocumentCodeScrollOffsets, documentCodeCaretScrollOffset, documentCodeScrollRegions, projectDocumentCodeScroll } from '../../features/document/layout/document-code-scroll'
@@ -118,8 +123,14 @@ import { DocumentGlyphRasterOwner } from '../../features/document/rendering/docu
 import { documentFontSizeShortcut, documentInlineFormatShortcut, documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
 import { createDocumentCaretBlink } from '../../features/document/controllers/document-caret-blink'
 import { retainDocumentCaretScene } from '../../features/document/rendering/document-caret-scene'
+import { documentScrollbarCommands, type DocumentScrollbarConfig } from '../../features/document/controllers/document-scrollbar'
+import { documentUsesTraditionalPagination } from '../../features/document/model/document-paragraph-pagination'
+import { documentFooterLocales } from '../../i18n/docs/locales/document-footer'
+import type { OfficeLocale } from '../../i18n/regional-settings'
+import type { OfficeTranslator } from '../../i18n/office-i18n'
+import { useDocumentScrollbar } from './use-document-scrollbar'
 
-const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle }>()
+const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
 const contentControlReadOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'fillForm'))
@@ -163,16 +174,17 @@ const emit = defineEmits<{
   'note-navigation': [request: DocumentNoteCanvasNavigationRequest]
   'open-embedding': [blockId: string, host?: DocumentAuxiliaryBlockHost]
   'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string }]
-  layout: [layout: DocumentLayout, source: DocumentModel]
-  'layout-state': [publication: DocumentTocLayoutPublication]
+  layout: [layout: DocumentLayout, source: DocumentModel, canvasOwner?: object]
+  'layout-state': [publication: DocumentTocLayoutPublication, canvasOwner?: object]
   'active-page': [page: number]
-  'viewport-change': [location: DocumentViewportLocation]
+  'viewport-change': [location: DocumentViewportLocation, source?: DocumentModel, canvasOwner?: object]
   'wheel-zoom': [event: WheelEvent]
   undo: []
   redo: []
   save: []
   notify: [message: string]
 }>()
+const canvasOwner = {}
 const { token } = theme.useToken()
 const workbenchColors = useWorkbenchThemeColorTokens()
 const documentChartTheme = computed(() => ({
@@ -218,9 +230,11 @@ function bridgeTextArea(bridge: DocumentTextAreaBridgeRef | null | undefined): H
 }
 function inputElement(): HTMLTextAreaElement | null { return bridgeTextArea(inputRef.value) }
 const sourceLayout = shallowRef<DocumentLayout>(emptyLayout())
+const pagePresentationLayout = computed(() => projectDocumentPagePresentation(sourceLayout.value,
+  { pageLayoutType: props.pageLayoutType, pageMarginLeft: props.pageMarginLeft, pageMarginTop: props.pageMarginTop }))
 const codeScrollOffsets = shallowRef<Record<string, number>>({})
-const sourceCodeScrollRegions = computed(() => documentCodeScrollRegions(sourceLayout.value))
-const layout = computed(() => projectDocumentCodeScroll(sourceLayout.value, codeScrollOffsets.value, sourceCodeScrollRegions.value))
+const sourceCodeScrollRegions = computed(() => documentCodeScrollRegions(pagePresentationLayout.value))
+const layout = computed(() => projectDocumentCodeScroll(pagePresentationLayout.value, codeScrollOffsets.value, sourceCodeScrollRegions.value))
 const structuredOverlay = ref<{ cancelInteraction: () => void }>()
 const inspectionActive = computed(() => !!props.inspectionHost && sameDocumentBlockHost(props.inspectionHost, props.host))
 const tableOverlay = ref<{ cancelGesture: () => void; cancelInteraction: () => void; continueGesture: (pointer: DocumentTableDragPointer) => void }>()
@@ -337,6 +351,20 @@ const documentWorkerFactories = computed<DocumentTextWorkerFactories | undefined
 })
 const chartComputeFactory = computed(() => documentWorkerFactories.value?.computeClientFactory)
 const viewport = ref<DocumentViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom })
+const fitContainerWidth = ref<number>()
+const fitOptions = computed(() => normalizeDocumentFitToWidthOptions(props.fitToWidth))
+const fitAvailableWidth = computed(() => fitOptions.value.target === 'container' && fitContainerWidth.value != null
+  ? fitContainerWidth.value : viewport.value.width)
+const fitScale = computed(() => calcDocumentFitToWidthScale({ availableWidth: fitAvailableWidth.value,
+  baseWidth: resolveDocumentFitBaseWidth({ documentStylePageWidth: props.model.page.width,
+    documentFlavor: documentUsesTraditionalPagination(props.model) ? 'traditional' : 'modern', skeletonPageWidth: sourceLayout.value.pages[0]?.width }),
+  options: props.fitToWidth }))
+const viewZoom = computed(() => resolveDocumentViewScale(props.zoom, fitScale.value))
+const horizontalView = computed(() => fitOptions.value.mode === 'fit-width' && fitOptions.value.align === 'start'
+  ? { pageAlign: 'start' as const, pagePaddingX: resolveDocumentFitPaddingX(fitAvailableWidth.value, fitOptions.value.paddingX) }
+  : { pageAlign: 'center' as const, pagePaddingX: undefined })
+const effectiveScrollbarConfig = computed(() => documentFitHorizontalScrollbarEnabled(props.fitToWidth)
+  ? props.scrollbarConfig : { ...props.scrollbarConfig, enableHorizontal: false })
 const watermarkCanvas = useDocumentWatermarkCanvas({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
   model: () => props.watermark, user: () => props.watermarkUser ?? {}, size: () => viewport.value })
 const authorWatermarkCanvas = useDocumentAuthorWatermark({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
@@ -453,6 +481,9 @@ const images = new Map<string, HTMLImageElement>()
 let surface: RenderSurface | null = null
 let preparedScene: ReturnType<typeof retainDocumentCaretScene> | undefined
 let resizeObserver: ResizeObserver | undefined
+let fitContainerObserver: ResizeObserver | undefined
+let fitContainerElement: HTMLElement | undefined
+let fitContainerGeneration = 0
 let dprQuery: MediaQueryList | undefined
 let lastSurfaceSize: { width: number; height: number; dpr: number } | undefined
 let frame = 0
@@ -485,6 +516,7 @@ let active = true
 let nextPasteMode: DocumentPasteMode = 'source'
 let leaveEditorOnTab = false
 let viewportRestoreVersion = 0
+let viewTransformVersion = 0
 let pendingCaretReveal = false
 let pendingScrollRestore: { version: number; source: DocumentModel; selection: string; host?: DocumentAuxiliaryBlockHost;
   session?: DocumentInputSession; offset: DocumentScrollOffset } | undefined
@@ -515,7 +547,7 @@ function publishLayoutState(complete = false) {
   const progress = pending && (pending === 'fonts') === (layoutPreparationProgress?.phase === 'fonts')
     ? layoutPreparationProgress : undefined
   emit('layout-state', { source: displayModel.value, layoutGeneration, fontVersion,
-    complete: ready, pending, progress, layout: sourceLayout.value, engine: 'main-thread' })
+    complete: ready, pending, progress, layout: pagePresentationLayout.value, engine: 'main-thread' }, canvasOwner)
 }
 function fontsLoading() { fontVersion++; fontsReady = false; clearLayoutProgress(); publishLayoutState() }
 function fontsChanged() {
@@ -558,12 +590,12 @@ const freehand = useDocumentFreehand({
   permission: () => props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }, requestDraw,
   commit: request => emit('drawing-command', request),
 })
-watch(() => [props.model, props.host, props.zoom, props.freehandTool, readOnly.value, composing.value, storyComposing.value], freehand.cancel)
+watch(() => [props.model, props.host, viewZoom.value, props.freehandTool, readOnly.value, composing.value, storyComposing.value], freehand.cancel)
 const headingVisibility = computed(() => (!props.host && props.headingVisibility) || documentHeadingVisibility(editingModel.value))
 const visibleTextTargets = computed(() => visibleDocumentTextTargets(editingModel.value, headingVisibility.value))
 const displayEditingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(displayModel.value, props.host) : displayModel.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(layout.value, props.host))
-const sourceEditingLayout = computed(() => documentLayoutForBlockHost(sourceLayout.value, props.host))
+const sourceEditingLayout = computed(() => documentLayoutForBlockHost(pagePresentationLayout.value, props.host))
 const selectedImageIds = computed(() => props.selectedImageIds ?? (props.selectedImageId ? [props.selectedImageId] : []))
 const selectedImagePage = ref<number>()
 const selectedImage = computed(() => documentImageEntries(editingModel.value).find(entry => entry.imageId === selectedImageIds.value.at(-1)))
@@ -669,7 +701,7 @@ const drawingControls = computed(() => {
 })
 function imageControlAt(point: { x:number; y:number } | undefined, pointerType = 'mouse') {
   return point && imageGeometryState.value.available && !imageReadOnly.value
-    ? documentShapeCanvasControlAt(drawingControls.value.get(selectedImageControlKey.value)?.controls??[],point.x,point.y,props.zoom,pointerType) : undefined
+    ? documentShapeCanvasControlAt(drawingControls.value.get(selectedImageControlKey.value)?.controls??[],point.x,point.y,viewZoom.value,pointerType) : undefined
 }
 function imageHitAt(point: { x:number; y:number } | undefined, behind = false, pointerType = 'mouse') {
   if (!point || !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value) return
@@ -757,7 +789,7 @@ function cancelImageGesture() {
 function moveImageGesture(pointer: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'altKey' | 'shiftKey'>) {
   const gesture = imageGesture.value, coordinates = coordinatesFromEvent(pointer)
   if (!gesture || !coordinates || pointer.pointerId !== gesture.pointerId) return
-  if (!imageTargetCurrent(gesture.target) || gesture.zoom !== props.zoom) { cancelImageGesture(); return }
+  if (!imageTargetCurrent(gesture.target) || gesture.zoom !== viewZoom.value) { cancelImageGesture(); return }
   imagePointerModifiers = { altKey: pointer.altKey, shiftKey: pointer.shiftKey }
   if (Math.hypot(coordinates.x - gesture.start.x, coordinates.y - gesture.start.y) * gesture.zoom / 100 < 2) { imageGesturePreview.value = undefined; requestDraw(); return }
   try {
@@ -766,8 +798,8 @@ function moveImageGesture(pointer: Pick<PointerEvent, 'pointerId' | 'clientX' | 
   } catch (cause) { cancelImageGesture(); emit('notify', cause instanceof Error ? cause.message : String(cause)); return }
   requestDraw()
 }
-watch(() => [props.model, props.host, props.zoom], () => { imageSelectionRequest++; cancelImageGesture(); imageContextPoint.value = undefined })
-watch(()=>[props.model,props.host,props.zoom,props.permissionContext?.userId,readOnly.value,composing.value,storyComposing.value],closeObjectContexts,{flush:'sync'})
+watch(() => [props.model, props.host, viewZoom.value], () => { imageSelectionRequest++; cancelImageGesture(); imageContextPoint.value = undefined })
+watch(()=>[props.model,props.host,viewZoom.value,props.permissionContext?.userId,readOnly.value,composing.value,storyComposing.value],closeObjectContexts,{flush:'sync'})
 watch(()=>[JSON.stringify(currentDrawingRefs()),JSON.stringify(props.selection),props.captureInputSession?.()?.generation],()=>{
   if(imageContextPoint.value||drawingContextPoint.value||shapeContextPoint.value)closeObjectContexts()
   else drawingFocusVersion++
@@ -965,20 +997,36 @@ function focusContentControl(request: DocumentContentControlSelectionRequest) {
 const storyStyle = computed(() => {
   const target = props.story, entry = target && layout.value.pageHeaderFooters[target.page]
   if (!entry || entry.isParityBlank || !target) return { display: 'none' }
-  const k = props.zoom / 100, off = sceneOffset(layout.value, viewport.value)
+  const k = viewZoom.value / 100, off = sceneOffset(layout.value, viewport.value)
   const caret = documentStoryCaretRect(documentStoryLayoutLines(layout.value, target), props.storySelection?.end ?? 0)
   return { left: `${off.x + (caret?.x ?? entry.x) * k}px`, top: `${off.y + (caret?.y ?? (target.area === 'header' ? entry.headerTop : entry.footerBottom)) * k}px`, fontSize: `${Math.max(12, (caret?.height ?? 12) * k)}px` }
 })
-const spacerStyle = computed(() => ({ width: `${Math.max(viewport.value.width, layout.value.width * props.zoom / 100)}px`, height: `${layout.value.height * props.zoom / 100}px` }))
+const spacerStyle = computed(() => ({ width: `${Math.max(viewport.value.width, documentHorizontalSceneExtent(layout.value, viewport.value))}px`, height: `${layout.value.height * viewZoom.value / 100}px` }))
+const scrollbarViewAllowed = computed(() => resolveDocumentPermission(props.model.permissionRules ?? [], props.permissionContext
+  ?? { documentId: props.model.id ?? '', userId: 'local-user' }, 'view').allowed)
+const documentScrollbars = useDocumentScrollbar({ model: () => props.model, root: () => scrollRef.value, viewport: () => viewport.value,
+  config: () => effectiveScrollbarConfig.value, user: () => props.permissionContext?.userId, host: () => props.inspectionHost ?? props.host,
+  active: () => active && !disposed && documentVisible.value && scrollbarViewAllowed.value,
+  page: () => !preview.value && !composing.value && !storyComposing.value && !inspectionActive.value && layoutSource === props.model
+    && fontsReady && fontSet?.status !== 'loading' && documentUsesTraditionalPagination(props.model)
+    ? documentViewportLocation(layout.value, viewport.value).pageIndex : undefined,
+  changed: phase => syncViewport('scroll', phase), redraw: requestDraw })
+const scrollbarTooltip = documentScrollbars.tooltip
+const scrollbarTooltipLabel = computed(() => {
+  const locale = (props.locale ?? 'zh-CN').replaceAll('_', '-') as OfficeLocale
+  const key = 'docs-ui.statistics.currentPage', fallback = documentFooterLocales[locale]?.[key] ?? '第 {0} 页'
+  const label = props.translate?.(key, fallback) ?? fallback
+  return scrollbarTooltip.value ? label.replace(/\{0\}/gu, new Intl.NumberFormat(props.region ?? locale).format(scrollbarTooltip.value.page + 1)) : ''
+})
 const inputStyle = computed(() => {
   const caret = caretRect(editingLayout.value, displaySelection.value.focus)
   const view = displaySelection.value.tableSelection
   const selectedCell = view && documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus)
   const offset = sceneOffset(layout.value, viewport.value)
   return {
-    left: `${offset.x + (selectedCell?.x ?? caret?.x ?? 0) * props.zoom / 100}px`,
-    top: `${offset.y + (selectedCell?.y ?? caret?.y ?? 0) * props.zoom / 100}px`,
-    fontSize: `${Math.max(12, (caret?.height ?? 18) * props.zoom / 100)}px`,
+    left: `${offset.x + (selectedCell?.x ?? caret?.x ?? 0) * viewZoom.value / 100}px`,
+    top: `${offset.y + (selectedCell?.y ?? caret?.y ?? 0) * viewZoom.value / 100}px`,
+    fontSize: `${Math.max(12, (caret?.height ?? 18) * viewZoom.value / 100)}px`,
   }
 })
 const pasteOptionsPosition = computed(() => {
@@ -988,7 +1036,7 @@ const pasteOptionsPosition = computed(() => {
     ? documentTableSelectionFocusCell(editingLayout.value, selection, tableKeyboardCursor?.focus)
     : lineForPoint(editingLayout.value, selection.focus) && caretRect(editingLayout.value, selection.focus)
   if (!rectangle) return
-  const offset = sceneOffset(layout.value, view), scale = props.zoom / 100
+  const offset = sceneOffset(layout.value, view), scale = viewZoom.value / 100
   const x = offset.x + rectangle.x * scale, y = offset.y + (rectangle.y + rectangle.height) * scale
   if (x < 0 || x >= view.width || y < 0 || y >= view.height) return
   return { x: Math.min(x, Math.max(0, view.width - 30)), y: y + 30 < view.height ? y + 6 : Math.max(0, y - 30) }
@@ -999,13 +1047,13 @@ const hyperlinkInfoPosition = computed(() => {
   const infoLayout = sameDocumentBlockHost(info.host, props.host) ? editingLayout.value : documentLayoutForBlockHost(layout.value, info.host)
   const line = lineForPoint(infoLayout, info.link.selection.anchor)
   if (!line) return undefined
-  const rect = caretRect(infoLayout, info.link.selection.anchor), offset = sceneOffset(layout.value, viewport.value), scale = props.zoom / 100
+  const rect = caretRect(infoLayout, info.link.selection.anchor), offset = sceneOffset(layout.value, viewport.value), scale = viewZoom.value / 100
   return rect ? { x: offset.x + rect.x * scale, y: offset.y + (rect.y + rect.height) * scale } : undefined
 })
 const noteHoverStyle = computed(() => {
   const hover = noteHover.value
   if (!hover) return { display: 'none' }
-  const offset = sceneOffset(layout.value, viewport.value), scale = props.zoom / 100
+  const offset = sceneOffset(layout.value, viewport.value), scale = viewZoom.value / 100
   return { left: `${offset.x + hover.glyph.rect.x * scale}px`, top: `${offset.y + hover.glyph.rect.y * scale}px`,
     width: `${Math.max(1, hover.glyph.rect.width * scale)}px`, height: `${Math.max(1, hover.glyph.rect.height * scale)}px` }
 })
@@ -1080,6 +1128,7 @@ watch(documentWorkerFactories, workers => {
   if (!disposed && active) relayout()
 }, { flush: 'sync' })
 watch(interactionTheme, requestDraw)
+watch(workbenchColors, requestDraw)
 watch(() => props.activeContentControlId, () => {
   if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(false)
   requestDraw()
@@ -1118,31 +1167,86 @@ watch(caretBlinkEnabled, enabled => {
   if (changed && documentVisible.value) scheduleDraw()
 }, { immediate: true, flush: 'sync' })
 watch(()=>props.selectedDrawingRefs,()=>{if(drawingGesture.value&&!drawingGestureCurrent())cancelDrawingGesture();requestDraw()},{deep:true})
-watch(()=>[props.model,props.host,props.zoom],cancelDrawingGesture)
-watch(() => [props.model, props.host, props.zoom], cancelShapeGesture)
-watch(() => props.zoom, (zoom) => {
+watch(()=>[props.model,props.host,viewZoom.value],cancelDrawingGesture)
+watch(() => [props.model, props.host, viewZoom.value], cancelShapeGesture)
+watch([viewZoom, horizontalView, () => fitOptions.value.mode, () => fitOptions.value.target, fitAvailableWidth] as const, ([zoom, horizontal, mode], previous) => {
   clearNoteHover()
   cancelSelectionDrag()
+  documentScrollbars.cancel(); cancelDrawingGesture(); cancelShapeGesture(); cancelImageGesture(); freehand.cancel()
+  closeObjectContexts(); clearHyperlinkHover(); chartContentHover.clear()
   tableOverlay.value?.cancelInteraction()
   const offset = zoomedDocumentScrollOffset(layout.value, viewport.value, zoom)
-  const restoreVersion = viewportRestoreVersion
-  viewport.value = { ...viewport.value, zoom }
+  // DocPageLayoutService resets X when applying fit positioning, including
+  // target/padding changes; normal user zoom retains its existing anchor.
+  if (mode === 'fit-width' || previous[2] !== mode || previous[3] !== fitOptions.value.target) offset.left = 0
+  const source = displayModel.value, sourceModel = props.model, canonical = sourceLayout.value,
+    root = scrollRef.value, renderHost = hostRef.value, host = props.host && { ...props.host },
+    inspection = props.inspectionHost && { ...props.inspectionHost }, user = props.permissionContext?.userId,
+    generation = layoutGeneration, restoreVersion = viewportRestoreVersion, version = ++viewTransformVersion
+  viewport.value = { ...viewport.value, zoom, ...horizontal }
   requestDraw()
   void nextTick(() => {
-    if (disposed || props.zoom !== zoom || !scrollRef.value || restoreVersion !== viewportRestoreVersion) return
-    scrollRef.value.scrollLeft = offset.left
-    scrollRef.value.scrollTop = offset.top
+    if (!root?.isConnected || !renderHost?.isConnected || root !== scrollRef.value || renderHost !== hostRef.value
+      || disposed || !active || !scrollbarViewAllowed.value || viewZoom.value !== zoom || version !== viewTransformVersion
+      || restoreVersion !== viewportRestoreVersion || sourceModel !== props.model || source !== displayModel.value
+      || canonical !== sourceLayout.value || generation !== layoutGeneration || layoutSource !== source
+      || user !== props.permissionContext?.userId || !sameDocumentBlockHost(host, props.host)
+      || !sameDocumentBlockHost(inspection, props.inspectionHost)) return
+    root.scrollLeft = offset.left
+    root.scrollTop = offset.top
     syncViewport('zoom')
+  })
+}, { flush: 'pre' })
+watch([() => props.container, () => fitOptions.value.target, () => props.model,
+  () => props.permissionContext?.userId, scrollbarViewAllowed, scrollRef], bindFitContainer, { flush: 'post' })
+watch([() => props.pageLayoutType, () => props.pageMarginLeft, () => props.pageMarginTop] as const, (_current, previous) => {
+  documentScrollbars.cancel(); cancelDrawingGesture(); cancelShapeGesture(); cancelImageGesture(); freehand.cancel(); cancelSelectionDrag()
+  tableOverlay.value?.cancelInteraction(); closeObjectContexts(); clearHyperlinkHover(); clearNoteHover()
+  const before = projectDocumentPagePresentation(sourceLayout.value,
+    { pageLayoutType: previous[0], pageMarginLeft: previous[1], pageMarginTop: previous[2] })
+  const view = viewport.value, location = documentViewportLocation(before, view), page = location.pageIndex === undefined ? undefined : before.pages[location.pageIndex]
+  const ratio = viewZoom.value / 100, offset = sceneOffset(before, view)
+  const anchor = page && ratio > 0 && { index: page.index,
+    x: Math.max(0, Math.min(page.width, (view.width / 2 - offset.x) / ratio - page.x)),
+    y: Math.max(0, Math.min(page.height, (view.height / 2 - offset.y) / ratio - page.y)) }
+  const source = displayModel.value, sourceModel = props.model, canonical = sourceLayout.value,
+    root = scrollRef.value, renderHost = hostRef.value, host = props.host && { ...props.host },
+    inspection = props.inspectionHost && { ...props.inspectionHost }, user = props.permissionContext?.userId,
+    generation = layoutGeneration, version = ++viewportRestoreVersion
+  const current = () => !!root?.isConnected && !!renderHost?.isConnected && root === scrollRef.value && renderHost === hostRef.value
+    && active && !disposed && scrollbarViewAllowed.value && sourceModel === props.model && source === displayModel.value
+    && canonical === sourceLayout.value && generation === layoutGeneration && viewZoom.value / 100 === ratio
+    && sameDocumentBlockHost(host, props.host) && sameDocumentBlockHost(inspection, props.inspectionHost)
+    && user === props.permissionContext?.userId && version === viewportRestoreVersion && layoutSource === source
+  pendingScrollRestore = undefined
+  if (current()) {
+    emit('layout', pagePresentationLayout.value, source, canvasOwner)
+    publishLayoutState(!layoutController)
+  }
+  requestDraw()
+  void nextTick(() => {
+    if (!current() || !root) return
+    const next = anchor && layout.value.pages[anchor.index]
+    if (next && anchor) {
+      const origin = sceneOffset(layout.value, { ...viewport.value, scrollLeft: 0, scrollTop: 0 })
+      root.scrollLeft = Math.max(0, origin.x + (next.x + anchor.x) * ratio - view.width / 2)
+      root.scrollTop = Math.max(0, (next.y + anchor.y) * ratio - view.height / 2)
+    }
+    syncViewport('layout')
   })
 })
 
-onActivated(() => { active = true; contentControlActive.value = true; void nextTick(() => { resize(); relayout() }) })
+onActivated(() => { active = true; contentControlActive.value = true; void nextTick(() => {
+  if (!active || disposed || !scrollRef.value?.isConnected) return
+  bindFitContainer(); resize(); relayout()
+}) })
 onDeactivated(() => {
   closeObjectContexts()
   drawingControlOwner.clear()
   chartContentHover.clear()
   clearHyperlinkHover()
   active = false
+  disconnectFitContainer()
   clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress()
   cancelDrawingGesture();cancelShapeGesture()
@@ -1191,6 +1295,7 @@ onMounted(async () => {
   fontSet?.addEventListener('loadingdone', fontsChanged)
   fontSet?.addEventListener('loadingerror', fontsChanged)
   void fontSet?.ready.then(() => { if (!disposed) fontsChanged() })
+  bindFitContainer()
   resize()
   relayout()
   try {
@@ -1218,6 +1323,7 @@ onUnmounted(() => {
   viewportDocument?.defaultView?.removeEventListener('blur',cancelObjectUiOnBlur)
   drawingControlOwner.clear()
   disposed = true
+  disconnectFitContainer()
   clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress(); textPreparation.dispose()
   fontRegistry?.dispose(); glyphRaster?.dispose(); fontRegistry = undefined; glyphRaster = undefined
@@ -1248,8 +1354,45 @@ onUnmounted(() => {
   images.forEach((image) => { image.onload = null; image.onerror = null; image.src = '' })
 })
 
+function disconnectFitContainer() {
+  fitContainerGeneration++
+  fitContainerObserver?.disconnect()
+  fitContainerObserver = undefined
+  fitContainerElement = undefined
+}
+
+function fitContainerMeasurement(element: HTMLElement | undefined): number | undefined {
+  const width = element?.isConnected ? element.clientWidth : undefined
+  return width != null && Number.isFinite(width) && width > 0 ? width : undefined
+}
+
+function bindFitContainer() {
+  disconnectFitContainer()
+  const root = scrollRef.value, renderHost = hostRef.value
+  if (!active || disposed || !root?.isConnected || !renderHost?.isConnected || !scrollbarViewAllowed.value) return
+  const element = fitOptions.value.target === 'container' ? resolveDocumentFitContainer(props.container, root.ownerDocument) : undefined
+  fitContainerElement = element
+  fitContainerWidth.value = fitContainerMeasurement(element)
+  if (!element) return
+  const generation = fitContainerGeneration, source = props.model, user = props.permissionContext?.userId,
+    configured = props.container
+  fitContainerObserver = new ResizeObserver(() => {
+    if (!active || disposed || generation !== fitContainerGeneration || element !== fitContainerElement
+      || root !== scrollRef.value || renderHost !== hostRef.value || !root.isConnected || !renderHost.isConnected
+      || source !== props.model || user !== props.permissionContext?.userId || configured !== props.container
+      || !scrollbarViewAllowed.value) return
+    fitContainerWidth.value = fitContainerMeasurement(element)
+  })
+  fitContainerObserver.observe(element)
+}
+
 function resize() {
   if (!scrollRef.value) return
+  if (active && !disposed && scrollbarViewAllowed.value) {
+    const element = fitOptions.value.target === 'container' ? resolveDocumentFitContainer(props.container, scrollRef.value.ownerDocument) : undefined
+    if (element !== fitContainerElement) bindFitContainer()
+    else fitContainerWidth.value = fitContainerMeasurement(element)
+  }
   const width = scrollRef.value.clientWidth
   const height = scrollRef.value.clientHeight
   const dpr = Math.max(1, window.devicePixelRatio || 1)
@@ -1283,7 +1426,7 @@ function onDocumentVisibilityChange() {
   if(!documentVisible.value)cancelObjectUiOnBlur()
   if (documentVisible.value) scheduleDraw()
 }
-function cancelObjectUiOnBlur(){closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture()}
+function cancelObjectUiOnBlur(){closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();documentScrollbars.cancel()}
 
 function relayout() {
   if (disposed || !active || !hostRef.value) return
@@ -1337,7 +1480,7 @@ function relayout() {
 }
 
 function publishPreparedLayout(source: DocumentModel, generation: number) {
-  codeScrollOffsets.value = clampDocumentCodeScrollOffsets(sourceLayout.value, codeScrollOffsets.value, sourceCodeScrollRegions.value)
+  codeScrollOffsets.value = clampDocumentCodeScrollOffsets(pagePresentationLayout.value, codeScrollOffsets.value, sourceCodeScrollRegions.value)
   const oleImages = new Set(officeOleCarriers(source).filter(carrier => carrier.kind === 'document').map(carrier => carrier.kind === 'document' ? carrier.imageId : undefined))
   const layoutImages = [...layout.value.images, ...(layout.value.auxiliaryContent ?? []).flatMap(content => content.images),
     ...(layout.value.noteDecorations ?? []).flatMap(content => content.images)].filter(image => !oleImages.has(image.blockId))
@@ -1358,7 +1501,7 @@ function publishPreparedLayout(source: DocumentModel, generation: number) {
     images.set(image.src, source)
     source.src = image.src
   }
-  emit('layout', sourceLayout.value, source)
+  emit('layout', pagePresentationLayout.value, source, canvasOwner)
   publishLayoutState(true)
   publishViewport('layout')
   void nextTick(() => {
@@ -1434,6 +1577,13 @@ function prepareScene() {
   appendDocumentWatermarkScene(scene, watermarkCanvas.sceneOptions.value)
   const ink = freehand.preview(viewport.value.zoom / 100, sceneOffset(layout.value, viewport.value))
   if (ink) scene.commands.push(ink)
+  if (scrollbarViewAllowed.value) scene.commands.push(...documentScrollbarCommands(documentScrollbars.geometry(), {
+    track: interactionTint(workbenchColors.value?.['gray.0'] ?? token.value.colorBgContainer, .5),
+    border: interactionTint(workbenchColors.value?.['gray.0'] ?? token.value.colorBgContainer, .7),
+    thumb: workbenchColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
+    hover: workbenchColors.value?.['gray.400'] ?? token.value.colorTextTertiary,
+    active: workbenchColors.value?.['gray.500'] ?? token.value.colorTextSecondary, tokens: workbenchColors.value,
+  }, effectiveScrollbarConfig.value, documentScrollbars.hover.value, documentScrollbars.dragging.value))
   return retainDocumentCaretScene(scene, caretCommands)
 }
 
@@ -1454,10 +1604,11 @@ function onScroll() {
     && viewport.value.scrollTop === scrollRef.value.scrollTop) return
   clearHyperlinkHover(); emit('hyperlink-hover-end')
   clearNoteHover()
-  syncViewport('scroll')
+  syncViewport('scroll', documentScrollbars.dragging.value ? 'dragging' : undefined)
 }
 
 function onWheel(event: WheelEvent) {
+  if (documentScrollbars.dragging.value) { event.preventDefault(); return }
   const root = viewportRootRef.value
   if (!active || !props.wheelZoomEnabled || event.defaultPrevented || !(event.ctrlKey || event.metaKey)
     || !root?.contains(root.ownerDocument.activeElement)) return
@@ -1466,26 +1617,27 @@ function onWheel(event: WheelEvent) {
   emit('wheel-zoom', event)
 }
 
-function syncViewport(reason: NonNullable<DocumentViewportLocation['reason']>) {
+function syncViewport(reason: NonNullable<DocumentViewportLocation['reason']>, scrollbar?: DocumentViewportLocation['scrollbar']) {
   if (!scrollRef.value) return
   const { scrollLeft, scrollTop } = scrollRef.value
   const changed = viewport.value.scrollLeft !== scrollLeft || viewport.value.scrollTop !== scrollTop
   if (changed) viewport.value = { ...viewport.value, scrollLeft, scrollTop }
-  else if (reason === 'scroll') return
-  publishViewport(reason)
+  else if (reason === 'scroll' && !scrollbar) return
+  publishViewport(reason, scrollbar)
   requestDraw()
 }
 
-function publishViewport(reason: NonNullable<DocumentViewportLocation['reason']>) {
+function publishViewport(reason: NonNullable<DocumentViewportLocation['reason']>, scrollbar?: DocumentViewportLocation['scrollbar']) {
   if (!active || disposed || layout.value.inspectionHost) return
   const location = documentViewportLocation(layout.value, viewport.value)
-  if (location.pageIndex != null) emit('active-page', location.pageIndex)
-  emit('viewport-change', { ...location, reason })
+  const source = !preview.value && layoutSource === props.model ? layoutSource : undefined
+  if (source && location.pageIndex != null) emit('active-page', location.pageIndex)
+  emit('viewport-change', { ...location, reason, ...(scrollbar ? { scrollbar } : {}) }, source, canvasOwner)
 }
 
 function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>, insideViewport = false): { x: number; y: number } | undefined {
   const element = scrollRef.value
-  if (!element) return undefined
+  if (!element || viewZoom.value <= 0 || !Number.isFinite(viewZoom.value)) return undefined
   // Keep the prepared transformer placement and content hit conversion on the
   // same native scroll position before a delayed scroll notification arrives.
   syncViewport('scroll')
@@ -1494,7 +1646,7 @@ function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>, in
   // Native scrolling can precede its scroll notification. Hit testing must use
   // the current scroll position even when the next Canvas frame is still queued.
   const offset = sceneOffset(layout.value, { ...viewport.value, scrollLeft: element.scrollLeft, scrollTop: element.scrollTop })
-  return { x: (local.x - offset.x) / (props.zoom / 100), y: (local.y - offset.y) / (props.zoom / 100) }
+  return { x: (local.x - offset.x) / (viewZoom.value / 100), y: (local.y - offset.y) / (viewZoom.value / 100) }
 }
 
 function pointFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): DocumentPoint | undefined {
@@ -1612,6 +1764,7 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
 }
 
 function pointerDown(event: PointerEvent) {
+  if (documentScrollbars.pointerDown(event)) return
   chartContentHover.clear()
   clearContentControlHover()
   if (!active || disposed || event.button !== 0 || composing.value || storyComposing.value) return
@@ -1687,14 +1840,14 @@ function pointerDown(event: PointerEvent) {
           const members = documentImageBatchMembers(editingModel.value, editingLayout.value, ids, imageHit.page)
           assertDocumentImageBatchMembers(editingModel.value, members)
           imageGesture.value = { target, members, rectangle: documentImageBatchBounds(members), corner: corner || undefined, rotate,
-            start: coordinates, pointerId: event.pointerId, zoom: props.zoom }
+            start: coordinates, pointerId: event.pointerId, zoom: viewZoom.value }
           updateImageCursor({rectangle:imageHit,handle:imageControl?.kind})
         } catch (cause) { cancelSelectionDrag(); emit('notify', cause instanceof Error ? cause.message : String(cause)) }
         return
       }
       const page = layout.value.pages[imageHit.page]
       imageGesture.value = { target, image: { ...image }, rectangle: { ...imageHit }, corner: corner || undefined, rotate,
-        start: coordinates, pageOrigin: { x: page?.x ?? 0, y: page?.y ?? 0 }, pointerId: event.pointerId, zoom: props.zoom, canvasResize:true }
+        start: coordinates, pageOrigin: { x: page?.x ?? 0, y: page?.y ?? 0 }, pointerId: event.pointerId, zoom: viewZoom.value, canvasResize:true }
       updateImageCursor({rectangle:imageHit,handle:imageControl?.kind})
     }, ids, preserveSelection)
     requestDraw(); return
@@ -1856,6 +2009,11 @@ function contextMenu(event: MouseEvent) {
 }
 
 function pointerMove(event: PointerEvent) {
+  if ((documentScrollbars.dragging.value || !drawingGesture.value && !shapeGesture.value && !imageGesture.value
+    && selectionPointerId.value === undefined && !freehandMode.value) && documentScrollbars.pointerMove(event)) {
+    drawingCursor.value = undefined; chartContentHover.clear(); clearContentControlHover(); clearHyperlinkHover(); clearNoteHover(); hoverTable.value = undefined
+    return
+  }
   if (freehand.move(event) || freehandMode.value) { drawingCursor.value = undefined; return }
   if ((drawingGesture.value && drawingGesture.value.pointerId !== event.pointerId) || (shapeGesture.value && shapeGesture.value.pointerId !== event.pointerId)
     || (imageGesture.value && imageGesture.value.pointerId !== event.pointerId)) return
@@ -1988,12 +2146,14 @@ function overlayDragPointer(pointer?: DocumentTableDragPointer) {
 }
 
 function onLostCapture(event: PointerEvent) {
+  documentScrollbars.lostCapture(event)
   freehand.end(event)
   if (drawingGesture.value?.pointerId === event.pointerId) cancelDrawingGesture()
   if (shapeGesture.value?.pointerId === event.pointerId) cancelShapeGesture()
   if (imageGesture.value?.pointerId === event.pointerId) cancelImageGesture()
 }
 function pointerUp(event: PointerEvent) {
+  if (documentScrollbars.pointerUp(event)) return
   if (freehand.end(event)) return
   if (event.type === 'pointercancel') clearContentControlHover()
   if(drawingPointerUp(event))return
@@ -2517,11 +2677,15 @@ function paste(event: ClipboardEvent) {
 
 function scrollToPage(index: number) {
   const page = layout.value.pages[index]
-  if (page && scrollRef.value) scrollRef.value.scrollTo({ top: Math.max(0, page.y * props.zoom / 100 - 16), behavior: 'smooth' })
+  const origin = sceneOffset(layout.value, { ...viewport.value, scrollLeft: 0, scrollTop: 0 })
+  if (page && scrollRef.value) scrollRef.value.scrollTo({ ...(layout.value.pageLayoutType === 'horizontal'
+    ? { left: Math.max(0, origin.x + page.x * viewZoom.value / 100 - 16) } : { top: Math.max(0, page.y * viewZoom.value / 100 - 16) }), behavior: 'smooth' })
 }
 function scrollToBlock(id: string) {
   const line = editingLayout.value.lines.find((candidate) => (candidate.target.cellBlockId ?? candidate.target.blockId) === id)
-  if (line && scrollRef.value) scrollRef.value.scrollTo({ top: Math.max(0, line.y * props.zoom / 100 - 28), behavior: 'smooth' })
+  const origin = sceneOffset(layout.value, { ...viewport.value, scrollLeft: 0, scrollTop: 0 })
+  if (line && scrollRef.value) scrollRef.value.scrollTo({ top: Math.max(0, line.y * viewZoom.value / 100 - 28),
+    ...(layout.value.pageLayoutType === 'horizontal' ? { left: Math.max(0, origin.x + line.x * viewZoom.value / 100 - 28) } : {}), behavior: 'smooth' })
 }
 function captureScrollOffset(): DocumentScrollOffset | undefined {
   const element = scrollRef.value
@@ -2562,22 +2726,34 @@ function applyPendingScrollRestore() {
 function revealStory(target: StoryLocation) {
   const entry = layout.value.pageHeaderFooters[target.page], el = scrollRef.value
   if (!entry || entry.isParityBlank || !el) return
-  const y = (target.area === 'header' ? entry.headerTop : entry.footerBottom) * props.zoom / 100
+  const y = (target.area === 'header' ? entry.headerTop : entry.footerBottom) * viewZoom.value / 100
+  if (layout.value.pageLayoutType === 'horizontal') {
+    const origin = sceneOffset(layout.value, { ...viewport.value, scrollLeft: 0, scrollTop: 0 })
+    const left = origin.x + entry.x * viewZoom.value / 100
+    if (left < el.scrollLeft + 30 || left > el.scrollLeft + el.clientWidth - 30) el.scrollLeft = Math.max(0, left - 16)
+  }
   if (y < el.scrollTop + 30 || y > el.scrollTop + el.clientHeight - 30) el.scrollTop = Math.max(0, y - el.clientHeight / 2)
   focus()
 }
 /** SDT navigation closes value UI without canceling the document's text/IME session. */
 function cancelContentControlPopup() { pendingContentControlFocus = undefined; contentControlOverlay.value?.cancelInteraction() }
 function cancelInput(refocus = true) { clearHyperlinkHover(); clearContentControlHover(); cancelDrawingGesture(); cancelShapeGesture(); freehand.cancel(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
-defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, isBodyComposing: () => composing.value })
+defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, getLayoutOwner: () => canvasOwner, isBodyComposing: () => composing.value })
 </script>
 
 <template>
   <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle" @wheel="onWheel">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" :style="{ cursor: freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { chartContentHover.clear(); if (!drawingGesture && !shapeGesture && !imageGesture) drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" :style="{ cursor: documentScrollbars.hover.value || documentScrollbars.dragging.value ? 'default' : freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { documentScrollbars.leave(); chartContentHover.clear(); if (!drawingGesture && !shapeGesture && !imageGesture) drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else doubleClick(event) }" @contextmenu="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else contextMenu(event) }">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
+    <Tooltip v-if="scrollbarTooltip" :open="true" :trigger="[]" :title="scrollbarTooltipLabel" :unique="false" placement="left" :arrow="false"
+      :align="{ offset: [0, 0] }" :auto-adjust-overflow="false" destroy-on-hidden fresh
+      :styles="{ root: { pointerEvents: 'none' }, container: { pointerEvents: 'none', whiteSpace: 'nowrap', padding: '4px 8px',
+        fontSize: '12px', fontWeight: 500, lineHeight: '16px', fontVariantNumeric: 'tabular-nums', color: token.colorTextSecondary,
+        background: token.colorBgElevated, border: `1px solid ${token.colorBorder}`, borderRadius: '4px', boxShadow: token.boxShadowSecondary } }">
+      <span aria-hidden="true" class="document-scrollbar-tooltip-anchor" :style="{ left: scrollbarTooltip.left + 'px', top: scrollbarTooltip.top + 'px' }" />
+    </Tooltip>
     <Tooltip v-if="chartHover?.text" :open="true" :trigger="[]" :title="chartHover.text" :unique="false" placement="top" :arrow="false" fresh
       :styles="{ root: { pointerEvents: 'none' }, container: { whiteSpace: 'pre-line' } }">
       <span aria-hidden="true" class="document-chart-hover-anchor" :style="{ left: chartHover.x + 'px', top: chartHover.y + 'px' }" />
@@ -2615,7 +2791,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @command="dispatchCommand" />
     <DocumentStructuredOverlay ref="structuredOverlay" :source="model" :model="displayEditingModel" :layout="editingLayout" :source-layout="sourceEditingLayout" :code-scroll-regions="sourceCodeScrollRegions" :selection="displaySelection" :viewport="viewport"
       :host="host" :permission="permissionContext" :capture-input-session="captureInputSession" :code-scroll-offsets="codeScrollOffsets" :content-control-label="!!activeContentControl && activeContentControl.appearance !== 'hidden'"
-      :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
+      :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :chart-command-disabled="chartCommandDisabled"
       @command="dispatchStructuredCommand" @operation="dispatchStructuredOperation" @code-scroll="scrollCode" @focus="focusStructured" />
    <Popover :open="!!noteHover" placement="bottomLeft" :title="noteHover ? `${noteHover.preview.kind === 'footnote' ? '脚注' : '尾注'} ${noteHover.preview.label}` : ''">
       <template #content>
@@ -2647,7 +2823,9 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 <style scoped>
 .document-canvas-viewport { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--document-viewport-background); }
 .document-surface { position: absolute; inset: 0; pointer-events: none; }
-.document-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; touch-action: none; direction: ltr; cursor: text; outline: none; }
+.document-scroll { position: absolute; inset: 0; overflow: auto; scrollbar-width: none; overscroll-behavior: contain; touch-action: none; direction: ltr; cursor: text; outline: none; }
+.document-scroll::-webkit-scrollbar { display: none; }
+.document-scrollbar-tooltip-anchor { position: absolute; width: 0; height: 0; pointer-events: none; }
 .document-chart-hover-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .document-scroll.document-freehand-active { cursor: crosshair; }
 .document-scroll-spacer { pointer-events: none; }

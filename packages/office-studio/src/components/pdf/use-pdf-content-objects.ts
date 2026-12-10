@@ -1,9 +1,11 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { insertPdfDivider } from '../../api/pdf-divider.ts'
+import { PDF_DIVIDER_DEFAULT_WIDTH } from '../../features/pdf/pdf-divider-properties.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { pdfStructuredKind } from '../../features/pdf/pdf-structured-content.ts'
+import { withPdfTextInsertionDefaults } from '../../features/pdf/pdf-content-text-defaults.ts'
 import { pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { movedObjectBounds, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
@@ -136,7 +138,7 @@ export function usePdfContentObjects(options: {
       return
     }
     try {
-      const id = owner.pdf.addContentObject(owner.pageId, input)
+      const id = owner.pdf.addContentObject(owner.pageId, withPdfTextInsertionDefaults(input, options.page()))
       if (!id || !sameView(owner)) return
       if (!select(id, false) || !sameView(owner) || selected.value?.id !== id) return
       if (input.kind === 'text' || pdfStructuredKind(input.kind)) focusText.value++
@@ -152,10 +154,8 @@ export function usePdfContentObjects(options: {
       || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addContentObject, owner.pdf.getId()).length) return false
     const page = owner.pdf.getPageById(owner.pageId)
     if (!page) return false
-    const [width, height] = geometry.rotation % 180 === 0 ? [geometry.width, geometry.height] : [geometry.height, geometry.width]
-    const dividerWidth = Math.min(200, width * .8)
     try {
-      const divider = insertPdfDivider(page, { left: (width - dividerWidth) / 2, top: height / 2, width: dividerWidth })
+      const divider = insertPdfDivider(page, { strokeWidth: PDF_DIVIDER_DEFAULT_WIDTH })
       if (!sameView(owner)) return true
       cancelImage()
       options.stopOtherTools()
@@ -175,16 +175,18 @@ export function usePdfContentObjects(options: {
     return true
   }
 
-  function confirmImage(file: File): void {
+  function confirmImage(file: File, placement: 'center' | 'manual' = 'center'): void {
     const request = imageRequest.value
     if (!request || imageTask || !owns(request.owner)) return
     if (request.target) { void processImage(request.owner, file, { id: request.target }); return }
+    if (placement === 'center') { void processImage(request.owner, file, {}); return }
+    if (placement !== 'manual') return
     stagedImage = { owner: request.owner, file }
     mode.value = 'image'
     imageRequest.value = undefined
   }
 
-  async function processImage(owner: Context, file: File, target: { id: string } | { bounds: PdfObjectBounds }): Promise<void> {
+  async function processImage(owner: Context, file: File, target: { id: string } | { bounds?: PdfObjectBounds }): Promise<void> {
     const task = new AbortController()
     const { signal } = task
     imageTask = task
@@ -196,18 +198,20 @@ export function usePdfContentObjects(options: {
         return 'id' in target ? owner.pdf.replaceImage(owner.pageId, target.id, file, { signal }) : owner.pdf.addImage(owner.pageId, file, target.bounds, { signal })
       }, signal, false)
       if (imageTask !== task || !sameView(owner) || !options.editable.value) return
-      if (!result) throw new Error('图片命令未提交。')
+      if ('id' in target ? result !== true : typeof result !== 'string' || !result) throw new Error('图片命令未提交。')
       if ('id' in target) {
         restoreImageFocus = capture()
         imageRequest.value = undefined
       } else if (typeof result === 'string') {
         stagedImage = undefined
+        restoreImageFocus = capture()
+        imageRequest.value = undefined
         select(result, false)
         restoreSoon()
       }
     } catch (reason) {
       if (imageTask !== task || signal.aborted || !sameView(owner)) return
-      if ('id' in target) imageError.value = reason instanceof Error ? reason.message : '无法替换 PDF 图片。'
+      if (imageRequest.value?.owner === owner) imageError.value = reason instanceof Error ? reason.message : '无法处理 PDF 图片。'
       else if (!(reason instanceof DOMException && reason.name === 'AbortError')) options.report(reason)
     } finally {
       if (imageTask === task) { imageTask = undefined; imageBusy.value = false }

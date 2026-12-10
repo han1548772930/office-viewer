@@ -40,7 +40,91 @@ function fixture() {
   return { page, objects, lock: () => { editable = false }, updates: () => updates, removals: () => removals }
 }
 
+function expectPlacement(actual: Readonly<{ left: number; top: number; width: number; height: number }>, expected: Readonly<{ left: number; top: number; width: number; height: number }>) {
+  for (const key of ['left', 'top', 'width', 'height'] as const) expect(actual[key]).toBeCloseTo(expected[key])
+}
+
 describe('authorable PDF paragraphs, lists, and tables', () => {
+  test('insertion applies paragraph resizeShape and list none without changing legacy omitted fields', () => {
+    const { page } = fixture()
+    page.getGeometry = () => ({ id: 'page', sourceIndex: null, width: 400, height: 600, rotation: 0 })
+    const paragraph = insertPdfParagraph(page, { text: 'Paragraph' }), list = insertPdfList(page, { text: 'List', kind: 'ordered', preset: 'orderedDecimalDot' })
+    expect(paragraph.getData()).toMatchObject({ autoFit: 'resizeShape', autoFitMinHeight: 54 })
+    expect(list.getData()).toMatchObject({ autoFit: 'none' })
+    expect(insertPdfParagraph(page, { text: 'Explicit', autoFit: 'none', autoFitMinHeight: 0 }).getData())
+      .toMatchObject({ autoFit: 'none', autoFitMinHeight: 0 })
+    expect(insertPdfTextBox(page, { text: 'Simple' }).getData().autoFit).toBeUndefined()
+    const legacy = normalizeContentObject({ kind: 'paragraph', bounds: [.1, .1, .8, .3],
+      body: { kind: 'paragraph', blocks: [{ id: 'old', text: 'Legacy' }] } })
+    expect(Object.hasOwn(legacy, 'autoFit')).toBe(false)
+    expect(Object.hasOwn(legacy, 'autoFitMinHeight')).toBe(false)
+    expect(() => normalizeContentObject({ ...legacy, autoFit: 'unknown' as never })).toThrow()
+    expect(() => normalizeContentObject({ ...legacy, autoFitMinHeight: NaN })).toThrow()
+  })
+  test('new text uses fixed-version defaults while explicit authors and legacy objects retain their styles', () => {
+    const { page } = fixture()
+    const text = insertPdfTextBox(page, { text: 'New text' })
+    const paragraph = insertPdfParagraph(page, { text: 'New paragraph' })
+    const list = insertPdfList(page, { text: 'New list', kind: 'ordered', preset: 'orderedDecimalDot' })
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 1, cellTexts: ['New cell'] })
+    for (const element of [text, paragraph, list, table]) {
+      expect(element.getData()).toMatchObject({ fontName: 'Arial', fontSize: 12, textColor: [17 / 255, 17 / 255, 17 / 255] })
+    }
+    text.setText('Edited text').setTextStyle({ italic: true })
+    expect(text.getData()).toMatchObject({ fontName: 'Arial', textColor: [17 / 255, 17 / 255, 17 / 255], italic: true })
+    const custom = insertPdfTextBox(page, { text: 'Author', fontFamily: 'Courier', fontSize: 18, fill: '#369', bold: false })
+    expect(custom.getData()).toMatchObject({ fontName: 'Courier', fontSize: 18, textColor: [.2, .4, .6], bold: false })
+    const customTable = insertPdfTable(page, { rowCount: 1, columnCount: 1, fontFamily: 'Times-Roman', fill: '#000000',
+      defaultCellStyle: { fontFamily: 'Courier', fontColor: '#ff0000' } })
+    expect(customTable.getData()).toMatchObject({ fontName: 'Times-Roman', textColor: [0, 0, 0],
+      body: { defaultCellStyle: { fontFamily: 'Courier', fontColor: [1, 0, 0] } } })
+    const legacyId = page.addContentObject({ kind: 'text', text: 'Legacy', bounds: [.1, .1, .4, .3] })!
+    const legacy = getPdfTextBoxes(page).find(box => box.getId() === legacyId)!
+    legacy.setText('Legacy edit')
+    expect(legacy.getData()).toMatchObject({ fontName: 'Helvetica', fontSize: 12, textColor: [0, 0, 0] })
+  })
+
+  test('omitted Facade coordinates use the fixed physical-page insertion frames', () => {
+    const { page } = fixture()
+    page.getGeometry = () => ({ id: 'page', sourceIndex: null, width: 400, height: 600, rotation: 0 })
+    const text = insertPdfTextBox(page, { text: 'Text' })
+    expectPlacement(text.getTransform(), { left: 134, top: 144, width: 132, height: 33 })
+    const paragraph = insertPdfParagraph(page, { text: 'Paragraph' })
+    expectPlacement(paragraph.getTransform(), { left: 36, top: 192, width: 328, height: 54 })
+    const list = insertPdfList(page, { text: 'List', kind: 'ordered', preset: 'orderedDecimalDot' })
+    expectPlacement(list.getTransform(), { left: 65, top: 144, width: 270, height: 135 })
+    const table = insertPdfTable(page, { rowCount: 3, columnCount: 4 })
+    expectPlacement(table.getTransform(), { left: 56, top: 168, width: 288, height: 81 })
+    const overridden = insertPdfTextBox(page, { text: 'Explicit', left: 0, height: 18 })
+    expectPlacement(overridden.getTransform(), { left: 0, top: 144, width: 132, height: 18 })
+  })
+
+  test('rotated Facade defaults match the pending Canvas frame while explicit displayed points remain accepted', () => {
+    const { page } = fixture()
+    const text = insertPdfTextBox(page, { text: 'Rotated' })
+    const transform = text.getTransform()
+    expect(transform.left).toBeCloseTo(423)
+    expect(transform.top).toBeCloseTo(134)
+    expect(transform.width).toBeCloseTo(33)
+    expect(transform.height).toBeCloseTo(132)
+    const explicit = insertPdfTextBox(page, { text: 'Explicit', left: 60, top: 20, width: 120, height: 48 })
+    expectPlacement(explicit.getTransform(), { left: 60, top: 20, width: 120, height: 48 })
+  })
+
+  test('modern table creation keeps defaults with options-only input and persists authored inheritance', () => {
+    const { page } = fixture()
+    const optionsOnly = insertPdfTable(page, { rowCount: 1, columnCount: 1, options: { firstRow: true, bandRow: false } })
+    expect(optionsOnly.getTheme()).toEqual({ styleId: 'univerPrimaryPlainGrid', options: { firstRow: true, bandRow: false } })
+    const presetOnly = insertPdfTable(page, { rowCount: 1, columnCount: 1, styleId: 'univerBlueMediumStrongHeader' })
+    expect(presetOnly.getTheme()).toEqual({ styleId: 'univerBlueMediumStrongHeader', options: { bandRow: true } })
+    const custom = insertPdfTable(page, { rowCount: 1, columnCount: 1, snapshot: { id: 'author', name: 'Author', firstRow: { fill: '#123456' } },
+      defaultCellStyle: { fontFamily: 'Courier', fontColor: '#369' } })
+    expect(custom.getTheme()).toMatchObject({ styleId: 'author', options: { bandRow: true }, snapshot: { id: 'author' } })
+    expect(custom.getData().body.defaultCellStyle).toMatchObject({ fontFamily: 'Courier', fontColor: [.2, .4, .6] })
+    const legacy = insertPdfTable(page, { rowCount: 1, columnCount: 1, styleId: 'dark' })
+    expect(legacy.getTheme()).toEqual({ styleId: 'dark', options: undefined })
+    expect(() => insertPdfTable(page, { rowCount: 1, columnCount: 1, styleId: '' })).toThrow(/theme/)
+  })
   test('point-positioned text boxes edit the same object and retain untouched style and history', () => {
     const { page, lock, updates } = fixture()
     const box = insertPdfTextBox(page, { id: 'label', text: '季度 A', left: 36, top: 24, width: 120, height: 48, fill: '#36f' })
@@ -49,7 +133,12 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     box.setText('季度 B').setTextStyle({ bold: true }).setText('季度 B')
     expect(updates()).toBe(2)
     expect(box.getData()).toMatchObject({ text: '季度 B', bold: true, textColor: [.2, .4, 1] })
-    expect(() => box.setTextStyle({ italic: true }, { start: 1, end: 2 })).toThrow(/Partial/)
+    box.setTextStyle({ italic: true, baseline: 'superscript', textBackgroundColor: '#ffff00' }, { start: 1, end: 2 })
+    expect(box.getTextRuns()).toEqual([
+      expect.objectContaining({ start: 0, end: 1, italic: false, bold: true }),
+      expect.objectContaining({ start: 1, end: 2, italic: true, baseline: 'superscript', textBackgroundColor: [1, 1, 0] }),
+      expect.objectContaining({ start: 2, end: 4, italic: false, bold: true }),
+    ])
     lock()
     expect(() => box.setText('denied')).toThrow(/not accepted/)
     expect(box.getText()).toBe('季度 B')
@@ -232,7 +321,7 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
   })
 
   test('new table cells use Univer margins while existing omitted margins remain compatible', () => {
-    const defaults = { top: 5, right: 10, bottom: 5, left: 10 }
+    const defaults = { top: 4.5, right: 4.5, bottom: 4.5, left: 4.5 }
     const { page } = fixture()
     const table = insertPdfTable(page, { rowCount: 1, columnCount: 1 })
     expect(table.getCell(0, 0).getStyle().padding).toEqual(defaults)
@@ -316,7 +405,7 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     table.clearTheme()
     expect(updates()).toBe(revision + 5)
     expect(table.getTheme()).toEqual({})
-    expect(table.getData().body).toEqual(before)
+    expect(table.getData().body).toEqual({ ...before, theme: undefined })
     table.clearTheme()
     expect(updates()).toBe(revision + 5)
     table.split(0, 0)
@@ -339,7 +428,7 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
       { fontFamily: '字'.repeat(342) }, { bold: 'true' }, { italic: 1 }, { underline: null }, { strikeout: [] },
     ]) expect(() => cell.setTextStyle(style as Parameters<typeof cell.setTextStyle>[0])).toThrow(/text style/)
     expect(updates()).toBe(0)
-    expect(cell.getStyle()).toMatchObject({ padding: { top: 5, right: 10, bottom: 5, left: 10 } })
+    expect(cell.getStyle()).toMatchObject({ padding: { top: 4.5, right: 4.5, bottom: 4.5, left: 4.5 } })
     cell.setTextStyle({ fontFamily: 'Courier', fontSize: 24, bold: true })
     cell.setTextStyle({ fontFamily: undefined, bold: undefined })
     expect(JSON.stringify(cell.getTextStyle())).toBe('{"fontSize":24}')

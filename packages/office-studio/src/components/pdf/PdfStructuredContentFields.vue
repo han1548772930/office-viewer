@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
-import { Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
+import { AutoComplete, Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-vue-next'
 import { MAX_PDF_PARAGRAPH_BLOCKS, PDF_LIST_PRESETS, nextPdfRecordId, pdfStructuredRgb,
   type PdfBlockAlignment, type PdfBlockTextStyle, type PdfListContent, type PdfListPreset, type PdfParagraphBlock,
@@ -9,6 +9,11 @@ import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListIte
   pdfTextRecordStyleAt, removePdfListItem, setPdfListItemLevel, setPdfListItemParagraph, setPdfTextRecordRangeStyle,
   setPdfTextRecordStyle, splitPdfTextRecord, updatePdfRecord, updatePdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
+import PdfTextSpacingFields from './PdfTextSpacingFields.vue'
+import PdfFontSizeField from './PdfFontSizeField.vue'
+import PdfParagraphSpacingFields from './PdfParagraphSpacingFields.vue'
+import { pdfFontFamilyOptions } from '../../features/pdf/pdf-font-controls.ts'
+import type { OfficeFontList } from '../../platform/ribbon/ribbon-fonts.ts'
 
 const props = defineProps<{
   body: PdfParagraphContent | PdfListContent
@@ -16,6 +21,11 @@ const props = defineProps<{
   editable: boolean
   bold: boolean
   italic: boolean
+  fontName?: string
+  fontSize?: number | null
+  fontList?: OfficeFontList
+  horizontalScale?: number | null
+  charSpacing?: number | null
 }>()
 const emit = defineEmits<{ update: [body: PdfParagraphContent | PdfListContent]; reject: [reason: string] }>()
 const fieldsId = useId()
@@ -38,6 +48,7 @@ const selectedTextRange = computed(() => {
 })
 const activeTextStyle = computed(() => selected.value
   ? pdfTextRecordStyleAt(selected.value, selectedTextRange.value?.start ?? 0) : undefined)
+const fontOptions = computed(() => pdfFontFamilyOptions(activeTextStyle.value?.fontFamily ?? props.fontName, props.fontList))
 const plainParagraph = computed(() => props.body.kind === 'paragraph' || !!props.body.items[recordIndex.value]?.paragraph)
 const recordName = computed(() => plainParagraph.value ? '段落' : '列表项')
 const recordOptions = computed(() => records.value.map((record, index) => ({
@@ -50,14 +61,9 @@ const levelLimits = computed(() => list.value && selected.value ? pdfListItemLev
 const alignments = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
 const presetPreview = ['●', '○', '▪', '◆', '✓', '➜', '1.', '1)', '1.1.', 'a.', '1. a.', '01.']
 const presets = PDF_LIST_PRESETS.map((value, index) => ({ value, label: presetPreview[index] }))
-const spacingFields = [
-  { key: 'lineHeight', label: '行距', min: .001 },
-  { key: 'indent', label: '左缩进', min: 0 },
-  { key: 'firstLineIndent', label: '首行缩进', min: 0 },
-  { key: 'rightIndent', label: '右缩进', min: 0 },
-  { key: 'spacingBefore', label: '段前间距', min: 0 },
-  { key: 'spacingAfter', label: '段后间距', min: 0 },
-] as const
+const paragraphFontSize = computed(() => selected.value?.textRuns?.length
+  ? selected.value.textRuns[0]?.textStyle?.fontSize ?? props.fontSize ?? 12
+  : selected.value?.textStyle?.fontSize ?? props.fontSize ?? 12)
 
 function select(value: unknown): void {
   if (!props.composing && typeof value === 'string') activeId.value = value
@@ -176,7 +182,7 @@ function move(step: -1 | 1): void {
 
 function updateRecord(change: Partial<Omit<PdfParagraphBlock, 'id'>>): void {
   const body = props.body, record = selected.value
-  if (!record || !props.editable) return
+  if (!record || !props.editable || props.composing) return
   if (body.kind === 'paragraph') emit('update', { ...body, blocks: updatePdfRecord(body.blocks, record.id, value => ({ ...value, ...change })) })
   else emit('update', { ...body, items: updatePdfRecord(body.items, record.id, value => ({ ...value, ...change })) })
 }
@@ -274,27 +280,27 @@ function updateStart(value: unknown): void {
           <Select :id="fieldsId + '-align'" :value="selected.style?.align" :options="alignments" :virtual="false" allow-clear placeholder="继承对象" size="small"
             @update:value="align => updateStyle({ align: align as PdfBlockAlignment | undefined })" />
         </FormItem>
-        <div class="pdf-structured-field-grid">
-          <FormItem v-for="field in spacingFields" :key="field.key" :label="field.label">
-            <InputNumber :value="selected.style?.[field.key]" :min="field.min" :max="14400" suffix="pt" size="small" :aria-label="field.label"
-              @update:value="value => updateStyle({ [field.key]: typeof value === 'number' ? value : undefined })" />
-          </FormItem>
-        </div>
+        <PdfParagraphSpacingFields :paragraph-style="selected.style" :font-size="paragraphFontSize" :disabled="composing || !editable"
+          @update="updateStyle" @reject="reason => emit('reject', reason)" />
         <FormItem label="字体" :html-for="fieldsId + '-font'">
-          <Input :id="fieldsId + '-font'" :value="activeTextStyle?.fontFamily" allow-clear placeholder="继承对象" :maxlength="1024" size="small"
-            @update:value="fontFamily => updateTextStyle({ fontFamily: fontFamily.trim() ? fontFamily : undefined })" />
+          <AutoComplete :id="fieldsId + '-font'" :value="activeTextStyle?.fontFamily" :options="fontOptions" allow-clear placeholder="继承对象" size="small"
+            :disabled="composing || !editable"
+            @update:value="fontFamily => updateTextStyle({ fontFamily: typeof fontFamily === 'string' && fontFamily.trim() ? fontFamily : undefined })">
+            <template #optionRender="{ option }"><span :style="option.data.preview">{{ option.data.label }}</span></template>
+          </AutoComplete>
         </FormItem>
-        <div class="pdf-structured-field-grid">
-          <FormItem label="字号">
-            <InputNumber :value="activeTextStyle?.fontSize" :min="1" :max="288" suffix="pt" size="small" aria-label="局部字号"
-              @update:value="value => updateTextStyle({ fontSize: typeof value === 'number' ? value : undefined })" />
-          </FormItem>
-          <FormItem label="文字颜色">
-            <ColorPicker :value="activeTextStyle?.fill ? annotationHex(pdfStructuredRgb(activeTextStyle.fill)) : undefined" value-format="hex" disabled-alpha allow-clear size="small" aria-label="局部文字颜色"
-              @update:value="value => updateTextStyle({ fill: typeof value === 'string' && value ? value : undefined })"
-              @clear="updateTextStyle({ fill: undefined })" />
-          </FormItem>
-        </div>
+        <FormItem label="字号">
+          <PdfFontSizeField :value="activeTextStyle?.fontSize" :inherited="fontSize" label="局部字号" :disabled="composing || !editable"
+            @update:value="value => updateTextStyle({ fontSize: typeof value === 'number' ? value : undefined })" />
+        </FormItem>
+        <FormItem label="文字颜色">
+          <ColorPicker :value="activeTextStyle?.fill ? annotationHex(pdfStructuredRgb(activeTextStyle.fill)) : undefined" value-format="hex" disabled-alpha allow-clear size="small" aria-label="局部文字颜色"
+            @update:value="value => updateTextStyle({ fill: typeof value === 'string' && value ? value : undefined })"
+            @clear="updateTextStyle({ fill: undefined })" />
+        </FormItem>
+        <PdfTextSpacingFields :horizontal-scale="activeTextStyle?.horizontalScale ?? horizontalScale ?? 100" :char-spacing="activeTextStyle?.charSpacing ?? charSpacing ?? 0"
+          :disabled="composing || !editable" label-prefix="局部" @update:horizontal-scale="value => updateTextStyle({ horizontalScale: value ?? undefined })"
+          @update:char-spacing="value => updateTextStyle({ charSpacing: value ?? undefined })" />
         <div class="pdf-structured-record-actions">
           <Checkbox :checked="activeTextStyle?.bold ?? bold" :disabled="composing" @update:checked="value => updateTextStyle({ bold: value })">粗体</Checkbox>
           <Checkbox :checked="activeTextStyle?.italic ?? italic" :disabled="composing" @update:checked="value => updateTextStyle({ italic: value })">斜体</Checkbox>

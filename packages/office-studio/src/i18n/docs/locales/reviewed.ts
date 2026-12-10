@@ -58,5 +58,30 @@ const formatLabels: Record<string, Record<string, string>> = {
   'zh-TW': { 'ui.formatPainter': '複製格式', 'ui.clearFormatting': '清除格式' },
 }
 
+// Labels for the retained project repeating-row extension group. Its command
+// uses the existing SDT capability, permission and content-history path.
+const contentControlExtensionTitles: Record<string, string> = {
+  'ar-SA': 'إضافات',
+  'ca-ES': 'Extensions',
+  'de-DE': 'Erweiterungen',
+  'en-US': 'Extensions',
+  'es-ES': 'Extensiones',
+  'fa-IR': 'افزونه‌ها',
+  'fr-FR': 'Extensions',
+  'id-ID': 'Ekstensi',
+  'it-IT': 'Estensioni',
+  'ja-JP': '拡張',
+  'ko-KR': '확장',
+  'pl-PL': 'Rozszerzenia',
+  'pt-BR': 'Extensões',
+  'ru-RU': 'Расширения',
+  'sk-SK': 'Rozšírenia',
+  'vi-VN': 'Tiện ích mở rộng',
+  'zh-CN': '扩展',
+  'zh-HK': '擴充',
+  'zh-TW': '擴充',
+}
+
 export const reviewedDocsTranslations = Object.fromEntries(Object.entries(headerFooterRibbonMessages)
-  .map(([locale, messages]) => [locale, { ...reviewed[locale], ...formatLabels[locale], ...messages, 'docs-ui.outline.title': outlineTitles[locale]! }]))
+  .map(([locale, messages]) => [locale, { ...reviewed[locale], ...formatLabels[locale], ...messages,
+    'docs-ui.outline.title': outlineTitles[locale]!, 'groups.content-control-extensions': contentControlExtensionTitles[locale]! }]))

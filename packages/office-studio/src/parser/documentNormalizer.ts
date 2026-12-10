@@ -5,6 +5,7 @@ import { applyImportedDocumentShapes } from './documentShapes.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeDocumentHighlight } from '../features/document/model/document-highlight.ts'
 import { normalizeDocumentCompatibility } from '../features/document/model/document-compatibility'
+import { normalizeDocumentNativeParagraphStyle as normalizeParagraphStyle } from '../features/document/model/document-native-paragraph-style'
 import { applyImportedDocumentRevisions } from './document-native-revisions'
 import { normalizeDocumentMailMergeConnection } from '../features/document/model/document-mail-merge-connection'
 import { renumberDocumentNotes } from '../features/document/notes/document-notes.ts'
@@ -17,6 +18,7 @@ import { storyBuffer } from '../features/document/services/story-editor.ts'
 import { validateDocumentOfficeSource } from './documentOfficeSource.ts'
 import { documentTextFieldRanges } from '../features/document/model/document-text-fields.ts'
 import { hydrateDocumentTocsFromNativeFields } from '../features/document/toc/document-native-toc.ts'
+import { normalizeDocumentTocStyleSource } from '../features/document/toc/document-toc-native-font'
 import { normalizeDocumentTable, normalizedDocumentTableId } from './documentTables'
 import { claimParsedDocumentStoryBlocks, normalizeParsedDocumentBlockGroup, parsedDocumentBlockOwnership } from './documentAuxiliaryContent'
 import { projectDocumentStoryBlocks } from '../features/document/model/document-story-blocks'
@@ -40,53 +42,6 @@ import { readLatexNativeSource, type LatexFormula } from '../features/document/l
 const pointToPixel = (value: number): number => value * 96 / 72
 const optionalNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
-function normalizeParagraphStyle(style: Record<string, unknown>): DocumentParagraphStyle {
-  if (style.direction !== undefined && style.direction !== null && style.direction !== 'auto' && style.direction !== 'ltr' && style.direction !== 'rtl') {
-    throw new TypeError('原生段落文字方向无效。')
-  }
-  const indent = record(style.indent), spacing = record(style.spacing)
-  for (const [owner, field] of [[spacing, 'beforeAutoSpacing'], [spacing, 'afterAutoSpacing'], [style, 'contextualSpacing']] as const) {
-    if (owner[field] !== undefined && owner[field] !== null && typeof owner[field] !== 'boolean') {
-      throw new TypeError('原生段落间距开关必须为布尔值。')
-    }
-  }
-  const indentPixels = (twips: string, points: string, legacy: string): number | undefined => {
-    const raw = optionalNumber(indent[twips])
-    if (raw !== undefined) return raw / 15
-    const pt = optionalNumber(indent[points])
-    if (pt !== undefined) return pointToPixel(pt)
-    const old = optionalNumber(indent[legacy])
-    return old === undefined ? undefined : old / 15
-  }
-  const left = indentPixels('leftTwips', 'leftPt', 'left')
-  const right = indentPixels('rightTwips', 'rightPt', 'right')
-  const firstLine = indentPixels('firstLineTwips', 'firstLinePt', 'firstLine')
-  const hanging = indentPixels('hangingTwips', 'hangingPt', 'hanging')
-  const spacingRule = spacing.lineRule === 'exact' || spacing.lineRule === 'atLeast' ? spacing.lineRule : 'auto'
-  const lineTwips = optionalNumber(spacing.lineTwips)
-  return {
-    align: style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left',
-    ...(style.direction === 'auto' || style.direction === 'ltr' || style.direction === 'rtl' ? { direction: style.direction } : {}),
-    indent: 0,
-    ...(left === undefined ? {} : { indentStart: left }),
-    ...(right === undefined ? {} : { indentEnd: right }),
-    ...(firstLine === undefined ? {} : { indentFirstLine: firstLine }),
-    ...(hanging === undefined ? {} : { hanging }),
-    spacingRule,
-    lineHeight: lineTwips === undefined ? positive(spacing.lineMultiplier, spacingRule === 'auto' ? 1.5 : 20) : Math.max(spacingRule === 'auto' ? 0.01 : 1, lineTwips / (spacingRule === 'auto' ? 240 : 15)),
-    spaceBefore: Math.max(0, optionalNumber(spacing.beforeTwips) !== undefined ? finite(spacing.beforeTwips) / 15 : pointToPixel(finite(spacing.beforePt, finite(spacing.before) / 20))),
-    spaceAfter: Math.max(0, optionalNumber(spacing.afterTwips) !== undefined ? finite(spacing.afterTwips) / 15 : pointToPixel(finite(spacing.afterPt, finite(spacing.after, 120) / 20))),
-    ...(typeof spacing.beforeAutoSpacing === 'boolean' ? { beforeAutoSpacing: spacing.beforeAutoSpacing } : {}),
-    ...(typeof spacing.afterAutoSpacing === 'boolean' ? { afterAutoSpacing: spacing.afterAutoSpacing } : {}),
-    ...(typeof style.contextualSpacing === 'boolean' ? { contextualSpacing: style.contextualSpacing } : {}),
-    ...(typeof style.wordWrap === 'boolean' ? { wordWrap: style.wordWrap } : {}),
-    ...(typeof style.snapToGrid === 'boolean' ? { snapToGrid: style.snapToGrid } : {}),
-    ...(typeof style.keepLines === 'boolean' ? { keepLines: style.keepLines } : {}),
-    ...(typeof style.keepNext === 'boolean' ? { keepNext: style.keepNext } : {}),
-    ...(typeof style.widowControl === 'boolean' ? { widowControl: style.widowControl } : {}),
-    ...(typeof style.pageBreakBefore === 'boolean' ? { pageBreakBefore: style.pageBreakBefore } : {}),
-  }
-}
 function normalizeRun(value: unknown, id: string): InlineRun {
   const raw = record(value)
   const style = record(raw.style)
@@ -748,7 +703,7 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { documentCompatibility, documentMailMergeConnection, documentRevisions, documentAuthorProperties, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
+  const { documentCompatibility, documentTocStyleSource, documentMailMergeConnection, documentRevisions, documentAuthorProperties, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, documentDrawingCarrierSources: _documentDrawingCarrierSources,
     nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
@@ -766,6 +721,7 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
     ...(documentCompatibility === undefined ? {} : { documentCompatibility: normalizeDocumentCompatibility(documentCompatibility) }),
+    ...(documentTocStyleSource === undefined ? {} : { documentTocStyleSource: normalizeDocumentTocStyleSource(documentTocStyleSource) }),
     ...(documentMailMergeConnection === undefined ? {} : { documentMailMergeConnection: normalizeDocumentMailMergeConnection(documentMailMergeConnection) }),
     ...(data.documentDrawingCarrierSources === undefined ? {} : { documentDrawingCarrierSources: normalizeDocumentDrawingCarrierSources(data.documentDrawingCarrierSources) }),
     ...(documentGlossaryEntries === undefined ? {} : { documentGlossaryEntries,

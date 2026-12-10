@@ -23,6 +23,7 @@ interface ParagraphFlowMeasurementOptions {
   /** Widow planning needs two physical rows beyond the proposed page cut. */
   overflowRows?: number
   available?: number
+  paragraphOriginX?: number
   wrapBands?: (y: number, height: number, insetStart: number, insetEnd: number) => LayoutRect[]
   /** The production row wrapper is injected to keep measurement independent of placement. */
   measureRow: typeof measureDocumentImageTextRowSteps
@@ -59,7 +60,7 @@ Generator<DocumentPaginationProgress, DocumentParagraphFlowMeasurement> {
     while (true) {
       const bands = wrapBands(y + before, probeHeight + borderLeading, indent, geometry.rightIndent)
       row = yield* measureRow(block, list, options.available ?? flow.column.width, bands, measurer, display, code, lineIndex, offset,
-        options.maximumObjectHeight ?? flow.fullPageContentHeight)
+        options.maximumObjectHeight ?? flow.fullPageContentHeight, code !== undefined, options.paragraphOriginX ?? flow.column.x)
       rowTop = bands[0]!.y - before
       if (row.height <= probeHeight + 1e-6) break
       probeHeight = row.height

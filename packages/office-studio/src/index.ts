@@ -37,6 +37,9 @@ export type { OfficeExportCommandInput } from './api/office-export-commands'
 export * from './features/history/unit-comparison-types'
 export { FUnitComparison } from './api/facade'
 export { FPdf, FPdfPage, PDF_COMMANDS } from './api/pdf-facade.ts'
+export type { PdfContentLayoutOptions, PdfContentAutoFitOptions, PdfContentAutoFitLayout, PdfImageInsertOptions,
+  PdfImageInsertCommandParams } from './api/pdf-facade.ts'
+export { PDF_IMAGE_MAX_PAGE_RATIO } from './features/pdf/pdf-image-insertion.ts'
 export type { PdfObjectClipboardData } from './features/pdf/pdf-object-clipboard.ts'
 export type { PdfNativeSignatureReport } from './features/pdf/pdf-native-client.ts'
 export { DEFAULT_PDF_PAGE_NUMBER_SETTINGS, isPdfPageNumberObject, type PdfPageNumberChange, type PdfPageNumberSettings } from './features/pdf/pdf-page-numbering.ts'
@@ -52,17 +55,23 @@ export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type
   type PdfWordArtOutline, type PdfWordArtShadow, type PdfWordArtGlow } from './features/pdf/pdf-word-art.ts'
 export { MAX_PDF_TEXT_RECORD_BYTES, PDF_LIST_PRESETS, PDF_TABLE_THEMES, newPdfTableCellStyle } from './features/pdf/pdf-structured-content.ts'
 export { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS, DEFAULT_PDF_TABLE_THEME_PALETTE, DEFAULT_PDF_TABLE_THEME_PRESETS,
-  PDF_TABLE_THEME_GROUPS, PDF_TABLE_THEME_REGIONS, buildDefaultPdfTableThemes, mergePdfTableCellStyle, resolvePdfTableCellStyle } from './features/pdf/pdf-table-theme.ts'
+  PDF_TABLE_THEME_GROUPS, PDF_TABLE_THEME_REGIONS, resolvePdfTableThemePalette, buildDefaultPdfTableThemes, mergePdfTableCellStyle, resolvePdfTableCellStyle } from './features/pdf/pdf-table-theme.ts'
 export type { PdfTableThemePreset, PdfTableThemePresetGroup, PdfTableThemeSnapshot, PdfTableThemeColorRamp, PdfTableThemePalette,
   PdfTableThemeRegion } from './features/pdf/pdf-table-theme.ts'
 export { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, setPdfListItemParagraph,
+  enterPdfTextRecord,
   pdfTextRecordRuns, pdfTextRecordStyleAt, replacePdfTextRecordRange, replacePdfTextRecordRanges,
   updatePdfTextRecord, setPdfTextRecordStyle, setPdfTextRecordRangeStyle } from './features/pdf/pdf-structured-records.ts'
 export type { PdfTextDeleteDirection, PdfTextRecordBoundaryResult, PdfTextRecordSelection } from './features/pdf/pdf-structured-records.ts'
-export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfParagraphBlockInput, PdfParagraphStyle,
-  PdfBlockTextStyle, PdfTextRun, PdfBlockAlignment, PdfTableCellStroke, PdfStructuredKind, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
+export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfParagraphBlockInput, PdfParagraphStyle, PdfParagraphLineHeightMode,
+  PdfBlockTextStyle, PdfTextBaseline, PdfTextListStyle, PdfTextRun, PdfBlockAlignment, PdfTableCellStroke, PdfStructuredKind, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
   PdfTableContent, PdfTableCell, PdfTableCellStyle, PdfTableCellTextStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions } from './features/pdf/pdf-structured-content.ts'
-export type { PdfContentObjectInsertion, PdfDividerStrokeStyle } from './features/pdf/pdf-content-object-model.ts'
+export type { PdfContentObjectInsertion, PdfDividerStrokeStyle, PdfTextAutoFit } from './features/pdf/pdf-content-object-model.ts'
+export { DEFAULT_PDF_TEXT_INSERTION_STYLE, withPdfTextInsertionDefaults } from './features/pdf/pdf-content-text-defaults.ts'
+export { PDF_FONT_SIZE_PRESETS, pdfFontFamilyOptions, pdfSignatureFontFamilyOptions, stepPdfFontSize } from './features/pdf/pdf-font-controls.ts'
+export { PDF_CSS_PIXELS_PER_POINT, pdfPointsToCssPx, pdfCssPxToPoints } from './features/pdf/pdf-unit-controls.ts'
+export { pdfDefaultElementInsertionFrame, pdfDefaultElementInsertionPlacement,
+  type PdfElementInsertionPreset } from './features/pdf/pdf-content-placement.ts'
 export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfObjectNudgeDirection, type PdfImageTransform, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
 export type { PdfDestination } from './features/pdf/pdf-destination.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
@@ -70,7 +79,7 @@ export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions,
 export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from './api/pdf-facade.ts'
 export { PDF_BUILTIN_STAMPS, type PdfBuiltinStamp } from './features/pdf/pdf-stamps.ts'
 export type { PdfVisualSignatureMethod } from './features/pdf/pdf-content-object-model.ts'
-export type { PdfAppendOptions, PdfAppendOutcome, PdfMetadataPatch, PdfPageFrameChange, PdfReplaceOptions, PdfSanitizeOptions } from './api/pdf-facade.ts'
+export type { PdfAppendOptions, PdfAppendOutcome, PdfCopyPageCommandParams, PdfCopyPageOutcome, PdfMetadataPatch, PdfPageFrameChange, PdfReplaceOptions, PdfSanitizeOptions } from './api/pdf-facade.ts'
 export type { PdfOutlineChange } from './api/pdf-facade.ts'
 export type { PdfDownloadFormat, PdfDownloadOptions } from './api/pdf-facade.ts'
 export type { PdfFilePermissions, PdfFilePermissionSettings, PdfProtectionOptions, PdfProtectionOutputOptions, PdfRedactionSelection } from './api/pdf-facade.ts'
@@ -82,9 +91,12 @@ export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browse
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from './api/pdf-facade.ts'
 export type { PdfContentObjectTransformPreview } from './api/pdf-facade.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from './api/pdf-facade.ts'
+export { PDF_CONTENT_IMAGE_FORMATS } from './features/pdf/pdf-content-object-model.ts'
+export { PDF_IMAGE_FILE_ACCEPT, PDF_IMAGE_MIME_TYPES } from './features/pdf/pdf-image-bytes.ts'
+export type { WasmImagePreparationMetrics } from './platform/wasm/task-protocol.ts'
 export type { NativePdfTaskOptions, PdfDocumentInformation, PdfOutlineEntry, PdfRenderedPage, PdfSearchMatch,
-  PdfSearchOutcome, PdfSearchRectangle, PdfTextGlyph, PdfTextSpan, PdfContentRecordLayout, PdfContentTextRunLayout,
-  PdfContentTextGlyphLayout, PdfContentTextCaretLayout } from './features/pdf/pdf-native-client.ts'
+  PdfSearchOutcome, PdfSearchRectangle, PdfTextGlyph, PdfTextSpan, PdfContentRecordLayout, PdfContentTextRunLayout, PdfContentMarkerLayout,
+  PdfContentTextGlyphLayout, PdfContentTextCaretLayout, NativePdfContentAutoFitLayout } from './features/pdf/pdf-native-client.ts'
 export type { PdfPrintOptions } from './features/pdf/pdf-print.ts'
 export type { PdfPage, PdfPageChange } from './features/pdf/pdf-page-plan.ts'
 export { FMenu, FSubmenu, type IFacadeMenuItem, type IFacadeSubmenuItem } from './api/menu-facade'
@@ -167,6 +179,8 @@ export { DOCUMENT_TOC_DIALOG_OPERATION, type DocumentTocDialogEditor, type Docum
 export { SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, type DocumentHeadingCollapsedCommandParams } from './api/document-heading-commands'
 export type { DocumentTocInsertionRequest } from './features/document/toc/document-toc-command'
 export type { DocumentTocSources } from './features/document/toc/document-toc-sources'
+export { normalizeDocumentTocStyleSource, documentTocStyleSource, documentNativeTocHyperlinkFont,
+  type DocumentTocFont, type DocumentTocStyleSource } from './features/document/toc/document-toc-native-font'
 export { bindDocumentTocLayout, type DocumentTocLayoutProvider, type DocumentTocLayoutSnapshot, type DocumentTocLayoutHandle } from './api/document-toc-layout'
 export { waitForDocumentTocPagination, type DocumentTocPaginationResult } from './api/document-toc-pagination'
 export type { DocumentTocLayoutPublication } from './features/document/toc/document-toc-pagination'
@@ -245,6 +259,27 @@ export { COPY_WORKSHEET_COMMAND, planWorksheetCopy, createWorksheetCopyName, rem
 export { WORKSHEET_LIFECYCLE_COMMANDS, planWorksheetLifecycle, worksheetHiddenState,
   type WorksheetHiddenState, type WorksheetLifecycleCommandId, type WorksheetLifecycleCommandInput,
   type WorksheetLifecyclePlan } from './features/sheet-workbench/sheet-worksheet-lifecycle.ts'
+export { SHEET_TAB_UI_COMMANDS, bindSheetTabUiHost, isSheetTabUiCommand } from './api/sheet-tab-ui-commands.ts'
+export type { SheetTabUiCommandId, SheetTabUiInput, SheetTabUiRequest, SheetTabUiHostOptions } from './api/sheet-tab-ui-commands.ts'
+export { SHEET_PIVOT_CHART_UI_COMMANDS, bindSheetPivotChartUiHost, isSheetPivotChartUiCommand,
+  sheetPivotChartUiInput } from './api/sheet-pivot-chart-ui-commands.ts'
+export type { SheetPivotChartUiCommandId, SheetPivotChartUiInput, SheetPivotChartUiRequest,
+  SheetPivotChartUiHostOptions, SheetPivotChartUiResult } from './api/sheet-pivot-chart-ui-commands.ts'
+export { SHEET_PIVOT_TABLE_UI_COMMANDS, bindSheetPivotTableUiHost, isSheetPivotTableUiCommand,
+  sheetPivotTableUiInput } from './api/sheet-pivot-table-ui-commands.ts'
+export type { SheetPivotTableUiCommandId, SheetPivotTableUiInput, SheetPivotTableUiRequest, SheetPivotTableFilterUiRequest,
+  SheetPivotTableUiHostOptions } from './api/sheet-pivot-table-ui-commands.ts'
+export type { DocumentScrollbarConfig, DocumentScrollbarAxis, DocumentScrollbarMetrics, DocumentScrollbarTrack,
+  DocumentScrollbarGeometry, DocumentScrollbarTheme, DocumentScrollbarHit } from './features/document/controllers/document-scrollbar'
+export type { DocumentPageLayoutType } from './features/document/layout/document-layout-types'
+export { projectDocumentPagePresentation, type DocumentPagePresentationConfig } from './features/document/layout/document-page-presentation'
+export { documentPageFlowAxis, documentPageStartAt, documentVisiblePageIndices } from './features/document/layout/document-viewport'
+export { DEFAULT_DOCUMENT_FIT_TO_WIDTH_OPTIONS, normalizeDocumentFitToWidthOptions, resolveDocumentFitPaddingX,
+  calcDocumentFitToWidthScale, resolveDocumentFitBaseWidth, resolveDocumentViewScale, resolveDocumentFitContainer,
+  documentFitHorizontalScrollbarEnabled, documentViewZoomScale, documentHorizontalSceneOrigin,
+  documentHorizontalSceneExtent } from './features/document/layout/document-view-scale'
+export type { DocumentFitMode, DocumentFitTarget, DocumentFitAlign, DocumentFitPaddingX, DocumentFitToWidthOptions,
+  DocumentHorizontalView } from './features/document/layout/document-view-scale'
 export { SET_DOCUMENT_CUSTOM_XML_PARTS_COMMAND, type DocumentCustomXmlPartsWriteOptions,
   type DocumentCustomXmlPartsCommandInput } from './api/document-custom-xml-commands'
 export { DOCUMENT_NOTE_COMMANDS, DocumentNoteCommandRejectedError, type DocumentNoteCommandResult,
@@ -263,8 +298,16 @@ export type { DocumentShapeUiRequest } from './api/document-shape-editors'
 export { DOCUMENT_CONTENT_CONTROL_UI_COMMANDS, bindDocumentContentControlEditor, isDocumentContentControlUiCommand,
   documentContentControlUiRelatedCommand } from './api/document-content-control-ribbon-commands.ts'
 export type { DocumentContentControlUiRequest, DocumentContentControlUiCommandId } from './api/document-content-control-ribbon-commands.ts'
-export { DOCUMENT_TABLE_UI_COMMANDS, bindDocumentTableEditor } from './api/document-table-ui-commands.ts'
-export type { DocumentTableUiRequest } from './api/document-table-ui-commands.ts'
+export { DOCUMENT_TABLE_UI_COMMANDS, bindDocumentTableEditor, isDocumentTableUiCommand } from './api/document-table-ui-commands.ts'
+export type { DocumentTableUiRequest, DocumentTableUiCommandId, DocumentTableUiInput,
+  DocumentTableUiPropertiesKind } from './api/document-table-ui-commands.ts'
+export { DOCUMENT_WORKBENCH_UI_COMMANDS, bindDocumentWorkbenchUiEditor, isDocumentWorkbenchUiCommand } from './api/document-workbench-ui-commands.ts'
+export type { DocumentWorkbenchUiInput, DocumentWorkbenchUiRequest, DocumentWorkbenchUiEditor,
+  DocumentWorkbenchUiCommandId } from './api/document-workbench-ui-commands.ts'
+export { DOCUMENT_CHART_UI_COMMANDS, bindDocumentChartUiEditor, isDocumentChartUiCommand,
+  documentChartUiInput } from './api/document-chart-ui-commands.ts'
+export type { DocumentChartUiInput, DocumentChartUiRequest, DocumentChartUiEditor,
+  DocumentChartUiCommandId, DocumentChartUiInsertRange, DocumentChartUiTarget } from './api/document-chart-ui-commands.ts'
 export { SET_WORKSHEET_ACTIVATE_COMMAND, SHEET_ACTIVATION_COMMAND_IDS } from './api/sheet-activation-commands.ts'
 export type { WorksheetActivateCommandInput } from './api/sheet-activation-commands.ts'
 export type { DocumentImageInsertOptions, DocumentImageData, DocumentImageTextRange } from './api/document-images'
@@ -483,7 +526,7 @@ export type { DocumentFieldCacheAdapter, DocumentFieldCacheState, DocumentFieldC
 export type { DocumentCommand } from './features/document/commands/document-commands.ts'
 export type { DocumentFontSizeDirection } from './features/document/model/document-font-size.ts'
 export type { DocumentParagraphSpacingPosition } from './features/document/model/document-paragraph-spacing.ts'
-export { documentCompatibilityMode, normalizeDocumentCompatibility, type DocumentCompatibility } from './features/document/model/document-compatibility'
+export { documentCompatibilityMode, documentNoTabHangIndent, normalizeDocumentCompatibility, type DocumentCompatibility } from './features/document/model/document-compatibility'
 export type { DocumentStructureCommand, DocumentColumnGroupCreateOptions } from './features/document/commands/document-structure-commands.ts'
 export { registerDocumentCodeFontFamilies, type DocumentCodeFontFamilyOption } from './features/document/code-blocks/document-code-fonts.ts'
 export { DOCUMENT_STRUCTURED_CODE_LANGUAGES, type DocumentStructuredCodeLanguage } from './features/document/code-blocks/document-code-languages.ts'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pdfPageIndexAt, pdfPageSize, pdfThumbnailFitPercent, pdfThumbnailZoomDrag, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { pdfPageIndexAt, pdfPageSize, pdfThumbnailFitPercent, pdfThumbnailPanDrag, pdfThumbnailZoomDrag, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -72,13 +72,36 @@ describe('PDF page viewport', () => {
   it('sizes the thumbnail viewport by the dominant relative axis and clamps its original top left', () => {
     const geometry = { page: { width: 900, height: 1200 }, viewport: { width: 450, height: 600 }, start: 200 }
     const marker = { x: .49, y: .35, width: .5, height: .5 }, pixels = { width: 60, height: 80 }
-    const expand = pdfThumbnailZoomDrag(geometry, marker, pixels, 10, 40)
+    const expand = pdfThumbnailZoomDrag(geometry, marker, pixels, 10, 40)!
     expect(expand.zoom).toBeCloseTo(200 / 1.5)
     expect(expand.region).toEqual({ width: .75, height: .75, x: .25, y: .25 })
-    expect(pdfThumbnailZoomDrag(geometry, marker, pixels, -40, 5).zoom).toBe(400)
-    expect(pdfThumbnailZoomDrag(geometry, marker, pixels, 600, 0).zoom).toBeCloseTo(402 / 450 * 100)
+    expect(pdfThumbnailZoomDrag(geometry, marker, pixels, -40, 5)!.zoom).toBe(400)
+    expect(pdfThumbnailZoomDrag(geometry, marker, pixels, 600, 0)!.zoom).toBeCloseTo(402 / 450 * 100)
     expect(pdfThumbnailFitPercent({ width: 4000, height: 2000 }, geometry.viewport)).toBeCloseTo(10.05)
     expect(pdfThumbnailFitPercent({ width: 8000, height: 8000 }, geometry.viewport)).toBe(10)
+  })
+
+  it('preserves both pan grab offsets and clamps to the displayed page edges', () => {
+    const marker = { x: .2, y: .3, width: .4, height: .5 }, rect = { left: 10, top: 20, width: 100, height: 200 }
+    expect(pdfThumbnailPanDrag(marker, rect, { x: .1, y: .2 }, 60, 150)).toEqual({ x: .4, y: .45 })
+    expect(pdfThumbnailPanDrag(marker, rect, { x: .1, y: .2 }, 1000, -1000)).toEqual({ x: .6, y: 0 })
+    expect(pdfThumbnailPanDrag({ x: 0, y: 0, width: 1, height: 1 }, rect, { x: .5, y: .5 }, 1000, 1000)).toEqual({ x: 0, y: 0 })
+  })
+
+  it('rejects invalid pan and zoom geometry before producing a view request', () => {
+    const marker = { x: .2, y: .3, width: .4, height: .5 }, rect = { left: 10, top: 20, width: 100, height: 200 }
+    const geometry = { page: { width: 900, height: 1200 }, viewport: { width: 450, height: 600 }, start: 200 }
+    for (const region of [{ ...marker, x: NaN }, { ...marker, x: -.1 }, { ...marker, width: 0 }, { ...marker, y: .9 }]) {
+      expect(pdfThumbnailPanDrag(region, rect, { x: .1, y: .2 }, 60, 150)).toBeUndefined()
+      expect(pdfThumbnailZoomDrag(geometry, region, rect, 5, 10)).toBeUndefined()
+    }
+    expect(pdfThumbnailPanDrag(marker, { ...rect, width: 0 }, { x: .1, y: .2 }, 60, 150)).toBeUndefined()
+    expect(pdfThumbnailPanDrag(marker, rect, { x: .5, y: .2 }, 60, 150)).toBeUndefined()
+    expect(pdfThumbnailPanDrag(marker, rect, { x: .1, y: .2 }, NaN, 150)).toBeUndefined()
+    for (const start of [0, -1, NaN, Infinity]) expect(pdfThumbnailZoomDrag({ ...geometry, start }, marker, rect, 5, 10)).toBeUndefined()
+    expect(pdfThumbnailZoomDrag({ ...geometry, viewport: { width: 0, height: 600 } }, marker, rect, 5, 10)).toBeUndefined()
+    expect(pdfThumbnailZoomDrag(geometry, marker, { width: 0, height: 10 }, 5, 10)).toBeUndefined()
+    expect(pdfThumbnailZoomDrag(geometry, marker, rect, NaN, 10)).toBeUndefined()
   })
 
   it('clips thumbnail reading rectangles to both viewport axes and excludes prefetched neighbors', () => {

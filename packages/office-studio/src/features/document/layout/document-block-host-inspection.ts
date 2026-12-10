@@ -10,6 +10,7 @@ import { DocumentSectionFlow } from './document-section-flow'
 import type { DocumentLayout, LayoutMeasurer } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentFormCombLayoutContext } from './document-form-comb-layout'
+import { documentTocLayoutContext } from '../toc/document-toc-layout-context'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
 
 /**
@@ -26,7 +27,7 @@ export function layoutDocumentBlockHostInspection(model: DocumentModel, host: Do
   const flow = new DocumentSectionFlow({ ...scoped, page: { ...setup.page },
     sectionSetup: { columnCount: 1, columnGap: 0, columnSeparator: 'none' } })
   const result = createDocumentFlowResult(flow)
-  appendDocumentBlocks(scoped.blocks, flow, result, measurer, { textDisplay: { ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) } })
+  appendDocumentBlocks(scoped.blocks, flow, result, measurer, { textDisplay: { ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model), ...documentTocLayoutContext(model) } })
   result.auxiliaryContent = documentFlowContentFragments(result, flow, host, view.sectionId, view.sourceHost)
   result.lines = []; result.cells = []; result.images = []; result.dividers = []; result.tableFragments = []
   result.headings = []; result.pageHeaderFooters = []; result.noteDecorations = []

@@ -1,9 +1,11 @@
-import { CornerDownLeft, FileCog, ImagePlus, Layers2, SeparatorHorizontal, Trash2 } from 'lucide-vue-next'
+import { ChartColumn, CornerDownLeft, FileCog, ImagePlus, Layers2, SeparatorHorizontal, Trash2 } from 'lucide-vue-next'
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
 import type { DocumentCodeConfig, DocumentColumnGroup } from '../../domain/model'
 import type { DocumentStructureCommand } from '../../features/document/commands/document-structure-commands'
 import { DOCUMENT_COLUMN_GROUP_MIN_COLUMNS, DOCUMENT_COLUMN_GROUP_MAX_COLUMNS } from '../../features/document/model/document-structural-blocks'
 import { documentStructuredCodeLanguageOptions } from '../../features/document/code-blocks/document-code-languages'
+import { DOCUMENT_CHART_UI_COMMANDS } from '../../api/document-chart-ui-commands.ts'
+import type { DocumentChartMenuState } from './document-chart-menu.ts'
 
 export interface DocumentStructureRibbonContext {
   blockId: string
@@ -50,6 +52,7 @@ export interface DocumentStructuredParagraphMenuContext {
   paragraphId: string; afterBlockId?: string; disabled: boolean; inColumns?: boolean; belowInColumns?: boolean
   activeBlockId?: string; activeType?: DocumentStructureRibbonContext['type']; codeAllowed?: boolean
   columns?: DocumentColumnGroup; columnId?: string; columnGroupId?: string
+  chartInsertion?: DocumentChartMenuState
 }
 
 /** The six fixed paragraph registrations and table-below registration share checked content commands. */
@@ -80,7 +83,16 @@ export function documentStructuredMountedMenuItems(context: DocumentStructuredPa
   const line: RibbonItem = { id: `doc-context-pop-${mount}-horizontal-line`, type: 'button', title: '分隔线', icon: SeparatorHorizontal,
     order: mount === 'empty-paragraph' ? 4 : quick ? 5 : 3, disabled: context.disabled || !below && context.activeType === 'code',
     commandId: below ? 'doc.command.insert-horizontal-line-bellow' : 'doc.command.horizontal-line', ...(below ? { params: after } : {}) }
-  if (mount !== 'quick-edit') return imageMount ? quick ? [columns, image, ...structures, line] : [columns, ...structures, line, image] : [columns, ...structures, line]
+  const chartMount = ['layout-below', 'content-insert', 'empty-paragraph', 'quick-insert', 'quick-insert-below'].includes(mount),
+    chartRange = below ? context.chartInsertion?.below : context.chartInsertion?.current,
+    chart: RibbonItem = { id: `doc-context-pop-${mount}-chart`, type: 'button', title: context.chartInsertion?.title ?? '图表', icon: ChartColumn,
+      order: mount === 'empty-paragraph' ? 5.5 : quick ? 1.5 : 4.5,
+      commandId: DOCUMENT_CHART_UI_COMMANDS.insert, params: chartRange ? { insertRange: chartRange } : undefined,
+      disabled: context.disabled || context.chartInsertion?.disabled !== false || !chartRange,
+      disabledReason: below ? context.chartInsertion?.belowReason ?? context.chartInsertion?.reason : context.chartInsertion?.reason }
+  if (mount !== 'quick-edit') return imageMount ? quick ? [columns, image, ...(chartMount ? [chart] : []), ...structures, line]
+    : mount === 'empty-paragraph' ? [columns, ...structures, line, image, ...(chartMount ? [chart] : [])]
+      : [columns, ...structures, line, ...(chartMount ? [chart] : []), image] : [columns, ...structures, line]
   const groupId = context.columnGroupId ?? (context.activeType === 'columns' ? context.activeBlockId : undefined)
   const operations = context.columns && context.columnId && groupId
     ? documentStructureContextItems({ blockId: groupId, type: 'columns', disabled: context.disabled, columns: context.columns, columnId: context.columnId }) : []

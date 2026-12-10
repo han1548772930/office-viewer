@@ -11,6 +11,7 @@ import type { DocumentLayoutShape } from '../layout/document-shape-layout'
 import type { DocumentShapeRasterSources } from '../shapes/document-shape-raster'
 import { sheetShapeCanvasPath } from '../../sheet-shapes/sheet-shape-geometry'
 import { placeRotationHandle, type IRotationHandleObstacle, type IRotationHandlePlacement } from '../../../rendering/drawing-transformer-rotation'
+import { documentViewZoomScale } from '../layout/document-view-scale'
 
 export interface DocumentShapeCanvasTarget { source: DocumentModel; shapeId: string; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession }
 export interface DocumentShapeCanvasCommandRequest { target: DocumentShapeCanvasTarget; command: DocumentShapeCommand }
@@ -54,7 +55,11 @@ export function documentShapeCanvasCommandMatchesTarget(request: DocumentShapeCa
  * Retain the upstream anchor order, screen spacing and viewport placement.
  * Drawing and picking borrow the same prepared controls, including side hysteresis. */
 export function documentShapeCanvasTransformer(shape: Pick<DocumentLayoutShape, 'geometry'>, zoom: number, view?: DocumentShapeCanvasControlView, handles = true): DocumentShapeCanvasTransformer {
-  const { geometry } = shape, { matrix } = geometry, scale = Math.max(.1, zoom / 100),
+  // Fit-width can make the effective Canvas zoom smaller than the user zoom
+  // range. Controls and their inverse screen geometry must use that same scale.
+  const scale = documentViewZoomScale(zoom)
+  if (scale <= 0) return { outline: [], controls: [] }
+  const { geometry } = shape, { matrix } = geometry,
     horizontal = Math.atan2(matrix.b, matrix.a), vertical = Math.atan2(matrix.d, matrix.c) - Math.PI / 2,
     horizontalLength = Math.hypot(matrix.a, matrix.b) || 1, verticalLength = Math.hypot(matrix.c, matrix.d) || 1,
     axisX = { x: matrix.a / horizontalLength, y: matrix.b / horizontalLength }, axisY = { x: matrix.c / verticalLength, y: matrix.d / verticalLength }
@@ -111,7 +116,8 @@ export function documentShapeCanvasControlPolygon(control: DocumentShapeCanvasCo
   return points
 }
 export function documentShapeCanvasControlAt(controls: readonly DocumentShapeCanvasControl[], x: number, y: number, zoom: number, pointerType = 'mouse'): DocumentShapeCanvasControl | undefined {
-  const scale = Math.max(.1, zoom / 100)
+  const scale = documentViewZoomScale(zoom)
+  if (scale <= 0) return undefined
   const contains = (control: DocumentShapeCanvasControl) => {
     const dx = x - control.x, dy = y - control.y, cosine = Math.cos(control.angle), sine = Math.sin(control.angle),
       localX = Math.abs(dx * cosine + dy * sine), localY = Math.abs(-dx * sine + dy * cosine),stroke=(control.kind === 'rotate' ? .5 : .75)/scale

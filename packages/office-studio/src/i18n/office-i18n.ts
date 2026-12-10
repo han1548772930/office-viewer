@@ -24,6 +24,9 @@ import { documentSettingsLocaleMessages } from './docs/locales/document-settings
 import { documentLatexEnUS, documentLatexLocaleMessages } from './docs/locales/document-latex'
 import { documentCommentLocaleMessages } from './docs/locales/document-comments.ts'
 import { documentTableInsertLocales } from './docs/locales/document-table-insert.ts'
+import { documentChartStarterLocales } from './docs/locales/document-chart-starters.ts'
+import { documentFooterLocales } from './docs/locales/document-footer.ts'
+import { documentFooterExtensionLocales } from './docs/locales/document-footer-extensions.ts'
 import { sheetsEnUS } from './sheets/locales/en-US.ts'
 import { sheetsZhCN } from './sheets/locales/zh-CN.ts'
 import { sheetNumberFormatLocales } from './sheets/locales/number-format.ts'
@@ -35,6 +38,8 @@ import { sheetFormulaClipboardLocales } from './sheets/locales/formula-clipboard
 import { sheetQuickValidationLocales } from './sheets/locales/quick-validation.ts'
 import { sheetValidationInputLocales } from './sheets/locales/validation-input.ts'
 import { sheetTabContextLocales } from './sheets/locales/sheet-tab-context.ts'
+import { sheetPivotChartInsertLocales } from './sheets/locales/pivot-chart-insert.ts'
+import { sheetPivotTablePanelLocales } from './sheets/locales/pivot-table-panel.ts'
 import { sheetFreezeLabels } from './sheets/locales/freeze.ts'
 import { sheetEditHistoryLocales } from './sheets/locales/edit-history.ts'
 import { sheetFilterMenuLocales } from './sheets/locales/filter-menu.ts'
@@ -210,6 +215,8 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
       ...sheetQuickValidationLocales[locale],
       ...sheetValidationInputLocales[locale],
       ...sheetTabContextLocales[locale],
+      ...sheetPivotChartInsertLocales[locale],
+      ...sheetPivotTablePanelLocales[locale],
       ...sheetFilterMenuLocales[locale],
       ...sheetFreezeLabels[locale],
       ...sheetEditHistoryLocales[locale],
@@ -236,6 +243,9 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
       ...documentLatexEnUS, ...documentLatexLocaleMessages[locale],
       ...documentCommentLocaleMessages[locale],
       ...documentTableInsertLocales[locale],
+      ...documentChartStarterLocales[locale],
+      ...documentFooterLocales[locale],
+      ...documentFooterExtensionLocales[locale],
       'groups.doc-access': locale === 'zh-CN' ? '权限' : locale === 'en-US' ? 'Access' : docPermissionLocaleMessages[locale]!['doc.permissions.scope.document']!,
       'items.doc-permissions': locale === 'zh-CN' ? '文档权限' : locale === 'en-US' ? 'Document Permissions' : docPermissionLocaleMessages[locale]!['doc.permissions.title']!,
       ...(locale === 'zh-CN' ? { ...coreZhCN, ...sheetsZhCN, ...docsZhCN } : {}),

@@ -24,6 +24,7 @@ export type DocumentTablePropertiesKind = 'table' | 'row' | 'column' | 'cell' | 
 const props = defineProps<{
   open: boolean; model: DocumentModel; selection: DocumentSelection; permission: DocumentPermissionContext
   tableId: string; range: DocumentTableCellRange; kind: DocumentTablePropertiesKind; type?: DocumentTableColumnTypeConfig['type']; composing?: boolean
+  stale?: boolean; disabledCommands?: readonly string[]
   layout?: DocumentLayout
 }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; submit: [command: DocumentTableCommand]; closed: [] }>()
@@ -193,8 +194,9 @@ const command = computed<DocumentTableCommand | undefined>(() => {
   }
 })
 const state = computed(() => props.composing ? { available: false, reason: '请先完成当前输入法输入' }
-  : requestModel.value !== props.model ? { available: false, reason: '表格内容已更改，请重新打开属性' }
+  : props.stale || requestModel.value !== props.model ? { available: false, reason: '表格内容或选区已更改，请重新打开属性' }
   : inputIssue.value ? { available: false, reason: inputIssue.value }
+  : command.value && props.disabledCommands?.includes(command.value.id) ? { available: false, reason: '当前表格命令已被禁用' }
   : command.value ? documentTableCommandState(props.model, props.selection, command.value, props.permission) : { available: false, reason: source.value ? '请更改需要应用的属性' : '表格已不存在' })
 function submit() { if (state.value.available && command.value) emit('submit', command.value) }
 function addOption() { form.options.push({ id: documentId('table-option'), label: '' }) }

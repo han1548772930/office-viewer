@@ -165,6 +165,11 @@ export function deletePdfTextRecordBoundary<T extends PdfParagraphBlock>(records
   direction: PdfTextDeleteDirection, start: number, end = start): PdfTextRecordBoundaryResult<T> | null {
   const index = pdfRecordIndex(records, id), current = records[index]!
   if (!atDeleteBoundary(current.text, direction, start, end)) return null
+  if (direction === 'backward' && current.list) {
+    const level = current.list.level ?? 0
+    const record = { ...current, list: level > 0 ? { ...current.list, level: level - 1 } : null }
+    return { records: updatePdfRecord(records, id, () => record), id, offset: 0 }
+  }
   // Univer doc-delete.command.ts clears an empty centered paragraph or its
   // leading indentation before removing the preceding paragraph boundary.
   if (direction === 'backward') {
@@ -196,7 +201,7 @@ export function deletePdfListItemBoundary(items: readonly PdfListItem[], id: str
   start: number, end = start): PdfTextRecordBoundaryResult<PdfListItem> | null {
   const index = pdfRecordIndex(items, id), current = items[index]!
   if (!atDeleteBoundary(current.text, direction, start, end)) return null
-  if (direction === 'backward' && !current.paragraph) {
+  if (direction === 'backward' && !current.paragraph && current.list !== null) {
     const records = current.level > 0
       ? setPdfListItemLevel(items, id, current.level - 1)
       : setPdfListItemParagraph(items, id, true)
@@ -206,12 +211,12 @@ export function deletePdfListItemBoundary(items: readonly PdfListItem[], id: str
   if (!next || next.records.length === items.length) return next
   const leftIndex = direction === 'backward' ? index - 1 : index, rightIndex = leftIndex + 1
   const left = items[leftIndex]!, right = items[rightIndex]!, subtreeEnd = pdfListSubtreeEnd(items, rightIndex)
-  const delta = (left.paragraph ? -1 : left.level) - right.level
+  const delta = (left.paragraph || left.list === null ? -1 : left.level) - right.level
   const records = next.records.map((item, nextIndex) => {
     if (nextIndex < rightIndex || nextIndex >= subtreeEnd - 1 || !delta) return item
     const level = item.level + delta
     if (level < 0 || level > 8) throw new RangeError('PDF merged list exceeds the nesting level limit.')
-    return { ...item, level }
+    return { ...item, level, ...(item.list ? { list: { ...item.list, level } } : {}) }
   })
   return { ...next, records }
 }
@@ -227,6 +232,17 @@ export function splitPdfTextRecord<T extends PdfParagraphBlock>(records: readonl
   const first = withTextRuns(current, current.text.slice(0, start), slicedRuns(runs, 0, start), pdfTextRecordStyleAt(current, start, 'backward'))
   const next = withTextRuns({ ...current, id: nextId }, current.text.slice(end), slicedRuns(runs, end, current.text.length), pdfTextRecordStyleAt(current, end))
   return { records: [...records.slice(0, index), first, next, ...records.slice(index + 1)], id: nextId }
+}
+
+/** Enter lowers an empty listed paragraph or removes its root marker without changing its identity. */
+export function enterPdfTextRecord<T extends PdfParagraphBlock>(records: readonly T[], id: string, start: number, end = start,
+  prefix = 'paragraph'): { records: readonly T[]; id: string } {
+  const current = records[pdfRecordIndex(records, id)]!
+  validatePdfTextRecordSelection(current.text, start, end)
+  if (current.text !== '' || !current.list) return splitPdfTextRecord(records, id, start, end, prefix)
+  const level = current.list.level ?? 0
+  const record = { ...current, list: level > 0 ? { ...current.list, level: level - 1 } : null }
+  return { records: updatePdfRecord(records, id, () => record), id }
 }
 
 export function insertPdfRecord<T>(records: readonly T[], index: number, record: T): readonly T[] {
@@ -255,26 +271,28 @@ export function movePdfRecord<T extends { id: string }>(records: readonly T[], i
 }
 
 export function pdfListSubtreeEnd(items: readonly PdfListItem[], index: number): number {
-  if (items[index]!.paragraph) return index + 1
+  if (items[index]!.paragraph || items[index]!.list === null) return index + 1
   const level = items[index]!.level
   let end = index + 1
-  while (items[end] && !items[end]!.paragraph && items[end]!.level > level) end++
+  while (items[end] && !items[end]!.paragraph && items[end]!.list !== null && items[end]!.level > level) end++
   return end
 }
 
 export function removePdfListItem(items: readonly PdfListItem[], id: string): readonly PdfListItem[] {
   const index = pdfRecordIndex(items, id), end = pdfListSubtreeEnd(items, index)
-  return [...items.slice(0, index), ...items.slice(index + 1, end).map(item => ({ ...item, level: item.level - 1 })), ...items.slice(end)]
+  return [...items.slice(0, index), ...items.slice(index + 1, end).map(item => ({ ...item, level: item.level - 1,
+    ...(item.list ? { list: { ...item.list, level: item.level - 1 } } : {}) })), ...items.slice(end)]
 }
 
 export function pdfListItemLevelRange(items: readonly PdfListItem[], index: number): { min: number; max: number } {
-  if (items[index]!.paragraph) return { min: 0, max: 0 }
+  if (items[index]!.paragraph || items[index]!.list === null) return { min: 0, max: 0 }
   const end = pdfListSubtreeEnd(items, index)
   const root = items[index]!.level
   const lastOffset = items[end - 1]!.level - root
   const deepest = Math.max(...items.slice(index, end).map(item => item.level - root))
   const previous = items[index - 1]
-  return { min: Math.max(0, (items[end]?.level ?? 0) - lastOffset - 1), max: Math.min(8 - deepest, (previous?.paragraph ? -1 : previous?.level ?? -1) + 1) }
+  return { min: Math.max(0, (items[end]?.level ?? 0) - lastOffset - 1), max: Math.min(8 - deepest,
+    (previous?.paragraph || previous?.list === null ? -1 : previous?.level ?? -1) + 1) }
 }
 
 /** Toggles a top-level item, promoting its descendants when the list marker is removed. */
@@ -282,18 +300,20 @@ export function setPdfListItemParagraph(items: readonly PdfListItem[], id: strin
   const index = pdfRecordIndex(items, id), current = items[index]!
   if (typeof paragraph !== 'boolean') throw new TypeError('Invalid PDF list paragraph marker.')
   if (current.level !== 0) throw new RangeError('An ordinary PDF paragraph must have level zero.')
-  if (!!current.paragraph === paragraph) return items
+  if (!!current.paragraph === paragraph && (paragraph ? !current.list : current.list !== null)) return items
   const { paragraph: _paragraph, ...record } = current
-  const next = paragraph ? { ...record, paragraph: true } : record
+  const next = paragraph ? { ...record, paragraph: true, ...(current.list === undefined ? {} : { list: null }) }
+    : { ...record, ...(current.list === undefined ? {} : { list: undefined }) }
   const end = pdfListSubtreeEnd(items, index)
   return [...items.slice(0, index), next,
-    ...items.slice(index + 1, end).map(item => paragraph ? { ...item, level: item.level - 1 } : item), ...items.slice(end)]
+    ...items.slice(index + 1, end).map(item => paragraph ? { ...item, level: item.level - 1,
+      ...(item.list ? { list: { ...item.list, level: item.level - 1 } } : {}) } : item), ...items.slice(end)]
 }
 
 /** Enter follows the document list behavior: lower an empty nested item, exit an empty root, or split. */
 export function enterPdfListItem(items: readonly PdfListItem[], id: string, start: number, end = start): { records: readonly PdfListItem[]; id: string } {
   const current = items[pdfRecordIndex(items, id)]!
-  if (current.paragraph || current.text !== '') return splitPdfTextRecord(items, id, start, end, 'item')
+  if (current.paragraph || current.list === null || current.text !== '') return splitPdfTextRecord(items, id, start, end, 'item')
   if (start !== 0 || end !== 0) throw new RangeError('Invalid PDF text split selection.')
   const records = current.level > 0
     ? setPdfListItemLevel(items, id, current.level - 1)
@@ -308,7 +328,8 @@ export function setPdfListItemLevel(items: readonly PdfListItem[], id: string, l
   const delta = level - items[index]!.level
   if (!delta) return items
   const end = pdfListSubtreeEnd(items, index)
-  return [...items.slice(0, index), ...items.slice(index, end).map(item => ({ ...item, level: item.level + delta })), ...items.slice(end)]
+  return [...items.slice(0, index), ...items.slice(index, end).map(item => ({ ...item, level: item.level + delta,
+    ...(item.list ? { list: { ...item.list, level: item.level + delta } } : {}) })), ...items.slice(end)]
 }
 
 export function pdfListSibling(items: readonly PdfListItem[], index: number, offset: -1 | 1): number | undefined {

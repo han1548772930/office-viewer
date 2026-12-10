@@ -32,6 +32,39 @@ test('counts an exact multiline selection with matching physical body lines and 
   assert.deepEqual(documentPhysicalStatistics(layout, model, selection), { pages: 1, lines: 2 })
 })
 
+test('statistics omit paragraphs and table descendants denied by the current view permission', async () => {
+  const model = createBlankDocument(), visible = createParagraph('public words'), privateParagraph = createParagraph('private words')
+  const table = createParagraph(''), privateCell = createParagraph('private cell'), visibleCell = createParagraph('public cell')
+  table.type = 'table'; table.runs = []
+  table.metadata.table = { style: { layout: 'fixed' }, columnWidths: [200, 200], rows: [{ id: 'statistics-row', cells: [
+    { id: 'private-cell', blocks: [privateCell], rowSpan: 1, colSpan: 1, style: {} },
+    { id: 'visible-cell', blocks: [visibleCell], rowSpan: 1, colSpan: 1, style: {} },
+  ] }] }
+  model.blocks = [visible, privateParagraph, table]
+  model.permissionRules = [privateParagraph, privateCell].map(block => ({
+    id: `deny-${block.id}`, scope: 'paragraph', targetId: block.id, action: 'view', effect: 'deny', userIds: ['reader'],
+  }))
+  const actor = { documentId: model.id ?? '', userId: 'reader' }
+  assert.deepEqual([...documentStatisticsFragments(model, undefined, actor)], ['public words', 'public cell'])
+  assert.equal((await calculateDocumentTextStatistics(documentStatisticsFragments(model, undefined, actor), 'en-US')).words, 4)
+  const layout = layoutDocument(model, { measure: value => value.length * 8 })
+  const selected = { anchor: { blockId: visible.id, offset: 0 }, focus: { blockId: privateParagraph.id, offset: 13 } }
+  assert.deepEqual([...documentStatisticsFragments(model, selected, actor)], ['public words'])
+  assert.deepEqual(documentPhysicalStatistics(layout, model, selected, actor), { pages: 1, lines: 1 })
+  assert.deepEqual(documentPhysicalStatistics(layout, model, undefined, actor), { pages: 1, lines: 2 })
+  assert.deepEqual([...documentStatisticsFragments(model, undefined, { ...actor, userId: 'other-reader' })],
+    ['public words', 'private words', 'private cell', 'public cell'])
+})
+
+test('a document view denial exposes neither text fragments nor physical statistics', () => {
+  const model = createBlankDocument(), paragraph = createParagraph('hidden words')
+  model.blocks = [paragraph]
+  model.permissionRules = [{ id: 'statistics-document-denied', scope: 'document', action: 'view', effect: 'deny', userIds: ['reader'] }]
+  const actor = { documentId: model.id ?? '', userId: 'reader' }, layout = layoutDocument(model, { measure: value => value.length * 8 })
+  assert.deepEqual([...documentStatisticsFragments(model, undefined, actor)], [])
+  assert.deepEqual(documentPhysicalStatistics(layout, model, undefined, actor), { pages: 0, lines: 0 })
+})
+
 test('aborting replaced statistics suppresses the prior document result', async () => {
   const controller = new AbortController()
   const counting = calculateDocumentTextStatistics(['old '.repeat(10_000)], 'en-US', controller.signal)

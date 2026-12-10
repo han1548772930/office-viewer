@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Button, Modal, theme } from 'antdv-next'
-import { ArrowLeft, ArrowRight, Plus, RotateCcw, RotateCw, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, Copy, Plus, RotateCcw, RotateCw, Trash2 } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import { dropPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
@@ -21,6 +21,8 @@ const props = defineProps<{
   activeId: string
   revision: number
   editable: boolean
+  copyable?: boolean
+  copyBusy?: boolean
   numberable?: boolean
   isActionDisabled?: (action: string) => boolean
   queue: PdfRasterQueue
@@ -275,6 +277,8 @@ onScopeDispose(() => { resetDrag(); cancelFocus() })
       <Button size="small" :disabled="!editable || blocked(actions.insertAfter) || pages.length >= 4000" @click="emit('action', actions.insertAfter, { pageId: selectedIds.at(-1) ?? activeId })">
         <template #icon><Plus :size="16" /></template>插入空白页
       </Button>
+      <Button size="small" :loading="copyBusy" :disabled="!copyable || blocked(actions.copyPage) || selectedIds.length !== 1 || pages.length >= 4000"
+        @click="emit('action', actions.copyPage, { pageId: selectedIds[0], pageIds: selectedIds })"><template #icon><Copy :size="16" /></template>复制页面</Button>
       <Button size="small" aria-label="向左旋转所选页" title="向左旋转所选页" :disabled="!editable || blocked(actions.rotateLeft) || !selectedIds.length" @click="rotate(-90)"><template #icon><RotateCcw :size="16" /></template></Button>
       <Button size="small" aria-label="向右旋转所选页" title="向右旋转所选页" :disabled="!editable || blocked(actions.rotateRight) || !selectedIds.length" @click="rotate(90)"><template #icon><RotateCw :size="16" /></template></Button>
       <Button size="small" aria-label="前移所选页" title="前移所选页" :disabled="!editable || blocked(actions.moveEarlier) || !selectedIds.length || selectedFirst <= 0" @click="step(-1)"><template #icon><ArrowLeft :size="16" /></template></Button>

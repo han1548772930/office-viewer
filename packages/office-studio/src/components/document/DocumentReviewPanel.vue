@@ -15,7 +15,7 @@ import type { DocumentComparisonMode, DocumentComparisonResult } from '../../api
 
 const props = defineProps<{ open: boolean; documentApi?: FDocument; modelRevision?: number; userId: string;
   readOnly?: boolean; navigationDisabled?: boolean; selection?: DocumentSelection; host?: DocumentAuxiliaryBlockHost }>()
-const emit = defineEmits<{ 'update:open': [open: boolean]; navigate: [selection: DocumentSelection, host?: DocumentAuxiliaryBlockHost]; closed: [] }>()
+const emit = defineEmits<{ 'update:open': [open: boolean]; navigate: [selection: DocumentSelection, host?: DocumentAuxiliaryBlockHost]; closed: []; composing: [value: boolean] }>()
 const { token } = theme.useToken()
 const state = shallowRef<DocumentReviewState>(), selectedId = ref<string>(), error = ref(''), page = ref(1)
 const pageSize = 32
@@ -40,10 +40,12 @@ const autoCorrectOpen = ref(false)
 const comparison = shallowRef<{ mode: DocumentComparisonMode; revision: number }>(), comparisonFeedback = shallowRef<DocumentComparisonResult>()
 const protectionMode = ref<'protect' | 'unprotect'>()
 const protectionPassword = ref(''), protectionConfirm = ref(''), protectionError = ref(''), protecting = ref(false)
+const composing = ref(false)
+function setComposing(value: boolean): void { composing.value = value; emit('composing', value) }
 let protectionRequest: AbortController | undefined
 const preview = shallowRef<{ model: DocumentModel; selection: DocumentSelection; mode: DocumentRevisionPreviewMode }>()
 const current = computed(() => state.value?.items.find(item => item.id === selectedId.value))
-const mutationsDisabled = computed(() => props.readOnly || props.navigationDisabled)
+const mutationsDisabled = computed(() => props.readOnly || props.navigationDisabled || composing.value)
 const reviewActionsDisabled = computed(() => mutationsDisabled.value || protectionEnforced.value)
 const allEditable = computed(() => {
   const summary = state.value
@@ -61,8 +63,10 @@ function refresh(): void {
   if (!api || api.isDisposed) { state.value = undefined; loadedRevision = undefined; return }
   // Drop the old list before reading: a denied refresh must not leave its text visible.
   state.value = undefined; loadedRevision = undefined
-  const revision = api.getModelRevision(), summary = api.getReviewState()
-  if (api !== props.documentApi || api.getModelRevision() !== revision) return
+  const revision = api.getModelRevision(), history = api.getHistoryGeneration(), source = api.getModel(), userId = props.userId
+  const summary = api.getReviewState()
+  if (!props.open || api.isDisposed || api !== props.documentApi || userId !== props.userId || userId !== api.getCurrentUserId()
+    || source !== api.getModel() || history !== api.getHistoryGeneration() || api.getModelRevision() !== revision) return
   state.value = summary; loadedRevision = revision
   page.value = Math.min(page.value, Math.max(1, Math.ceil(summary.items.length / pageSize)))
   if (!summary.items.some(change => change.id === selectedId.value)) selectedId.value = undefined
@@ -79,7 +83,9 @@ onBeforeUnmount(closeProtection)
 function closeProtection(): void {
   protectionRequest?.abort(); protectionRequest = undefined
   protectionMode.value = undefined; protectionPassword.value = ''; protectionConfirm.value = ''; protectionError.value = ''; protecting.value = false
+  setComposing(false)
 }
+function requestProtectionClose(): void { if (!composing.value && !protecting.value) closeProtection() }
 function openProtection(): void {
   if (mutationsDisabled.value || !state.value) return
   closeProtection()
@@ -88,15 +94,16 @@ function openProtection(): void {
 }
 async function applyProtection(): Promise<void> {
   const api = props.documentApi, mode = protectionMode.value
-  if (!api || !mode || api.getModelRevision() !== loadedRevision || protecting.value || mutationsDisabled.value) return
+  if (!api || api.isDisposed || !mode || api.getModelRevision() !== loadedRevision || protecting.value || mutationsDisabled.value) return
   if (mode === 'protect' && protectionPassword.value !== protectionConfirm.value) {
     protectionError.value = '两次输入的密码不一致。'; return
   }
-  const request = new AbortController()
+  const request = new AbortController(), userId = props.userId
   protectionRequest = request; protecting.value = true; protectionError.value = ''
   try {
     await api.setDocumentProtection(mode === 'protect' ? selectedProtection.value : null, protectionPassword.value, { signal: request.signal })
-    if (protectionRequest !== request) return
+    if (protectionRequest !== request || api.isDisposed || api !== props.documentApi || !props.open
+      || userId !== props.userId || userId !== api.getCurrentUserId()) return
     closeProtection(); guarded(refresh)
   } catch (cause) {
     if (protectionRequest === request) protectionError.value = cause instanceof Error ? cause.message : String(cause)
@@ -106,7 +113,8 @@ async function applyProtection(): Promise<void> {
 }
 
 function select(item?: DocumentRevisionInfo, origin = false): void {
-  if (!item || props.navigationDisabled || !props.documentApi || props.documentApi.getModelRevision() !== loadedRevision) return
+  if (!item || !props.open || props.navigationDisabled || composing.value || !props.documentApi || props.documentApi.isDisposed
+    || props.documentApi.getModelRevision() !== loadedRevision) return
   const index = state.value?.items.findIndex(candidate => candidate.id === item.id) ?? -1
   if (index >= 0) page.value = Math.floor(index / pageSize) + 1
   selectedId.value = item.id; emit('navigate', origin && item.moveOrigin ? item.moveOrigin : item.selection, item.host)
@@ -148,37 +156,44 @@ function decideCurrent(decision: DocumentRevisionDecision, move = false): void {
   if (current.value?.editable) decide(decision, { id: current.value.id }, move)
 }
 function openPreview(mode: DocumentRevisionPreviewMode): void {
+  if (!props.open || props.navigationDisabled || composing.value) return
   guarded(() => {
     const model = props.documentApi?.previewRevisions(mode), point = model && textTargets(model)[0]
     if (model && point) preview.value = { model, mode, selection: { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 0 } } }
   })
 }
-function invoke(action: DocumentReviewPanelAction): void {
-  if (!props.open) return
-  if (action === 'autocorrect') { autoCorrectOpen.value = true; return }
-  guarded(refresh)
-  if (action === 'open' || !state.value) return
-  if (action === 'compare' || action === 'combine') {
-    if (!reviewActionsDisabled.value && loadedRevision !== undefined) {
-      comparisonFeedback.value = undefined; comparison.value = { mode: action, revision: loadedRevision }
+function invoke(action: DocumentReviewPanelAction, assertCurrent?: () => void): void {
+  if (!props.open || props.navigationDisabled || composing.value) return
+  guarded(() => {
+    assertCurrent?.()
+    if (action === 'autocorrect') { autoCorrectOpen.value = true; return }
+    refresh()
+    assertCurrent?.()
+    if (!props.open || props.navigationDisabled || action === 'open' || !state.value) return
+    if (action === 'compare' || action === 'combine') {
+      if (!reviewActionsDisabled.value && loadedRevision !== undefined) {
+        comparisonFeedback.value = undefined; comparison.value = { mode: action, revision: loadedRevision }
+      }
+      return
     }
-    return
-  }
-  if (action === 'toggle') { if (state.value) setTrackingMode(state.value.tracking ? 'local-off' : 'local-on'); return }
-  if (trackingModes.some(mode => mode.value === action)) { setTrackingMode(action); return }
-  if (action === 'previous' || action === 'next') { navigate(action === 'next' ? 1 : -1); return }
-  if (action === 'original' || action === 'final' || action === 'markup') { openPreview(action); return }
-  const decision = action.startsWith('accept') ? 'accept' : 'reject'
-  if (action.endsWith('-all')) decide(decision, { all: true })
-  else if (action.endsWith('-selection')) { if (props.selection) decide(decision, { selection: props.selection, host: props.host }) }
-  else if (current.value && sameDocumentBlockHost(props.host, current.value.host) && sameSelection(props.selection, current.value.selection)) decideCurrent(decision, action.endsWith('-and-next'))
-  else if (props.selection) decide(decision, { selection: props.selection, host: props.host }, action.endsWith('-and-next'))
+    if (action === 'toggle') { setTrackingMode(state.value.tracking ? 'local-off' : 'local-on'); return }
+    if (trackingModes.some(mode => mode.value === action)) { setTrackingMode(action); return }
+    if (action === 'previous' || action === 'next') { navigate(action === 'next' ? 1 : -1); return }
+    if (action === 'original' || action === 'final' || action === 'markup') { openPreview(action); return }
+    const decision = action.startsWith('accept') ? 'accept' : 'reject'
+    if (action.endsWith('-all')) decide(decision, { all: true })
+    else if (action.endsWith('-selection')) { if (props.selection) decide(decision, { selection: props.selection, host: props.host }) }
+    else if (current.value && sameDocumentBlockHost(props.host, current.value.host) && sameSelection(props.selection, current.value.selection)) decideCurrent(decision, action.endsWith('-and-next'))
+    else if (props.selection) decide(decision, { selection: props.selection, host: props.host }, action.endsWith('-and-next'))
+  })
 }
 defineExpose({ invoke })
 </script>
 
 <template>
   <Drawer :open="open" title="审阅修订" :size="420" :mask="false" destroy-on-hidden
+    :keyboard="!composing && !navigationDisabled" :closable="{ disabled: composing || navigationDisabled }"
+    :focusable="{ focusTriggerAfterClose: false }"
     :after-open-change="visible => { if (!visible) emit('closed') }" @close="emit('update:open', false)">
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Form v-if="state" layout="vertical">
@@ -198,9 +213,9 @@ defineExpose({ invoke })
     <Space wrap>
       <Button :disabled="navigationDisabled || !state?.items.length" @click="navigate(-1)">上一处</Button>
       <Button :disabled="navigationDisabled || !state?.items.length" @click="navigate(1)">下一处</Button>
-      <Button :disabled="!state || !!state.unresolved" @click="openPreview('original')">原始版</Button>
-      <Button :disabled="!state || !!state.unresolved" @click="openPreview('final')">最终版</Button>
-      <Button :disabled="!state || !!state.unresolved" @click="openPreview('markup')">完整标记</Button>
+      <Button :disabled="navigationDisabled || !state || !!state.unresolved" @click="openPreview('original')">原始版</Button>
+      <Button :disabled="navigationDisabled || !state || !!state.unresolved" @click="openPreview('final')">最终版</Button>
+      <Button :disabled="navigationDisabled || !state || !!state.unresolved" @click="openPreview('markup')">完整标记</Button>
     </Space>
     <Alert v-if="state?.unresolved" class="review-section" type="warning" show-icon
       :message="`此文档还有 ${state.unresolved} 处未支持的原生修订，当前可逐项处理下方列出的正文修订。`" />
@@ -240,7 +255,10 @@ defineExpose({ invoke })
     </Space>
   </Drawer>
   <Modal :open="!!protectionMode" :title="protectionMode === 'protect' ? '设置编辑保护' : reviewOnly ? '停止仅审阅保护' : '解除编辑保护'"
-    ok-text="确认" cancel-text="取消" :confirm-loading="protecting" destroy-on-hidden @ok="applyProtection" @cancel="closeProtection">
+    ok-text="确认" cancel-text="取消" :confirm-loading="protecting" :keyboard="!composing"
+    :mask="{ closable: !composing && !protecting }" :closable="{ disabled: composing || protecting }"
+    :ok-button-props="{ disabled: mutationsDisabled }" :cancel-button-props="{ disabled: composing || protecting }"
+    destroy-on-hidden @ok="applyProtection" @cancel="requestProtectionClose">
     <Alert v-if="protectionError" type="error" :message="protectionError" show-icon />
     <Form v-if="protectionMode === 'protect' || state?.nativeProtection.passwordRequired" layout="vertical">
       <FormItem v-if="protectionMode === 'protect'" label="允许的操作" :extra="protectionSummary">
@@ -248,10 +266,12 @@ defineExpose({ invoke })
       </FormItem>
       <FormItem :label="protectionMode === 'protect' ? '密码（可选）' : '保护密码'">
         <InputPassword v-model:value="protectionPassword" :maxlength="15" :disabled="protecting"
-          :autocomplete="protectionMode === 'protect' ? 'new-password' : 'current-password'" />
+          :autocomplete="protectionMode === 'protect' ? 'new-password' : 'current-password'"
+          @compositionstart="setComposing(true)" @compositionend="setComposing(false)" />
       </FormItem>
       <FormItem v-if="protectionMode === 'protect'" label="确认密码">
-        <InputPassword v-model:value="protectionConfirm" :maxlength="15" :disabled="protecting" autocomplete="new-password" />
+        <InputPassword v-model:value="protectionConfirm" :maxlength="15" :disabled="protecting" autocomplete="new-password"
+          @compositionstart="setComposing(true)" @compositionend="setComposing(false)" />
       </FormItem>
     </Form>
   </Modal>

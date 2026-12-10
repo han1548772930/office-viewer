@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { onTestFinished, test } from 'vitest'
-import { documentCompatibilityMode, normalizeDocumentCompatibility } from '../src/features/document/model/document-compatibility.ts'
+import { documentCompatibilityMode, documentNoTabHangIndent, normalizeDocumentCompatibility } from '../src/features/document/model/document-compatibility.ts'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 import { readOfficeDocumentSnapshotSource } from '../src/api/document-snapshot-source.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
@@ -36,9 +36,27 @@ test('absent and explicit modes keep SDK defaults without inventing source setti
 
 test('invalid native and public compatibility controls are rejected', () => {
   for (const value of [null, [], { version: 2 }, { version: 1, mode: -1 }, { version: 1, mode: 14.5 },
-    { version: 1, mode: '14' }, { version: 1, mode: 0x1_0000_0000 }, { version: 1, sourceXml: null }, { version: 1, unexpected: true }]) {
+    { version: 1, mode: '14' }, { version: 1, mode: 0x1_0000_0000 }, { version: 1, sourceXml: null }, { version: 1, unexpected: true },
+    { version: 1, noTabHangInd: null }, { version: 1, noTabHangInd: 1 }, { version: 1, noTabHangInd: 'true' }]) {
     assert.throws(() => normalizeDocumentCompatibility(value))
     assert.throws(() => normalizeDocument(envelope(value)))
     assert.throws(() => readOfficeDocumentSnapshotSource({ version: 1, metadata: { documentCompatibility: value } }))
   }
+})
+
+test('typed native hanging-tab compatibility survives public snapshots without interpreting retained XML', () => {
+  for (const enabled of [true, false]) {
+    const native = envelope({ version: 1, mode: 14, noTabHangInd: enabled, sourceXml }), model = normalizeDocument(native)
+    assert.equal(documentNoTabHangIndent(model), enabled)
+    model.metadata.documentStyle = { compatibilityFlags: { noTabHangInd: enabled ? 0 : 1 } }
+    assert.equal(documentNoTabHangIndent(model), enabled, 'the typed native setting is authoritative')
+    const studio = new OfficeStudio({ document: model }); onTestFinished(() => studio.dispose())
+    const saved = new FDocument(studio, model.id).save(), reopened = new OfficeStudio({ document: saved })
+    onTestFinished(() => reopened.dispose())
+    assert.equal(documentNoTabHangIndent(new FDocument(reopened, model.id).getModel()), enabled)
+  }
+  const old = normalizeDocument(envelope({ version: 1, sourceXml: sourceXml.replace('useFELayout', 'noTabHangInd') }))
+  assert.equal(documentNoTabHangIndent(old), undefined, 'JavaScript only consumes typed flags and retains old XML')
+  assert.equal(documentNoTabHangIndent({ metadata: { source: { documentStyle: { compatibilityFlags: { noTabHangInd: 1 } } } } }), true)
+  assert.equal(documentNoTabHangIndent({ metadata: { documentStyle: { compatibilityFlags: { noTabHangInd: 0 } } } }), false)
 })

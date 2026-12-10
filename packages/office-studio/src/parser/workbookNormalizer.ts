@@ -18,6 +18,7 @@ import { normalizeWorkbookAutoFilter } from './workbookAutoFilter.ts'
 import { normalizeWorkbookDataValidations } from './workbookDataValidation.ts'
 import { normalizeWorkbookCharts } from './workbookCharts.ts'
 import { normalizePivotCollapseInfo } from '../features/pivot/services/pivot-axis-state.ts'
+import { normalizePivotAxisOutput } from '../features/pivot/services/pivot-axis-output-normalization.ts'
 import { readPivotFieldAuthorState } from './pivot-author-state.ts'
 import { bindNativePivotOutputCells } from './pivot-output-ownership.ts'
 import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-engine.ts'
@@ -506,6 +507,10 @@ function normalizePivotTables(value: unknown, sheets: SpreadsheetSheet[], unitId
       fields,
       options: {
         repeatRowLabels: options.repeatRowLabels === true,
+        ...(typeof options.repeatColLabels === 'boolean' ? { repeatColLabels: options.repeatColLabels } : {}),
+        ...(options.rowSubtotalPosition === 'top' || options.rowSubtotalPosition === 'bottom' ? { rowSubtotalPosition: options.rowSubtotalPosition } : {}),
+        ...(typeof options.pageWrap === 'number' && Number.isSafeInteger(options.pageWrap) && options.pageWrap >= 1 && options.pageWrap <= 1_048_576 ? { pageWrap: options.pageWrap } : {}),
+        ...(typeof options.pageOverThenDown === 'boolean' ? { pageOverThenDown: options.pageOverThenDown } : {}),
         showRowGrandTotal: options.showRowGrandTotal !== false,
         showColGrandTotal: options.showColGrandTotal !== false,
         showRowSubtotals: options.showRowSubtotals !== false,
@@ -523,6 +528,8 @@ function normalizePivotTables(value: unknown, sheets: SpreadsheetSheet[], unitId
       const rule = sourceRules.has(field.id) ? importedPivotShowDataAs(sourceRules.get(field.id), pivot) : undefined
       if (rule) field.showDataAs = rule
     }
+    const axisOutput = normalizePivotAxisOutput(raw.axisOutput, pivot)
+    if (axisOutput) pivot.axisOutput = axisOutput
     return [pivot]
   })
 }

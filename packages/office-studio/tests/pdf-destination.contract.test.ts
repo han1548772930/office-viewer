@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizePdfDestination, pdfDestinationView, pdfFitSurplus } from '../src/features/pdf/pdf-destination.ts'
 import { normalizePdfLinkTarget } from '../src/features/pdf/pdf-link-model.ts'
-import { nativePdfOutlineEdits } from '../src/features/pdf/pdf-outline-model.ts'
+import { nativePdfOutlineEdits, snapshotPdfOutlineChange } from '../src/features/pdf/pdf-outline-model.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -67,5 +67,20 @@ describe('PDF precise page destinations', () => {
     expect(edits[1]).toMatchObject({ target: { kind: 'page', pageIndex: 0, destination } })
     expect(edits[2]).not.toHaveProperty('target')
     expect(() => nativePdfOutlineEdits([{ kind: 'update', id: 'original', destination }], [page])).toThrow(/explicit target page/)
+  })
+
+  it('copies queued bookmark changes through native validation without retaining caller arrays', () => {
+    const change = { kind: 'update' as const, id: 'original', title: 'Before', pageId: page.id,
+      destination: { kind: 'fit-rectangle' as const, bounds: [.1, .2, .8, .9] as [number, number, number, number] } }
+    const saved = snapshotPdfOutlineChange(change, [page])
+    change.title = 'After'; change.destination.bounds[1] = .4
+    expect(saved).toEqual({ kind: 'update', id: 'original', title: 'Before', pageId: page.id,
+      destination: { kind: 'fit-rectangle', bounds: [.1, .2, .8, .9] } })
+    expect(Object.isFrozen(saved)).toBe(true)
+    expect(snapshotPdfOutlineChange({ kind: 'update', id: 'original', pageId: null }, [page])).toEqual({ kind: 'update', id: 'original', pageId: null })
+    expect(snapshotPdfOutlineChange({ kind: 'update', id: 'original', title: 'Only title' }, [page])).not.toHaveProperty('pageId')
+    expect(snapshotPdfOutlineChange({ kind: 'add', id: 'office-outline-new', parentId: null, index: 0, pageId: page.id, title: 'New' }, [page]))
+      .toEqual({ kind: 'add', id: 'office-outline-new', parentId: null, index: 0, pageId: page.id, title: 'New', expanded: false })
+    expect(() => snapshotPdfOutlineChange({ kind: 'update', id: 'original', title: '' }, [page])).toThrow(/title/)
   })
 })

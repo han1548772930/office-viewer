@@ -79,6 +79,8 @@ mod embedded_anchors;
 mod glossary_writer;
 #[path = "formatting/docx_paragraph_borders.rs"]
 mod paragraph_borders;
+#[path = "docx_toc_tabs.rs"]
+mod toc_tabs;
 
 #[path = "formatting/docx_numbering.rs"]
 mod numbering;
@@ -294,6 +296,7 @@ struct WriteContext<'a> {
     story_owners: story_owners::Plan,
     next_story_control: u32,
     source_styles: source_styles::SourceStyles,
+    toc_tabs: toc_tabs::Metrics,
     text_fields: TextFieldPlan,
     revisions: revision_writer::Plan,
     bookmarks: bookmark_writer::Plan,
@@ -1498,7 +1501,12 @@ impl<'a> WriteContext<'a> {
         }
     }
 
-    fn paragraph_properties(&mut self, block: &Value, id: usize) -> Result<String, ExportError> {
+    fn paragraph_properties(
+        &mut self,
+        block: &Value,
+        id: usize,
+        apply_native_toc_style: bool,
+    ) -> Result<String, ExportError> {
         let sequence = self.sequences.paragraphs.get(&id).cloned();
         let mut properties = String::new();
         let block_type = string(get(block, "type")).unwrap_or_default();
@@ -1645,10 +1653,20 @@ impl<'a> WriteContext<'a> {
             _ => "left",
         };
         properties.push_str(&format!("<w:jc w:val=\"{align}\"/>"));
-        let paragraph_properties = self
-            .source_styles
-            .block_paragraph_properties(&properties, block)
-            .map_err(ExportError::invalid)?;
+        let native_toc_properties = if apply_native_toc_style {
+            self.source_styles
+                .native_toc_paragraph_properties(&properties, block)
+                .map_err(ExportError::invalid)?
+        } else {
+            None
+        };
+        let paragraph_properties = match native_toc_properties {
+            Some(properties) => properties,
+            None => self
+                .source_styles
+                .block_paragraph_properties(&properties, block)
+                .map_err(ExportError::invalid)?,
+        };
         let paragraph_properties = heading_writer::properties(paragraph_properties, block)?;
         let paragraph_properties =
             structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
@@ -1666,13 +1684,16 @@ impl<'a> WriteContext<'a> {
         let id = block as *const Value as usize;
         let preserved = self.preserved_markers.paragraphs.remove(&id);
         let sequence = self.sequences.paragraphs.get(&id).cloned();
-        let paragraph_properties = self.paragraph_properties(block, id)?;
+        let paragraph_properties = self.paragraph_properties(block, id, true)?;
+        // Measured destinations belong to the current paragraph. A tracked
+        // formatting change keeps its own native stops in the previous pPr.
+        let paragraph_properties = self.toc_tabs.properties(paragraph_properties, block)?;
         let paragraph_properties = if let Some((numeric, change)) = get(block, "id")
             .as_str()
             .and_then(|id| self.revisions.paragraph_formats.take(id))
         {
             let previous = change.previous_block(block)?;
-            let old_properties = self.paragraph_properties(&previous, id)?;
+            let old_properties = self.paragraph_properties(&previous, id, false)?;
             change.properties(numeric, &paragraph_properties, &old_properties)?
         } else {
             paragraph_properties
@@ -2690,6 +2711,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         story_owners: story_owners::Plan::new(blocks)?,
         next_story_control: 1_073_741_824,
         source_styles: source_styles::SourceStyles::new(&model, generated_styles)?,
+        toc_tabs: toc_tabs::Metrics::new(&model)?,
         text_fields: TextFieldPlan::default(),
         revisions,
         bookmarks: bookmark_writer::Plan::default(),
@@ -2970,6 +2992,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     watermarks.write_source(&mut context)?;
     shape_writer::finish(&mut context)?;
     watermarks.finish_page_flow(&mut context)?;
+    context.toc_tabs.finish()?;
     Ok(context.warnings)
 }
 

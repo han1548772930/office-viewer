@@ -5,6 +5,7 @@ import { pruneChartImageResources } from '../features/charts/chart-image-resourc
 import { COPY_WORKSHEET_COMMAND, planWorksheetCopy, worksheetCopyEmbeddingIds, type CopyWorksheetCommandInput } from '../features/sheet-workbench/sheet-worksheet-copy.ts'
 import { captureOfficeEmbedSnapshot } from '../features/embedding/office-embed-runtime'
 import { WORKSHEET_LIFECYCLE_COMMANDS, planWorksheetLifecycle, type WorksheetLifecycleCommandInput } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
+import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
 
 export function copyWorksheetCommandInput(params: unknown): CopyWorksheetCommandInput {
   if (params === undefined) return {}
@@ -33,8 +34,38 @@ export function worksheetLifecycleCommandInput(params: unknown): WorksheetLifecy
   return input
 }
 
+const sheetLifecycleCommandIds = new Set<string>([...Object.values(WORKSHEET_LIFECYCLE_COMMANDS), COPY_WORKSHEET_COMMAND, 'sheet.command.delete-sheet'])
+
+/** Capture before command observers can change an implicit target or its owner. */
+export function captureSheetLifecycleCommandTarget(api: OfficeStudio, commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+  if (!sheetLifecycleCommandIds.has(commandId)) return undefined
+  const input = commandId === COPY_WORKSHEET_COMMAND ? copyWorksheetCommandInput(params) : worksheetLifecycleCommandInput(params)
+  const unitId = input.unitId ?? api.activeWorkbookId, workbook = api.getWorkbookModel(unitId)
+  if (!workbook) throw new Error('工作簿不存在。')
+  const guard = workbookCommandGuard(params), signature = workbookCommandParamsSignature(params)
+  const revision = api.getWorkbookRevision(unitId), generation = api.editor.history.captureSavepoint(unitId).generation,
+    historyUnit = api.editor.history.units[unitId], userId = api.currentUserId, navigation = api.workbenchNavigationGeneration,
+    activeSheetId = workbook.activeSheetId
+  const currentHost = () => !input.host || api.editor.state.activeKind === 'workbook' && api.activeWorkbookId === input.host.unitId
+    && unitId === input.host.unitId && api.getWorkbookModel(unitId)?.activeSheetId === input.host.sheetId
+  const hostWasCurrent = currentHost()
+  return { unitId, assertCurrent: () => {
+    guard?.()
+    if (api.isDisposed || api.currentUserId !== userId || api.getWorkbookModel(unitId) !== workbook
+      || api.getWorkbookRevision(unitId) !== revision || api.editor.history.units[unitId] !== historyUnit
+      || api.editor.history.captureSavepoint(unitId).generation !== generation || workbookCommandParamsSignature(params) !== signature
+      || input.unitId === undefined && (api.activeWorkbookId !== unitId || api.workbenchNavigationGeneration !== navigation)
+      || input.sheetId === undefined && input.subUnitId === undefined && workbook.activeSheetId !== activeSheetId
+      || currentHost() !== hostWasCurrent || input.host && api.workbenchNavigationGeneration !== navigation) {
+      throw new Error('工作表操作的宿主、用户、内容、历史或参数已更改。')
+    }
+  } }
+}
+
 export function registerSheetLifecycleCommands(api: OfficeStudio): Disposable {
   const registrations: Disposable[] = [api.registerCommand<unknown, boolean>(COPY_WORKSHEET_COMMAND, params => {
+    const target = captureSheetLifecycleCommandTarget(api, COPY_WORKSHEET_COMMAND, params)!
+    target.assertCurrent()
     const input = copyWorksheetCommandInput(params), unitId = input.unitId ?? api.activeWorkbookId
     const workbook = api.getWorkbookModel(unitId)
     if (!workbook) throw new Error('工作簿不存在。')
@@ -43,6 +74,7 @@ export function registerSheetLifecycleCommands(api: OfficeStudio): Disposable {
       || unitId !== input.host.unitId || workbook.activeSheetId !== input.host.sheetId)) return false
     api.assertCanViewWorksheet(unitId, sheetId)
     api.assertCanCopyContent(unitId)
+    target.assertCurrent()
     const revision = api.getWorkbookRevision(unitId), history = api.editor.history.captureSavepoint(unitId)
     if (input.expectedRevision !== undefined && input.expectedRevision !== revision
       || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== history.generation) throw new Error('工作簿已更改，请重新复制。')
@@ -51,13 +83,16 @@ export function registerSheetLifecycleCommands(api: OfficeStudio): Disposable {
     const plan = planWorksheetCopy(capture?.model ?? workbook, sheetId, { userId: api.currentUserId,
       targetSheetId: input.targetSheetId, targetSheetName: input.targetSheetName })
     if (capture && !capture.isCurrent()) throw new Error('复制期间嵌入内容或权限已变化。')
-    return api.commitWorkbook(unitId, '复制工作表', model => Object.assign(model, plan.workbook), {
-      expectedRevision: revision, expectedHistoryGeneration: history.generation,
+    target.assertCurrent()
+    return api.commitWorkbook(unitId, '复制工作表', model => { target.assertCurrent(); Object.assign(model, plan.workbook) }, {
+      expectedRevision: revision, expectedHistoryGeneration: history.generation, assertCurrent: target.assertCurrent,
       prepareView: model => { toExcelWorkbookView(model) },
     })
   })]
   const labels = { insert: '插入工作表', remove: '删除工作表', rename: '重命名工作表', hidden: '隐藏工作表', show: '显示工作表', order: '移动工作表', tabColor: '设置标签颜色' }
   for (const [kind, id] of Object.entries(WORKSHEET_LIFECYCLE_COMMANDS)) registrations.push(api.registerCommand<unknown, boolean>(id, params => {
+    const guard = workbookCommandGuard(params), signature = workbookCommandParamsSignature(params)
+    guard?.()
     const input = worksheetLifecycleCommandInput(params), unitId = input.unitId ?? api.activeWorkbookId
     const workbook = api.getWorkbookModel(unitId)
     if (!workbook) throw new Error('工作簿不存在。')
@@ -65,7 +100,17 @@ export function registerSheetLifecycleCommands(api: OfficeStudio): Disposable {
     const currentHost = () => !input.host || api.editor.state.activeKind === 'workbook' && api.activeWorkbookId === input.host.unitId
       && unitId === input.host.unitId && api.getWorkbookModel(unitId)?.activeSheetId === input.host.sheetId
     if (!currentHost()) return false
-    const revision = api.getWorkbookRevision(unitId), history = api.editor.history.captureSavepoint(unitId), userId = api.currentUserId
+    const revision = api.getWorkbookRevision(unitId), history = api.editor.history.captureSavepoint(unitId), userId = api.currentUserId,
+      navigation = api.workbenchNavigationGeneration, historyUnit = api.editor.history.units[unitId]
+    const assertCurrent = () => {
+      guard?.()
+      if (api.isDisposed || !currentHost() || api.currentUserId !== userId || api.getWorkbookModel(unitId) !== workbook
+        || api.getWorkbookRevision(unitId) !== revision || api.editor.history.units[unitId] !== historyUnit
+        || api.editor.history.captureSavepoint(unitId).generation !== history.generation
+        || input.host && api.workbenchNavigationGeneration !== navigation || workbookCommandParamsSignature(params) !== signature) {
+        throw new Error('工作表操作的宿主、用户、内容、历史或参数已更改。')
+      }
+    }
     if (input.expectedRevision !== undefined && input.expectedRevision !== revision
       || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== history.generation) throw new Error('工作簿已更改，请重新执行。')
     const plan = planWorksheetLifecycle(workbook, id, input, userId)
@@ -78,11 +123,13 @@ export function registerSheetLifecycleCommands(api: OfficeStudio): Disposable {
       if (!currentHost() || api.currentUserId !== userId || api.getWorkbookRevision(unitId) !== revision
         || api.editor.history.captureSavepoint(unitId).generation !== history.generation) throw new Error('重命名前的工作簿上下文已更改，请重新执行。')
     }
+    assertCurrent()
     const changed = api.commitWorkbook(unitId, labels[kind as keyof typeof labels], model => {
+      assertCurrent()
       Object.assign(model, plan.workbook)
       if (id === WORKSHEET_LIFECYCLE_COMMANDS.remove) pruneChartImageResources(model)
     }, {
-      expectedRevision: revision, expectedHistoryGeneration: history.generation,
+      expectedRevision: revision, expectedHistoryGeneration: history.generation, assertCurrent,
       ...(id === WORKSHEET_LIFECYCLE_COMMANDS.hidden || id === WORKSHEET_LIFECYCLE_COMMANDS.show || id === WORKSHEET_LIFECYCLE_COMMANDS.tabColor ? { recalculate: false } : {}),
       prepareView: model => { toExcelWorkbookView(model) },
     })

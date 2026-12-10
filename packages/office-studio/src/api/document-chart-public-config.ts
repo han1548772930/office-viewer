@@ -6,7 +6,8 @@ import { cloneModel } from '../domain/serialization'
 import { documentChartDataFromValues, documentChartDataToValues, documentChartResourceIds } from '../features/document/charts/document-chart-resources'
 import { bodyRecord, type UniverBodyRecord } from './document-body-style'
 
-/** Fixed engine-chart@1.6.0 enum.d.ts, plus the two Pie composite gallery variants. */
+/** Persisted enum values rechecked against engine-chart@1.6.3 enum.d.ts.
+ * The two Pie composite gallery variants share the persisted Pie family. */
 const types: Readonly<Record<string, number>> = {
   line: 2, lineStacked: 1073741826, linePercentStacked: 1610612738, line3D: 134217730,
   column: 4, columnStacked: 1073741828, columnPercentStacked: 1610612740, column3D: 134217732, columnStacked3D: 1207959556, columnPercentStacked3D: 1744830468,
@@ -17,6 +18,13 @@ const types: Readonly<Record<string, number>> = {
   boxplot: 131072, candlestick: 262144, histogram: 524288, treemap: 1048576, sunburst: 2097152, gauge: 4194304, chord: 8388608,
 }
 const localTypes: Readonly<Record<string, ChartType>> = { columnStacked: 'stacked-column', bar: 'bar-horizontal', donut: 'doughnut' }
+/** Dialog defaults and public snapshots use the same type mapping. */
+export function documentChartTypeFromPublicValue(value: unknown): ChartType {
+  if (!Number.isSafeInteger(value)) throw new TypeError('文档图表类型必须是受支持的公开枚举值。')
+  const id = Object.keys(types).find(key => types[key] === value && key !== 'pieOfPie' && key !== 'barOfPie')
+  if (!id) throw new RangeError('文档图表类型不受支持。')
+  return localTypes[id] ?? id as ChartType
+}
 const compact = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const fontKeys = ['color', 'fontSize', 'bold', 'italic', 'family']
 function pick(record: UniverBodyRecord, keys: readonly string[]): UniverBodyRecord { return Object.fromEntries(keys.filter(key => record[key] !== undefined).map(key => [key, record[key]])) }

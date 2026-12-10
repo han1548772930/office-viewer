@@ -1,6 +1,6 @@
 use office_io_common::pivot_report_author;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 use crate::{ExportError, ExportWarning};
 
@@ -118,6 +118,14 @@ pub(crate) struct PivotOptionsInput {
     #[serde(default)]
     pub(crate) repeat_row_labels: bool,
     #[serde(default)]
+    repeat_col_labels: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    row_subtotal_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_wrap: Option<u32>,
+    #[serde(default)]
+    page_over_then_down: bool,
+    #[serde(default)]
     allow_multiple_filters: bool,
     #[serde(default)]
     layout: Option<String>,
@@ -135,6 +143,10 @@ impl Default for PivotOptionsInput {
             show_row_subtotals: true,
             show_col_subtotals: true,
             repeat_row_labels: false,
+            repeat_col_labels: false,
+            row_subtotal_position: None,
+            page_wrap: None,
+            page_over_then_down: false,
             allow_multiple_filters: false,
             layout: None,
             value_position: None,
@@ -520,8 +532,17 @@ pub(crate) fn build_parts(
     table_name: &str,
     cache_id: usize,
 ) -> Result<PivotParts, ExportError> {
+    if output_bounds.2 < output_bounds.0
+        || output_bounds.3 < output_bounds.1
+        || output_bounds.2 >= 1_048_576
+        || output_bounds.3 >= 16_384
+    {
+        return Err(ExportError::invalid(
+            "pivot output exceeds worksheet bounds",
+        ));
+    }
     let (start_row, start_col, end_row, end_col) = source_bounds;
-    if end_row <= start_row || end_col < start_col {
+    if end_row <= start_row || end_col < start_col || end_row >= 1_048_576 || end_col >= 16_384 {
         return Err(ExportError::invalid(format!(
             "pivot table {} source must include a header and data rows",
             pivot.id
@@ -613,13 +634,13 @@ pub(crate) fn build_parts(
     }
     records.push_str("</pivotCacheRecords>");
 
-    let multiple_values = pivot
+    let value_field_count = pivot
         .fields
         .iter()
         .filter(|field| field.area == "value")
-        .count()
-        > 1;
-    let values_on_rows = pivot.options.value_position.as_deref() == Some("row");
+        .count();
+    let multiple_values = value_field_count > 1;
+    let values_on_rows = multiple_values && pivot.options.value_position.as_deref() == Some("row");
     let values_area = if values_on_rows { "row" } else { "column" };
     let axis_field_count = pivot
         .fields
@@ -646,6 +667,118 @@ pub(crate) fn build_parts(
     }
     let compact = u8::from(layout == "compact");
     let outline = u8::from(layout == "outline");
+    let subtotal_position = pivot
+        .options
+        .row_subtotal_position
+        .as_deref()
+        .unwrap_or("top");
+    if !matches!(subtotal_position, "top" | "bottom") {
+        return Err(ExportError::invalid("invalid pivot row subtotal position"));
+    }
+    let subtotal_top =
+        u8::from(layout == "compact" || layout == "outline" && subtotal_position == "top");
+    let page_wrap = pivot.options.page_wrap.unwrap_or(1);
+    if page_wrap == 0 || page_wrap > 1_048_576 {
+        return Err(ExportError::invalid(
+            "pivot page wrap exceeds worksheet bounds",
+        ));
+    }
+    let page_count = u32::try_from(
+        pivot
+            .fields
+            .iter()
+            .filter(|field| field.area == "filter")
+            .count(),
+    )
+    .map_err(|_| ExportError::invalid("pivot page fields exceed native bounds"))?;
+    // Native location describes the table body. Page fields precede it with a blank row.
+    let page_rows = if pivot.options.page_over_then_down {
+        page_count.div_ceil(page_wrap)
+    } else {
+        page_count.min(page_wrap)
+    };
+    let page_columns = if pivot.options.page_over_then_down {
+        page_count.min(page_wrap)
+    } else {
+        page_count.div_ceil(page_wrap)
+    };
+    let axis_output = pivot.retained.get("axisOutput");
+    let header_rows = axis_output
+        .and_then(|axis| axis.get("headerRows"))
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|rows| *rows <= output_bounds.2 - output_bounds.0 + 1)
+                .ok_or_else(|| {
+                    ExportError::invalid("pivot data-row offset exceeds the retained output")
+                })
+        })
+        .transpose()?;
+    let has_page_output = page_count > 0 && header_rows.is_some_and(|rows| rows > 0);
+    let mut table_bounds = output_bounds;
+    if has_page_output {
+        if header_rows.is_some_and(|rows| rows <= page_rows + 1) {
+            return Err(ExportError::invalid(
+                "pivot page fields leave no retained table header",
+            ));
+        }
+        table_bounds.0 = table_bounds
+            .0
+            .checked_add(page_rows + 1)
+            .filter(|row| *row <= output_bounds.2)
+            .ok_or_else(|| {
+                ExportError::invalid("pivot page fields do not fit the retained output")
+            })?;
+        let page_end_column = output_bounds
+            .1
+            .checked_add(
+                page_columns
+                    .checked_mul(3)
+                    .and_then(|columns| columns.checked_sub(2))
+                    .ok_or_else(|| {
+                        ExportError::invalid("pivot page columns exceed worksheet bounds")
+                    })?,
+            )
+            .filter(|column| *column <= output_bounds.3)
+            .ok_or_else(|| {
+                ExportError::invalid("pivot page columns do not fit the retained output")
+            })?;
+        if page_end_column >= 16_384 {
+            return Err(ExportError::invalid(
+                "pivot page columns exceed worksheet bounds",
+            ));
+        }
+        if let Some(last_column) = axis_output
+            .and_then(|value| value.get("columnAxis"))
+            .and_then(Value::as_array)
+            .and_then(|axis| {
+                axis.iter()
+                    .filter_map(|entry| entry.get("index").and_then(Value::as_u64))
+                    .max()
+            })
+            .and_then(|index| u32::try_from(index).ok())
+        {
+            table_bounds.3 = table_bounds
+                .1
+                .checked_add(last_column)
+                .filter(|column| *column <= output_bounds.3)
+                .ok_or_else(|| {
+                    ExportError::invalid("pivot column axis exceeds the retained output")
+                })?;
+        }
+    }
+    let page_direction = u8::from(pivot.options.page_over_then_down);
+    let page_location = if page_count > 0 {
+        let (rows, columns) = if has_page_output {
+            (page_rows, page_columns)
+        } else {
+            (0, 0)
+        };
+        format!(r#" rowPageCount="{rows}" colPageCount="{columns}""#)
+    } else {
+        String::new()
+    };
     let row_fields = pivot
         .fields
         .iter()
@@ -660,16 +793,20 @@ pub(crate) fn build_parts(
         1
     } else {
         row_fields
-    } + usize::from(values_on_rows);
-    let first_data_row = (col_fields + usize::from(!values_on_rows)).max(1);
+    } + usize::from(values_on_rows)
+        + usize::from(row_fields == 0 && col_fields > 0 && value_field_count == 1);
+    let first_data_row = header_rows.filter(|rows| *rows > 0).map_or_else(
+        || (col_fields + usize::from(!values_on_rows)).max(1),
+        |rows| (rows - if has_page_output { page_rows + 1 } else { 0 }) as usize,
+    );
     let multiple_filters = u8::from(pivot.options.allow_multiple_filters);
     let mut table = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><pivotTableDefinition xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" name=\"{}\" cacheId=\"{}\" dataCaption=\"Values\" grandTotalCaption=\"Grand total\" rowGrandTotals=\"{}\" colGrandTotals=\"{}\" compact=\"{compact}\" compactData=\"{compact}\" outline=\"{outline}\" outlineData=\"{outline}\" multipleFieldFilters=\"{multiple_filters}\" showHeaders=\"1\" useAutoFormatting=\"1\" applyNumberFormats=\"1\" applyBorderFormats=\"1\" applyFontFormats=\"1\" applyPatternFormats=\"1\" applyAlignmentFormats=\"1\" applyWidthHeightFormats=\"1\"{values_attribute}><location ref=\"{}\" firstHeaderRow=\"1\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"/><pivotFields count=\"{}\">",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><pivotTableDefinition xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" name=\"{}\" cacheId=\"{}\" dataCaption=\"Values\" grandTotalCaption=\"Grand total\" rowGrandTotals=\"{}\" colGrandTotals=\"{}\" compact=\"{compact}\" compactData=\"{compact}\" outline=\"{outline}\" outlineData=\"{outline}\" multipleFieldFilters=\"{multiple_filters}\" pageWrap=\"{page_wrap}\" pageOverThenDown=\"{page_direction}\" showHeaders=\"1\" useAutoFormatting=\"1\" applyNumberFormats=\"1\" applyBorderFormats=\"1\" applyFontFormats=\"1\" applyPatternFormats=\"1\" applyAlignmentFormats=\"1\" applyWidthHeightFormats=\"1\"{values_attribute}><location ref=\"{}\" firstHeaderRow=\"1\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"{page_location}/><pivotFields count=\"{}\">",
         crate::xml::escape(table_name),
         cache_id,
         u8::from(pivot.options.show_row_grand_total),
         u8::from(pivot.options.show_col_grand_total),
-        range_ref(output_bounds),
+        range_ref(table_bounds),
         width
     );
     for (offset, field) in fields.iter().enumerate() {
@@ -688,10 +825,7 @@ pub(crate) fn build_parts(
             ""
         };
         let layout_attributes = if area == "row" {
-            format!(
-                r#" compact="{compact}" outline="{outline}" subtotalTop="{}""#,
-                u8::from(layout != "tabular")
-            )
+            format!(r#" compact="{compact}" outline="{outline}" subtotalTop="{subtotal_top}""#,)
         } else {
             String::new()
         };
@@ -714,7 +848,9 @@ pub(crate) fn build_parts(
             }
             table.push_str("</items>");
         }
-        if area == "row" && pivot.options.repeat_row_labels {
+        if area == "row" && pivot.options.repeat_row_labels
+            || area == "column" && pivot.options.repeat_col_labels
+        {
             table.push_str(concat!(
                 r#"<extLst><ext uri="{2946ED86-A175-432a-8AC1-64E0C546D7DE}""#,
                 r#" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
@@ -779,6 +915,11 @@ pub(crate) fn build_parts(
     data_fields.sort_by_key(|field| field.position);
     table.push_str(&format!("<dataFields count=\"{}\">", data_fields.len()));
     let mut warnings = Vec::new();
+    if page_count > 0 && !has_page_output {
+        warnings.push(ExportWarning::new("PIVOT_PAGE_LAYOUT_UNVERIFIED", format!(
+            "Pivot table {}: page fields have no materialized layout marker; the retained table body is preserved and page layout requires refresh", pivot.id
+        )));
+    }
     for field in data_fields {
         let caption = field.display_name.as_deref().unwrap_or(&field.name);
         let (attributes, extension) = field.show_data_as.as_ref().map_or_else(|| (String::new(), String::new()), |rule| {
@@ -950,6 +1091,234 @@ fn append_author_configuration(
 mod tests {
     use super::*;
 
+    fn page_fixture(over: bool, header_rows: Option<u32>) -> PivotTableInput {
+        let mut fields = vec![
+            json!({"id":"region", "sourceColumn":0, "name":"Region", "area":"row", "position":0}),
+            json!({"id":"amount", "sourceColumn":6, "name":"Amount", "area":"value", "position":0}),
+        ];
+        for index in 0..5 {
+            fields.push(
+                json!({"id":format!("page-{index}"), "sourceColumn":index + 1,
+                "name":format!("Page {index}"), "area":"filter", "position":index}),
+            );
+        }
+        let mut value = json!({"id":"page-report", "source":{"subUnitId":"data", "sheetName":"Data",
+            "range":{"startRow":0,"startCol":0,"endRow":2,"endCol":6}},
+            "anchor":{"subUnitId":"report","row":8,"col":1}, "fields":fields,
+            "options":{"layout":"outline", "rowSubtotalPosition":"bottom", "pageWrap":2,"pageOverThenDown":over}});
+        if let Some(rows) = header_rows {
+            value["axisOutput"] =
+                json!({"headerRows":rows, "rowAxis":[], "columnAxis":[{"index":1}]});
+        }
+        serde_json::from_value(value).expect("page fixture uses valid writer DTOs")
+    }
+
+    #[test]
+    fn single_measure_row_preference_keeps_native_data_columns_without_a_values_axis() {
+        for row_fields in [0, 1] {
+            let mut fields = vec![
+                json!({"id":"year", "sourceColumn":1, "name":"Year", "area":"column", "position":0}),
+                json!({"id":"amount", "sourceColumn":2, "name":"Amount", "area":"value", "position":0}),
+            ];
+            if row_fields > 0 {
+                fields.push(json!({"id":"region", "sourceColumn":0, "name":"Region", "area":"row", "position":0}));
+            }
+            let pivot: PivotTableInput = serde_json::from_value(json!({
+                "id":"single-measure", "source":{"subUnitId":"data", "sheetName":"Data",
+                    "range":{"startRow":0,"startCol":0,"endRow":2,"endCol":2}},
+                "anchor":{"subUnitId":"report","row":0,"col":0}, "fields":fields,
+                "options":{"valuePosition":"row", "valueIndex":0},
+                "axisOutput":{"headerRows":2,"rowAxis":[],"columnAxis":[{"index":1}]}
+            }))
+            .expect("single-measure fixture uses valid native axes");
+            let parts = build_parts(
+                &pivot,
+                "Data",
+                (0, 0, 4, 2),
+                &Map::new(),
+                (0, 0, 2, 2),
+                "SingleMeasure",
+                0,
+            )
+            .expect("single-measure row preference remains writable");
+            assert!(
+                parts.table_definition.contains(r#"firstDataCol="1""#),
+                "one caption corner is retained without an extra native Values column"
+            );
+            assert!(
+                !parts.table_definition.contains(r#"dataOnRows="1""#)
+                    && !parts.table_definition.contains(r#"<field x="-2""#),
+                "a single measure keeps its configured preference without materializing a special axis"
+            );
+        }
+    }
+
+    #[test]
+    fn materialized_page_filters_write_body_location_and_native_page_counts() {
+        for (over, header_rows, end_column, expected) in
+            [(false, 4, 8, "B12:C16"), (true, 5, 5, "B13:C16")]
+        {
+            let pivot = page_fixture(over, Some(header_rows));
+            let parts = build_parts(
+                &pivot,
+                "Data",
+                (8, 1, 15, end_column),
+                &Map::new(),
+                (0, 0, 2, 6),
+                "PageReport",
+                0,
+            )
+            .expect("materialized page region fits the retained matrix");
+            assert!(
+                parts
+                    .table_definition
+                    .contains(&format!(r#"<location ref="{expected}""#)),
+                "native location must exclude the filter region: {}",
+                parts.table_definition
+            );
+            let (rows, columns) = if over { (3, 2) } else { (2, 3) };
+            assert!(
+                parts.table_definition.contains(&format!(
+                    r#"rowPageCount="{rows}" colPageCount="{columns}""#
+                )),
+                "native page counts must follow actual filter placement: {}",
+                parts.table_definition
+            );
+            assert!(
+                parts.table_definition.contains(r#"firstDataRow="1""#),
+                "body data-row offset must exclude page filters"
+            );
+            assert!(
+                parts.table_definition.contains(r#"pageWrap="2""#),
+                "explicit wrap survives native export"
+            );
+            assert!(
+                parts.warnings.is_empty(),
+                "materialized layout has no compatibility warning: {:?}",
+                parts.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_page_reports_preserve_the_body_without_guessing_a_filter_region() {
+        let pivot = page_fixture(false, None);
+        let parts = build_parts(
+            &pivot,
+            "Data",
+            (8, 1, 11, 2),
+            &Map::new(),
+            (0, 0, 2, 6),
+            "LegacyReport",
+            0,
+        )
+        .expect("legacy body remains exportable");
+        assert!(
+            parts.table_definition.contains(r#"<location ref="B9:C12""#),
+            "legacy matrix must not be truncated"
+        );
+        assert!(
+            parts
+                .table_definition
+                .contains(r#"rowPageCount="0" colPageCount="0""#),
+            "unknown page geometry must not be advertised as materialized"
+        );
+        assert!(
+            parts
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "PIVOT_PAGE_LAYOUT_UNVERIFIED"),
+            "legacy page geometry requires an explicit diagnostic"
+        );
+        assert_eq!(
+            parts.output_reference, "B9:C12",
+            "retained worksheet matrix remains unchanged"
+        );
+    }
+
+    #[test]
+    fn page_geometry_refuses_invalid_offsets_and_worksheet_overflow() {
+        for rows in [1, 3, 9] {
+            let pivot = page_fixture(false, Some(rows));
+            assert!(
+                build_parts(
+                    &pivot,
+                    "Data",
+                    (8, 1, 15, 8),
+                    &Map::new(),
+                    (0, 0, 2, 6),
+                    "InvalidReport",
+                    0
+                )
+                .is_err(),
+                "invalid data-row offset {rows} cannot truncate or extend the retained body"
+            );
+        }
+        let pivot = page_fixture(false, Some(4));
+        for bounds in [
+            (8, 1, 15, 7),
+            (8, 1, 8, 8),
+            (8, 1, 1_048_576, 8),
+            (8, 1, 15, 16_384),
+            (9, 1, 8, 8),
+        ] {
+            assert!(
+                build_parts(
+                    &pivot,
+                    "Data",
+                    bounds,
+                    &Map::new(),
+                    (0, 0, 2, 6),
+                    "InvalidReport",
+                    0
+                )
+                .is_err(),
+                "filter layout must fit both worksheet and retained matrix bounds {bounds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_row_and_column_repeat_labels_are_written_independently() {
+        for (row, column, count) in [
+            (false, false, 0),
+            (true, false, 1),
+            (false, true, 1),
+            (true, true, 2),
+        ] {
+            let pivot: PivotTableInput = serde_json::from_value(json!({"id":"labels", "source":{
+                "subUnitId":"data","sheetName":"Data","range":{"startRow":0,"startCol":0,"endRow":2,"endCol":2}},
+                "anchor":{"subUnitId":"report","row":0,"col":0}, "fields":[
+                    {"sourceColumn":0,"name":"Region","area":"row","position":0},
+                    {"sourceColumn":1,"name":"Year","area":"column","position":0},
+                    {"sourceColumn":2,"name":"Amount","area":"value","position":0}],
+                "options":{"layout":"outline","rowSubtotalPosition":"bottom","repeatRowLabels":row,"repeatColLabels":column}}))
+                .expect("repeat label fixture uses native field axes");
+            let parts = build_parts(
+                &pivot,
+                "Data",
+                (0, 0, 5, 3),
+                &Map::new(),
+                (0, 0, 2, 2),
+                "Labels",
+                0,
+            )
+            .expect("independent label options can be written");
+            assert_eq!(
+                parts
+                    .table_definition
+                    .matches(r#"fillDownLabels="1""#)
+                    .count(),
+                count,
+                "only the requested axes receive native repeat-label extensions"
+            );
+            assert!(
+                parts.table_definition.contains(r#"subtotalTop="0""#),
+                "outline bottom subtotals must survive export"
+            );
+        }
+    }
+
     #[test]
     fn shared_cache_types_preserve_blank_mixed_and_fractional_members() {
         let cases = [
@@ -1035,31 +1404,21 @@ mod tests {
             1,
         )
         .unwrap();
-        assert!(
-            parts
-                .cache_definition
-                .contains("<cacheField name=\"Region\"")
-        );
-        assert!(
-            parts
-                .cache_records
-                .contains("<r><x v=\"0\"/><x v=\"0\"/></r>")
-        );
-        assert!(
-            parts
-                .cache_records
-                .contains("<r><x v=\"1\"/><x v=\"1\"/></r>")
-        );
-        assert!(
-            parts
-                .table_definition
-                .contains("<rowFields count=\"1\"><field x=\"0\"/>")
-        );
-        assert!(
-            parts
-                .table_definition
-                .contains("<dataField name=\"Sales\" fld=\"1\" subtotal=\"sum\"/>")
-        );
+        assert!(parts
+            .cache_definition
+            .contains("<cacheField name=\"Region\""));
+        assert!(parts
+            .cache_records
+            .contains("<r><x v=\"0\"/><x v=\"0\"/></r>"));
+        assert!(parts
+            .cache_records
+            .contains("<r><x v=\"1\"/><x v=\"1\"/></r>"));
+        assert!(parts
+            .table_definition
+            .contains("<rowFields count=\"1\"><field x=\"0\"/>"));
+        assert!(parts
+            .table_definition
+            .contains("<dataField name=\"Sales\" fld=\"1\" subtotal=\"sum\"/>"));
         assert_eq!(parts.source_reference, "A1:B3");
         assert_eq!(parts.output_reference, "A1:B3");
     }

@@ -18,6 +18,7 @@ export function bindPdfPointerLifetime(element: HTMLElement, cancel: () => void,
     if (released) return
     released = true
     window?.removeEventListener('blur', expire)
+    window?.removeEventListener('pagehide', expire)
     document.removeEventListener('visibilitychange', visibility)
     document.removeEventListener('keydown', escape, true)
     document.removeEventListener('pointerup', finish)
@@ -30,6 +31,7 @@ export function bindPdfPointerLifetime(element: HTMLElement, cancel: () => void,
   // Bubble runs after the normal target's final commit and listener release.
   const finish = (event: PointerEvent) => { if (pointerId === event.pointerId) expire() }
   window?.addEventListener('blur', expire)
+  window?.addEventListener('pagehide', expire)
   document.addEventListener('visibilitychange', visibility)
   document.addEventListener('keydown', escape, true)
   if (pointerId !== undefined) {

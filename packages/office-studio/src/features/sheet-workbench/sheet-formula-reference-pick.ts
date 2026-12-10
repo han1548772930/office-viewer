@@ -11,6 +11,9 @@ export interface SheetFormulaReferenceCanvasState {
   guides: readonly SheetFormulaReferenceGuide[]
   replacing: number
   canSelect?: (range: GridRange) => boolean
+  /** Range selectors may update their form during a gesture; formula inputs
+   * continue to accept only the final formula-reference event. */
+  onPreview?: (range: GridRange) => void
 }
 export interface SheetFunctionReferenceRequest extends TextBounds { id: number; text: string; composing: boolean }
 export interface SheetFunctionReferenceResult { id: number; text: string; caret: number; sequence: number }

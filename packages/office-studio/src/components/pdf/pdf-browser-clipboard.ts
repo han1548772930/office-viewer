@@ -1,4 +1,5 @@
 import { MAX_PDF_CONTENT_TEXT, MAX_PDF_IMAGE_BYTES } from '../../features/pdf/pdf-content-object-model.ts'
+import { PDF_IMAGE_MIME_TYPES } from '../../features/pdf/pdf-image-bytes.ts'
 import { normalizePdfObjectClipboard, pdfClipboardObjectText, type PdfObjectClipboardData } from '../../features/pdf/pdf-object-clipboard.ts'
 
 export interface PdfBrowserClipboardContent {
@@ -11,6 +12,7 @@ const objectAttribute = /\bdata-office-pdf-object="([^"]*)"/i
 const imageAttribute = /\bdata-office-pdf-image="([\w+/=]+)"/i
 const maxImageEncoding = Math.ceil(MAX_PDF_IMAGE_BYTES / 3) * 4
 const maxObjectEncoding = MAX_PDF_CONTENT_TEXT * 12
+const imageMime = (value: string) => PDF_IMAGE_MIME_TYPES.some(mime => mime === value)
 
 function imageBase64(image: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -57,7 +59,7 @@ export async function writePdfObjectClipboard(clipboard: Clipboard, data: Promis
 }
 
 export function pdfClipboardEventContent(data: DataTransfer): PdfBrowserClipboardContent {
-  const image = Array.from(data.files).find(file => file.type === 'image/png' || file.type === 'image/jpeg')
+  const image = Array.from(data.files).find(file => imageMime(file.type))
   return { text: data.getData('text/plain'), html: data.getData('text/html'), image }
 }
 
@@ -65,10 +67,10 @@ export async function readPdfClipboard(clipboard: Clipboard | undefined): Promis
   if (clipboard?.read) {
     try {
       const items = await clipboard.read()
-      const item = items.find(candidate => candidate.types.some(type => ['text/plain', 'text/html', 'image/png', 'image/jpeg'].includes(type)))
+      const item = items.find(candidate => candidate.types.some(type => type === 'text/plain' || type === 'text/html' || imageMime(type)))
       if (!item) return
       const read = async (type: string) => item.types.includes(type) ? (await item.getType(type)).text() : ''
-      const imageType = item.types.find(type => type === 'image/png' || type === 'image/jpeg')
+      const imageType = item.types.find(imageMime)
       const [text, html, image] = await Promise.all([read('text/plain'), read('text/html'), imageType && item.getType(imageType)])
       return { text, html, image: image || undefined }
     } catch (reason) {

@@ -1,7 +1,10 @@
-import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfPoint } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import { runNativePdf } from '../../features/pdf/pdf-native-client.ts'
+import { inspectPdfSignatureImage } from '../../features/pdf/pdf-signature-image.ts'
+import type { PdfImageEncodedDimensions } from '../../features/pdf/pdf-image-bytes.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import { pdfSignatureBounds, type PdfSignatureImage } from './pdf-signature-artwork.ts'
 
@@ -28,10 +31,12 @@ export function usePdfSignature(options: {
   const request = shallowRef<Context>()
   const busy = ref(false)
   const error = ref('')
+  const disposed = ref(false)
   let task: AbortController | undefined
+  let inspection: AbortController | undefined
   let restore: (() => void) | undefined
 
-  const enabled = computed(() => options.editable.value && options.visible() && !!options.page() && !options.studio().isDisposed
+  const enabled = computed(() => !disposed.value && options.editable.value && options.visible() && !!options.page() && !options.studio().isDisposed
     && !options.studio().getCommandDisabledReasons(PDF_COMMANDS.addVisualSignature, options.pdf().getId()).length)
 
   function samePage(context: Context): boolean {
@@ -66,11 +71,14 @@ export function usePdfSignature(options: {
       ? options.captureFocus(created ? () => { if (allowed(context)) options.select(created) } : undefined)
       : undefined
     const pending = task
+    const pendingInspection = inspection
     task = undefined
+    inspection = undefined
     request.value = undefined
     busy.value = false
     error.value = ''
     pending?.abort()
+    pendingInspection?.abort()
   }
 
   function closed(): void {
@@ -79,9 +87,38 @@ export function usePdfSignature(options: {
     if (!request.value) after?.()
   }
 
+  async function inspectImage(file: Blob, signal: AbortSignal): Promise<PdfImageEncodedDimensions> {
+    const context = request.value
+    if (!context || task || inspection || !current(context)) throw new DOMException('签名所属 PDF 页面已变化。', 'AbortError')
+    const execution = new AbortController()
+    inspection = execution
+    const combined = AbortSignal.any([signal, execution.signal])
+    const check = () => {
+      combined.throwIfAborted()
+      if (inspection !== execution || request.value !== context || !current(context)) {
+        throw new DOMException('签名所属 PDF 页面已变化。', 'AbortError')
+      }
+    }
+    try {
+      return await options.queue.run(async () => {
+        check()
+        const dimensions = await inspectPdfSignatureImage(file, (source, format, signal) => {
+          check()
+          return runNativePdf(() => { check(); return context.studio.createAuxiliaryWorker('pdfNative', context.pdf.getId()) },
+            context.pdf.getId(), context.revision, { type: 'inspectImage', source, format }, { signal })
+        }, combined)
+        check()
+        return dimensions
+      }, combined, false)
+    } finally {
+      if (inspection === execution) inspection = undefined
+      if (request.value === context && !current(context)) close(false)
+    }
+  }
+
   async function submit(image: PdfSignatureImage): Promise<void> {
     const context = request.value
-    if (!context || task || !current(context)) return
+    if (!context || task || inspection || !current(context)) return
     const execution = new AbortController(), { signal } = execution
     task = execution
     busy.value = true
@@ -113,6 +150,6 @@ export function usePdfSignature(options: {
     const context = request.value
     if (context && (!allowed(context) || !task && !current(context))) close(false)
   })
-  onBeforeUnmount(() => close(false))
-  return { request, busy, enabled, error, open, close, closed, submit }
+  onScopeDispose(() => { disposed.value = true; close(false) })
+  return { request, busy, enabled, error, open, close, closed, inspectImage, submit }
 }

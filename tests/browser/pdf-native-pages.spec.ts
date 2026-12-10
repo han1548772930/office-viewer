@@ -1,6 +1,49 @@
 import { expect, test } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
+test('native page copies keep independent stories and review threads through undo, redo and PDF reopening', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const original = officeAPI.createPdf({ name: 'Independent page copies', width: 360, height: 540 })
+    const first = original.getPageByIndex(0)!, other = original.insertPage()!
+    const paragraph = first.insertParagraph({ left: 40, top: 60, width: 240, height: 100, text: 'Original story' })
+    paragraph.setBlockTextRangeStyle(paragraph.getBlocks()[0]!.id, 0, 8, { bold: true, fontFamily: 'Courier' })
+    first.addLink({ x: .1, y: .4, width: .2, height: .05 }, { kind: 'page', pageId: first.getId() })
+    first.addLink({ x: .5, y: .4, width: .2, height: .05 }, { kind: 'page', pageId: other.getId() })
+    const note = first.addAnnotation({ kind: 'text', bounds: [.75, .1, .8, .15], content: 'Original note' })!
+    first.addAnnotation({ kind: 'text', bounds: [.75, .1, .8, .15], content: 'Original reply', parentId: note })
+    const pdf = await officeAPI.openPdf(await original.exportPdf(), { makeCurrent: false })
+    const before = pdf.getPages().map(page => page.id), sourcePage = pdf.getPageByIndex(0)!, revision = pdf.getRevision()
+    const copy = await sourcePage.copyAsync()
+    if (!copy) throw new Error('The native copy was not accepted')
+    const order = pdf.getPages().map(page => page.id), copied = pdf.getPageById(copy.pageId)!
+    const originalParagraph = sourcePage.getParagraphs()[0]!, copiedParagraph = copied.getParagraphs()[0]!
+    const independent = originalParagraph.getId() !== copiedParagraph.getId()
+      && originalParagraph.getBlocks()[0]!.id !== copiedParagraph.getBlocks()[0]!.id
+    const copiedNotes = copied.getAnnotations(), copiedParent = copiedNotes.find(note => note.content === 'Original note')!
+    const copiedReply = copiedNotes.find(note => note.content === 'Original reply')!
+    const links = copied.getLinks().map(link => link.target)
+    const copyRevision = pdf.getRevision() - revision
+    const undo = pdf.undo(), undoOrder = pdf.getPages().map(page => page.id), redo = pdf.redo()
+    const editor = pdf.getPageById(copy.pageId)!.getParagraphs()[0]!
+    editor.setBlockText(editor.getBlocks()[0]!.id, 'Independent story')
+    const reopened = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    const allParagraphs = reopened.getPages().map((_, index) => reopened.getPageByIndex(index)!.getParagraphs().map(paragraph => paragraph.getBlocks()[0]!.text))
+    const reopenedLinks = reopened.getPageByIndex(1)!.getLinks().map(link => link.target)
+    return { before, order, copyId: copy.pageId, copyRevision, independent, undo, undoOrder, redo,
+      thread: copiedReply.parentId === copiedParent.id && copiedParent.id !== note, links, allParagraphs,
+      reopenedLinks, reopenedIds: reopened.getPages().map(page => page.id), warnings: copy.warnings }
+  })
+  expect(result.order).toEqual([result.before[0], result.copyId, result.before[1]])
+  expect(result.copyRevision).toBe(1)
+  expect([result.independent, result.thread, result.undo, result.redo]).toEqual([true, true, true, true])
+  expect(result.undoOrder).toEqual(result.before)
+  expect(result.links).toEqual([{ kind: 'page', pageId: result.copyId }, { kind: 'page', pageId: result.before[1] }])
+  expect(result.allParagraphs).toEqual([['Original story'], ['Independent story'], []])
+  expect(result.reopenedLinks).toEqual([{ kind: 'page', pageId: result.reopenedIds[1] }, { kind: 'page', pageId: result.reopenedIds[2] }])
+  expect(result.warnings).toEqual([])
+})
+
 test('native PDF pages persist edits, selected order and independent unit permissions', async ({ page }) => {
   await page.goto('/')
   const result = await evaluateWorkbench(page, async ({ officeAPI }) => {

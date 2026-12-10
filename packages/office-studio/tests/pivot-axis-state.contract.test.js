@@ -107,7 +107,7 @@ test('shared row and column collapse use the same original scope and preserve fu
   setPivotCollapse(workbook, current, 'region-label', true, 'North', 'data-only')
   setPivotCollapse(workbook, current, 'year-label', true, undefined, 'data-only')
   const output = result(workbook); close(at(workbook, ['North'], [2024]), 500)
-  assert.equal(output.headerRows, 4); assert.equal(output.values[0][3], 2024); assert.equal(output.values[1][3], null); assert.equal(output.values[2][3], null)
+  assert.equal(output.headerRows, 4); assert.equal(output.values[1][3], 2024); assert.equal(output.values[2][3], null); assert.equal(output.values[3][3], null)
   assert.equal(output.columnAxis[0].kind, 'collapsed'); assert.deepEqual(output.columnAxis[0].fieldFilters, { 'year-label': 2024 })
 })
 
@@ -246,7 +246,7 @@ test('invalid refresh strategies fail before mutating any hierarchy state, inclu
 test('worksheet retained axis metadata belongs to the same published report and linked charts revise once', () => {
   const workbook = pivotAxisWorkbook({ ownership: 'linked' }), current = report(workbook), revisions = workbook.charts.map(chart => chart.revision)
   collapse(workbook, 'product-label', true, 'A'); const output = result(workbook)
-  assert.deepEqual(current.axisOutput, { rowAxis: output.rowAxis, columnAxis: output.columnAxis })
+  assert.deepEqual(current.axisOutput, { rowAxis: output.rowAxis, columnAxis: output.columnAxis, headerRows: output.headerRows })
   workbook.charts.forEach((chart, index) => { assert.equal(chart.revision, revisions[index] + 1); assert.deepEqual(chart.source.range, current.outputRange) })
   assert.equal(workbook.charts[1].title, 'Other visual')
 })

@@ -12,7 +12,7 @@
 
 按 [模块归属](docs/PROJECT_CONSTRAINTS.md#workbench-architecture) 和 [WASM 平台与内存契约](docs/RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract) 确认计算域及跨边界协议；Rust 代码同时遵守 [.agent/AGENTS.md](.agent/AGENTS.md)。
 
-Sheets、Docs 和 PDF 的工作台与内容布局、全部功能行为、Canvas 内部样式与交互、功能导出和可定制化，统一对照固定的 Univer **1.6.3** 公开源码及同版本发行包。对照必须同时包含 `../univer-reference` 的固定提交和 `.codex-artifacts/univer-1.6.3` 的 Sheets（Excel）、Docs、PDF 及相关共享包，不能只核对开源仓库。源码未公开的 PDF 和 Pro 能力结合 Univer 公开文档、API 和演示核对。ONLYOFFICE 源码仅用于 Worker 中 Rust/WASM 内核的底层数据实现，包括文件解析、原生写出、数据表示和纯计算。保留已有完整功能与公开契约。PDF 默认进入可编辑文档，布局模式与 Sheets、Docs 一致，原生打开、编辑、保存重开、转换、打印和协作沿用完整交付标准。Vue 统一使用 `antdv-next`。 [参考边界](docs/PROJECT_CONSTRAINTS.md#reference-sources)
+Sheets、Docs 和 PDF 的工作台与内容布局、全部功能行为、Canvas 内部样式与交互、功能导出和可定制化，统一对照固定的 Univer **1.6.3** 公开源码及同版本发行包。对照必须同时包含 `../univer` 的固定提交和 `.codex-artifacts/univer-1.6.3` 的 Sheets（Excel）、Docs、PDF 及相关共享包，不能只核对开源仓库。源码未公开的 PDF 和 Pro 能力结合 Univer 公开文档、API 和演示核对。ONLYOFFICE 源码仅用于 Worker 中 Rust/WASM 内核的底层数据实现，包括文件解析、原生写出、数据表示和纯计算。保留已有完整功能与公开契约。PDF 默认进入可编辑文档，布局模式与 Sheets、Docs 一致，原生打开、编辑、保存重开、转换、打印和协作沿用完整交付标准。Vue 统一使用 `antdv-next`。 [参考边界](docs/PROJECT_CONSTRAINTS.md#reference-sources)
 
 Sheets（Excel）、Docs 和 PDF 共用证据规则：固定源码未公开的能力，用 REA 静态核对同版本公开发行包，产物、哈希、证据编号和查证范围放在 `.codex-artifacts`，结合公开 API、文档与演示。不得用别的产品或不同版本的样例代替行为依据；找不到依据的参数与交互保留待核实，不自行设定为默认行为。发行包只作参考，不安装商业 SDK，不把打包代码复制进产品。
 
@@ -29,7 +29,7 @@ Sheets（Excel）、Docs 和 PDF 共用证据规则：固定源码未公开的�
 
 - 按完整目标直接批量核对和修改；目标内的常规、多文件和架构改动不需要精简计划或逐批确认，已有授权持续有效。
 - 按 Univer 的入口逐行从左到右、从上到下推进，依次核对工作台、左右侧栏、内容画布、上下文与状态栏。对应的布局、样式、操作反馈、命令和持久化差异及时修复。
-- 只开启一个 Docs 子任务。主任务负责 Sheets、PDF、共享边界、接口协调和唯一功能清单。按用户要求启用其他代理时，先明确文件归属并协调共享文件。
+- 只开启一个 Docs 子任务。主任务负责 Sheets、PDF、共享边界、接口协调和唯一功能清单；子任务只修改所属产品文件及证据，共享文件提前协调。
 - 续接优先恢复原线程、摘要、现有改动和子任务状态，复用已完成且仍有效的清点和实现；每批结果不能替代完整目标，继续推进尚未完成项。
 - 用户最新明确要求优先；需求细节可从上下文和源码确定时直接处理，真正缺失关键信息时再询问，并继续独立可做的工作。
 

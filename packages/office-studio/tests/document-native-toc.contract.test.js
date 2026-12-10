@@ -3,6 +3,7 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { collapsedSelection, createParagraph, createTable, runText } from '../src/features/document/model/document-model.ts'
 import { documentTextFields, documentTextFieldRanges, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { numberingDefinitionFromParts } from '../src/features/document/model/document-numbering.ts'
 import { hydrateDocumentTocsFromNativeFields } from '../src/features/document/toc/document-native-toc.ts'
 import { applyDocumentTocMutation, buildDocumentTocBlocks, buildDocumentTocInstruction, DEFAULT_DOCUMENT_TOC_OPTIONS,
   documentTocHeadingTarget, documentTocIdForSelection, documentTocOptionsAtBlock } from '../src/features/document/toc/document-toc.ts'
@@ -38,6 +39,32 @@ function withoutContext(model) {
   for (const block of copy.blocks) delete block.metadata.documentToc
   return copy
 }
+
+for (const preserve of [false, true]) test(`native numbered TOC hydration and full update ${preserve ? 'preserve' : 'normalize'} title tabs without changing the original instruction`, () => {
+  const instruction = 'TOC \\o "1-3" \\h \\z \\u' + (preserve ? ' \\w' : '')
+  const { model, first, second, one, selection, context } = nativeFixture(instruction)
+  one.runs[0].text = 'Alpha\tsection'
+  one.metadata.numberingDefinition = numberingDefinitionFromParts({ abstractNumId: 7,
+    levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] }, { numId: 9, abstractNumId: 7 })
+  one.metadata.numberingListId = 'native-numbering'
+  first.runs[0].text = '3.\tAlpha\tsection\t9'
+  setDocumentTextFields(first, documentTextFields(first).map(field => field.field === 'PAGEREF'
+    ? { ...field, startOffset: 17, endOffset: 18 }
+    : { ...field, cachedResult: `${runText(first.runs)}\n${runText(second.runs)}` }))
+  const before = structuredClone(model), report = hydrateDocumentTocsFromNativeFields(model)
+  assert.equal(report.recognized[0].fullUpdateUnavailableReason, undefined)
+  assert.equal(documentTocOptionsAtBlock(first).preserveTabs === true, preserve)
+  assert.equal(first.metadata.documentToc.numberingText, '3.')
+  assert.deepEqual(withoutContext(model), before)
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 12, two: 15 }, context, 0)
+  applyDocumentTocMutation(model, plan)
+  const entry = model.blocks.find(block => block.id === first.id)
+  assert.equal(runText(entry.runs), `3.\tAlpha${preserve ? '\t' : ' '}section\t12`)
+  assert.equal(documentTextFields(entry).find(field => field.field === 'TOC').instruction, instruction)
+  assert.equal(documentTextFields(entry).find(field => field.field === 'PAGEREF').cachedResult, '12')
+  assert.equal(entry.metadata.documentToc.numberingTabContext.resetEntryParagraphFormatting, true)
+  assert.equal(entry.metadata.numberingDefinition, undefined)
+})
 
 test('native PAGEREF bookmark aliases resolve headings inside tables and structured body containers', () => {
   const { model, first, second, one, two, selection, context } = nativeFixture()
@@ -82,6 +109,48 @@ test('native page-only and full updates keep original field IDs and use current 
   assert.equal(runText(first.runs), 'Revised Alpha\t4'); assert.equal(runText(second.runs), 'Beta\t5')
   assert.deepEqual(documentTextFieldRanges(model).map(range => range.field.id), ['native-toc', 'page-one', 'page-two'])
   assert.equal(documentTextFields(first)[0].instruction, source.blocks[0].metadata.documentTextFields.fields[0].instruction)
+})
+
+test('native full regeneration selects canonical TOC styles and replaces only the current cache formatting', () => {
+  const { model, first, second, selection, context } = nativeFixture()
+  first.metadata.source.details.styleId = 'Normal'
+  second.metadata.source.details.styleId = 'Normal'
+  first.style = { ...first.style, indentStart: 122, lineHeight: 3, spaceBefore: 40, spaceAfter: 50 }
+  first.runs[0].italic = true; first.runs[0].bold = true; first.runs[0].fontFamily = 'OldCacheFont'
+  model.metadata = { source: { paragraphStyles: [
+    { id: 'AlternativeToc1', name: 'TOC 1', indent: { leftTwips: 1500 } },
+    { id: 'TOC1', name: 'toc 1', basedOnId: 'BaseDirectory', indent: { leftTwips: 480, rightTwips: 120 },
+      spacing: { beforeTwips: 30, afterTwips: 60, lineTwips: 240, lineRule: 'auto' },
+      tabStops: [{ alignment: 'right', positionTwips: 6000, leader: 'dot' }],
+      runStyle: { fontFamilyAscii: 'Georgia', fontSizePt: 13, color: '#123456', bold: false, italic: false } },
+    { id: 'NativeTocTwo', name: 'TOC 2', indent: { leftTwips: 960 },
+      spacing: { afterTwips: 0, lineTwips: 300, lineRule: 'exact' }, keepNext: false,
+      runStyle: { fontFamilyAscii: 'Arial', fontSizePt: 10 } },
+  ] } }
+  hydrateDocumentTocsFromNativeFields(model)
+  const before = structuredClone(model)
+  const page = prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 2, two: 3 }, context, 0)
+  assert.deepEqual(page.model.blocks[0].style, before.blocks[0].style)
+  assert.equal(page.model.blocks[0].runs[0].fontFamily, 'OldCacheFont')
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 4, two: 5 }, context, 0)
+  assert.deepEqual(model, before)
+  applyDocumentTocMutation(model, plan)
+  assert.equal(first.metadata.documentToc.numberingTabContext.paragraphStyleId, 'TOC1')
+  assert.equal(second.metadata.documentToc.numberingTabContext.paragraphStyleId, 'NativeTocTwo')
+  assert.deepEqual([first.style.indentStart, first.style.indentEnd, first.style.lineHeight, first.style.spaceBefore, first.style.spaceAfter], [32, 8, 1, 2, 4])
+  assert.deepEqual([second.style.indentStart, second.style.spacingRule, second.style.lineHeight, second.style.spaceAfter, second.style.keepNext], [64, 'exact', 20, 0, false])
+  assert.ok(first.runs.every(run => run.fontFamily === 'Georgia' && run.fontSize === 13 && !run.bold && !run.italic))
+  assert.deepEqual(first.metadata.source.details.style.tabStops, [{ alignment: 'right', positionTwips: 6000, leader: 'dot' }])
+  assert.deepEqual(documentTextFieldRanges(model).map(range => range.field.id), ['native-toc', 'page-one', 'page-two'])
+})
+
+test('a missing native TOC named style uses the fixed two-character fromTemplate indent', () => {
+  const { model, second, selection, context } = nativeFixture()
+  hydrateDocumentTocsFromNativeFields(model)
+  applyDocumentTocMutation(model, prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 4, two: 5 }, context, 0))
+  assert.equal(second.metadata.documentToc.numberingTabContext.paragraphStyleId, 'TOC2')
+  assert.ok(Math.abs(second.style.indentStart - model.defaultStyle.text.fontSize * 8 / 3) < 1e-6)
+  assert.equal(second.metadata.documentToc.numberingTabContext.resolvedParagraphFormatting, true)
 })
 
 test('native outline ranges starting above one rebuild only the specified heading levels', () => {
@@ -411,4 +480,70 @@ test.each(['all', 'pageNumbersOnly'])('native %s rejects protected current headi
   assert.throws(() => prepareDocumentTocAction(model, selection, 'native-toc', action, { one: 12, two: 3 }, context, 0), error => error.code === 'DOCUMENT_PERMISSION_DENIED')
   assert.deepEqual(model, original)
   assert.equal(documentTocActionState(model, selection, 'native-toc', 'delete', {}, context).available, true)
+})
+
+test('full native regeneration uses the resolved named font and limits Hyperlink families to heading text', () => {
+  const { model, first, selection, context } = nativeFixture()
+  model.metadata.source = { paragraphStyles: [{ id: 'TOC1', name: 'TOC 1', runStyle: {
+    fontFamilyAscii: 'StaleThemeFallback', resolvedFontFamilyAscii: 'NamedGeorgia',
+    fontFamilyEastAsia: 'StaleAsianFallback', resolvedFontFamilyEastAsia: 'Named宋体',
+    fontSizePt: 13, color: '#123456', bold: false, italic: false, underline: false,
+  } }] }
+  model.metadata.documentTocStyleSource = { version: 1, hyperlinkStyleId: 'Hyperlink', hyperlinkFont: {
+    fontFamily: 'LinkVerdana', eastAsiaFontFamily: 'Link黑体', eastAsiaFontTheme: 'minorEastAsia', fontHint: 'eastAsia',
+  } }
+  hydrateDocumentTocsFromNativeFields(model)
+  const before = structuredClone(model)
+  const page = prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 4, two: 5 }, context, 0)
+  assert.equal(page.model.blocks[0].runs[0].fontFamily, first.runs[0].fontFamily)
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 4, two: 5 }, context, 0)
+  assert.deepEqual(model, before)
+  const entry = plan.model.blocks.find(block => block.id === first.id)
+  assert.equal(runText(entry.runs), 'Alpha\t4')
+  assert.deepEqual(entry.runs.map(run => [run.text, run.fontFamily, run.eastAsiaFontFamily]),
+    [['Alpha', 'LinkVerdana', 'Link黑体'], ['\t4', 'NamedGeorgia', 'Named宋体']])
+  assert.ok(entry.runs.every(run => run.fontSize === 13 && run.color === '#123456' && !run.bold && !run.italic && !run.underline))
+  assert.deepEqual(plan.model.metadata.documentTocStyleSource, before.metadata.documentTocStyleSource)
+})
+
+test('resolved marker families override Hyperlink families without changing the title, separator or page font', () => {
+  const { model, first, one } = nativeFixture()
+  model.metadata.documentTocStyleSource = { version: 1, hyperlinkFont: { fontFamily: 'LinkVerdana' } }
+  model.metadata.source = { paragraphStyles: [{ id: 'TOC1', name: 'TOC 1', runStyle: { fontFamilyAscii: 'NamedGeorgia', fontSizePt: 13 } }] }
+  one.metadata.numberingDefinition = numberingDefinitionFromParts({ abstractNumId: 7, levels: [{
+    ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab',
+    runStyle: { fontFamilyAscii: 'MarkerCourier', fontSizePt: 31, color: '#ff0000', bold: true, italic: true },
+  }] }, { numId: 9, abstractNumId: 7 })
+  one.metadata.numberingListId = 'native-numbering'
+  hydrateDocumentTocsFromNativeFields(model)
+  const blocks = buildDocumentTocBlocks(model, DEFAULT_DOCUMENT_TOC_OPTIONS, { one: 4, two: 5 }, 'native-toc',
+    model.blocks.filter(block => block.metadata.documentToc), '', false)
+  const entry = blocks.find(block => block.id === first.id)
+  assert.equal(runText(entry.runs), '3.\tAlpha\t4')
+  assert.deepEqual(entry.runs.map(run => [run.text, run.fontFamily]),
+    [['3.', 'MarkerCourier'], ['\tAlpha', 'LinkVerdana'], ['\t4', 'NamedGeorgia']])
+  assert.equal(entry.runs[0].bold, true); assert.equal(entry.runs[0].italic, true)
+  assert.ok(entry.runs.every(run => run.fontSize === 13 && run.color !== '#ff0000'))
+})
+
+test('disabled native hyperlinks keep the named font and unresolved font sources block only full hyperlink rebuilds', () => {
+  for (const hyperlinks of [true, false]) {
+    const { model, selection, context } = nativeFixture('TOC \\o "1-3" \\z' + (hyperlinks ? ' \\h' : ''))
+    model.metadata.documentTocStyleSource = { version: 1, unresolved: 'declared character style could not be resolved' }
+    model.metadata.source = { paragraphStyles: [{ id: 'TOC1', name: 'TOC 1', runStyle: { fontFamilyAscii: 'NamedGeorgia' } }] }
+    hydrateDocumentTocsFromNativeFields(model)
+    const before = structuredClone(model)
+    assert.equal(documentTocActionState(model, selection, 'native-toc', 'pageNumbersOnly', { one: 4, two: 5 }, context).available, true)
+    assert.equal(documentTocActionState(model, selection, 'native-toc', 'delete', {}, context).available, true)
+    const state = documentTocActionState(model, selection, 'native-toc', 'all', { one: 4, two: 5 }, context)
+    assert.equal(state.available, !hyperlinks)
+    if (hyperlinks) {
+      assert.match(state.reason, /链接字体来源/)
+      assert.throws(() => prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 4, two: 5 }, context, 0))
+    } else {
+      const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 4, two: 5 }, context, 0)
+      assert.ok(plan.model.blocks[0].runs.every(run => run.fontFamily === 'NamedGeorgia'))
+    }
+    assert.deepEqual(model, before)
+  }
 })

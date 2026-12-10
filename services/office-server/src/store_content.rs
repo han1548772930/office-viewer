@@ -322,8 +322,12 @@ impl Store {
         id(media_id)?;
         let suffix = match mime {
             "application/pdf" => "pdf",
+            "image/avif" => "avif",
+            "image/bmp" => "bmp",
+            "image/gif" => "gif",
             "image/jpeg" => "jpeg",
             "image/png" => "png",
+            "image/webp" => "webp",
             _ => return Err(ApiError::invalid("Invalid PDF resource format.")),
         };
         if bytes.is_empty()

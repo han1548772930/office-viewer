@@ -73,6 +73,11 @@ export function documentPublicRangeToFlat(index: DocumentPublicBodyIndex, start:
 export function documentSelectionAtPublicBodyRange(model: DocumentModel, start: number, end: number,
   host?: DocumentAuxiliaryBlockHost): DocumentSelection | undefined {
   const index = documentPublicBodyIndex(model, host)
+  return documentSelectionAtPublicBodyIndexRange(index, start, end)
+}
+
+/** Reuse a captured, ephemeral index when resolving several menu ranges. */
+export function documentSelectionAtPublicBodyIndexRange(index: DocumentPublicBodyIndex, start: number, end: number): DocumentSelection | undefined {
   assertDocumentPublicRange(index, start, end)
   const anchor = pointAt(index, start, 'start', false), focus = pointAt(index, end, 'end', false)
   if (!anchor || !focus) return undefined

@@ -1,7 +1,9 @@
 import type { Component } from 'vue'
 import { OPEN_OFFICE_SIGNATURES } from '../../platform/ribbon/workbench-operations.ts'
-import { DOCUMENT_REVIEW_COMMANDS, type DocumentReviewPanelAction } from '../../api/document-revision-commands'
+import { DOCUMENT_REVIEW_COMMANDS, documentReviewActionRequiresWrite, type DocumentReviewPanelAction } from '../../api/document-revision-commands'
+export { documentReviewActionRequiresWrite } from '../../api/document-revision-commands'
 import { DOCUMENT_SPELLING_COMMANDS } from '../../api/document-spelling-commands'
+import { DOCUMENT_CHART_UI_COMMANDS } from '../../api/document-chart-ui-commands.ts'
 import type { DocumentBlock, DocumentModel } from '../../domain/model'
 import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, ArrowRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, Check,
@@ -56,6 +58,7 @@ export interface DocumentTocContextActionStates { update: DocumentTocActionState
 export interface DocumentRibbonContext {
   freehand?: FreehandRibbonState
   fontsDisabled?: boolean
+  paragraphSettingsDisabled?: boolean
   shapes?: DocumentShapeRibbonState
   watermarkDisabled?: boolean
   mailMergeDisabled?: boolean
@@ -92,7 +95,9 @@ export interface DocumentRibbonContext {
   outline: boolean
   outlineDisabled?: boolean
   focus: boolean
+  focusDisabled?: boolean
   fullscreen: boolean
+  fullscreenDisabled?: boolean
   printDisabled?: boolean
   findDisabled?: boolean
   permissionPanelDisabled?: boolean
@@ -176,8 +181,8 @@ export interface DocumentRibbonContext {
 
 const action = (id: string, title: string, icon: Component | undefined, commandId = id, params?: unknown, more: Partial<RibbonItem> = {}): RibbonItem => ({ id, type: 'button', title, icon, commandId, params, ...more })
 
-/** ONLYOFFICE web-apps f79972a4, documenteditor view/Toolbar.js and
- * controller/Toolbar.js define Docs' named sizes and half-point input. */
+/** Named Chinese sizes and half-point input are retained project extensions;
+ * the underlying font command and selection state follow Univer docs-ui. */
 const documentFontSizes = [{ label: '8', value: 8 }, ...fontSizeOptions, { label: '96', value: 96 }]
 const chineseFontSizes = [
   ['初号', 42], ['小初', 36], ['一号', 26], ['小一', 24], ['二号', 22], ['小二', 18], ['三号', 16], ['小三', 15],
@@ -191,10 +196,6 @@ const chineseDocumentFontOptions: RibbonOption[] = [
 function documentRibbonFontOptions(locale?: string): RibbonOption[] {
   const language = locale?.toLowerCase().replaceAll('_', '-')
   return language?.split('-')[0] === 'zh' && language !== 'zh-tw' ? chineseDocumentFontOptions : documentFontSizes
-}
-
-export function documentReviewActionRequiresWrite(action: DocumentReviewPanelAction): boolean {
-  return !['open', 'previous', 'next', 'original', 'final', 'markup', 'autocorrect'].includes(action)
 }
 
 function reviewRibbonAction(context: DocumentRibbonContext, name: DocumentReviewPanelAction, label: string,
@@ -372,7 +373,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ] },
         action('doc-indent-less', '减少缩进', IndentDecrease, 'doc.command.change-paragraph-indent', { direction: -1 }, { disabled: context.editingDisabled || !(context.indentation?.canDecrease ?? ((state.paragraph.indentStart ?? (state.paragraph.indent ?? 0) * 24) !== 0)), disabledReason: '当前选区无法减少缩进', gridLayout: { row: 1, column: 1 } }),
         action('doc-indent-more', '增加缩进', IndentIncrease, 'doc.command.change-paragraph-indent', { direction: 1 }, { disabled: context.editingDisabled || !(context.indentation?.canIncrease ?? true), disabledReason: '当前选区无法增加缩进', gridLayout: { row: 2, column: 1 } }),
-        // ONLYOFFICE web-apps f79972a4, Docs view/Toolbar.js:645–669 and controller/Toolbar.js:684–704,1785–1815.
+        // Retained spacing presets extend Univer docs-ui's paragraph-setting/line-spacing.ts;
+        // they use the same paragraph command, rule and authored line-height model.
         { id: 'doc-line-height', type: 'menu', title: '行距', disabled: paragraphDisabled, icon: ListCollapse, showLabel: true,
           tooltip: lineSpacingStatus ? `${lineSpacingTitle} (${lineSpacingStatus})` : lineSpacingTitle,
           gridLayout: { row: 1, column: 2, width: 100, minWidth: 72, showLabel: true }, children: [
@@ -381,7 +383,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
               return action(`doc-line-height-${multiplier}`, label, undefined, 'doc.command.format-paragraph', { patch: { spacingRule: 'auto', lineHeight: multiplier } },
                 { activated: !mixedLineSpacing && spacingRule === 'auto' && lineHeight !== undefined && Math.abs(lineHeight - multiplier) < 0.0001 })
             }),
-            action('doc-line-spacing-options', '行距参数', undefined, 'sidebar.operation.doc-paragraph-setting-panel'),
+            action('doc-line-spacing-options', '行距参数', undefined, 'sidebar.operation.doc-paragraph-setting-panel', undefined, { disabled: context.paragraphSettingsDisabled }),
             { id: 'doc-line-spacing-separator', title: '', type: 'button', separator: true },
             ...(['before', 'after'] as const).map(position => {
               const remove = state.paragraphSpacing?.[position] === true
@@ -402,7 +404,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         action('doc-copy', '复制', Copy, 'doc.command.copy', undefined, { disabled: context.clipboard ? !context.clipboard.copy : !state.hasSelection, shortcut: 'Ctrl+C', gridLayout: { row: 1, column: 1 } }),
         action('doc-cut', '剪切', Scissors, 'doc.command.cut', undefined, { disabled: context.clipboard ? !context.clipboard.cut : !state.hasSelection || context.editingDisabled, shortcut: 'Ctrl+X', gridLayout: { row: 2, column: 1 } }),
         action('doc-outline', '文档大纲', ListTree, 'doc.operation.toggle-outline', undefined, { activated: context.outline, disabled: context.outlineDisabled, showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
-        action('doc-focus', '专注模式', Expand, 'doc.operation.toggle-focus', undefined, { activated: context.focus, showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
+        action('doc-focus', '专注模式', Expand, 'doc.operation.toggle-focus', undefined, { activated: context.focus, disabled: context.focusDisabled, showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
       ] },
     ] },
     { id: 'insert', title: '插入', order: 1, groups: [
@@ -429,7 +431,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { ...action('doc-emoji', '表情', Smile, 'doc.operation.open-characters', 'emoji', { order: 5, disabled: insertTextToolDisabled, gridLayout: { row: 1, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'emoji', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       { ...action('doc-symbol', '符号', Omega, 'doc.operation.open-characters', 'symbol', { order: 6, disabled: insertTextToolDisabled, gridLayout: { row: 2, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'symbol', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       action('doc-image', '图片', ImagePlus, 'doc.command.insert-float-image', undefined, { order: 0, disabled: context.editingDisabled || context.imageInsertionDisabled, gridLayout: { row: 1, column: 4 } }),
-      action('doc-insert-chart', '图表', Grid2X2, 'doc.operation.open-chart-editor', undefined, { order: 2.5,
+      action('doc-insert-chart', '图表', Grid2X2, DOCUMENT_CHART_UI_COMMANDS.insert, undefined, { order: 2.5,
         disabled: context.editingDisabled || context.chartInsertionDisabled, gridLayout: { row: 2, column: 4 } }),
       action('doc-link', '链接', Link, 'doc.operation.show-hyper-link-edit-popup', undefined, { order: 1,
         disabled: context.hyperlink ? !context.hyperlink.available : context.editingDisabled || !state.hasSelection,
@@ -478,8 +480,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           showLabel: true, gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true } }),
       ] },
     ] },
-    // ONLYOFFICE web-apps f79972a: ReviewChanges.js:94-106 places tracking,
-    // display, previous/next and accept/reject before compare and mail merge.
+    // Accepted review/mail-merge extensions use the Docs plugin Ribbon and
+    // command model. Their additional tab placement remains a local extension.
     { id: 'collaboration', title: '协作', order: 1.5, groups: [
       { id: 'doc-review', title: '修订', order: 0, items: [
         { ...reviewRibbonAction(context, 'toggle', '跟踪更改', TextCursorInput, 1), activated: context.reviewTracking, type: 'split', children: [
@@ -519,7 +521,6 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         }),
         reviewRibbonAction(context, 'autocorrect', '自动更正选项', TextCursorInput, 2),
       ] },
-      // ReviewChanges.js:119,526-548 places mail merge last on Collaboration.
       { id: 'doc-mail-merge', title: '邮件合并', order: 9, items: [
         action('doc-open-mail-merge', '邮件合并', Mail, 'doc.operation.open-mail-merge', undefined, {
           disabled: context.mailMergeDisabled ?? context.editingDisabled, showLabel: true,
@@ -529,10 +530,10 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     ] },
     { id: 'view', title: '视图', order: 2, groups: [
       { id: 'doc-display', title: '显示', order: 0, items: [
-      action('doc-page-settings', '页面设置', FileCog, 'doc.operation.open-page-settings', undefined, { disabled: context.pageSettingsDisabled, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
+      action('doc-page-settings', '页面设置', FileCog, 'docs.operation.open-page-setting', undefined, { disabled: context.pageSettingsDisabled, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
       { id: 'doc-zoom', type: 'select', title: '缩放', width: 90, value: context.zoom, disabled: context.zoomDisabled, commandId: 'doc.operation.set-zoom-ratio',
         valueParams: value => ({ zoomRatio: Number(value) / 100 }), gridLayout: { row: 1, column: 2 }, options: documentZoomOptions(context.zoom) },
-      action('doc-fullscreen', context.fullscreen ? '退出全屏' : '全屏', context.fullscreen ? Minimize : Expand, 'doc.operation.toggle-fullscreen', undefined, { titleKey: context.fullscreen ? 'common.fullscreen.exit' : 'common.fullscreen.enter', activated: context.fullscreen, gridLayout: { row: 2, column: 2 } }),
+      action('doc-fullscreen', context.fullscreen ? '退出全屏' : '全屏', context.fullscreen ? Minimize : Expand, 'doc.operation.toggle-fullscreen', undefined, { titleKey: context.fullscreen ? 'common.fullscreen.exit' : 'common.fullscreen.enter', activated: context.fullscreen, disabled: context.fullscreenDisabled, gridLayout: { row: 2, column: 2 } }),
       ] },
     ] },
   ]
@@ -607,7 +608,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     if (control.type === 'checkbox') {
       values.push({
         ...action('doc-controls-checkbox-style', '复选框样式', SquareCheckBig, 'doc.command.set-selected-sdt-checkbox-style'),
-        type: 'select', value: control.checkboxStyle ?? null, placeholder: '自定义',
+        type: 'select', value: control.checkboxStyle ?? null, placeholder: '自定义', order: 0,
         disabled: context.editingDisabled,
         hidden: ['contentLocked', 'sdtContentLocked'].includes(control.lock ?? ''), gridLayout: { row: 1, column: 1, showLabel: true },
         options: [
@@ -617,56 +618,59 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       })
     }
     if (control.type === 'picture') values.push(action('doc-controls-change-picture', control.signature ? '填写签名' : '更换图片', control.signature ? FilePenLine : ImagePlus, 'doc.command.change-selected-sdt-picture', undefined, {
-      disabled: control.canReplacePicture === false, disabledReason: control.replacePictureDisabledReason,
+      disabled: control.canReplacePicture === false, disabledReason: control.replacePictureDisabledReason, order: 1,
       gridLayout: { row: 1, column: 1, showLabel: true },
     }))
     if (control.type === 'date') values.push({
       ...action('doc-controls-date-format', '日期格式', CalendarDays, 'doc.command.set-selected-sdt-date-format'),
-      type: 'select', value: control.dateFormat ?? 'yyyy-MM-dd', gridLayout: { row: 1, column: 1, showLabel: true },
+      type: 'select', value: control.dateFormat ?? 'yyyy-MM-dd', order: 2, gridLayout: { row: 1, column: 1, showLabel: true },
       disabled: context.editingDisabled || (['contentLocked', 'sdtContentLocked'].includes(control.lock ?? '') && !control.showingPlaceholder && !!control.dateValue),
       options: ['yyyy-MM-dd', 'yyyy/MM/dd', 'M/d/yyyy', 'dd MMM yyyy', 'MMMM d, yyyy'].map(value => ({ value, label: value })),
       valueParams: value => ({ value }),
     })
     if (control.placeholder || control.signature) values.push(action('doc-controls-reset-placeholder', control.signature ? '清除签名' : '恢复占位符', TextCursorInput, 'doc.command.reset-selected-sdt-placeholder', undefined, {
-      disabled: !control.canResetPlaceholder, disabledReason: control.resetPlaceholderDisabledReason, gridLayout: { row: 1, column: 2, showLabel: true },
+      disabled: !control.canResetPlaceholder, disabledReason: control.resetPlaceholderDisabledReason, order: 3, gridLayout: { row: 1, column: 2, showLabel: true },
     }))
     if (control.type === 'text') values.push(action('doc-controls-multiline', '允许换行', TextCursorInput, 'doc.command.toggle-selected-sdt-multiline', undefined, {
-      activated: control.multiLine, disabled: context.editingDisabled, gridLayout: { row: 1, column: 1, showLabel: true },
+      activated: control.multiLine, disabled: context.editingDisabled, order: 4, gridLayout: { row: 1, column: 1, showLabel: true },
     }))
     if (control.type === 'text' || control.type === 'richText') values.push(action('doc-controls-temporary', '编辑后移除', RemoveFormatting, 'doc.command.toggle-selected-sdt-temporary', undefined, {
-      activated: control.temporary, disabled: context.editingDisabled, gridLayout: { row: 2, column: 1, showLabel: true },
+      activated: control.temporary, disabled: context.editingDisabled, order: 5, gridLayout: { row: 2, column: 1, showLabel: true },
     }))
     const behavior: RibbonItem[] = [
-      { id: 'doc-controls-appearance', type: 'select', title: '外观', icon: Layers2,
+      { id: 'doc-controls-appearance', type: 'select', title: '外观', icon: Layers2, order: 0,
         value: control.appearance ?? 'boundingBox', commandId: 'doc.command.set-selected-sdt-appearance', disabled: context.editingDisabled,
         gridLayout: { row: 1, column: 1, showLabel: true }, options: [
           { label: '边界框', value: 'boundingBox' }, { label: '开始/结束标记', value: 'tags' }, { label: '不显示标记', value: 'hidden' },
         ].map(option => ({ ...option, commandId: 'doc.command.set-selected-sdt-appearance', params: { value: option.value } })), valueParams: value => ({ value }) },
-      { id: 'doc-controls-lock', type: 'select', title: '锁定', icon: LockKeyhole,
+      { id: 'doc-controls-lock', type: 'select', title: '锁定', icon: LockKeyhole, order: 1,
         value: control.lock === 'controlLocked' ? 'sdtLocked' : control.lock ?? 'unlocked', commandId: 'doc.command.set-selected-sdt-lock',
         disabled: context.editingDisabled, gridLayout: { row: 2, column: 1, showLabel: true }, options: [
           { label: '不锁定', value: 'unlocked' }, { label: '禁止删除控件', value: 'sdtLocked' },
           { label: '禁止编辑内容', value: 'contentLocked' }, { label: '内容和控件均锁定', value: 'sdtContentLocked' },
         ].map(option => ({ ...option, commandId: 'doc.command.set-selected-sdt-lock', params: { value: option.value } })), valueParams: value => ({ value }) },
-      action('doc-controls-properties', '属性', FileCog, 'doc.command.open-selected-sdt-properties', undefined, { gridLayout: { row: 1, column: 2, showLabel: true } }),
+      action('doc-controls-properties', '属性', FileCog, 'doc.command.open-selected-sdt-properties', undefined, { order: 2, gridLayout: { row: 1, column: 2, showLabel: true } }),
       action('doc-controls-remove', '删除内容控件', Trash2, 'doc.command.remove-selected-sdt', undefined, {
         disabled: context.editingDisabled || ['sdtLocked', 'sdtContentLocked', 'controlLocked'].includes(control.lock ?? ''),
-        gridLayout: { row: 2, column: 2, showLabel: true },
+        order: 3, gridLayout: { row: 2, column: 2, showLabel: true },
       }),
     ]
+    const duplicateItems = control.type === 'repeatingSectionItem' && !['cell', 'table'].includes(control.placement ?? '') ? [
+      action('doc-controls-duplicate-item', '复制', Copy, 'doc.command.duplicate-selected-repeating-sdt-item', undefined, {
+        disabled: control.canDuplicateItem === false, disabledReason: control.duplicateItemDisabledReason, order: 0,
+        gridLayout: { row: 1, column: 1, showLabel: true },
+      }),
+    ] : []
     const actions: RibbonItem[] = [
       action('doc-controls-select-parent', '选择上层控件', ArrowUp, 'doc.operation.select-parent-sdt', undefined, {
-        disabled: !control.canSelectParent, gridLayout: { row: 1, column: 2, showLabel: true },
+        disabled: !control.canSelectParent, order: -1, gridLayout: { row: 1, column: 2, showLabel: true },
       }),
-      ...(control.type === 'repeatingSectionItem' && !['cell', 'table'].includes(control.placement ?? '') ? [
-        action('doc-controls-duplicate-item', '复制', Copy, 'doc.command.duplicate-selected-repeating-sdt-item', undefined, {
-          disabled: control.canDuplicateItem === false, disabledReason: control.duplicateItemDisabledReason,
-          gridLayout: { row: 1, column: 1, showLabel: true },
-        }),
-      ] : []),
+      // Fixed 1.6.3 docs-sdt-ui xn excludes row duplication from stock actions;
+      // retain the project's complete repeating-row command as an extension.
+      ...(control.placement === 'row' ? [] : duplicateItems),
       ...(control.type === 'repeatingSectionItem' && !['cell', 'table'].includes(control.placement ?? '') ? [
         action('doc-controls-delete-item', '删除项目', Trash2, 'doc.command.delete-selected-repeating-sdt-item', undefined, {
-          disabled: control.canDeleteItem === false, disabledReason: control.deleteItemDisabledReason,
+          disabled: control.canDeleteItem === false, disabledReason: control.deleteItemDisabledReason, order: 1,
           gridLayout: { row: 2, column: 1, showLabel: true },
         }),
       ] : []),
@@ -677,6 +681,9 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         { id: 'content-control-values', title: '值', order: 0, items: values },
         { id: 'content-control-behavior', title: '行为', order: 1, items: behavior },
         { id: 'content-control-actions', title: '操作', order: 2, items: actions },
+        ...(control.placement === 'row' && duplicateItems.length ? [
+          { id: 'content-control-extensions', title: '扩展', order: 3, items: duplicateItems },
+        ] : []),
       ].map(group => ({ ...group, items: group.items.map(item => ({ ...item,
         disabled: item.disabled || !!item.commandId && control.disabledCommands?.includes(item.commandId),
       })) })),

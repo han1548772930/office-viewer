@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { WorkbookModel } from '../../packages/office-studio/src/domain/model'
+import type { SheetTabUiCommandId, SheetTabUiInput } from '../../packages/office-studio/src/api/sheet-tab-ui-commands.ts'
 
 type Runtime = typeof import('../../examples/workbench/src/runtime')
 
@@ -395,4 +396,528 @@ test('canceling footer activation keeps the protection panel closed until that t
   const expected = structuredClone(before)
   expected.model.activeSheetId = expected.model.sheets.find(sheet => sheet.name === "Peer's data")!.id
   expect(await capture(page)).toEqual(expected)
+})
+
+async function openTabColor(page: Page, name: string) {
+  await page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '标签颜色', exact: true }).hover()
+  await page.getByRole('menuitem', { name: '自定义颜色…', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: `标签颜色 · ${name}`, exact: true })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+async function openInlineTabPalette(page: Page, name: string) {
+  await page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '标签颜色', exact: true }).hover()
+  const palette = page.locator('.sheet-tab-color-picker:visible .sheet-color-panel')
+  await expect(palette).toBeVisible()
+  return palette
+}
+async function setTabColorDraft(page: Page, name: string, color = '112233') {
+  const dialog = await openTabColor(page, name)
+  await dialog.locator('.ant-color-picker-trigger[aria-label="工作表标签颜色"]').click()
+  const hex = page.locator('.ant-color-picker-hex-input:visible input, input.ant-color-picker-hex-input:visible')
+  await hex.fill(color); await hex.press('Enter')
+  return dialog
+}
+async function beginTabDrag(page: Page, name: string) {
+  const tab = page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true }), bounds = (await tab.boundingBox())!
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+  await page.mouse.down()
+  await expect(tab).toHaveClass(/dragging/)
+  return { tab, bounds }
+}
+async function moveTabPastPeer(page: Page) {
+  const peer = page.getByTestId('sheet-footer').getByRole('tab', { name: "Peer's data", exact: true }), bounds = (await peer.boundingBox())!
+  await page.mouse.move(bounds.x + bounds.width - 1, bounds.y + bounds.height / 2, { steps: 5 })
+}
+
+test('a footer pointer press activates the peer before release while content and history remain unchanged', async ({ page }) => {
+  await addReferencePeer(page)
+  const before = await capture(page), peer = page.getByTestId('sheet-footer').getByRole('tab', { name: "Peer's data", exact: true })
+  const bounds = (await peer.boundingBox())!
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down()
+  await expect(peer).toHaveAttribute('aria-selected', 'true')
+  const expected = structuredClone(before)
+  expected.model.activeSheetId = expected.model.sheets.find(sheet => sheet.name === "Peer's data")!.id
+  expect(await capture(page)).toEqual(expected)
+  await page.mouse.up()
+  expect(await capture(page)).toEqual(expected)
+})
+
+test('the long-press tab preview leaves the model intact and release publishes one reversible move', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page)
+  await beginTabDrag(page, name); await moveTabPastPeer(page)
+  expect(await capture(page)).toEqual(before)
+  await page.mouse.up()
+  await expect.poll(async () => (await capture(page)).model.sheets.map(sheet => sheet.name)).toEqual(["Peer's data", name])
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('Control+z')
+  await expect.poll(async () => (await capture(page)).model.sheets.map(sheet => sheet.id)).toEqual(before.model.sheets.map(sheet => sheet.id))
+  await grid.press('Control+y')
+  await expect.poll(async () => (await capture(page)).model.sheets.map(sheet => sheet.name)).toEqual(["Peer's data", name])
+})
+
+test('a short pointer press and Escape after the drag preview leave tab order and history unchanged', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), tab = page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })
+  const bounds = (await tab.boundingBox())!
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down()
+  await moveTabPastPeer(page); await page.mouse.up()
+  expect(await capture(page)).toEqual(before)
+  await beginTabDrag(page, name); await moveTabPastPeer(page)
+  await page.keyboard.press('Escape'); await expect(tab).not.toHaveClass(/dragging/); await page.mouse.up()
+  expect(await capture(page)).toEqual(before)
+})
+
+test('a content edit during the tab preview cancels the old drag and preserves that edit as the only history item', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page)
+  await beginTabDrag(page, name); await moveTabPastPeer(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D1').setValue('Newer edit')
+  })
+  const changed = await capture(page)
+  await expect(page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })).not.toHaveClass(/dragging/)
+  await page.mouse.up()
+  expect(await capture(page)).toEqual(changed)
+  expect(changed.model.sheets.map(sheet => sheet.id)).toEqual(before.model.sheets.map(sheet => sheet.id))
+  expect(changed.undo).toBe(before.undo + 1)
+})
+
+test('drag order maps through a hidden worksheet and saves the original hidden sheet with one move', async ({ page }) => {
+  const name = await addReferencePeer(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, owner = book.getActiveSheet()!
+    const hidden = book.insertSheet('Hidden tab', { index: 1 })
+    hidden.getRange('A1').setValue('Hidden content'); hidden.hideSheet(); book.setActiveSheet(owner)
+  })
+  await expect(page.getByTestId('sheet-footer').getByRole('tab')).toHaveCount(2)
+  const before = await capture(page), hidden = before.model.sheets.find(sheet => sheet.name === 'Hidden tab')!
+  await beginTabDrag(page, name); await moveTabPastPeer(page); await page.mouse.up()
+  await expect.poll(async () => (await capture(page)).model.sheets.map(sheet => sheet.name)).toEqual(['Hidden tab', "Peer's data", name])
+  const after = await capture(page)
+  expect(after.undo).toBe(before.undo + 1)
+  expect(after.model.sheets.find(sheet => sheet.id === hidden.id)).toEqual(hidden)
+  const saved = await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const snapshot = officeAPI.getActiveWorkbook()!.save(), reopened = officeAPI.createWorkbook({ ...snapshot, id: 'footer-hidden-reopened' })
+    return { names: reopened.getSheets().map(sheet => sheet.getSheetName()), hidden: reopened.getSheets()[0]!.isSheetHidden(),
+      content: reopened.getSheets()[0]!.getRange('A1').getValue() }
+  })
+  expect(saved).toEqual({ names: ['Hidden tab', "Peer's data", name], hidden: true, content: 'Hidden content' })
+})
+
+test('dominant footer wheel deltas scroll tab overflow by the fixed source modes without changing content', async ({ page }) => {
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, first = book.getActiveSheet()!
+    for (let at = 0; at < 20; at++) book.insertSheet(`Overflow worksheet ${at}`)
+    book.setActiveSheet(first)
+  })
+  const before = await capture(page), tabs = page.getByTestId('sheet-footer').getByRole('tablist')
+  await tabs.evaluate(element => { element.scrollLeft = 0 })
+  await tabs.dispatchEvent('wheel', { deltaX: 5, deltaY: 3, deltaMode: 1 })
+  await expect.poll(() => tabs.evaluate(element => element.scrollLeft)).toBe(80)
+  await tabs.dispatchEvent('wheel', { deltaX: 2, deltaY: 40, deltaMode: 0 })
+  await expect.poll(() => tabs.evaluate(element => element.scrollLeft)).toBe(120)
+  expect(await capture(page)).toEqual(before)
+})
+
+test('canceling custom tab color restores the current tab and creates no content history', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), dialog = await setTabColorDraft(page, name)
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })).toBeFocused()
+  expect(await capture(page)).toEqual(before)
+})
+
+test('custom tab color confirmation commits once, returns tab focus and survives undo, redo and reopen', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), dialog = await setTabColorDraft(page, name)
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })).toBeFocused()
+  const after = await capture(page)
+  expect(after.model.sheets[0]!.tabColor).toBe('#112233'); expect(after.undo).toBe(before.undo + 1)
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('Control+z'); await expect.poll(async () => (await capture(page)).model.sheets[0]!.tabColor ?? null).toBe(null)
+  await grid.press('Control+y'); await expect.poll(async () => (await capture(page)).model.sheets[0]!.tabColor).toBe('#112233')
+  expect(await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const snapshot = officeAPI.getActiveWorkbook()!.save()
+    return officeAPI.createWorkbook({ ...snapshot, id: 'footer-color-reopened' }).getSheets()[0]!.getTabColor()
+  })).toBe('#112233')
+})
+
+test('a canceled color command keeps the dialog draft until a later accepted confirmation', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), dialog = await setTabColorDraft(page, name)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const hook = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.set-tab-color') event.cancel = true })
+    Object.assign(window, { releaseFooterColorCancellation: () => hook.dispose() })
+  })
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toBeVisible(); expect(await capture(page)).toEqual(before)
+  await page.evaluate(() => (window as Window & { releaseFooterColorCancellation(): void }).releaseFooterColorCancellation())
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+  expect((await capture(page)).model.sheets[0]!.tabColor).toBe('#112233')
+})
+
+test('a color close callback leaves a newer formula draft focused and does not commit it', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), dialog = await openTabColor(page, name)
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  const formula = page.getByRole('textbox', { name: '公式编辑', exact: true })
+  await formula.fill('New focused draft')
+  await expect(dialog).toBeHidden(); await expect(formula).toBeFocused(); await expect(formula).toHaveValue('New focused draft')
+  expect(await capture(page)).toEqual(before)
+})
+
+test('an obsolete color dialog cannot steal focus after switching its workbook host', async ({ page }) => {
+  const name = await addReferencePeer(page), original = await capture(page), dialog = await openTabColor(page, name)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.createWorkbook({ id: 'footer-color-new-owner', name: 'New host' })
+  })
+  await expect(dialog).toBeHidden()
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('F2')
+  const editor = page.locator('.canvas-cell-input input')
+  await editor.fill('New host draft'); await expect(editor).toBeFocused()
+  const current = await capture(page)
+  expect(current.model.id).toBe('footer-color-new-owner'); expect(current.undo).toBe(0)
+  expect(await page.evaluate(async id => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    return officeAPI.getWorkbook(id)!.save()
+  }, original.model.id!)).toEqual(original.model)
+})
+
+test('the tab picker exposes 45 source colors and applies a preset through one reversible content command', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), palette = await openInlineTabPalette(page, name)
+  await expect(palette.locator('.sheet-color-preset-row')).toHaveCount(5)
+  await expect(palette.getByRole('button', { name: /^#[0-9A-F]{6}$/ })).toHaveCount(45)
+  await palette.getByRole('button', { name: '#0DA471', exact: true }).click()
+  await expect(palette).toBeHidden()
+  const after = await capture(page)
+  expect(after.model.sheets.find(sheet => sheet.name === name)!.tabColor).toBe('#0da471')
+  expect(after.undo).toBe(before.undo + 1)
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('Control+z')
+  await expect.poll(async () => (await capture(page)).model.sheets.find(sheet => sheet.name === name)!.tabColor ?? null).toBe(null)
+  await grid.press('Control+y')
+  await expect.poll(async () => (await capture(page)).model.sheets.find(sheet => sheet.name === name)!.tabColor).toBe('#0da471')
+  expect(await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const snapshot = officeAPI.getActiveWorkbook()!.save()
+    return officeAPI.createWorkbook({ ...snapshot, id: 'footer-inline-preset-reopened' }).getSheets()[0]!.getTabColor()
+  })).toBe('#0da471')
+})
+
+test('inline custom color cancel restores its palette without changing content, and nested format options retain the host', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), palette = await openInlineTabPalette(page, name)
+  await palette.getByRole('button', { name: '更多颜色', exact: true }).click()
+  await palette.getByRole('textbox', { name: 'HEX', exact: true }).fill('112233')
+  await palette.getByRole('combobox', { name: '颜色格式', exact: true }).click()
+  await page.getByRole('option', { name: 'RGB', exact: true }).click()
+  await expect(palette).toBeVisible()
+  await palette.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(palette.getByRole('button', { name: '更多颜色', exact: true })).toBeFocused()
+  await expect(palette.getByRole('button', { name: /^#[0-9A-F]{6}$/ })).toHaveCount(45)
+  expect(await capture(page)).toEqual(before)
+})
+
+test('a canceled native inline color command retains the draft for one later accepted confirmation', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), palette = await openInlineTabPalette(page, name)
+  await palette.getByRole('button', { name: '更多颜色', exact: true }).click()
+  const input = palette.getByRole('textbox', { name: 'HEX', exact: true })
+  await input.fill('112233')
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const hook = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.set-tab-color') event.cancel = true })
+    Object.assign(window, { releaseFooterInlineColorCancellation: () => hook.dispose() })
+  })
+  await palette.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(palette).toBeVisible(); await expect(input).toHaveValue('112233')
+  expect(await capture(page)).toEqual(before)
+  await page.evaluate(() => (window as Window & { releaseFooterInlineColorCancellation(): void }).releaseFooterInlineColorCancellation())
+  await palette.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(palette).toBeHidden()
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+  expect((await capture(page)).model.sheets.find(sheet => sheet.name === name)!.tabColor).toBe('#112233')
+})
+
+test('composing Enter and Escape stay within the inline custom picker and do not dismiss or publish its draft', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page), palette = await openInlineTabPalette(page, name)
+  await palette.getByRole('button', { name: '更多颜色', exact: true }).click()
+  const input = palette.getByRole('textbox', { name: 'HEX', exact: true })
+  await input.dispatchEvent('compositionstart', { data: '' }); await input.fill('112233')
+  for (const key of ['Enter', 'Escape']) await input.dispatchEvent('keydown', { key, isComposing: true, keyCode: 229 })
+  await expect(palette).toBeVisible(); expect(await capture(page)).toEqual(before)
+  await input.dispatchEvent('compositionend', { data: '112233' })
+  await input.press('Escape')
+  await expect(palette.getByRole('button', { name: '更多颜色', exact: true })).toBeFocused()
+  expect(await capture(page)).toEqual(before)
+})
+
+test('a large-sheet delete keeps the accepted content history and omits an incorrect irreversible-delete warning', async ({ page }) => {
+  await addReferencePeer(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:BH100')
+      .setValues(Array.from({ length: 100 }, (_, row) => Array.from({ length: 60 }, (_, column) => row * 60 + column)))
+  })
+  const before = await capture(page), name = before.model.sheets.find(sheet => sheet.id === before.model.activeSheetId)!.name
+  await page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除工作表', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '删除工作表', exact: true })
+  await expect(dialog.getByText('确认删除此工作表？', { exact: true })).toBeVisible()
+  await expect(dialog.getByText(/不可找回|无法复原/)).toHaveCount(0)
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).press('Control+z')
+  await expect.poll(async () => (await capture(page)).model.sheets.map(sheet => sheet.id)).toEqual(before.model.sheets.map(sheet => sheet.id))
+  expect((await capture(page)).model.sheets.find(sheet => sheet.id === before.model.activeSheetId)!.cells).toEqual(
+    before.model.sheets.find(sheet => sheet.id === before.model.activeSheetId)!.cells)
+})
+
+// New tab UI drafts remain unrun until the final unified validation queue.
+async function invokeTabUi(page: Page, id: SheetTabUiCommandId, input: SheetTabUiInput = {}): Promise<boolean> {
+  return page.evaluate(async ({ id, input }) => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    return officeAPI.getActiveWorkbook()!.executeTabUiCommand(id, input)
+  }, { id, input })
+}
+
+test('the tab context menu anchors six pixels above the tab and exposes the source root order', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  const name = await addReferencePeer(page), footer = page.getByTestId('sheet-footer'), before = await capture(page)
+  const tab = footer.getByRole('tab', { name, exact: true })
+  await tab.press('Shift+F10')
+  const menu = page.getByRole('menu', { name: '工作表上下文菜单', exact: true })
+  await expect(menu).toBeVisible()
+  expect(await menu.locator(':scope > .ant-menu-item, :scope > .ant-menu-submenu').allTextContents()).toEqual([
+    '删除工作表', '复制工作表', '重命名', '标签颜色', '隐藏工作表', '显示工作表', '保护工作表', '查看所有保护区域',
+  ])
+  const anchor = (await tab.boundingBox())!, bounds = (await page.locator('.sheet-tab-context-menu').boundingBox())!
+  expect(Math.abs(anchor.y - bounds.y - bounds.height - 6)).toBeLessThan(1)
+  await menu.press('Escape'); await expect(menu).toBeHidden(); await expect(tab).toBeFocused()
+  expect(await capture(page)).toEqual(before)
+})
+
+test('double-click inline rename uses one public UI request and one reversible content command', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime, events: string[] = []
+    const registration = studio.events.addEvent('CommandExecuted', event => { if (['sheet.operation.rename-sheet', 'sheet.command.set-worksheet-name'].includes(event.id)) events.push(event.id) })
+    Object.assign(window, { footerRenameEvents: events, releaseFooterRenameEvents: () => registration.dispose() })
+  })
+  await page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true }).dblclick()
+  const input = page.getByRole('textbox', { name: '工作表名称', exact: true })
+  await expect(input).toBeFocused(); await expect(input).toHaveValue(name); expect(await capture(page)).toEqual(before)
+  await input.fill('Inline renamed'); await input.press('Enter'); await expect(input).toBeHidden()
+  await expect(page.getByTestId('sheet-footer').getByRole('tab', { name: 'Inline renamed', exact: true })).toBeFocused()
+  const after = await capture(page)
+  expect(after.model.sheets[0]!.name).toBe('Inline renamed'); expect(after.undo).toBe(before.undo + 1)
+  expect(after.model.sheets[0]!.cells).toEqual(before.model.sheets[0]!.cells)
+  expect(await page.evaluate(() => (window as Window & { footerRenameEvents: string[] }).footerRenameEvents)).toEqual(['sheet.operation.rename-sheet', 'sheet.command.set-worksheet-name'])
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('Control+z'); await expect.poll(async () => (await capture(page)).model.sheets[0]!.name).toBe(name)
+  await grid.press('Control+y'); await expect.poll(async () => (await capture(page)).model.sheets[0]!.name).toBe('Inline renamed')
+  expect(await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, snapshot = officeAPI.getActiveWorkbook()!.save()
+    return officeAPI.createWorkbook({ ...snapshot, id: 'inline-rename-reopened' }).getSheets()[0]!.getSheetName()
+  })).toBe('Inline renamed')
+})
+
+test('the public rename command opens an inline draft and Escape cancels it without history', async ({ page }) => {
+  const name = await addReferencePeer(page), before = await capture(page)
+  expect(await invokeTabUi(page, 'sheet.operation.rename-sheet')).toBe(true)
+  const input = page.getByRole('textbox', { name: '工作表名称', exact: true })
+  await input.fill('Canceled inline name'); await input.press('Escape'); await expect(input).toBeHidden()
+  await expect(page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })).toBeFocused()
+  expect(await capture(page)).toEqual(before)
+})
+
+test('invalid and duplicate inline names preserve the draft and restore selected input after the error dialog', async ({ page }) => {
+  await addReferencePeer(page); const before = await capture(page)
+  expect(await invokeTabUi(page, 'sheet.operation.rename-sheet')).toBe(true)
+  const input = page.getByRole('textbox', { name: '工作表名称', exact: true }), dialog = page.getByRole('dialog', { name: '工作表名称错误', exact: true })
+  for (const name of ['bad/name', "Peer's data"]) {
+    await input.fill(name); await input.press('Enter'); await expect(dialog).toBeVisible()
+    expect(await capture(page)).toEqual(before)
+    await dialog.getByRole('button', { name: '确定', exact: true }).click(); await expect(dialog).toBeHidden(); await expect(input).toBeFocused()
+    expect(await input.evaluate(element => [(element as HTMLInputElement).selectionStart, (element as HTMLInputElement).selectionEnd])).toEqual([0, name.length])
+  }
+  await input.fill('Valid worksheet'); await input.press('Enter'); await expect(input).toBeHidden()
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+})
+
+test('inline paste strips whitespace and synthetic IME does not commit until composition has ended', async ({ page }) => {
+  await addReferencePeer(page); const before = await capture(page)
+  expect(await invokeTabUi(page, 'sheet.operation.rename-sheet')).toBe(true)
+  const input = page.getByRole('textbox', { name: '工作表名称', exact: true })
+  await input.fill('')
+  await input.evaluate(element => {
+    const transfer = new DataTransfer(); transfer.setData('text/plain', ' 新 名\t称\r\n')
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }))
+  })
+  await expect(input).toHaveValue('新名称'); expect(await capture(page)).toEqual(before)
+  await input.dispatchEvent('compositionstart', { data: '' }); await input.fill('组合姓名'); await input.press('Enter')
+  await expect(input).toBeVisible(); expect(await capture(page)).toEqual(before)
+  await input.dispatchEvent('compositionend', { data: '组合姓名' }); await input.press('Enter'); await expect(input).toBeHidden()
+  const after = await capture(page); expect(after.model.sheets[0]!.name).toBe('组合姓名'); expect(after.undo).toBe(before.undo + 1)
+})
+
+test('a rejected rename content command leaves the current inline draft until a later accepted Enter', async ({ page }) => {
+  await addReferencePeer(page); const before = await capture(page)
+  expect(await invokeTabUi(page, 'sheet.operation.rename-sheet')).toBe(true)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const registration = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.set-worksheet-name') event.cancel = true })
+    Object.assign(window, { releaseInlineRenameCancellation: () => registration.dispose() })
+  })
+  const input = page.getByRole('textbox', { name: '工作表名称', exact: true })
+  await input.fill('Retry inline rename'); await input.press('Enter'); await expect(input).toHaveValue('Retry inline rename')
+  expect(await capture(page)).toEqual(before)
+  await page.evaluate(() => (window as Window & { releaseInlineRenameCancellation(): void }).releaseInlineRenameCancellation())
+  await input.press('Enter'); await expect(input).toBeHidden(); expect((await capture(page)).undo).toBe(before.undo + 1)
+})
+
+test('replacing the workbook closes an obsolete inline draft and leaves the new editor focused', async ({ page }) => {
+  await addReferencePeer(page); const original = await capture(page)
+  expect(await invokeTabUi(page, 'sheet.operation.rename-sheet')).toBe(true)
+  await page.getByRole('textbox', { name: '工作表名称', exact: true }).fill('Obsolete rename')
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.createWorkbook({ id: 'inline-rename-new-owner', name: 'New workbook' })
+  })
+  await expect(page.getByRole('textbox', { name: '工作表名称', exact: true })).toBeHidden()
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).press('F2')
+  const input = page.locator('.canvas-cell-input input'); await input.fill('New owner draft'); await expect(input).toBeFocused()
+  expect((await capture(page)).undo).toBe(0)
+  expect(await page.evaluate(async id => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    return officeAPI.getWorkbook(id)!.save()
+  }, original.model.id!)).toEqual(original.model)
+})
+
+test('delete confirmation and cancellation preserve content until the accepted content command', async ({ page }) => {
+  await addReferencePeer(page); const before = await capture(page), dialog = page.getByRole('dialog', { name: '删除工作表', exact: true })
+  expect(await invokeTabUi(page, 'sheet.command.remove-sheet-confirm')).toBe(true)
+  await expect(dialog).toBeVisible(); expect(await capture(page)).toEqual(before)
+  await dialog.getByRole('button', { name: '取消', exact: true }).click(); await expect(dialog).toBeHidden(); expect(await capture(page)).toEqual(before)
+  expect(await invokeTabUi(page, 'sheet.command.remove-sheet-confirm')).toBe(true)
+  await dialog.getByRole('button', { name: '确定', exact: true }).click(); await expect(dialog).toBeHidden()
+  const after = await capture(page); expect(after.model.sheets.map(sheet => sheet.name)).toEqual(["Peer's data"]); expect(after.undo).toBe(before.undo + 1)
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).press('Control+z')
+  await expect.poll(async () => (await capture(page)).model.sheets).toEqual(before.model.sheets)
+})
+
+test('a content revision invalidates an old delete confirmation without removing the newer edit', async ({ page }) => {
+  await addReferencePeer(page); const before = await capture(page)
+  expect(await invokeTabUi(page, 'sheet.command.remove-sheet-confirm')).toBe(true)
+  const dialog = page.getByRole('dialog', { name: '删除工作表', exact: true }); await expect(dialog).toBeVisible()
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D1').setValue('Surviving edit')
+  })
+  await expect(dialog).toBeHidden()
+  const after = await capture(page); expect(after.model.sheets).toHaveLength(2); expect(after.model.sheets[0]!.cells['0:3']!.value).toBe('Surviving edit')
+  expect(after.undo).toBe(before.undo + 1)
+})
+
+test('the public all-sheet UI lists ordinary hidden pages and keeps veryHidden pages out through save and reopen', async ({ page }) => {
+  await addReferencePeer(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, owner = book.getActiveSheet()!
+    const hidden = book.insertSheet('Ordinary hidden'); hidden.getRange('A1').setValue('Hidden content'); hidden.hideSheet()
+    const veryHidden = book.insertSheet('Very hidden'); veryHidden.getRange('A1').setValue('Private content'); veryHidden.setHiddenState(2)
+    book.setActiveSheet(owner)
+  })
+  const before = await capture(page), footer = page.getByTestId('sheet-footer')
+  expect(await invokeTabUi(page, 'ui-sheet.command.show-menu-list')).toBe(true)
+  await expect(page.getByRole('menuitem', { name: /^Ordinary hidden/ })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /Very hidden/ })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: /^Ordinary hidden/ }).click(); await expect(footer.getByRole('tab', { name: 'Ordinary hidden', exact: true })).toBeVisible()
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+  expect(await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, snapshot = officeAPI.getActiveWorkbook()!.save()
+    const reopened = officeAPI.createWorkbook({ ...snapshot, id: 'very-hidden-reopened' }), sheet = reopened.getSheets().find(sheet => sheet.getSheetName() === 'Very hidden')!
+    return { state: sheet.getHiddenState(), content: sheet.getRange('A1').getValue() }
+  })).toEqual({ state: 2, content: 'Private content' })
+  expect(await invokeTabUi(page, 'ui-sheet.command.show-menu-list')).toBe(true)
+  await expect(page.getByRole('menuitem', { name: /Very hidden/ })).toHaveCount(0)
+})
+
+test('footer menu configuration and plugin unload share real commands and current content history', async ({ page }) => {
+  const name = await addReferencePeer(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.updateMenuConfig({ 'sheet.command.copy-sheet': { hidden: true }, 'sheet.operation.rename-sheet': { title: 'Configured inline rename', order: -1 },
+      'sheet.command.remove-sheet-confirm': { disabled: true } })
+    const contribution = officeAPI.createMenu({ id: 'footer-contract-plugin', title: 'Footer plugin action', action: () => {
+      officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D1').setValue('Plugin content')
+    } })
+    contribution.appendTo('contextMenu.footerTabs|footer-contract-group')
+    Object.assign(window, { releaseFooterPlugin: () => contribution.dispose() })
+  })
+  const before = await capture(page), tab = page.getByTestId('sheet-footer').getByRole('tab', { name, exact: true })
+  await tab.click({ button: 'right' })
+  const menu = page.getByRole('menu', { name: '工作表上下文菜单', exact: true })
+  await expect(menu.getByRole('menuitem', { name: '复制工作表', exact: true })).toHaveCount(0)
+  await expect(menu.getByRole('menuitem', { name: '删除工作表', exact: true })).toHaveAttribute('aria-disabled', 'true')
+  expect((await menu.locator(':scope > .ant-menu-item, :scope > .ant-menu-submenu').allTextContents())[0]).toBe('Configured inline rename')
+  await menu.getByRole('menuitem', { name: 'Footer plugin action', exact: true }).click()
+  await expect.poll(async () => (await capture(page)).model.sheets[0]!.cells['0:3']?.value).toBe('Plugin content')
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+  await tab.click({ button: 'right' }); await page.evaluate(() => (window as Window & { releaseFooterPlugin(): void }).releaseFooterPlugin())
+  await expect(menu.getByRole('menuitem', { name: 'Footer plugin action', exact: true })).toHaveCount(0)
+  await menu.getByRole('menuitem', { name: 'Configured inline rename', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: '工作表名称', exact: true })).toBeVisible()
+  await page.getByRole('textbox', { name: '工作表名称', exact: true }).press('Escape')
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+})
+
+test('implicit public UI dispatch rejects two focused hosts while explicit Footer ownership reaches only the mounted view', async ({ page }) => {
+  await addReferencePeer(page); const before = await capture(page), footer = page.getByTestId('sheet-footer')
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).focus()
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, requests: string[] = []
+    const binding = officeAPI.getActiveWorkbook()!.bindTabUiHost({ id: 'second-footer-owner', active: () => true, focused: () => true,
+      run: request => { request.assertCurrent(); requests.push(request.commandId); return true } })
+    Object.assign(window, { secondFooterRequests: requests, releaseSecondFooter: () => binding.dispose() })
+  })
+  expect(await invokeTabUi(page, 'sheet.operation.rename-sheet')).toBe(false)
+  await expect(page.getByRole('textbox', { name: '工作表名称', exact: true })).toHaveCount(0)
+  const owner = (await footer.getAttribute('data-ribbon-editor-owner'))!
+  expect(await invokeTabUi(page, 'sheet.operation.rename-sheet', { hostId: owner })).toBe(true)
+  await page.getByRole('textbox', { name: '工作表名称', exact: true }).press('Escape')
+  expect(await page.evaluate(() => (window as Window & { secondFooterRequests: string[] }).secondFooterRequests)).toEqual([])
+  await page.evaluate(() => (window as Window & { releaseSecondFooter(): void }).releaseSecondFooter())
+  expect(await capture(page)).toEqual(before)
 })

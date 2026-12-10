@@ -260,16 +260,16 @@ fn parse_document_impl(
         format_warnings.extend(warnings);
         resources
     });
-    let story_style_sheet = if is_docx {
+    let (story_style_sheet, story_style_error) = if is_docx {
         match crate::document_format_sidecar::read_document_style_sheet(office_source.as_ref()) {
-            Ok(sheet) => sheet,
+            Ok(sheet) => (sheet, None),
             Err(error) => {
                 format_warnings.push(format!("DOCX story styles could not be resolved: {error}"));
-                duke_pages::parse::ParsedStyleSheet::empty()
+                (duke_pages::parse::ParsedStyleSheet::empty(), Some(error))
             }
         }
     } else {
-        duke_pages::parse::ParsedStyleSheet::empty()
+        (duke_pages::parse::ParsedStyleSheet::empty(), None)
     };
     let mut numbering_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
         crate::document_format_sidecar::restore_numbering_with_extensions(
@@ -352,6 +352,32 @@ fn parse_document_impl(
             format_warnings.extend(defaults.warnings);
         }
     }
+    let document_toc_style_source = if let Some(error) = story_style_error {
+        Some(crate::document_format_sidecar::DocumentTocStyleSource {
+            version: 1,
+            unresolved: Some(error),
+            ..Default::default()
+        })
+    } else if is_docx {
+        match crate::document_format_sidecar::read_document_toc_style_source(
+            office_source.as_ref(),
+            &story_style_sheet,
+        ) {
+            Ok(source) => source,
+            Err(error) => {
+                format_warnings.push(format!(
+                    "DOCX directory font source could not be resolved: {error}"
+                ));
+                Some(crate::document_format_sidecar::DocumentTocStyleSource {
+                    version: 1,
+                    unresolved: Some(error),
+                    ..Default::default()
+                })
+            }
+        }
+    } else {
+        None
+    };
     if let Some(origin) = office_source
         .as_ref()
         .and_then(|source| source.origin.as_ref())
@@ -823,6 +849,7 @@ fn parse_document_impl(
             comments,
             office_source,
             default_style,
+            document_toc_style_source,
             native_field_source,
             custom_xml_parts,
             native_content_controls,

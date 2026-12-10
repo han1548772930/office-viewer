@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
-import { Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
-import { MAX_PDF_TABLE_CELLS, PDF_TABLE_THEMES, pdfStructuredRgb,
+import { AutoComplete, Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
+import { MAX_PDF_TABLE_CELLS, PDF_TABLE_THEMES, normalizePdfTableTheme, pdfStructuredRgb,
   type PdfBlockAlignment, type PdfTableCellStyle, type PdfTableContent, type PdfTextFill } from '../../features/pdf/pdf-structured-content.ts'
 import { updatePdfRecord } from '../../features/pdf/pdf-structured-records.ts'
 import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableAxisSize, pdfTableRangeAtCell, setPdfTableAxisSize, splitPdfTableCell,
   type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
 import PdfTableThemeGallery from './PdfTableThemeGallery.vue'
-import { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS } from '../../features/pdf/pdf-table-theme.ts'
+import PdfTextSpacingFields from './PdfTextSpacingFields.vue'
+import PdfFontSizeField from './PdfFontSizeField.vue'
+import { pdfFontFamilyOptions } from '../../features/pdf/pdf-font-controls.ts'
+import type { OfficeFontList } from '../../platform/ribbon/ribbon-fonts.ts'
+import { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS, buildDefaultPdfTableThemes, resolvePdfTableThemePalette } from '../../features/pdf/pdf-table-theme.ts'
 import type { PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
+import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors.ts'
 
 type Axis = 'row' | 'column'
 type Edge = 'top' | 'right' | 'bottom' | 'left'
@@ -23,8 +28,11 @@ const props = defineProps<{
   editable: boolean
   fontName: string
   fontSize: number | null
+  fontList?: OfficeFontList
   bold: boolean
   italic: boolean
+  horizontalScale?: number | null
+  charSpacing?: number | null
 }>()
 const emit = defineEmits<{
   update: [body: PdfTableContent]
@@ -34,6 +42,10 @@ const emit = defineEmits<{
   requestDeleteTable: [axis: Axis]
 }>()
 const fieldsId = useId()
+const themeColors = useWorkbenchThemeColorTokens()
+const defaultTheme = computed<PdfTableTheme>(() => ({ styleId: DEFAULT_PDF_TABLE_STYLE_ID, options: { ...DEFAULT_PDF_TABLE_STYLE_OPTIONS },
+  ...(themeColors.value ? { snapshot: buildDefaultPdfTableThemes(resolvePdfTableThemePalette(path => themeColors.value?.[path]))[DEFAULT_PDF_TABLE_STYLE_ID] } : {}) }))
+const hasDefaultTheme = computed(() => JSON.stringify(normalizePdfTableTheme(props.body.theme ?? {})) === JSON.stringify(normalizePdfTableTheme(defaultTheme.value)))
 const activeId = ref('')
 const editor = ref<{ nativeElement?: HTMLElement }>()
 const anchor = computed(() => {
@@ -41,6 +53,7 @@ const anchor = computed(() => {
   return pdfTableRangeAtCell(table, { row: Math.floor(index / table.columnCount), column: index % table.columnCount })
 })
 const selected = computed(() => props.body.cells[anchor.value.top * props.body.columnCount + anchor.value.left]!)
+const fontOptions = computed(() => pdfFontFamilyOptions(selected.value.style?.fontFamily ?? props.body.defaultCellStyle?.fontFamily ?? props.fontName, props.fontList))
 const externalId = computed(() => {
   const table = props.savedBody, cell = props.selection
   return cell && table.cells[cell.row * table.columnCount + cell.column]?.id
@@ -124,6 +137,7 @@ function updateStyle(change: Partial<PdfTableCellStyle>): void { setStyle({ ...s
 
 function clearTextStyle(): void {
   const { fontFamily: _family, fontSize: _size, bold: _bold, italic: _italic,
+    horizontalScale: _scale, charSpacing: _spacing, baseline: _baseline, textBackgroundColor: _background,
     underline: _underline, strikeout: _strikeout, ...style } = selected.value.style ?? {}
   setStyle(style)
 }
@@ -186,8 +200,7 @@ function setGalleryTheme(request: { tableTheme: PdfTableTheme }): void {
 }
 
 function clearTheme(): void {
-  if (props.editable && !props.composing) emit('update', { ...props.body,
-    theme: { styleId: DEFAULT_PDF_TABLE_STYLE_ID, options: { ...DEFAULT_PDF_TABLE_STYLE_OPTIONS } } })
+  if (props.editable && !props.composing && !hasDefaultTheme.value) emit('update', { ...props.body, theme: defaultTheme.value })
 }
 
 function setPadding(side: Edge, value: unknown): void {
@@ -253,20 +266,25 @@ function setBorder(change: { color?: string; width?: number }): void {
             :disabled="composing || !editable" @update:value="setTheme" />
         </FormItem>
         <div class="pdf-cell-editor-actions">
-          <Button size="small" type="text" :disabled="composing || !editable" @click="clearTheme">恢复默认主题</Button>
+          <Button size="small" type="text" :disabled="composing || !editable || hasDefaultTheme" @click="clearTheme">恢复默认主题</Button>
         </div>
       </template>
       <template v-else>
         <FormItem label="单元格字体" :html-for="fieldsId + '-font'">
-          <Input :id="fieldsId + '-font'" :value="selected.style?.fontFamily" allow-clear :placeholder="'继承对象（' + fontName + '）'"
-            :maxlength="1024" size="small" :disabled="composing || !editable"
-            @update:value="value => updateStyle({ fontFamily: value.trim() ? value : undefined })" />
+          <AutoComplete :id="fieldsId + '-font'" :value="selected.style?.fontFamily" :options="fontOptions" allow-clear :placeholder="'继承对象（' + (body.defaultCellStyle?.fontFamily ?? fontName) + '）'"
+            size="small" :disabled="composing || !editable"
+            @update:value="value => updateStyle({ fontFamily: typeof value === 'string' && value.trim() ? value : undefined })">
+            <template #optionRender="{ option }"><span :style="option.data.preview">{{ option.data.label }}</span></template>
+          </AutoComplete>
         </FormItem>
         <FormItem label="单元格字号">
-          <InputNumber :value="selected.style?.fontSize" :min="1" :max="288" suffix="pt" size="small" aria-label="单元格字号"
-            :placeholder="'继承对象（' + fontSize + '）'" :disabled="composing || !editable"
+          <PdfFontSizeField :value="selected.style?.fontSize" :inherited="body.defaultCellStyle?.fontSize ?? fontSize" label="单元格字号"
+            :placeholder="'继承对象（' + (body.defaultCellStyle?.fontSize ?? fontSize) + '）'" :disabled="composing || !editable"
             @update:value="value => updateStyle({ fontSize: typeof value === 'number' ? value : undefined })" />
         </FormItem>
+        <PdfTextSpacingFields :horizontal-scale="selected.style?.horizontalScale ?? body.defaultCellStyle?.horizontalScale ?? horizontalScale ?? 100"
+          :char-spacing="selected.style?.charSpacing ?? body.defaultCellStyle?.charSpacing ?? charSpacing ?? 0" :disabled="composing || !editable" label-prefix="单元格"
+          @update:horizontal-scale="value => updateStyle({ horizontalScale: value ?? undefined })" @update:char-spacing="value => updateStyle({ charSpacing: value ?? undefined })" />
         <div class="pdf-cell-editor-actions">
           <Checkbox :checked="selected.style?.bold ?? bold" :disabled="composing || !editable" aria-label="单元格粗体"
             @update:checked="value => updateStyle({ bold: value })">粗体</Checkbox>

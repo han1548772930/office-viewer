@@ -16,6 +16,7 @@ import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent,
 import { measureDocumentBlockCollections } from './document-block-measurement'
 import { documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
 import { documentCompatibilityMode } from '../model/document-compatibility'
+import { documentTocLayoutContext } from '../toc/document-toc-layout-context'
 
 interface FieldDisplayMap { sourceStart: number; sourceEnd: number; start: number; end: number }
 
@@ -95,7 +96,7 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
   }
   const measured = measureDocumentBlockCollections([display.model.blocks], { width: bounds.width, markers, measurer,
     measureTable: measureDocumentTable, maximumObjectHeight: bounds.height,
-    display: { ...noteDisplay, ...documentShapeLayoutContext(model), combControls, paragraphBorderTraditional: documentUsesTraditionalPagination(model),
+    display: { ...documentTocLayoutContext(model), ...noteDisplay, ...documentShapeLayoutContext(model), combControls, paragraphBorderTraditional: documentUsesTraditionalPagination(model),
       paragraphCompatibilityMode: documentCompatibilityMode(model), paragraphKeepLinesDefault: scoped.defaultStyle?.paragraph.keepLines ?? false } })
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,
     lines: measured.lines, cells: measured.cells, images: measured.images, dividers: measured.dividers, containers: measured.containers,

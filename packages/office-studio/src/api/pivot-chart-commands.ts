@@ -2,6 +2,7 @@ import { toRaw } from 'vue'
 import type { ChartModel, PivotChartControls, PivotTableModel, WorkbookModel } from '../domain/model.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { clonePivotCommandInput } from './pivot-command-runtime.ts'
+import { bindWorkbookCommandGuard, workbookCommandGuard } from './workbook-command-guards.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
 import { createChartDefinition, updateChartDefinition, type ChartConfig, type ChartUpdatePatch } from '../features/charts/chart-engine.ts'
 import { cloneOptionValue } from '../features/charts/chart-options.ts'
@@ -43,7 +44,8 @@ export function resolvePivotChartTarget<T extends PivotChartTargetInput>(raw: T)
     || input.sheetId !== undefined && input.subUnitId !== undefined && input.sheetId !== input.subUnitId) {
     throw new TypeError('透视图命令的宿主身份无效或不一致。')
   }
-  return { ...input, sheetId: input.sheetId ?? input.subUnitId ?? '' }
+  const target = { ...input, sheetId: input.sheetId ?? input.subUnitId ?? '' }, guard = workbookCommandGuard(input)
+  return guard ? bindWorkbookCommandGuard(target, guard) : target
 }
 
 function requireChart(workbook: WorkbookModel, input: PivotChartTarget): ChartModel {
@@ -87,8 +89,9 @@ function targetGuard(studio: OfficeStudio, input: PivotChartTarget): { workbook:
   const workbook = studio.getWorkbookModel(input.unitId)
   if (!workbook || !workbook.sheets.some(sheet => sheet.id === input.sheetId)) throw new PivotChartEditError('invalid-resource', '透视图工作簿或宿主不可用。')
   const revision = studio.getWorkbookRevision(input.unitId), userId = studio.currentUserId, navigation = studio.workbenchNavigationGeneration,
-    history = studio.editor.history.captureSavepoint(input.unitId), signature = contentSignature(workbook)
+    history = studio.editor.history.captureSavepoint(input.unitId), signature = contentSignature(workbook), guard = workbookCommandGuard(input)
   const assertCurrent = (): void => {
+    guard?.()
     if (input.signal?.aborted) throw new DOMException('透视图准备已取消。', 'AbortError')
     if (input.host === 'workbench' && studio.workbenchNavigationGeneration !== navigation
       || input.expectedNavigationGeneration !== undefined && studio.workbenchNavigationGeneration !== input.expectedNavigationGeneration) throw new Error('透视图工作台宿主已切换。')
@@ -249,7 +252,8 @@ async function commitExisting(studio: OfficeStudio, input: PivotChartTarget, com
 /** Fixed public action aliases retain their command ID while sharing the exact report transaction. */
 export function commitPivotChartReportEdit(studio: OfficeStudio, input: PivotChartTarget,
   edit: PivotChartReportEdit, commandId: string = PIVOT_CHART_COMMANDS.edit): Promise<boolean> {
-  const request = clonePivotCommandInput({ ...input, edit })
+  const data = { ...input, edit }, guard = workbookCommandGuard(input)
+  const request = clonePivotCommandInput(guard ? bindWorkbookCommandGuard(data, guard) : data)
   return commitExisting(studio, request, commandId, (candidate, chart) => { applyPivotChartEdit(candidate, chart, request.edit) })
 }
 
@@ -297,7 +301,8 @@ export function registerPivotChartCommands(studio: OfficeStudio): void {
     }, false)
   }, { asynchronous: true })
   studio.registerCommand<PivotChartTarget & PivotChartConfigureInput, Promise<boolean>>(PIVOT_CHART_COMMANDS.configure, raw => {
-    const input = { ...clonePivotCommandInput(raw), patch: cloneOptionValue(raw.patch) as ChartUpdatePatch }
+    const input = clonePivotCommandInput(raw)
+    input.patch = cloneOptionValue(raw.patch) as ChartUpdatePatch
     return commitExisting(studio, input, PIVOT_CHART_COMMANDS.configure, (candidate, chart, authoring) => {
       authoring.patch = configurePivotChartDefinition(candidate, chart, input)
     }, input.fieldsConfig !== undefined)

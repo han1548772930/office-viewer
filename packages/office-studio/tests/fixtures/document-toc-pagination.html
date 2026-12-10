@@ -10,13 +10,37 @@ import { waitForDocumentTocPagination } from '/packages/office-studio/src/api/do
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { createParagraph, runText } from '/packages/office-studio/src/features/document/model/document-model'
 import { documentTextFieldRanges } from '/packages/office-studio/src/features/document/model/document-text-fields'
-import { documentTocPageNumbers } from '/packages/office-studio/src/features/document/toc/document-toc'
+import { buildDocumentTocBlocks, DEFAULT_DOCUMENT_TOC_OPTIONS, documentTocPageNumbers } from '/packages/office-studio/src/features/document/toc/document-toc'
+import { hydrateDocumentTocsFromNativeFields } from '/packages/office-studio/src/features/document/toc/document-native-toc'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 const initial = createBlankDocument(); initial.id = 'toc-canvas'; initial.name = '目录重排'
 initial.page = { ...initial.page, width: 420, height: 380, marginTop: 30, marginBottom: 30, marginLeft: 30, marginRight: 30 }
 initial.blocks = [{ ...createParagraph('正文输入位置'), id: 'body' }, ...Array.from({ length: 12 }, (_, index) => ({
   ...createParagraph('章节标题 ' + (index + 1)), id: 'heading-' + index, type: 'heading', level: index % 3 + 1,
 }))]
+if (new URLSearchParams(window.location.search).has('numbered')) {
+  for (const block of initial.blocks.slice(1, 3)) block.metadata = { numberingListId: 'browser-numbering', numberingLevel: 0,
+    numberingDefinition: { abstract: { abstractNumId: 7, levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] },
+      instance: { numId: 9, abstractNumId: 7 }, levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] } }
+}
+if (new URLSearchParams(window.location.search).has('nativeFont')) {
+  initial.blocks[1].runs[0].text += '\t子标题'
+  for (const heading of initial.blocks.slice(1)) heading.metadata.source = { details: { bookmarks: [{ name: heading.id, childIndex: 0 }] } }
+  const labels = Object.fromEntries(initial.blocks.slice(1).map(heading => [heading.id, 9]))
+  const cached = buildDocumentTocBlocks(initial, { ...DEFAULT_DOCUMENT_TOC_OPTIONS, preserveTabs: true }, labels, 'native-font-toc', [], '', false)
+  for (const row of cached) {
+    const level = row.metadata.documentToc.level
+    delete row.metadata.documentToc
+    row.metadata.source = { details: { styleId: 'TOC' + level, style: { tabStops: [] } } }
+    for (const run of row.runs) run.fontFamily = 'Arial'
+  }
+  initial.metadata.source = { defaultTabStopTwips: 720, paragraphStyles: Array.from({ length: 3 }, (_, index) => ({
+    id: 'TOC' + (index + 1), name: 'TOC ' + (index + 1), runStyle: { fontFamilyAscii: 'Verdana', fontSizePt: 13, color: '#123456' },
+  })) }
+  initial.metadata.documentTocStyleSource = { version: 1, hyperlinkStyleId: 'Hyperlink', hyperlinkFont: { fontFamily: 'Georgia' } }
+  initial.blocks = [...cached, ...initial.blocks]
+  hydrateDocumentTocsFromNativeFields(initial)
+}
 const studio = new OfficeStudio({ document: initial, currentUserId: 'editor' }); studio.activateDocument(initial.id)
 const api = new FDocument(studio, initial.id), model = shallowRef(api.getModel()), workbench = ref(), dark = ref(false), variant = ref('classic'), visible = ref(true)
 const stop = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
@@ -35,6 +59,18 @@ window.tocFixture = {
   insert: () => studio.executeCommand('doc.command.insert-table-of-contents', { unitId: api.id, title: '目录' }),
   openDialog: () => api.openTableOfContentsDialog(),
   tocText: () => api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => runText(block.runs)),
+  runFonts: () => api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => ({
+    text: runText(block.runs), runs: block.runs.map(run => ({ text: run.text, family: run.fontFamily, size: run.fontSize, color: run.color })),
+  })),
+  tabGeometry: () => { const layout = state()?.tocLayoutPublication?.layout;
+    return api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => ({ id: block.id, text: runText(block.runs),
+      tabs: layout?.lines.filter(line => line.target.blockId === block.id).flatMap(line => line.glyphs.filter(glyph => glyph.text === '\t').map(glyph => ({
+        offset: glyph.offset, end: glyph.end, x: glyph.x, width: glyph.width, leader: glyph.tab?.leader,
+        destination: glyph.x + glyph.width - line.x - line.paragraphOriginXOffset }))) ?? [] })) },
+  reopen: () => { const snapshot = api.save(); studio.disposeUnit(api.id); studio.createDocument(snapshot); studio.activateDocument(api.id);
+    const entry = api.getModel().blocks.find(block => block.metadata.documentToc?.role === 'entry');
+    api.setInputSelection({ anchor: { blockId: entry.id, offset: 0 }, focus: { blockId: entry.id, offset: 0 } });
+    return api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => runText(block.runs)) },
   selectToc: () => { const block = api.getModel().blocks.find(block => block.metadata.documentToc?.role === 'entry');
     return api.setInputSelection({ anchor: { blockId: block.id, offset: 0 }, focus: { blockId: block.id, offset: 0 } }) },
   renameFirstHeading: () => { const selection = { anchor: { blockId: 'heading-0', offset: 0 }, focus: { blockId: 'heading-0', offset: 0 } };

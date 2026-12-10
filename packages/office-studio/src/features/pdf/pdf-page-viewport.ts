@@ -10,6 +10,32 @@ export interface PdfPageSize extends ViewportSize { percentage: number }
 export interface PositionedPdfPage extends PdfPageSize { id: string; top: number; index: number }
 export interface PdfVisiblePageRegion { x: number; y: number; width: number; height: number }
 
+export interface PdfThumbnailRect extends ViewportSize { left: number; top: number }
+
+export function validPdfThumbnailRect(rect: PdfThumbnailRect): boolean {
+  return [rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0
+}
+
+export function validPdfVisiblePageRegion(region: PdfVisiblePageRegion): boolean {
+  return [region.x, region.y, region.width, region.height].every(Number.isFinite)
+    && region.x >= 0 && region.y >= 0 && region.width > 0 && region.width <= 1 && region.height > 0 && region.height <= 1
+    && region.x + region.width <= 1 + 4 * Number.EPSILON && region.y + region.height <= 1 + 4 * Number.EPSILON
+}
+
+/** Fixed Jd pan geometry, in the thumbnail's rotated display frame. */
+export function pdfThumbnailPanDrag(region: PdfVisiblePageRegion, rect: PdfThumbnailRect,
+  grab: { x: number; y: number }, clientX: number, clientY: number): { x: number; y: number } | undefined {
+  if (!validPdfVisiblePageRegion(region) || !validPdfThumbnailRect(rect)
+    || ![grab.x, grab.y, clientX, clientY].every(Number.isFinite) || grab.x < 0 || grab.y < 0) return
+  const basisX = Math.max(1, rect.width), basisY = Math.max(1, rect.height)
+  const width = region.width * rect.width / basisX, height = region.height * rect.height / basisY
+  if (grab.x > width + 4 * Number.EPSILON || grab.y > height + 4 * Number.EPSILON) return
+  const x = (clientX - rect.left) / basisX - grab.x
+  const y = (clientY - rect.top) / basisY - grab.y
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  return { x: Math.max(0, Math.min(1 - width, x)), y: Math.max(0, Math.min(1 - height, y)) }
+}
+
 /** pdfs-ui 1.6.3 thumbnail viewport geometry. Sizes are displayed CSS pixels;
  * zoom is a percentage in the workbench (a ratio in the reference). */
 export interface PdfThumbnailZoomGeometry {
@@ -26,8 +52,13 @@ export function pdfThumbnailFitPercent(pageAt100: ViewportSize, viewport: Viewpo
 export function pdfThumbnailZoomDrag(geometry: PdfThumbnailZoomGeometry, region: PdfVisiblePageRegion,
   selection: ViewportSize, dx: number, dy: number) {
   const { page, viewport, start } = geometry
+  if (!validPdfVisiblePageRegion(region)
+    || ![page.width, page.height, viewport.width, viewport.height, start, selection.width, selection.height, dx, dy].every(Number.isFinite)
+    || page.width <= 0 || page.height <= 0 || viewport.width <= 0 || viewport.height <= 0 || start <= 0
+    || selection.width <= 0 || selection.height <= 0) return
   const x = (selection.width + dx) / Math.max(1, selection.width)
   const y = (selection.height + dy) / Math.max(1, selection.height)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
   const ratio = Math.max(.05, Math.abs(x - 1) >= Math.abs(y - 1) ? x : y)
   const basis = Math.max(PDF_MIN_VIEW_PERCENT, start)
   const min = pdfThumbnailFitPercent({ width: page.width * 100 / basis, height: page.height * 100 / basis }, viewport)
@@ -35,6 +66,7 @@ export function pdfThumbnailZoomDrag(geometry: PdfThumbnailZoomGeometry, region:
   const scale = zoom / start
   const width = Math.min(1, viewport.width / Math.max(1, page.width * scale))
   const height = Math.min(1, viewport.height / Math.max(1, page.height * scale))
+  if (![zoom, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return
   return { zoom, region: { x: Math.min(Math.max(0, region.x), 1 - width),
     y: Math.min(Math.max(0, region.y), 1 - height), width, height } }
 }
@@ -44,10 +76,11 @@ export function pdfThumbnailZoomDrag(geometry: PdfThumbnailZoomGeometry, region:
 export function pdfVisiblePageRegions(frames: readonly PositionedPdfPage[], viewport: ViewportSize & { left: number; top: number },
   contentWidth: number): ReadonlyMap<string, PdfVisiblePageRegion> {
   const regions = new Map<string, PdfVisiblePageRegion>()
-  if (viewport.width <= 0 || viewport.height <= 0) return regions
+  if (![viewport.left, viewport.top, viewport.width, viewport.height, contentWidth].every(Number.isFinite)
+    || viewport.width <= 0 || viewport.height <= 0 || contentWidth < 0) return regions
   const stripWidth = Math.max(contentWidth, viewport.width)
   for (const frame of frames) {
-    if (frame.width <= 0 || frame.height <= 0) continue
+    if (![frame.top, frame.width, frame.height].every(Number.isFinite) || frame.width <= 0 || frame.height <= 0) continue
     const pageLeft = (stripWidth - frame.width) / 2
     const left = Math.max(0, viewport.left - pageLeft), top = Math.max(0, viewport.top - frame.top)
     const right = Math.min(frame.width, viewport.left + viewport.width - pageLeft)

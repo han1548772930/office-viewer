@@ -138,6 +138,11 @@ import { SET_SHEET_GRIDLINES_COLOR_COMMAND, TOGGLE_SHEET_GRIDLINES_COMMAND } fro
 import { SHEET_CROSSHAIR_OPERATIONS } from '../features/sheet-crosshair/crosshair-highlight.ts'
 import { SHEET_ZOOM_COMMANDS } from '../domain/sheet-zoom.ts'
 import { worksheetHiddenState, type WorksheetHiddenState } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
+import { bindSheetTabUiHost, sheetTabUiInput, type SheetTabUiCommandId, type SheetTabUiHostOptions, type SheetTabUiInput } from './sheet-tab-ui-commands.ts'
+import { bindSheetPivotChartUiHost, sheetPivotChartUiInput, type SheetPivotChartUiCommandId,
+  type SheetPivotChartUiHostOptions, type SheetPivotChartUiInput, type SheetPivotChartUiResult } from './sheet-pivot-chart-ui-commands.ts'
+import { SHEET_PIVOT_TABLE_UI_COMMANDS, bindSheetPivotTableUiHost, sheetPivotTableUiInput, type SheetPivotTableUiCommandId,
+  type SheetPivotTableUiHostOptions, type SheetPivotTableUiInput, type SheetPivotTableFilterUiRequest } from './sheet-pivot-table-ui-commands.ts'
 import { SHEET_AUTO_FILL_COMMAND } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { resolveSheetFillTarget } from '../features/sheet-workbench/sheet-fill-target.ts'
 import { sheetFillApplyType } from '../features/sheet-workbench/sheet-fill-command.ts'
@@ -233,7 +238,7 @@ import { resolveDocumentSegmentHost } from './document-segments'
 import { registerDocumentLatexTemplateEditor, type DocumentLatexTemplateEditorHandle } from './document-latex-template-editors'
 import { registerDocumentLatexPopupEditor, type DocumentLatexPopupEditor, type DocumentLatexPopupEditorHandle } from './document-latex-popup-editors'
 import { registerDocumentHeaderFooterEditor, type DocumentHeaderFooterEditor, type DocumentHeaderFooterEditorHandle } from './document-header-footer-editors'
-import { bindWorkbookCommandGuard } from './workbook-command-guards'
+import { bindWorkbookCommandGuard, workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards'
 import { DOCUMENT_LATEX_POPUP_OPERATIONS, type DocumentLatexPopupOperationRequest } from '../features/document/controllers/document-latex-popup'
 import { DOCUMENT_LATEX_TEMPLATE_OPERATION } from '../features/document/latex/latex-templates'
 import { documentBlockHostId, sameDocumentBlockHost } from '../features/document/model/document-block-host'
@@ -283,7 +288,12 @@ import { insertDocumentShape, getDocumentShape, getDocumentShapes,
   type DocumentShapePublicCreateInput, type FDocumentShape, type FDocumentConnectorShape } from './document-shapes'
 import { bindDocumentShapeEditor, type DocumentShapeUiRequest } from './document-shape-editors'
 import { bindDocumentContentControlEditor, type DocumentContentControlUiRequest } from './document-content-control-ribbon-commands.ts'
-import { bindDocumentTableEditor, type DocumentTableUiRequest } from './document-table-ui-commands.ts'
+import { bindDocumentTableEditor, documentTableUiInput, type DocumentTableUiRequest, type DocumentTableUiCommandId,
+  type DocumentTableUiInput } from './document-table-ui-commands.ts'
+import { bindDocumentWorkbenchUiEditor, documentWorkbenchUiInput, DOCUMENT_WORKBENCH_UI_COMMANDS,
+  type DocumentWorkbenchUiCommandId, type DocumentWorkbenchUiEditor, type DocumentWorkbenchUiInput } from './document-workbench-ui-commands.ts'
+import { bindDocumentChartUiEditor, documentChartUiInput, type DocumentChartUiCommandId,
+  type DocumentChartUiEditor, type DocumentChartUiInput } from './document-chart-ui-commands.ts'
 import { DEFAULT_PDF_TABLE_THEME_PRESETS, type PdfTableThemePreset } from '../features/pdf/pdf-table-theme.ts'
 import { DOCUMENT_IMAGE_ALIGN_TYPES, type DocumentImageAlign, type DocumentImageBatchTransform } from '../features/document/images/document-image-batch'
 import type { DocumentImageGeometryReadOptions } from './document-image-layout'
@@ -856,6 +866,9 @@ export class FWorkbook {
   }
   private readonly studio: OfficeStudio
   private released = false
+  private readonly tabUiBindings = new Set<Disposable>()
+  private readonly pivotChartUiBindings = new Set<Disposable>()
+  private readonly pivotTableUiBindings = new Set<Disposable>()
   readonly id: string
 
   constructor(api: OfficeStudio, id: string) {
@@ -865,7 +878,130 @@ export class FWorkbook {
 
   getId(): string { return this.id }
   /** Release this facade; the document remains owned by OfficeStudio. */
-  dispose(): void { this.released = true }
+  dispose(): void {
+    this.released = true
+    for (const binding of this.tabUiBindings) binding.dispose()
+    this.tabUiBindings.clear()
+    for (const binding of this.pivotChartUiBindings) binding.dispose()
+    this.pivotChartUiBindings.clear()
+    for (const binding of this.pivotTableUiBindings) binding.dispose()
+    this.pivotTableUiBindings.clear()
+  }
+  /** Bind this workbook's tab operations to one mounted workbench. */
+  bindTabUiHost(options: SheetTabUiHostOptions): Disposable {
+    this.model()
+    const api = this.api
+    api.editor.history.captureSavepoint(this.id)
+    const unitOwner = api.editor.history.units[this.id]
+    if (!options || typeof options.active !== 'function' || typeof options.focused !== 'function' || typeof options.run !== 'function') {
+      throw new TypeError('页签界面需要有效的宿主回调。')
+    }
+    const active = options.active.bind(options), focused = options.focused.bind(options), run = options.run.bind(options)
+    let mounted = true
+    const current = () => mounted && !this.released && !api.isDisposed && !!api.getWorkbookModel(this.id)
+      && api.editor.history.units[this.id] === unitOwner
+    const owner = bindSheetTabUiHost(api, this.id, { id: options.id,
+      active: () => current() && active() && current(),
+      focused: () => current() && focused() && current(),
+      run: request => {
+        if (!current()) return false
+        request.assertCurrent()
+        return run(request)
+      },
+    })
+    const bindings = this.tabUiBindings
+    const binding = { dispose() { mounted = false; owner.dispose(); bindings.delete(binding) } }
+    bindings.add(binding)
+    return binding
+  }
+  executeTabUiCommand(id: SheetTabUiCommandId, params: SheetTabUiInput = {}): boolean {
+    const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = sheetTabUiInput(params), signature = workbookCommandParamsSignature(params)
+    const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.()
+      sheetTabUiInput(params)
+      if (this.released || api.isDisposed || api.getWorkbookModel(this.id) !== source || workbookCommandParamsSignature(params) !== signature) {
+        throw new RangeError('页签界面命令的 Facade 或工作簿已释放或替换。')
+      }
+    })
+    return api.executeCommandSync<SheetTabUiInput, boolean>(id, input)
+  }
+  /** Bind the fixed pivot-chart content creation commands to this workbook's mounted UI. */
+  bindPivotChartUiHost(options: SheetPivotChartUiHostOptions): Disposable {
+    this.model()
+    const api = this.api
+    api.editor.history.captureSavepoint(this.id)
+    const unitOwner = api.editor.history.units[this.id]
+    if (!options || typeof options.active !== 'function' || typeof options.focused !== 'function' || typeof options.run !== 'function') {
+      throw new TypeError('透视图界面需要有效的宿主回调。')
+    }
+    const active = options.active.bind(options), focused = options.focused.bind(options), run = options.run.bind(options)
+    let mounted = true
+    const current = () => mounted && !this.released && !api.isDisposed && !!api.getWorkbookModel(this.id)
+      && api.editor.history.units[this.id] === unitOwner
+    const owner = bindSheetPivotChartUiHost(api, this.id, { id: options.id,
+      active: () => current() && active() && current(), focused: () => current() && focused() && current(),
+      run: request => { if (!current()) return false; request.assertCurrent(); return run(request) },
+    })
+    const bindings = this.pivotChartUiBindings
+    const binding = { dispose() { mounted = false; owner.dispose(); bindings.delete(binding) } }
+    bindings.add(binding)
+    return binding
+  }
+  /** Publish through the same async command and ownership checks as the pivot-chart menu. */
+  executePivotChartUiCommand(id: SheetPivotChartUiCommandId, params: SheetPivotChartUiInput = {}): Promise<SheetPivotChartUiResult> {
+    const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = sheetPivotChartUiInput(params), signature = workbookCommandParamsSignature(params)
+    const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.(); sheetPivotChartUiInput(params)
+      if (this.released || api.isDisposed || api.getWorkbookModel(this.id) !== source || workbookCommandParamsSignature(params) !== signature) {
+        throw new RangeError('透视图界面命令的 Facade、参数或工作簿已释放或替换。')
+      }
+    })
+    return api.executeCommand<SheetPivotChartUiInput, SheetPivotChartUiResult>(id, input)
+  }
+  /** Bind report inspection to one mounted workbench without creating content history. */
+  bindPivotTableUiHost(options: SheetPivotTableUiHostOptions): Disposable {
+    this.model()
+    const api = this.api
+    api.editor.history.captureSavepoint(this.id)
+    const unitOwner = api.editor.history.units[this.id]
+    if (!options || typeof options.active !== 'function' || typeof options.focused !== 'function' || typeof options.open !== 'function'
+      || options.openFilter !== undefined && typeof options.openFilter !== 'function') {
+      throw new TypeError('透视表界面需要有效的宿主回调。')
+    }
+    const active = options.active.bind(options), focused = options.focused.bind(options), open = options.open.bind(options)
+    const openFilter = options.openFilter?.bind(options)
+    let mounted = true
+    const current = () => mounted && !this.released && !api.isDisposed && !!api.getWorkbookModel(this.id)
+      && api.editor.history.units[this.id] === unitOwner
+    const owner = bindSheetPivotTableUiHost(api, this.id, { id: options.id,
+      active: () => current() && active() && current(), focused: () => current() && focused() && current(),
+      open: request => { if (!current()) return false; request.assertCurrent(); return open(request) },
+      ...(openFilter ? { openFilter: (request: SheetPivotTableFilterUiRequest) => {
+        if (!current()) return false; request.assertCurrent(); return openFilter(request)
+      } } : {}),
+    })
+    const bindings = this.pivotTableUiBindings
+    const binding = { dispose() { mounted = false; owner.dispose(); bindings.delete(binding) } }
+    bindings.add(binding)
+    return binding
+  }
+  executePivotTableUiCommand(id: SheetPivotTableUiCommandId, params: SheetPivotTableUiInput = {}): Promise<boolean> {
+    const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = sheetPivotTableUiInput(params), signature = workbookCommandParamsSignature(params)
+    const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.(); sheetPivotTableUiInput(params)
+      if (this.released || api.isDisposed || api.getWorkbookModel(this.id) !== source || workbookCommandParamsSignature(params) !== signature) {
+        throw new RangeError('透视表界面命令的 Facade、参数或工作簿已释放或替换。')
+      }
+    })
+    return api.executeCommand<SheetPivotTableUiInput, boolean>(id, input)
+  }
+  /** Open the existing report through the same command as the Canvas selection. */
+  openPivotTablePanel(pivotTableId: string, options: Omit<SheetPivotTableUiInput, 'unitId' | 'pivotTableId'> = {}): Promise<boolean> {
+    return this.executePivotTableUiCommand(SHEET_PIVOT_TABLE_UI_COMMANDS.openPanel, { ...sheetPivotTableUiInput(options), pivotTableId })
+  }
   private get api(): OfficeStudio {
     if (this.released) throw new Error('Workbook facade has been disposed')
     return this.studio
@@ -4106,22 +4242,57 @@ export class FDocument {
     this.model(); return this.api.archiveOfficeSignature(this.id, request, options)
   }
   getChartThemeRegistry(): ChartThemeRegistry { this.model(); return this.api.chartThemes }
-  get isDisposed(): boolean { return this.api.isDisposed || !this.api.hasDocument(this.id) }
+  get isDisposed(): boolean {
+    return this.released || this.studio.isDisposed || !this.studio.hasDocument(this.id)
+      || this.studio.editor.history.units[this.id] !== this.unitOwner
+  }
   get regionalSettings() { return this.api.regionalSettings }
   get workbenchTheme() { return this.api.workbenchTheme }
   workbenchUiHost() { return this.api.workbenchUiHost(this.id) }
-  private readonly api: OfficeStudio
+  private readonly studio: OfficeStudio
+  private readonly unitOwner: object | undefined
+  private released = false
+  private readonly uiBindings = new Set<Disposable>()
   readonly id: string
 
   constructor(api: OfficeStudio, id: string) {
-    this.api = api
+    this.studio = api
     this.id = id
+    if (api.getDocumentModel(id)) api.editor.history.captureSavepoint(id)
+    this.unitOwner = api.editor.history.units[id]
   }
 
   getId(): string { return this.id }
+  /** Release this facade while OfficeStudio retains ownership of the document. */
+  dispose(): void {
+    this.released = true
+    for (const binding of this.uiBindings) binding.dispose()
+    this.uiBindings.clear()
+  }
+  private ownUiBinding(owner: Disposable): Disposable {
+    const bindings = this.uiBindings
+    const binding = { dispose() { owner.dispose(); bindings.delete(binding) } }
+    bindings.add(binding)
+    return binding
+  }
+  private uiCommandParams<T extends object>(params: T, normalize: (raw: unknown) => T): T & { unitId: string } {
+    const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = normalize(params), signature = workbookCommandParamsSignature(params)
+    return bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.()
+      normalize(params)
+      if (this.released || api.isDisposed || api.getDocumentModel(this.id) !== source || workbookCommandParamsSignature(params) !== signature) {
+        throw new RangeError('文档界面命令的参数、Facade 或文档已释放或替换。')
+      }
+    })
+  }
+  private get api(): OfficeStudio {
+    if (this.isDisposed) throw new Error('Document facade has been disposed')
+    return this.studio
+  }
   getCurrentUserId(): string { return this.api.currentUserId }
   /** A persistent history service is connected and permits reading this unit. */
-  hasHistory(): boolean { return canOpenOfficeHistory(this.api, this.id) }
+  hasHistory(): boolean { return !this.isDisposed && canOpenOfficeHistory(this.studio, this.id) }
   /** Availability of this document's persistent edit-history panel. */
   canOpenHistory(): boolean {
     return this.hasHistory() && this.api.getCommandDisabledReasons(OFFICE_HISTORY_COMMANDS.docs, this.id).length === 0
@@ -4292,7 +4463,74 @@ export class FDocument {
   }
   /** Binds table properties and floating toolbar operations to this document's UI owner. */
   bindTableEditor(open: (request: DocumentTableUiRequest) => boolean): Disposable {
-    return bindDocumentTableEditor(this.api, this.id, open)
+    this.model()
+    if (typeof open !== 'function') throw new TypeError('文档表格需要有效的界面宿主。')
+    return this.ownUiBinding(bindDocumentTableEditor(this.api, this.id, request => {
+      if (this.isDisposed) return false
+      request.assertCurrent()
+      return open(request)
+    }))
+  }
+  /** Opens table UI through the workbench's registered commands and context checks. */
+  executeTableUiCommand(id: DocumentTableUiCommandId, params: DocumentTableUiInput = {}): boolean {
+    const input = this.uiCommandParams(params, documentTableUiInput)
+    return this.api.executeCommandSync<DocumentTableUiInput, boolean>(id, input)
+  }
+  /** Bind the chart picker and chart editor to this mounted document. */
+  bindChartUiEditor(editor: DocumentChartUiEditor): Disposable {
+    this.model()
+    const api = this.api, unitOwner = this.unitOwner
+    if (!editor || typeof editor.execute !== 'function') throw new TypeError('文档图表需要有效的界面宿主。')
+    const execute = editor.execute.bind(editor)
+    let mounted = true
+    const owner = bindDocumentChartUiEditor(api, this.id, { execute: request => {
+      if (!mounted || this.released || api.isDisposed || !api.getDocumentModel(this.id) || api.editor.history.units[this.id] !== unitOwner) return false
+      request.assertCurrent()
+      return execute(request)
+    } })
+    const bindings = this.uiBindings
+    const binding = { dispose() { mounted = false; owner.dispose(); bindings.delete(binding) } }
+    bindings.add(binding)
+    return binding
+  }
+  /** Open a chart draft through the same command and permissions as the ribbon. */
+  executeChartUiCommand(id: DocumentChartUiCommandId, params: DocumentChartUiInput = {}): boolean {
+    const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = documentChartUiInput(params), signature = workbookCommandParamsSignature(params)
+    const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.()
+      documentChartUiInput(params)
+      if (this.released || api.isDisposed || api.getDocumentModel(this.id) !== source || workbookCommandParamsSignature(params) !== signature) {
+        throw new RangeError('图表界面命令的 Facade 或文档已释放或替换。')
+      }
+    })
+    return api.executeCommandSync<DocumentChartUiInput, boolean>(id, input)
+  }
+  /** Binds view and font resource operations to this document's workbench owner. */
+  bindWorkbenchUiEditor(editor: DocumentWorkbenchUiEditor): Disposable {
+    this.model()
+    if (!editor || typeof editor.execute !== 'function' || editor.fullscreen !== undefined && typeof editor.fullscreen !== 'function') {
+      throw new TypeError('文档工作台需要有效的界面宿主。')
+    }
+    const execute = editor.execute.bind(editor), fullscreen = editor.fullscreen?.bind(editor)
+    return this.ownUiBinding(bindDocumentWorkbenchUiEditor(this.api, this.id, {
+      execute: request => { if (this.isDisposed) return false; request.assertCurrent(); return execute(request) },
+      ...(fullscreen ? { fullscreen: (request: Parameters<NonNullable<DocumentWorkbenchUiEditor['fullscreen']>>[0]) => {
+        if (this.isDisposed) return false
+        request.assertCurrent()
+        return fullscreen(request)
+      } } : {}),
+    }))
+  }
+  /** Runs a cancellable synchronous workbench operation for this document. */
+  executeWorkbenchUiCommand(id: Exclude<DocumentWorkbenchUiCommandId, typeof DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen>, params: DocumentWorkbenchUiInput = {}): boolean {
+    const input = this.uiCommandParams(params, documentWorkbenchUiInput)
+    return this.api.executeCommandSync<DocumentWorkbenchUiInput, boolean>(id, input)
+  }
+  /** Runs workbench operations including the browser's asynchronous fullscreen request. */
+  executeWorkbenchUiCommandAsync(id: DocumentWorkbenchUiCommandId, params: DocumentWorkbenchUiInput = {}): Promise<boolean> {
+    const input = this.uiCommandParams(params, documentWorkbenchUiInput)
+    return this.api.executeCommand<DocumentWorkbenchUiInput, boolean>(id, input)
   }
   /** Local UI owner for story navigation and the fixed desktop context ribbon. */
   bindHeaderFooterEditor(editor: DocumentHeaderFooterEditor): DocumentHeaderFooterEditorHandle {

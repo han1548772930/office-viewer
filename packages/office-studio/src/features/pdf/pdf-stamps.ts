@@ -7,7 +7,8 @@ const red: PdfAnnotationColor = Object.freeze([242 / 255, 61 / 255, 61 / 255])
 const orange: PdfAnnotationColor = Object.freeze([1, 142 / 255, 0])
 const purple: PdfAnnotationColor = Object.freeze([128 / 255, 0, 133 / 255])
 
-// Names and categories follow the stamp catalog in ONLYOFFICE web-comp 99dbe255.
+// Retain the accepted stamp identifiers, colors and groups. This supplemental
+// catalog is not established by the fixed Univer STAMP enum alone.
 const catalog = [
   ['D_Approved', '已批准（动态）', green, 'dynamic'],
   ['D_Received', '已接收', blue, 'dynamic'],

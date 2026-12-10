@@ -3,10 +3,12 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { collapsedSelection, createParagraph, createRun, marksAtPoint, normalizeDocument, runText } from '../src/features/document/model/document-model.ts'
 import { documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { numberingDefinitionFromParts } from '../src/features/document/model/document-numbering.ts'
 import { caretRect, hitTestDocument, layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { sceneFromDocument, sceneOffset } from '../src/features/document/rendering/document-scene.ts'
 import { buildDocumentTocBlocks, DEFAULT_DOCUMENT_TOC_OPTIONS } from '../src/features/document/toc/document-toc.ts'
-import { documentTocHighlightLayout, documentTocPageTab } from '../src/features/document/toc/document-toc-layout.ts'
+import { documentTocEntryTab, documentTocHighlightLayout, documentTocPageTab } from '../src/features/document/toc/document-toc-layout.ts'
+import { documentTocTitleTabOffsets } from '../src/features/document/toc/document-toc-sources.ts'
 
 // Geometry/Canvas scene contracts; browser compositor pixel checks live in the section fixture.
 const measurer = { measure: text => [...text].reduce((width, character) => width + (character === '.' ? 2 : character === '-' ? 4 : character === '_' ? 6 : character === '·' ? 3 : 8), 0) }
@@ -25,12 +27,13 @@ test('the numeric side of a TOC tab inherits its page result format while the ti
   assert.deepEqual(model, before)
 })
 
-function fixture({ labels = ['Alpha', 'Beta'], levels = [1, 2], pages = [9, 12], width = 440, height = 360, options = {}, columns = 1 } = {}) {
+function fixture({ labels = ['Alpha', 'Beta'], levels = [1, 2], pages = [9, 12], width = 440, height = 360, options = {}, columns = 1, numbered = [] } = {}) {
   const source = createBlankDocument(); source.id = 'toc-canvas-contract'
   source.page = { width, height, marginLeft: 40, marginRight: 40, marginTop: 40, marginBottom: 40 }
   source.sectionSetup = { columnCount: columns, columnGap: 24 }
   const headings = labels.map((label, index) => {
     const block = createParagraph(label); block.id = `heading-${index}`; block.type = 'heading'; block.level = levels[index] ?? 1
+    if (numbered[index]) block.metadata = { numberingListId: 'canvas-numbering', numberingDefinition: numbered[index] }
     return block
   })
   source.blocks = headings
@@ -41,12 +44,127 @@ function fixture({ labels = ['Alpha', 'Beta'], levels = [1, 2], pages = [9, 12],
 }
 
 function pageTab(layout, entry) {
+  const page = documentTextFields(entry).find(field => field.field === 'PAGEREF')
   for (const line of layout.lines.filter(line => line.target.blockId === entry.id)) {
-    const glyph = line.glyphs.find(glyph => glyph.tab)
+    const glyph = line.glyphs.find(glyph => glyph.tab && glyph.offset === page?.startOffset - 1)
     if (glyph) return { line, glyph }
   }
   throw new Error('TOC entry has no laid out right tab')
 }
+
+test('numbered and ordinary TOC rows keep separate marker and page stops, hit ranges and scene leaders', () => {
+  const definition = numberingDefinitionFromParts({ abstractNumId: 7,
+    levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] }, { numId: 9, abstractNumId: 7 })
+  const { model, entries, selection } = fixture({ labels: ['Alpha', 'Unnumbered', 'Gamma'], levels: [1, 1, 1],
+    pages: [9, 12, 15], numbered: [definition, undefined, definition] }), before = structuredClone(model)
+  const layout = layoutDocument(model, measurer)
+  assert.deepEqual(entries.map(entry => runText(entry.runs)), ['3.\tAlpha\t9', 'Unnumbered\t12', '4.\tGamma\t15'])
+  for (const entry of [entries[0], entries[2]]) {
+    const { line, glyph: page } = pageTab(layout, entry), digits = pageDigits(layout, entry)
+    const marker = layout.lines.filter(row => row.target.blockId === entry.id).flatMap(row => row.glyphs).find(glyph => glyph.offset === 2)
+    assert.equal(marker.text, '\t'); assert.equal(marker.tab.leader, 'none'); assert.equal(marker.tab.leaderText, '')
+    close(marker.x + marker.width, columnFor(layout, line).x + 44)
+    assert.ok(page.offset > marker.offset); assert.equal(page.tab.leader, 'dots')
+    close(digits.at(-1).x + digits.at(-1).width, columnFor(layout, line).x + columnFor(layout, line).width)
+    close(caretRect(layout, { blockId: entry.id, offset: marker.offset }).x, marker.x)
+    close(caretRect(layout, { blockId: entry.id, offset: marker.end }).x, marker.x + marker.width)
+    assert.equal(hitTestDocument(layout, marker.x + marker.width * 3 / 4, line.y + line.height / 2).offset, marker.end)
+    const rendered = scene(model, layout, selection)
+    assert.ok(rendered.commands.some(command => command.kind === 'text' && command.text === page.tab.leaderText))
+    assert.equal(rendered.commands.some(command => command.kind === 'text' && command.text.includes('\t')), false)
+  }
+  assert.equal(layout.lines.filter(line => line.target.blockId === entries[1].id).flatMap(line => line.glyphs).filter(glyph => glyph.tab).length, 1)
+  assert.deepEqual(model, before)
+})
+
+test('native marker stops follow hanging-indent compatibility and discard stale left stops only after full regeneration', () => {
+  const entry = createParagraph('3.\tAlpha\t9')
+  entry.style.indentStart = 48; entry.style.hanging = 24
+  entry.metadata.documentToc = { id: 'toc', role: 'entry', numberingText: '3.', options: { ...DEFAULT_DOCUMENT_TOC_OPTIONS } }
+  entry.metadata.source = { details: { style: { tabStops: [{ alignment: 'left', positionTwips: 1800 }, { alignment: 'right', positionTwips: 4800 }] } } }
+  setDocumentTextFields(entry, [{ id: 'page', field: 'PAGEREF', startOffset: 9, endOffset: 10, cachedResult: '9' }])
+  assert.equal(documentTocEntryTab(entry, measurer, 360).right, 120)
+  entry.metadata.documentToc.numberingTabContext = { resetEntryParagraphFormatting: true }
+  assert.equal(documentTocEntryTab(entry, measurer, 360).right, 48)
+  assert.equal(documentTocEntryTab(entry, measurer, 360, { noTabHangIndent: true }).right, 176 / 3)
+  assert.equal(documentTocEntryTab(entry, measurer, 360, { noTabHangIndent: true, titleTabOffsets: [80, 64] }).right, 64)
+  assert.deepEqual(documentTocPageTab(entry), { offset: 8, stops: [{ right: 320, leader: 'none' }] })
+})
+
+test('a native cleared tab does not limit a regenerated marker or replace its named left stop', () => {
+  for (const clear of [{ alignment: 'clear' }, { alignment: 'left', clear: true }]) {
+    const entry = createParagraph('3.\tAlpha\t9')
+    entry.metadata.documentToc = { id: 'toc', role: 'entry', numberingText: '3.', native: { fieldId: 'native-toc' },
+      options: { ...DEFAULT_DOCUMENT_TOC_OPTIONS }, numberingTabContext: { resetEntryParagraphFormatting: true, resolvedParagraphFormatting: true } }
+    entry.metadata.source = { details: { style: { tabStops: [{ ...clear, positionTwips: 450 },
+      { alignment: 'right', positionTwips: 4800 }] } } }
+    setDocumentTextFields(entry, [{ id: 'page', field: 'PAGEREF', startOffset: 9, endOffset: 10, cachedResult: '9' }])
+    const before = structuredClone(entry)
+    assert.equal(documentTocEntryTab(entry, measurer, 360, { titleTabOffsets: [64] }).right, 64)
+    entry.metadata.source.details.style.tabStops.push({ alignment: 'left', positionTwips: 1200 })
+    assert.equal(documentTocEntryTab(entry, measurer, 360, { titleTabOffsets: [64] }).right, 80)
+    entry.metadata.source.details.style.tabStops.pop()
+    assert.deepEqual(entry, before)
+  }
+})
+
+test('Canvas reads the current typed native hanging-tab flag before cached entry context', () => {
+  const { model, entries } = fixture({ labels: ['Alpha'] }), entry = entries[0]
+  entry.runs = [createRun('3.\tAlpha\t9')]
+  entry.style.indentStart = 48; entry.style.hanging = 24
+  entry.metadata.documentToc = { ...entry.metadata.documentToc, numberingText: '3.', native: { fieldId: 'native-toc' },
+    numberingTabContext: { resetEntryParagraphFormatting: true, resolvedParagraphFormatting: true, noTabHangIndent: true } }
+  entry.metadata.source = { details: { style: { tabStops: [{ alignment: 'right', positionTwips: 4800 }] } } }
+  setDocumentTextFields(entry, [{ id: 'page', field: 'PAGEREF', startOffset: 9, endOffset: 10, cachedResult: '9' }])
+  for (const [enabled, expected] of [[true, 176 / 3], [false, 48]]) {
+    model.metadata.documentCompatibility = { version: 1, noTabHangInd: enabled }
+    const before = structuredClone(model), layout = layoutDocument(model, measurer), { line } = pageTab(layout, entry)
+    const marker = line.glyphs.find(glyph => glyph.offset === 2)
+    close(marker.x + marker.width, columnFor(layout, line).x + expected)
+    assert.deepEqual(model, before)
+  }
+})
+
+test('native full regeneration uses resolved TOC named-style indents for the marker stop without caching layout in the author model', () => {
+  const definition = numberingDefinitionFromParts({ abstractNumId: 7,
+    levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] }, { numId: 9 })
+  const { model, entries } = fixture({ labels: ['Alpha'], numbered: [definition] })
+  const entry = entries[0]
+  entry.metadata.documentToc.native = { fieldId: 'native-toc', hyperlinks: true }
+  entry.metadata.documentToc.numberingTabContext = { resetEntryParagraphFormatting: true }
+  model.metadata = { source: { metadata: { paragraphStyles: [
+    { id: 'Normal', name: 'Normal', indent: { leftTwips: 1500 } },
+    { id: 'NativeToc1', name: 'TOC 1', indent: { leftTwips: 0 } },
+    { id: 'NativeToc2', name: 'TOC 2', indent: { leftTwips: 960 } },
+    { id: 'NativeToc3', name: 'TOC 3', basedOnId: 'BaseToc', indent: { leftTwips: 1200 } },
+    { id: 'Toc10', name: 'TOC 10', indent: { leftTwips: 2000 } },
+    { id: 'Toc4', name: 'TOC 4', indent: { leftTwips: 960.5 } },
+  ] } } }
+  const before = structuredClone(model)
+  assert.deepEqual(documentTocTitleTabOffsets(model), [64, 80])
+  const layout = layoutDocument(model, measurer), { line } = pageTab(layout, entry)
+  const marker = line.glyphs.find(glyph => glyph.offset === 2)
+  close(marker.x + marker.width, columnFor(layout, line).x + 64)
+  assert.deepEqual(model, before)
+  delete entry.metadata.documentToc.numberingTabContext
+  const ordinary = layoutDocument(model, measurer), markerLine = ordinary.lines.find(line => line.target.blockId === entry.id)
+  const ordinaryMarker = markerLine.glyphs.find(glyph => glyph.offset === 2)
+  close(ordinaryMarker.x + ordinaryMarker.width, columnFor(ordinary, markerLine).x + 44)
+})
+
+test('a native full update also positions a preserved internal title tab on its own proven generated stop', () => {
+  const { model, entries } = fixture({ labels: ['Alpha\tpart'] }), entry = entries[0]
+  entry.metadata.documentToc.native = { fieldId: 'native-toc', hyperlinks: true }
+  entry.metadata.documentToc.numberingTabContext = { resetEntryParagraphFormatting: true }
+  model.metadata = { source: { paragraphStyles: [{ id: 'Toc2', name: 'TOC 2', indent: { leftTwips: 960 } }] } }
+  const layout = layoutDocument(model, measurer), { line, glyph: page } = pageTab(layout, entry)
+  const title = line.glyphs.find(glyph => glyph.offset === 5)
+  assert.equal(title.text, '\t'); assert.equal(title.tab.leader, 'none')
+  close(title.x + title.width, columnFor(layout, line).x + 64)
+  assert.equal(page.offset, 10); assert.equal(page.tab.leader, 'dots')
+  delete entry.metadata.documentToc.numberingTabContext
+  assert.equal(documentTocEntryTab(entry, measurer, 360), undefined)
+})
 
 function columnFor(layout, line) {
   return layout.pages[line.page].sections.find(section => section.fragment === line.sectionFragment).columns[line.column ?? 0]

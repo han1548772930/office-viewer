@@ -4,6 +4,7 @@ import type { DocumentSelection } from '../model/document-model'
 import { blockAtPoint, createParagraph, createRun, documentId, orderedSelection, reconcileDocumentLatexBlockMarker, runText, sameTarget, sliceRuns, textTargets, type DocumentPoint, type DocumentRun } from '../model/document-model'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentRunStyleAt, splitDocumentRunRange } from '../model/document-run-range'
+import { clearBlockNumbering } from '../model/document-numbering'
 import { isDocumentTextBoundary, remapDocumentStoryFieldRuns } from '../model/document-story'
 import { documentFieldLocked, documentFieldRetainsNestedFields, documentTextFieldParagraphs, documentTextFieldRangeContainsNested, documentTextFieldRangeIntersects, documentTextFieldRanges, documentTextFieldRangesForMutation, documentTextFields, setDocumentTextFields, transformDocumentTextFieldsForBlockEdit, type DocumentTextField, type DocumentTextFieldParagraph, type DocumentTextFieldRange } from '../model/document-text-fields'
 import { transformContentControlsForBlockEdit, validateDocumentContentControlRanges } from '../services/content-controls'
@@ -16,6 +17,9 @@ import { hydrateDocumentTocsFromNativeFields } from './document-native-toc'
 import { collectDocumentTocSourceHeadings, normalizeDocumentTocSources, type DocumentTocSources } from './document-toc-sources'
 import { documentTocPageReference, documentTocPageReferenceResult, documentTocPageResultField, type DocumentTocPageLocations } from './document-toc-instructions'
 import { documentTocNumberPictureResolver } from './document-toc-number-picture-source'
+import { documentNativeTocEntryFormat } from './document-toc-native-style'
+import { documentNativeTocHyperlinkFont, documentTocStyleSource } from './document-toc-native-font'
+import { documentNoTabHangIndent } from '../model/document-compatibility'
 import { documentFieldNumberPicture } from '../model/document-field-number-picture'
 import { ensureDocumentTocSourceBookmarks } from './document-toc-source-bookmarks'
 import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, withDocumentFieldInstructionPacket } from '../model/document-field-instruction-packet'
@@ -38,6 +42,8 @@ export interface DocumentTocOptions {
   hiddenPageNumberLevels?: number[]
   /** Native TOC \\p literal separator, retained when the result is rebuilt. */
   pageNumberSeparator?: string
+  /** Native TOC \\w preserves tabs inside numbered heading text. */
+  preserveTabs?: boolean
   showPageNumbers: boolean
   rightAlignPageNumbers: boolean
   tabLeader: DocumentTocTabLeader
@@ -58,6 +64,11 @@ export interface DocumentTocHeading {
   id: string
   text: string
   level: number
+  /** Actual resolved marker and its separator, independent from authored heading text. */
+  numberingPrefix?: string
+  /** A tab-separated marker needs its own left stop before the page tab. */
+  numberingText?: string
+  numberingStyle?: Partial<Pick<DocumentRun, 'fontFamily' | 'eastAsiaFontFamily' | 'bold' | 'italic'>>
   /** TC entries have independent field identities, even within one paragraph. */
   paragraphId?: string
   sourceFieldId?: string
@@ -83,6 +94,10 @@ export interface DocumentTocMetadata {
   role: 'title' | 'entry'
   headingId?: string
   headingText?: string
+  numberingPrefix?: string
+  numberingText?: string
+  /** Compatibility affecting the generated marker stop; retained with each entry. */
+  numberingTabContext?: { noTabHangIndent?: boolean; resetEntryParagraphFormatting?: boolean; paragraphStyleId?: string; resolvedParagraphFormatting?: boolean }
   titleText?: string
   level?: number
   pageNumber?: number
@@ -108,6 +123,7 @@ function normalizeTocOptions(options: Partial<DocumentTocOptions>): DocumentTocO
     ...(minimumLevel > 1 ? { minimumLevel } : {}),
     ...(options.hiddenPageNumberLevels?.length ? { hiddenPageNumberLevels: [...new Set(options.hiddenPageNumberLevels)].filter(level => Number.isInteger(level) && level >= 1 && level <= 9).sort((a, b) => a - b) } : {}),
     ...(typeof options.pageNumberSeparator === 'string' ? { pageNumberSeparator: options.pageNumberSeparator } : {}),
+    ...(options.preserveTabs === true ? { preserveTabs: true } : {}),
     showPageNumbers,
     rightAlignPageNumbers: showPageNumbers && (options.rightAlignPageNumbers ?? true),
     tabLeader: options.tabLeader === 'none' || options.tabLeader === 'dashes' || options.tabLeader === 'underline' ? options.tabLeader : 'dots',
@@ -155,6 +171,7 @@ export function buildDocumentTocInstruction(options: DocumentTocOptions): string
   const quote = (value: string) => `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`
   return `TOC ${[...(!sources || sources.headings !== false ? [`\\o "${normalized.minimumLevel ?? 1}-${normalized.levels}"`] : []), '\\h', '\\z',
     ...(!sources || sources.outline ? ['\\u'] : []),
+    ...(normalized.preserveTabs ? ['\\w'] : []),
     ...(sources?.styleMappings?.length ? [`\\t ${quote(sources.styleMappings.map(item => `${item.style},${item.level}`).join(','))}`] : []),
     ...(sources?.tc ? [`\\f${sources.tc.identifier === undefined ? '' : ` ${quote(sources.tc.identifier)}`}`,
       ...((sources.tc.minimumLevel ?? 1) !== 1 || (sources.tc.maximumLevel ?? 9) !== 9 ? [`\\l "${sources.tc.minimumLevel ?? 1}-${sources.tc.maximumLevel ?? 9}"`] : [])] : []),
@@ -226,7 +243,7 @@ function createTocBlock(
   role: DocumentTocMetadata['role'],
   text: string,
   options: DocumentTocOptions,
-  details: Pick<DocumentTocMetadata, 'headingId' | 'headingText' | 'titleText' | 'level' | 'pageNumber' | 'pageText' | 'headingParagraphId' | 'headingOffset' | 'sourceFieldId' | 'hidePageNumber'> = {},
+  details: Pick<DocumentTocMetadata, 'headingId' | 'headingText' | 'numberingPrefix' | 'numberingText' | 'numberingTabContext' | 'titleText' | 'level' | 'pageNumber' | 'pageText' | 'headingParagraphId' | 'headingOffset' | 'sourceFieldId' | 'hidePageNumber'> = {},
   id = documentId('toc'),
 ): DocumentBlock {
   const block = createParagraph()
@@ -248,14 +265,28 @@ function createTocBlock(
   return block
 }
 
-export function collectDocumentTocHeadings(model: DocumentModel, levels: number, minimumLevel = 1, sources?: DocumentTocSources): DocumentTocHeading[] {
-  return collectDocumentTocSourceHeadings(model, normalizeTocOptions({ levels, minimumLevel, sources }))
+export function collectDocumentTocHeadings(model: DocumentModel, levels: number, minimumLevel = 1, sources?: DocumentTocSources, preserveTabs?: boolean): DocumentTocHeading[] {
+  return collectDocumentTocSourceHeadings(model, normalizeTocOptions({ levels, minimumLevel, sources, preserveTabs }))
 }
 
-function remapTocEntryRuns(previous: DocumentBlock, text: string, options: DocumentTocOptions, pageText: string | undefined, model: DocumentModel): DocumentRun[] {
+function remapTocEntryRuns(previous: DocumentBlock, text: string, options: DocumentTocOptions, pageText: string | undefined, model: DocumentModel,
+  heading?: DocumentTocHeading): DocumentRun[] {
   if (runText(previous.runs) === text) return cloneModel(previous.runs as DocumentRun[])
   const pages = documentTextFields(previous).filter(field => documentTocPageResultField(field) && !field.endBlockId)
   const page = pages.length === 1 ? pages[0] : undefined
+  const oldPrefix = tocMetadata(previous)?.numberingPrefix
+  if (oldPrefix && runText(previous.runs).startsWith(oldPrefix)) {
+    const runs = previous.runs as DocumentRun[], defaults = documentDefaultStyle(model).text
+    const source = sliceRuns(runs, oldPrefix.length, page?.startOffset), prefix = heading?.numberingPrefix ?? ''
+    const inherited = documentRunStyleAt(source, 0, source[0]?.text.length ?? 0) ?? defaults
+    const hasPage = options.showPageNumbers && pageText !== undefined
+    const pageStart = hasPage ? text.length - pageText.length : text.length
+    const result = [...(prefix ? [createRun(prefix, inherited)] : []),
+      ...remapDocumentStoryFieldRuns(source, text.slice(prefix.length, pageStart), defaults)]
+    if (!hasPage) return result
+    const cached = page ? sliceRuns(runs, page.startOffset, page.endOffset) : []
+    return [...result, ...remapDocumentStoryFieldRuns(cached.length ? cached : [createRun('', inherited)], pageText, defaults)]
+  }
   if (!page) return remapDocumentStoryFieldRuns(previous.runs as DocumentRun[], text, documentDefaultStyle(model).text)
   const defaults = documentDefaultStyle(model).text, runs = previous.runs as DocumentRun[]
   const prefix = sliceRuns(runs, 0, page.startOffset)
@@ -290,14 +321,17 @@ export function buildDocumentTocBlocks(
   pageLocations: DocumentTocPageLocations = {},
 ): DocumentBlock[] {
   options = normalizeTocOptions(options)
-  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources)
+  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources, options.preserveTabs)
   if (!headings.length) return []
   const existingIds = new Map(existingBlocks.flatMap((block) => {
     const metadata = tocMetadata(block)
     return metadata?.role === 'entry' && metadata.headingId ? [[metadata.headingId, block.id] as const] : []
   }))
   const oldTitleBlock = existingBlocks.find((block) => tocMetadata(block)?.role === 'title')
+  const noTabHangIndent = documentNoTabHangIndent(model)
   const previousNative = existingBlocks.map(tocMetadata).find(metadata => metadata?.native)?.native
+  const hyperlinkFont = previousNative && documentNativeTocHyperlinkFont(model, previousNative.hyperlinks !== false)
+  const previousEntries = previousNative ? existingBlocks.filter(old => tocMetadata(old)?.role === 'entry') : []
   const titleBlocks = includeTitle
     ? [createTocBlock(tocId, 'title', titleText, options, { titleText }, oldTitleBlock?.id)]
     : []
@@ -311,6 +345,12 @@ export function buildDocumentTocBlocks(
     const block = createTocBlock(tocId, 'entry', displayText(heading, entryOptions, pageText), entryOptions, {
       headingId: heading.id,
       headingText: heading.text,
+      ...(heading.numberingPrefix ? { numberingPrefix: heading.numberingPrefix } : {}),
+      ...(heading.numberingText ? { numberingText: heading.numberingText } : {}),
+      ...(noTabHangIndent || previousNative ? { numberingTabContext: {
+        ...(noTabHangIndent ? { noTabHangIndent: true } : {}),
+        ...(previousNative ? { resetEntryParagraphFormatting: true } : {}),
+      } } : {}),
       level: heading.level,
       ...(heading.paragraphId ? { headingParagraphId: heading.paragraphId, headingOffset: heading.sourceOffset ?? 0 } : {}),
       ...(heading.sourceFieldId ? { sourceFieldId: heading.sourceFieldId } : {}),
@@ -328,11 +368,51 @@ export function buildDocumentTocBlocks(
     block.metadata = { ...cloneModel(previous.metadata), ...block.metadata }
     block.style = { ...cloneModel(previous.style), ...block.style }
     const template = tocFormatTemplate(previous)
-    block.runs = template.runs.length === 1 ? [{ ...template.runs[0]!, text }]
-      : tocMetadata(block)?.role === 'entry' ? remapTocEntryRuns(template, text, tocMetadata(block)!.options!, tocMetadata(block)?.pageNumber == null ? undefined : tocMetadata(block)?.pageText ?? String(tocMetadata(block)!.pageNumber), model)
+    block.runs = tocMetadata(block)?.role === 'entry' ? remapTocEntryRuns(template, text, tocMetadata(block)!.options!, tocMetadata(block)?.pageNumber == null ? undefined : tocMetadata(block)?.pageText ?? String(tocMetadata(block)!.pageNumber), model,
+      headings.find(heading => heading.id === tocMetadata(block)?.headingId))
+      : template.runs.length === 1 ? [{ ...template.runs[0]!, text }]
         : remapDocumentStoryFieldRuns(template.runs as DocumentRun[], text, documentDefaultStyle(model).text)
     reconcileDocumentLatexBlockMarker(block)
     if (text !== runText(previous.runs)) delete block.metadata.html
+  }
+  for (const [index, block] of entries.entries()) {
+    const heading = headings[index]!
+    if (previousNative) {
+      const previous = existingBlocks.find(old => tocMetadata(old)?.headingId === heading.id)
+      const format = documentNativeTocEntryFormat(model, previousEntries, index, heading.level, previous, tocMetadata(block)!.options!, !!heading.numberingText)
+      block.style = format.style
+      const text = runText(block.runs)
+      block.runs = hyperlinkFont && Object.keys(hyperlinkFont).length
+        ? [createRun(text.slice(0, heading.text.length), { ...format.text, ...hyperlinkFont }),
+          ...(text.length > heading.text.length ? [createRun(text.slice(heading.text.length), format.text)] : [])]
+        : [createRun(text, format.text)]
+      const metadata = tocMetadata(block)!
+      metadata.numberingTabContext = { ...metadata.numberingTabContext, paragraphStyleId: format.styleId, resolvedParagraphFormatting: true }
+      const source = block.metadata.source && typeof block.metadata.source === 'object' && !Array.isArray(block.metadata.source)
+        ? block.metadata.source as Record<string, unknown> : {}
+      const details = source.details && typeof source.details === 'object' && !Array.isArray(source.details) ? source.details as Record<string, unknown> : {}
+      block.metadata.source = { ...source, details: { ...details, styleId: format.styleId, style: format.nativeStyle } }
+      block.metadata.style = format.nativeStyle
+      block.metadata.paragraphStyleId = format.styleId
+      // These describe the former cache's direct paragraph formatting. Named
+      // border/mark projections still require their independent native adapter.
+      delete block.metadata.documentParagraphBorderSource
+      delete block.metadata.univerBodyParagraphMarkTextStyle
+      // Spacing commands must read the new named style rather than the former
+      // cache paragraph's direct-format baseline.
+      block.metadata.officeParagraphSpacingSource = { version: 1, styleId: format.styleId, inherited: {
+        spaceBeforePx: format.style.spaceBefore, spaceAfterPx: format.style.spaceAfter,
+        ...(format.style.beforeAutoSpacing === undefined ? {} : { beforeAutoSpacing: format.style.beforeAutoSpacing }),
+        ...(format.style.afterAutoSpacing === undefined ? {} : { afterAutoSpacing: format.style.afterAutoSpacing }),
+        ...(format.style.contextualSpacing === undefined ? {} : { contextualSpacing: format.style.contextualSpacing }),
+      } }
+    }
+    // The resolved marker is already ordinary TOC text; retaining the source
+    // list would draw/count it a second time on Canvas or native reopening.
+    clearBlockNumbering(block)
+    if (!heading.numberingPrefix || !heading.numberingStyle || !Object.keys(heading.numberingStyle).length) continue
+    const end = heading.numberingPrefix.length - 1
+    block.runs = [...sliceRuns(block.runs, 0, end).map(run => ({ ...run, ...heading.numberingStyle })), ...sliceRuns(block.runs, end)]
   }
   installDocumentTocFields(blocks, options, existingBlocks)
   return blocks
@@ -399,7 +479,7 @@ export function documentTocActionUnavailableReason(
   const outer = tocOuterFields(model, blocks)
   const options = blocks.map(tocMetadata).find(metadata => metadata?.options)?.options
   const survivingHeadings = action === 'all' && options
-    ? new Map(collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources).map(heading => [heading.id, heading])) : undefined
+    ? new Map(collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources, options.preserveTabs).map(heading => [heading.id, heading])) : undefined
   if (outer.some(range => documentFieldLocked(range.field))) return '目录字段已锁定。'
   for (const metadata of blocks.map(tocMetadata)) {
     if (!metadata?.native) continue
@@ -434,8 +514,12 @@ export function documentTocActionUnavailableReason(
   if (action === 'delete') return undefined
   const nativeReason = blocks.map(tocMetadata).find(metadata => metadata?.native?.fullUpdateUnavailableReason)?.native?.fullUpdateUnavailableReason
   if (nativeReason) return nativeReason
+  if (blocks.some(block => { const native = tocMetadata(block)?.native; return native && native.hyperlinks !== false })) {
+    try { if (documentTocStyleSource(model)?.unresolved) return '原生目录链接字体来源尚未解析，无法全量更新目录。' }
+    catch (error) { return error instanceof Error ? error.message : String(error) }
+  }
   if (!options) return '目录选项已缺失，请重新定位目录。'
-  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources)
+  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources, options.preserveTabs)
   if (headings.some(heading => documentTocShowsPageNumber(options, heading.level) && !heading.hidePageNumber && (!Number.isSafeInteger(pageNumbers[heading.id]) || pageNumbers[heading.id]! < 1))) return '部分标题的布局页码尚未就绪。'
   return undefined
 }
@@ -466,7 +550,7 @@ export function prepareDocumentTocFullUpdate(
   const title = blocks.find(block => tocMetadata(block)?.role === 'title'), titleMetadata = title && tocMetadata(title)
   const options = titleMetadata?.options ?? blocks.map(tocMetadata).find(metadata => metadata?.role === 'entry')?.options
   if (!options) return undefined
-  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources)
+  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources, options.preserveTabs)
   if (headings.some(heading => documentTocShowsPageNumber(options, heading.level) && !heading.hidePageNumber && (!Number.isSafeInteger(pageNumbers[heading.id]) || pageNumbers[heading.id]! < 1))) return undefined
   const replacement = headings.length ? buildDocumentTocBlocks(model, options, pageNumbers, tocId, blocks, titleMetadata?.titleText ?? 'Contents', Boolean(title), pageLocations)
     : [...(title ? [cloneModel(title)] : []), createTocBlock(tocId, 'entry', outerFields[0]?.field.language?.toLowerCase().startsWith('zh')

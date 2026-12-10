@@ -58,6 +58,7 @@ import { OPEN_SHEET_OUTLINE_SETTINGS_OPERATION } from './use-sheet-outline-workb
 import { QUICK_CONDITIONAL_FORMAT_COMMANDS, QUICK_CONDITIONAL_ICON_SETS, type QuickConditionalFormatSelection } from '../../features/conditional-formatting/quick-conditional-formatting.ts'
 import { featureSearchRibbonItem, shortcutPanelRibbonItem } from '../../platform/ribbon/feature-search'
 import { OFFICE_HISTORY_COMMANDS } from '../../features/history/office-history-ui.ts'
+import { SHEET_PIVOT_CHART_UI_COMMANDS } from '../../api/sheet-pivot-chart-ui-commands.ts'
 import { createSheetShapeRibbon, sheetShapeInsertRibbonItem, sheetShapeObjectRibbonItem, type SheetShapeRibbonState } from './sheet-shape-ribbon.ts'
 
 export interface SlicerRibbonControlState {
@@ -118,6 +119,9 @@ export interface SheetRibbonState {
   chartSheet?: boolean
   chartTypeTarget?: { unitId: string; chartId: string; type: ChartType; revision: number; disabled: boolean }
   pivotChartAvailable?: boolean
+  pivotTableInsertAvailable?: boolean
+  pivotChartHasSource?: boolean
+  pivotChartWithTableAvailable?: boolean
   slicerAvailable?: boolean
   timelineAvailable?: boolean
   tableAvailable?: boolean
@@ -587,10 +591,29 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             ] },
         ] },
         { id: 'pivot', title: '分析', order: 30, items: [
-          button('sheet.operation.open-pivot', '数据透视表', { icon: Table2, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 1, column: 1, showLabel: true } }),
-          button('sheet.operation.open-pivot-chart', '透视图', { icon: ChartNoAxesCombined, showLabel: true, disabled: !state.pivotChartAvailable, disabledReason: '请打开可用的工作簿和工作表', gridLayout: { row: 2, column: 1, showLabel: true } }),
-          button('sheet.operation.open-slicer', '切片器', { icon: ListFilter, showLabel: true, disabled: !state.hasSheet || !(state.slicerAvailable ?? state.chartAvailable), gridLayout: { row: 1, column: 2, showLabel: true } }),
-          button('sheet.operation.open-timeline', '时间线', { icon: CalendarDays, showLabel: true, disabled: !state.hasSheet || !(state.timelineAvailable ?? state.chartAvailable), gridLayout: { row: 2, column: 2, showLabel: true } }),
+          button(SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange, '数据透视表', {
+            titleKey: 'items.sheet.operation.open-pivot', icon: Table2, showLabel: true, order: 0,
+            disabled: !state.hasSheet || !(state.pivotTableInsertAvailable ?? state.chartAvailable), gridLayout: { row: 1, column: 1, showLabel: true },
+          }),
+          ...(state.pivotChartHasSource ? [button(SHEET_PIVOT_CHART_UI_COMMANDS.insert, '数据透视图', {
+            titleKey: 'sheet.pivot-chart.insert', icon: ChartNoAxesCombined, showLabel: true, order: 1, disabled: !state.pivotChartAvailable,
+            gridLayout: { row: 2, column: 1, showLabel: true },
+          })] : [{ id: 'sheet.pivot-chart.insert', commandId: SHEET_PIVOT_CHART_UI_COMMANDS.insert, type: 'menu' as const,
+            title: '数据透视图', titleKey: 'sheet.pivot-chart.insert', icon: ChartNoAxesCombined, showLabel: true, order: 1,
+            disabled: !state.pivotChartAvailable, gridLayout: { row: 2, column: 1, showLabel: true }, children: [
+              button('sheet.pivot-chart.insert.withPivotTable', '插入数据透视表和数据透视图', { commandId: SHEET_PIVOT_CHART_UI_COMMANDS.insert,
+                titleKey: 'sheet.pivot-chart.with-pivot-table', params: { mode: 'withPivotTable' }, disabled: !state.pivotChartWithTableAvailable }),
+              button('sheet.pivot-chart.insert.chartOnly', '仅插入数据透视图', { commandId: SHEET_PIVOT_CHART_UI_COMMANDS.insert,
+                titleKey: 'sheet.pivot-chart.chart-only', params: { mode: 'chartOnly' }, disabled: !state.pivotChartAvailable }),
+            ] }]),
+          button('sheet.operation.open-slicer', '切片器', { icon: ListFilter, showLabel: true, order: 2,
+            disabled: !state.hasSheet || !(state.slicerAvailable ?? state.chartAvailable), gridLayout: { row: 1, column: 2, showLabel: true } }),
+          button('sheet.operation.open-timeline', '时间线', { icon: CalendarDays, showLabel: true, order: 3,
+            disabled: !state.hasSheet || !(state.timelineAvailable ?? state.chartAvailable), gridLayout: { row: 2, column: 2, showLabel: true } }),
+          button('sheet.operation.open-pivot', '透视表设置', { titleKey: 'sheet.pivot-table.settings', icon: Table2, showLabel: true, order: 4,
+            disabled: !state.chartAvailable, gridLayout: { row: 1, column: 3, showLabel: true } }),
+          button('sheet.operation.open-pivot-chart', '透视图编辑器', { icon: ChartNoAxesCombined, showLabel: true, order: 5,
+            hidden: !state.pivotChartAvailable, disabled: !state.pivotChartAvailable, gridLayout: { row: 2, column: 3, showLabel: true } }),
         ] },
         { id: 'data-tools', title: '工具', order: 50, items: [
           button('sheet.operation.find', '查找', { icon: Search, showLabel: true, shortcut: 'Ctrl+F', gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true } }),

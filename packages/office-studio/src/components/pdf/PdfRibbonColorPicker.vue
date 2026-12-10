@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { Button, ColorPicker, Form, FormItem } from 'antdv-next'
 
-const props = defineProps<{ value?: string; label: string; owner: unknown; getOwner: () => unknown; open?: boolean; disabled?: boolean }>()
+const props = defineProps<{ value?: string; label: string; owner: unknown; getOwner: () => unknown; open?: boolean; disabled?: boolean; resetValue?: string; resetLabel?: string }>()
 const emit = defineEmits<{ insert: [params: { value: string }]; close: [] }>()
 const draft = ref(props.value ?? '#000000'), composing = ref(false)
 const owner = shallowRef<unknown>()
@@ -18,5 +18,6 @@ function apply(): void {
   <Form layout="vertical" @finish="apply" @compositionstart="composing = true" @compositionend="composing = false">
     <FormItem :label="label"><ColorPicker v-model:value="draft" value-format="hex" disabled-alpha show-text :aria-label="label" :disabled="unavailable" /></FormItem>
     <Button html-type="submit" type="primary" size="small" :disabled="unavailable">应用颜色</Button>
+    <Button v-if="resetValue !== undefined" size="small" :disabled="unavailable" @click="!unavailable && emit('insert', { value: resetValue })">{{ resetLabel ?? '重置颜色' }}</Button>
   </Form>
 </template>

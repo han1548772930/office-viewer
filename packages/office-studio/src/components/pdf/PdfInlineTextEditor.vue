@@ -54,7 +54,7 @@ const appearance = computed<CSSProperties>(() => {
   const block = body?.kind === 'paragraph' ? body.blocks.find(block => block.id === props.recordId)
     : body?.kind === 'list' ? body.items.find(item => item.id === props.recordId) : undefined
   const cell = body?.kind === 'table' ? body.cells.find(cell => cell.id === props.recordId) : undefined
-  const padding = cell?.style?.padding ?? { top: 3, right: 3, bottom: 3, left: 3 }
+  const padding = cell?.style?.padding ?? (body?.kind === 'table' ? body.defaultCellStyle?.padding : undefined) ?? { top: 3, right: 3, bottom: 3, left: 3 }
   const bounds = props.bounds, textBounds = props.textBounds
   const nativeArea: CSSProperties = bounds && textBounds ? { position: 'absolute',
     left: `${(textBounds[0]! - bounds[0]!) / (bounds[2]! - bounds[0]!) * 100}%`,
@@ -255,7 +255,8 @@ function render(): void {
   target.resize(native.width, native.height)
   target.render(pdfInlineCanvasScene(native, props.scale, { start: props.layoutCurrent ? range.start : 0, end: props.layoutCurrent ? range.end : 0,
     caret: pdfInlineCanvasCaret(native, offset, activeCaret.value), visible: focused.value && caretVisible.value && !!props.layoutCurrent && !props.busy },
-  { background: props.object.fill ? annotationHex(props.object.fill) : '#fff', selection: interactionTint(token.value.colorPrimary, .24), caret: token.value.colorText }))
+  { background: props.transparentBacking ? 'transparent' : props.object.fill ? annotationHex(props.object.fill) : '#fff',
+    selection: interactionTint(token.value.colorPrimary, .24), caret: token.value.colorText }))
 }
 onMounted(() => {
   const ownerDocument = host.value?.ownerDocument

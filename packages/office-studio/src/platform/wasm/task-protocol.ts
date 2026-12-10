@@ -44,12 +44,26 @@ export interface WorkerTransportStats {
   /** Large structured objects have no claimed binary byte measurement. */
   structuredResultMessages: number
 }
+/** Known browser image operations; logical raster estimates exclude hidden codec allocations. */
+export interface WasmImagePreparationMetrics {
+  browserDecodes: number
+  browserDecodeInputBytes: number
+  sourceBufferReads: number
+  sourceBufferReadBytes: number
+  nativeBufferReads: number
+  nativeBufferReadBytes: number
+  normalizedImages: number
+  normalizedBytes: number
+  decodedPixels: number
+  maxLogicalRasterBytes: number
+}
 export interface WasmTaskMetrics {
   elapsedMs: number
   boundary: BoundaryCopyStats
   transport: WorkerTransportStats
   /** String encoding is separate from JS↔WASM copies and Worker transfers. */
   encoding?: { utf8Conversions: number; utf8Bytes: number }
+  imagePreparation?: WasmImagePreparationMetrics
   totalMs?: number
 }
 export interface WasmErrorData { code: string; message: string; details?: string | null }
@@ -107,6 +121,11 @@ export function readBoundaryCopyStats(value: unknown): BoundaryCopyStats {
   if (!isBoundaryCopyStats(value)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'WASM 复制统计结构不合法')
   return value
 }
+export function isWasmImagePreparationMetrics(value: unknown): value is WasmImagePreparationMetrics {
+  return isWasmRecord(value) && ['browserDecodes', 'browserDecodeInputBytes', 'sourceBufferReads', 'sourceBufferReadBytes',
+    'nativeBufferReads', 'nativeBufferReadBytes', 'normalizedImages', 'normalizedBytes', 'decodedPixels', 'maxLogicalRasterBytes']
+    .every(key => isUnsignedCount(value[key]))
+}
 export function isWasmTaskMetrics(value: unknown): value is WasmTaskMetrics {
   if (!isWasmRecord(value) || typeof value.elapsedMs !== 'number' || !Number.isFinite(value.elapsedMs)
     || value.elapsedMs < 0 || !isBoundaryCopyStats(value.boundary) || !isWasmRecord(value.transport)) return false
@@ -116,6 +135,7 @@ export function isWasmTaskMetrics(value: unknown): value is WasmTaskMetrics {
     && (value.encoding === undefined || isWasmRecord(value.encoding)
       && isUnsignedCount(value.encoding.utf8Conversions) && isUnsignedCount(value.encoding.utf8Bytes)
       && Object.keys(value.encoding).every(key => ['utf8Conversions', 'utf8Bytes'].includes(key)))
+    && (value.imagePreparation === undefined || isWasmImagePreparationMetrics(value.imagePreparation))
     && (value.totalMs === undefined || (typeof value.totalMs === 'number' && Number.isFinite(value.totalMs) && value.totalMs >= 0))
 }
 export function isWasmErrorData(value: unknown): value is WasmErrorData {

@@ -13,12 +13,13 @@ use crate::content::content_images::{self, PdfContentImageAssetSpec, PdfContentI
 use crate::content::content_objects::{self, PdfNativeContentObject};
 use crate::content::ocr::{self, PdfOcrPage};
 use crate::content::search::{PdfSearch, PdfSearchOutcome, PdfSearchPage};
-use crate::content::structured_layout::{self, PdfContentRecordLayout};
+use crate::content::structured_layout::{self, PdfContentAutoFitRequest, PdfContentRecordLayout};
 use crate::content::text_edit::{self, PageTextEditRequest, PageTextEditResult};
 use crate::content::text_layer::{self, PdfTextSpan};
 use crate::document::document_info::{self, PdfDocumentInfo};
 use crate::document::merge;
 use crate::document::page_boxes::{self, PdfPageFrameEdit};
+use crate::document::page_copy;
 use crate::document::page_tree::{self, PdfError, PdfImageInputs, PdfPageGeometry, PdfPageSpec};
 use crate::export::docx::PdfDocxExtract;
 use crate::export::download::{
@@ -733,6 +734,69 @@ struct MergeResult<'a> {
     warnings: &'a [String],
 }
 
+/// Materialize the current authoring plan and copy one complete native page.
+/// Both copy and assembly permissions are checked before cloning its graph.
+#[wasm_bindgen]
+pub async fn copy_native_pdf(
+    control: JsValue,
+    source: Option<Uint8Array>,
+    plan: JsValue,
+    index: u32,
+    images: Option<Uint8Array>,
+    manifest: JsValue,
+    password: Option<Uint8Array>,
+) -> Result<JsValue, JsValue> {
+    let context = validate_control(control, TaskKind::Export)?;
+    let plan: Vec<PdfPageSpec> = bridge::from_control(plan)?;
+    if plan.is_empty() || plan.len() >= 4_000 || index as usize >= plan.len() {
+        return Err(pdf_error(PdfError::Invalid("Invalid PDF copy page")));
+    }
+    let mut stats = BoundaryCopyStats {
+        control_dto_conversions: 3,
+        ..Default::default()
+    };
+    let remaining = remaining_input(&context, source.as_ref())?;
+    let images = ImageBuffers::copy_in(images, manifest, remaining, &mut stats)?;
+    let source = source
+        .map(|bytes| bridge::copy_bytes_in(&bytes, input_limit(&context), &mut stats))
+        .transpose()?;
+    let password = copy_password(password, &mut stats)?;
+    bridge::yield_to_browser().await?;
+    let working = context.budget.max_working_bytes as usize;
+    let source = processing_input(source, password, working, PdfAccess::CopyPage, Some(&plan))?;
+    let base = page_tree::write_pdf_with_images(
+        source.as_ref().map(|source| source.bytes.as_slice()),
+        &plan,
+        images.as_inputs(),
+        working,
+        working / 6,
+    )
+    .map_err(pdf_error)?;
+    drop(images);
+    let copied = page_copy::copy_pdf_page(
+        &base,
+        index as usize,
+        working,
+        context.budget.max_output_bytes as usize,
+    )
+    .map_err(pdf_error)?;
+    drop(base);
+    let output = preserve_protection(
+        copied.bytes,
+        source,
+        working,
+        context.budget.max_output_bytes as usize,
+    )?;
+    let bytes = bridge::copy_bytes_out(&output, &mut stats)?;
+    let result = bridge::to_control(&MergeResult {
+        context: &context,
+        transfer: &stats,
+        warnings: &copied.warnings,
+    })?;
+    Reflect::set(&result, &JsValue::from_str("bytes"), bytes.as_ref())?;
+    Ok(result)
+}
+
 #[wasm_bindgen]
 pub async fn merge_native_pdf(
     control: JsValue,
@@ -989,6 +1053,16 @@ struct ContentLayoutRequest {
     object: content_objects::PdfContentObjectSpec,
     width: f64,
     height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_fit: Option<PdfContentAutoFitRequest>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentAutoFitMetrics {
+    required_height: f64,
+    applied_height: f64,
+    overflow: bool,
 }
 
 #[derive(Serialize)]
@@ -996,6 +1070,8 @@ struct ContentLayoutResult<'a> {
     context: &'a TaskControl,
     transfer: &'a BoundaryCopyStats,
     records: &'a [PdfContentRecordLayout],
+    #[serde(rename = "autoFit", skip_serializing_if = "Option::is_none")]
+    auto_fit: Option<ContentAutoFitMetrics>,
 }
 
 #[wasm_bindgen]
@@ -1014,9 +1090,31 @@ pub async fn layout_native_pdf_content(
         return Err(pdf_error(PdfError::Limit));
     }
     bridge::yield_to_browser().await?;
-    let records =
-        structured_layout::layout_content_records(&request.object, request.width, request.height)
-            .map_err(pdf_error)?;
+    let auto_fit = request
+        .auto_fit
+        .as_ref()
+        .map(|fit| {
+            structured_layout::layout_content_auto_fit(
+                &request.object,
+                request.width,
+                request.height,
+                fit,
+            )
+        })
+        .transpose()
+        .map_err(pdf_error)?;
+    let ordinary: Vec<PdfContentRecordLayout>;
+    let records: &[PdfContentRecordLayout] = if let Some(fit) = &auto_fit {
+        &fit.records
+    } else {
+        ordinary = structured_layout::layout_content_records(
+            &request.object,
+            request.width,
+            request.height,
+        )
+        .map_err(pdf_error)?;
+        &ordinary
+    };
     if records.len().saturating_mul(384) > context.budget.max_output_bytes as usize {
         return Err(pdf_error(PdfError::Limit));
     }
@@ -1028,7 +1126,12 @@ pub async fn layout_native_pdf_content(
     bridge::to_control(&ContentLayoutResult {
         context: &context,
         transfer: &stats,
-        records: &records,
+        records,
+        auto_fit: auto_fit.as_ref().map(|fit| ContentAutoFitMetrics {
+            required_height: fit.required_height,
+            applied_height: fit.applied_height,
+            overflow: fit.overflow,
+        }),
     })
 }
 
@@ -1288,6 +1391,70 @@ mod tests {
             .await
             .is_err(),
             "invalid geometry rejects the promise"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn native_auto_fit_returns_typed_metrics_without_serializing_records_twice() {
+        let control = TaskControl {
+            protocol_version: CONTROL_VERSION,
+            request_id: "paragraph-auto-fit".into(),
+            unit_id: "record-fixture".into(),
+            base_revision: 7,
+            kind: TaskKind::Layout,
+            budget: TaskBudget {
+                max_input_bytes: 65_536,
+                max_output_bytes: 65_536,
+                max_working_bytes: 4 * 1024 * 1024,
+            },
+        };
+        let input = serde_json::json!({ "width": 200, "height": 54,
+        "autoFit": { "maximumHeight": 300, "zoom": 1 }, "object": {
+            "id":"object", "kind":"paragraph", "bounds":[0,0,1,1], "angle":0,
+            "fill":null, "stroke":null, "lineWidth":1, "text":"", "fontName":"Helvetica",
+            "fontSize":12, "bold":false, "italic":false, "textColor":[0,0,0],
+            "alignment":"left", "wrap":true, "direction":"ltr",
+            "autoFit":"resizeShape", "autoFitMinHeight":54,
+            "body":{"kind":"paragraph","blocks":[{"id":"p","text":"A\nB\nC\nD\nE"}]}
+        }});
+        let result = layout_native_pdf_content(
+            bridge::to_control(&control).expect("control DTO"),
+            bridge::to_control(&input).expect("auto-fit DTO"),
+        )
+        .await
+        .expect("native auto-fit result");
+        let fit = Reflect::get(&result, &JsValue::from_str("autoFit")).expect("fit metrics object");
+        let height = Reflect::get(&fit, &JsValue::from_str("appliedHeight"))
+            .expect("applied height")
+            .as_f64()
+            .expect("numeric applied height");
+        assert!(
+            height > 54.0,
+            "the measured paragraph grows beyond its original minimum"
+        );
+        assert!(
+            Reflect::get(&fit, &JsValue::from_str("records"))
+                .expect("duplicate record key")
+                .is_undefined(),
+            "record arrays cross the serde boundary only once"
+        );
+        let records =
+            Reflect::get(&result, &JsValue::from_str("records")).expect("top-level records");
+        assert_eq!(
+            Reflect::get(&records, &JsValue::from_str("length"))
+                .expect("record count")
+                .as_f64(),
+            Some(1.0),
+            "the native story has one logical record"
+        );
+        let transfer =
+            Reflect::get(&result, &JsValue::from_str("transfer")).expect("boundary metrics");
+        assert_eq!(
+            Reflect::get(&transfer, &JsValue::from_str("outputCopies"))
+                .expect("output copy count")
+                .as_f64(),
+            Some(0.0),
+            "structured control conversion does not claim a bulk buffer copy"
         );
     }
 

@@ -1,13 +1,19 @@
 import type { PdfAnnotationBounds, PdfAnnotationColor, PdfPoint } from './pdf-annotation-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
-import { normalizePdfStructuredContent, pdfStructuredBytes, pdfStructuredKind, type PdfStructuredContent, type PdfStructuredKind } from './pdf-structured-content.ts'
+import { normalizePdfStructuredContent, pdfStructuredBytes, pdfStructuredKind, type PdfStructuredContent, type PdfStructuredKind, type PdfTextBaseline } from './pdf-structured-content.ts'
 import { normalizePdfWordArt, type PdfWordArtStyle } from './pdf-word-art.ts'
 import { pdfTextBoxText } from './pdf-text-box-content.ts'
 
 export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image' | 'divider' | PdfStructuredKind
 export type PdfContentAlignment = 'left' | 'center' | 'right' | 'justify'
 export type PdfContentDirection = 'ltr' | 'rtl' | 'vertical'
-export type PdfContentImageFormat = 'jpeg' | 'png'
+export const PDF_CONTENT_IMAGE_FORMATS = ['avif', 'bmp', 'gif', 'jpeg', 'png', 'webp'] as const
+export type PdfContentImageFormat = typeof PDF_CONTENT_IMAGE_FORMATS[number]
+
+export function isPdfContentImageFormat(value: unknown): value is PdfContentImageFormat {
+  return PDF_CONTENT_IMAGE_FORMATS.some(format => format === value)
+}
+export type PdfTextAutoFit = 'none' | 'shrinkText' | 'resizeShape'
 export type PdfVisualSignatureMethod = 'drawn' | 'typed' | 'image'
 
 export interface PdfContentObjectInsertion {
@@ -50,10 +56,19 @@ export interface PdfContentObjectInput {
   text?: string
   fontName?: string
   fontSize?: number
+  autoFit?: PdfTextAutoFit
+  /** Physical points retained when an automatically resized paragraph becomes shorter. */
+  autoFitMinHeight?: number
+  /** Percentage horizontal text scale; the root fallback is 100. */
+  horizontalScale?: number
+  /** Physical PDF points, including negative character spacing. */
+  charSpacing?: number
   bold?: boolean
   italic?: boolean
   underline?: boolean
   strikeout?: boolean
+  baseline?: PdfTextBaseline
+  textBackgroundColor?: PdfAnnotationColor | null
   textColor?: PdfAnnotationColor
   alignment?: PdfContentAlignment
   wrap?: boolean
@@ -75,8 +90,8 @@ export interface PdfContentObjectTransformPreview {
   readonly angle: number
 }
 
-type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart' | 'underline' | 'strikeout' | 'flipY'>>
-  & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart' | 'underline' | 'strikeout' | 'flipY'> & { readonly wordArt?: PdfWordArtStyle }
+type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart' | 'underline' | 'strikeout' | 'baseline' | 'textBackgroundColor' | 'flipY' | 'horizontalScale' | 'charSpacing' | 'autoFit' | 'autoFitMinHeight'>>
+  & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart' | 'underline' | 'strikeout' | 'baseline' | 'textBackgroundColor' | 'flipY' | 'horizontalScale' | 'charSpacing' | 'autoFit' | 'autoFitMinHeight'> & { readonly wordArt?: PdfWordArtStyle }
 
 export interface PdfContentObject extends NormalizedPdfContentObject {
   readonly id: string
@@ -156,11 +171,21 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   const stroke = kind === 'divider' && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
     : color(input.stroke === undefined ? kind === 'text' || kind === 'image' || pdfStructuredKind(kind) ? null : [0.2, 0.3, 0.5] : input.stroke, true)
   const textColor = color(input.textColor ?? [0, 0, 0], false)!
+  const textBackgroundColor = input.textBackgroundColor === undefined ? undefined : color(input.textBackgroundColor, true)
+  const baseline = input.baseline
+  const { horizontalScale, charSpacing } = input
+  const { autoFit, autoFitMinHeight } = input
   if (!Number.isFinite(angle) || !Number.isFinite(lineWidth) || lineWidth < 0 || lineWidth > 72
     || typeof text !== 'string' || text.length > 65_536 || encoder.encode(text).length > 65_536
     || typeof fontName !== 'string' || !fontName.trim() || fontName.length > 1024 || encoder.encode(fontName).length > 1024
     || !Number.isFinite(fontSize) || fontSize < 1 || fontSize > 288
+    || horizontalScale !== undefined && !Number.isFinite(horizontalScale)
+    || charSpacing !== undefined && !Number.isFinite(charSpacing)
+    || autoFit !== undefined && !['none', 'shrinkText', 'resizeShape'].includes(autoFit)
+    || autoFitMinHeight !== undefined && (!Number.isFinite(autoFitMinHeight) || autoFitMinHeight < 0 || autoFitMinHeight > 1e6)
+    || (autoFit !== undefined || autoFitMinHeight !== undefined) && (kind !== 'text' && kind !== 'paragraph' && kind !== 'list' || input.wordArt !== undefined)
     || ![bold, italic, underline, strikeout, wrap, flipX, flipY].every(value => typeof value === 'boolean')
+    || baseline !== undefined && !['normal', 'subscript', 'superscript'].includes(baseline)
     || !['left', 'center', 'right', 'justify'].includes(alignment) || !['ltr', 'rtl', 'vertical'].includes(direction)) {
     throw new TypeError('Invalid PDF object appearance or text.')
   }
@@ -179,8 +204,8 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   if (input.chart !== undefined && (kind !== 'rectangle' || text)) throw new TypeError('PDF chart data requires a rectangle object.')
   const chart = input.chart === undefined ? undefined : normalizePdfChart(input.chart)
   const dividerStyle = kind === 'divider' ? normalizePdfDividerStyle(input.dividerStyle) : undefined
-  if (kind === 'divider' && (!stroke || fill || lineWidth <= 0 || text) || kind !== 'divider' && input.dividerStyle !== undefined) {
-    throw new TypeError('A PDF divider requires an unfilled vector stroke.')
+  if (kind === 'divider' && (fill || lineWidth <= 0 || text) || kind !== 'divider' && input.dividerStyle !== undefined) {
+    throw new TypeError('A PDF divider requires an unfilled vector with a positive stroke width.')
   }
   if (kind === 'image') {
     if (!image || !contentObjectId(image.assetId) || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height)
@@ -193,6 +218,9 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   } else if (image) throw new TypeError('PDF image data requires an image object.')
   return Object.freeze({ kind, ...geometry,
     fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, underline, strikeout, textColor, alignment, wrap, direction, flipX,
+    ...(baseline === undefined ? {} : { baseline }), ...(textBackgroundColor === undefined ? {} : { textBackgroundColor }),
+    ...(horizontalScale === undefined ? {} : { horizontalScale }), ...(charSpacing === undefined ? {} : { charSpacing }),
+    ...(autoFit === undefined ? {} : { autoFit }), ...(autoFitMinHeight === undefined ? {} : { autoFitMinHeight }),
     ...(input.flipY !== undefined ? { flipY } : {}),
     image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null,
     ...(dividerStyle ? { dividerStyle } : {}), ...(body ? { body } : {}), ...(wordArt ? { wordArt } : {}), ...(chart ? { chart } : {}) })

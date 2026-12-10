@@ -4,6 +4,7 @@ import type { LayoutImage, LayoutLine, LayoutRect, LayoutPage, LayoutColumn } fr
 import { drawingAffineBounds, drawingAffinePoint, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import { documentImageAuthorGeometry, documentImageRelativeGeometry } from '../images/document-image-geometry'
 import type { DocumentShapeLayoutGroup } from './document-shape-layout'
+import { documentViewZoomScale } from './document-view-scale'
 export function documentImageGroupBox(image:DocumentImage,available:number,maximumHeight:number,group?:DocumentShapeLayoutGroup):DocumentImageBox{
   if(!group)return documentImageBox(image,available,maximumHeight)
   const bounds=drawingAffineBounds(group.frame),scale=group.placement.wrappingStyle==='inline'?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1
@@ -29,9 +30,9 @@ export function documentImageFrameCorners(image: DocumentImageFrame) {
 }
 /** Default Univer candidate; the controller places the actual control in the viewport. */
 export function documentImageRotationHandle(image: DocumentImageFrame, zoom: number) {
-  const geometry = documentImageFrameGeometry(image), matrix = geometry.matrix,
+  const scale = documentViewZoomScale(zoom), geometry = documentImageFrameGeometry(image), matrix = geometry.matrix,
     point = drawingAffinePoint(matrix,geometry.width/2,geometry.height), length = Math.hypot(matrix.c,matrix.d) || 1,
-    dx = matrix.c / length / Math.max(.1,zoom/100), dy = matrix.d / length / Math.max(.1,zoom/100)
+    dx = scale > 0 ? matrix.c / length / scale : 0, dy = scale > 0 ? matrix.d / length / scale : 0
   return { stemX: point.x + dx*3, stemY: point.y + dy*3, x: point.x + dx*41, y: point.y + dy*41 }
 }
 export function documentImageBox(image: DocumentImage, available: number, maximumHeight: number): DocumentImageBox {

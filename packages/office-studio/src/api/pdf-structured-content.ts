@@ -1,12 +1,15 @@
 import type { FPdfPage } from './pdf-facade.ts'
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
+import { pdfDefaultElementInsertionPlacement, type PdfElementInsertionPreset } from '../features/pdf/pdf-content-placement.ts'
+import { withPdfTextInsertionDefaults } from '../features/pdf/pdf-content-text-defaults.ts'
 import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput, type PdfContentObjectInsertion } from '../features/pdf/pdf-content-object-model.ts'
-import { newPdfTable, nextPdfRecordId, pdfStructuredRgb,
+import { newPdfTable, nextPdfRecordId, pdfStructuredRgb, PDF_TABLE_THEMES,
   type PdfBlockTextStyle, type PdfListContent, type PdfListItem, type PdfListItemInput, type PdfListKind, type PdfListPreset,
   type PdfParagraphBlock, type PdfParagraphBlockInput, type PdfParagraphContent, type PdfParagraphStyle,
   type PdfStructuredContent, type PdfTableCell, type PdfTableCellStyle, type PdfTableCellTextStyle, type PdfTableContent, type PdfTableRange,
-  type PdfTableTheme, type PdfTextFill, type PdfTextRun } from '../features/pdf/pdf-structured-content.ts'
-import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, pdfTextRecordRuns, removePdfListItem, setPdfListItemLevel,
+  type PdfTableTheme, type PdfTextFill, type PdfTextListStyle, type PdfTextRun } from '../features/pdf/pdf-structured-content.ts'
+import { formatPdfTextList, pdfTextRecordListStyle } from '../features/pdf/pdf-text-formatting.ts'
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, enterPdfTextRecord, insertPdfRecord, movePdfListItem, movePdfRecord, pdfTextRecordRuns, removePdfListItem, setPdfListItemLevel,
   setPdfListItemParagraph, setPdfTextRecordRangeStyle, setPdfTextRecordStyle, splitPdfTextRecord, updatePdfRecord, updatePdfTextRecord,
   type PdfTextDeleteDirection, type PdfTextRecordSelection } from '../features/pdf/pdf-structured-records.ts'
 import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableIndex, pdfTableRangeAtCell, resizePdfTable, setPdfTableAxisSize, splitPdfTableCell } from '../features/pdf/pdf-table-structure.ts'
@@ -20,19 +23,22 @@ export interface PdfPageElementPlacement extends PdfContentObjectInsertion {
   readonly rotation?: number
 }
 
-interface TextOptions extends PdfPageElementPlacement {
+interface TextOptions extends PdfPageElementPlacement, PdfBlockTextStyle {
   readonly text: string
   readonly fontFamily?: string
   readonly fontSize?: number
   readonly fill?: PdfTextFill
 }
 
-export interface PdfParagraphInsertOptions extends TextOptions {}
+export interface PdfParagraphInsertOptions extends TextOptions {
+  readonly autoFit?: PdfContentObjectInput['autoFit']
+  readonly autoFitMinHeight?: number
+}
 export interface PdfListInsertOptions extends TextOptions {
   readonly kind: PdfListKind
   readonly preset: PdfListPreset
 }
-export interface PdfTableInsertOptions extends PdfPageElementPlacement, PdfTableTheme {
+export interface PdfTableInsertOptions extends PdfPageElementPlacement, PdfTableTheme, PdfBlockTextStyle {
   readonly rowCount: number
   readonly columnCount: number
   readonly cellTexts?: readonly string[]
@@ -53,10 +59,18 @@ export function projectedPdfElementBounds(page: Pick<FPdfPage, 'getGeometry'>, o
   return [left / pageWidth, top / pageHeight, (left + width) / pageWidth, (top + height) / pageHeight]
 }
 
-function insert(page: StructuredPage, options: PdfPageElementPlacement, body: PdfStructuredContent, height: number, text?: TextOptions): string {
+function insertionBounds(page: Pick<FPdfPage, 'getGeometry'>, options: PdfPageElementPlacement, preset: PdfElementInsertionPreset): PdfAnnotationBounds {
+  const defaults = pdfDefaultElementInsertionPlacement(page.getGeometry(), preset)
+  return projectedPdfElementBounds(page, { ...options, left: options.left ?? defaults.left, top: options.top ?? defaults.top,
+    width: options.width ?? defaults.width, height: options.height ?? defaults.height }, 1)
+}
+
+function insert(page: StructuredPage, options: PdfPageElementPlacement, body: PdfStructuredContent, preset: PdfElementInsertionPreset,
+  text?: PdfBlockTextStyle & Pick<PdfContentObjectInput, 'autoFit' | 'autoFitMinHeight'>): string {
   const { id, index, rotation } = options
-  const inserted = page.addContentObject({ kind: body.kind, body, bounds: projectedPdfElementBounds(page, options, height), angle: rotation,
-    fontName: text?.fontFamily, fontSize: text?.fontSize, textColor: text?.fill === undefined ? undefined : pdfStructuredRgb(text.fill) }, { id, index })
+  const inserted = page.addContentObject(withPdfTextInsertionDefaults({ kind: body.kind, body, bounds: insertionBounds(page, options, preset), angle: rotation,
+    ...textBoxStyle(text ?? {}), ...(text?.autoFit === undefined ? {} : { autoFit: text.autoFit }),
+    ...(text?.autoFitMinHeight === undefined ? {} : { autoFitMinHeight: text.autoFitMinHeight }) }, page.getGeometry()), { id, index })
   if (!inserted) throw new Error('PDF content insertion was not accepted.')
   return inserted
 }
@@ -123,11 +137,20 @@ abstract class FPdfStructuredElement<Body extends PdfStructuredContent> extends 
     return Object.freeze({ ...normalized, id: element.id, basisRotation: element.basisRotation, body: normalized.body as Body })
   }
 
+  getTextListStyle(recordId: string): PdfTextListStyle | null { return pdfTextRecordListStyle(this.getData().body, recordId) }
+  /** Change one paragraph's marker while retaining its object, content and stable record ID. */
+  setTextListStyle(recordId: string, style: PdfTextListStyle | null): this {
+    const before = this.getData()
+    return this.change({ body: formatPdfTextList(before.body, style, recordId) }, before)
+  }
+
 }
 
 export interface PdfTextBoxInsertOptions extends PdfPageElementPlacement, PdfBlockTextStyle {
   readonly text: string
   readonly textAnchor?: PdfTextAnchor
+  readonly autoFit?: PdfContentObjectInput['autoFit']
+  readonly autoFitMinHeight?: number
 }
 
 export interface PdfTextBoxRun extends PdfBlockTextStyle { readonly text: string; readonly start: number; readonly end: number }
@@ -146,7 +169,11 @@ function textBoxStyle(style: PdfBlockTextStyle): Partial<PdfContentObjectInput> 
   return {
     ...(style.fontFamily === undefined ? {} : { fontName: style.fontFamily }),
     ...(style.fontSize === undefined ? {} : { fontSize: style.fontSize }),
+    ...(style.horizontalScale === undefined ? {} : { horizontalScale: style.horizontalScale }),
+    ...(style.charSpacing === undefined ? {} : { charSpacing: style.charSpacing }),
     ...(style.fill === undefined ? {} : { textColor: pdfStructuredRgb(style.fill) }),
+    ...(style.baseline === undefined ? {} : { baseline: style.baseline }),
+    ...(style.textBackgroundColor === undefined ? {} : { textBackgroundColor: style.textBackgroundColor === null ? null : pdfStructuredRgb(style.textBackgroundColor) }),
     ...Object.fromEntries((['bold', 'italic', 'underline', 'strikeout'] as const)
       .filter(key => style[key] !== undefined).map(key => [key, style[key]])),
   }
@@ -172,11 +199,22 @@ export class FPdfTextBox extends FPdfEditableElement<PdfContentObject> {
     const data = this.getData(), record = pdfTextBoxRecord(pdfTextBoxContent(data.text, data.body))
     return Object.freeze(pdfTextRecordRuns(record).map(run => Object.freeze({ fontFamily: data.fontName, fontSize: data.fontSize,
       fill: data.textColor, bold: data.bold, italic: data.italic, underline: data.underline, strikeout: data.strikeout,
+      baseline: data.baseline ?? 'normal', textBackgroundColor: data.textBackgroundColor ?? null,
+      horizontalScale: data.horizontalScale ?? 100, charSpacing: data.charSpacing ?? 0,
       ...run.textStyle, start: run.start, end: run.end, text: record.text.slice(run.start, run.end) })))
   }
   setText(text: string): this {
     const data = this.getData()
     return this.change(data.body?.kind === 'paragraph' ? { body: replacePdfTextBoxText(data.body, text) } : { text }, data)
+  }
+  getTextListStyle(recordId?: string): PdfTextListStyle | null {
+    const data = this.getData(), body = pdfTextBoxContent(data.text, data.body), id = recordId ?? body.blocks[0]?.id
+    return id === undefined ? null : pdfTextRecordListStyle(body, id)
+  }
+  setTextListStyle(style: PdfTextListStyle | null, recordId?: string): this {
+    const before = this.getData(), body = pdfTextBoxContent(before.text, before.body)
+    const next = body.blocks.length ? body : { ...body, blocks: [{ id: 'text', text: '' }] }
+    return this.change({ body: formatPdfTextList(next, style, recordId ?? next.blocks[0]!.id) }, before)
   }
   setTextStyle(style: PdfBlockTextStyle, range?: { start: number; end: number }): this {
     const before = this.getData()
@@ -189,9 +227,11 @@ export class FPdfTextBox extends FPdfEditableElement<PdfContentObject> {
 
 export function insertPdfTextBox(page: StructuredPage, options: PdfTextBoxInsertOptions): FPdfTextBox {
   if (typeof options.text !== 'string') throw new TypeError('PDF text box requires text.')
-  const id = page.addContentObject({ kind: 'text', text: options.text, bounds: projectedPdfElementBounds(page, options, 48),
+  const id = page.addContentObject(withPdfTextInsertionDefaults({ kind: 'text', text: options.text, bounds: insertionBounds(page, options, { kind: 'text' }),
     angle: options.rotation, ...textBoxStyle(options),
-    ...(options.textAnchor === undefined ? {} : { alignment: textBoxAlignment(options.textAnchor) }) }, { id: options.id, index: options.index })
+    ...(options.autoFit === undefined ? {} : { autoFit: options.autoFit }),
+    ...(options.autoFitMinHeight === undefined ? {} : { autoFitMinHeight: options.autoFitMinHeight }),
+    ...(options.textAnchor === undefined ? {} : { alignment: textBoxAlignment(options.textAnchor) }) }, page.getGeometry()), { id: options.id, index: options.index })
   if (!id) throw new Error('PDF text-box insertion was not accepted.')
   return new FPdfTextBox(page, id)
 }
@@ -214,6 +254,11 @@ export class FPdfParagraph extends FPdfStructuredElement<PdfParagraphContent> {
   splitBlock(id: string, start: number, end = start): string {
     const next = splitPdfTextRecord(this.getBlocks(), id, start, end)
     this.change({ body: { kind: 'paragraph', blocks: next.records } })
+    return next.id
+  }
+  enterBlock(id: string, start: number, end = start): string {
+    const current = this.getData(), next = enterPdfTextRecord(current.body.blocks, id, start, end)
+    this.change({ body: { ...current.body, blocks: next.records } }, current)
     return next.id
   }
   /** Applies a boundary Backspace/Delete in one transaction and returns the surviving caret. */
@@ -319,17 +364,19 @@ export class FPdfTableCell {
   getText(): string { return this.getData().text }
   getStyle(): Readonly<PdfTableCellStyle> { return this.getData().style ?? Object.freeze({}) }
   getTextStyle(): Readonly<PdfTableCellTextStyle> {
-    const { fontFamily, fontSize, bold, italic, underline, strikeout } = this.getStyle()
-    return Object.freeze({ fontFamily, fontSize, bold, italic, underline, strikeout })
+    const { fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor } = this.getStyle()
+    return Object.freeze({ fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor })
   }
+  getListStyle(): PdfTextListStyle | null { return this.table.getTextListStyle(this.id) }
+  setListStyle(style: PdfTextListStyle | null): this { this.table.setTextListStyle(this.id, style); return this }
   setText(text: string): this { this.table.updateCell(this.id, cell => ({ ...cell, text })); return this }
   setStyle(style: PdfTableCellStyle): this { this.table.updateCell(this.id, cell => ({ ...cell, style: { ...cell.style, ...style } })); return this }
   /** Removes local appearance overrides so the cell uses its table theme and inherited text style. */
   clearStyle(): this { this.table.updateCell(this.id, ({ style: _style, ...cell }) => cell); return this }
   /** Sets typography without changing the cell background, text color, margins or borders. */
   setTextStyle(style: PdfTableCellTextStyle): this {
-    const { fontFamily, fontSize, bold, italic, underline, strikeout } = style
-    const patch = Object.fromEntries(Object.entries({ fontFamily, fontSize, bold, italic, underline, strikeout })
+    const { fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor } = style
+    const patch = Object.fromEntries(Object.entries({ fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor })
       .filter(([key]) => Object.prototype.hasOwnProperty.call(style, key)))
     return this.setStyle(patch)
   }
@@ -337,7 +384,8 @@ export class FPdfTableCell {
   clearTextStyle(): this {
     this.table.updateCell(this.id, cell => {
       const { fontFamily: _family, fontSize: _size, bold: _bold, italic: _italic,
-        underline: _underline, strikeout: _strikeout, ...style } = cell.style ?? {}
+        horizontalScale: _scale, charSpacing: _spacing,
+        underline: _underline, strikeout: _strikeout, baseline: _baseline, textBackgroundColor: _background, ...style } = cell.style ?? {}
       return { ...cell, style }
     })
     return this
@@ -413,17 +461,21 @@ export class FPdfTable extends FPdfStructuredElement<PdfTableContent> {
 }
 
 export function insertPdfParagraph(page: StructuredPage, options: PdfParagraphInsertOptions): FPdfParagraph {
-  return new FPdfParagraph(page, insert(page, options, { kind: 'paragraph', blocks: [{ id: 'paragraph-1', text: options.text }] }, 96, options))
+  return new FPdfParagraph(page, insert(page, options, { kind: 'paragraph', blocks: [{ id: 'paragraph-1', text: options.text }] }, { kind: 'paragraph' }, options))
 }
 export function insertPdfList(page: StructuredPage, options: PdfListInsertOptions): FPdfList {
   return new FPdfList(page, insert(page, options, { kind: 'list', listKind: options.kind, preset: options.preset,
-    startNumber: 1, items: [{ id: 'item-1', text: options.text, level: 0 }] }, 120, options))
+    startNumber: 1, items: [{ id: 'item-1', text: options.text, level: 0 }] }, { kind: 'list' }, options))
 }
 export function insertPdfTable(page: StructuredPage, options: PdfTableInsertOptions): FPdfTable {
-  const { rowCount, columnCount, cellTexts, defaultCellStyle, styleId, options: themeOptions } = options
+  const { rowCount, columnCount, cellTexts, defaultCellStyle, styleId, options: themeOptions, snapshot } = options
   const table = newPdfTable(rowCount, columnCount, cellTexts, defaultCellStyle)
-  return new FPdfTable(page, insert(page, options, { ...table, theme: styleId || themeOptions || options.snapshot
-    ? { styleId, options: themeOptions, ...(options.snapshot ? { snapshot: options.snapshot } : {}) } : table.theme }, 108))
+  // Retain the accepted four palette aliases; modern and custom styles use the fixed creation defaults.
+  const legacy = PDF_TABLE_THEMES.some(id => id === styleId)
+  const theme: PdfTableTheme = { styleId: styleId ?? snapshot?.id ?? table.theme!.styleId,
+    options: themeOptions ?? (legacy ? undefined : table.theme!.options), ...(snapshot ? { snapshot } : {}) }
+  return new FPdfTable(page, insert(page, options, { ...table,
+    ...(defaultCellStyle ? { defaultCellStyle } : {}), theme }, { kind: 'table', rows: rowCount, columns: columnCount }, options))
 }
 export function getPdfParagraphs(page: StructuredPage): readonly FPdfParagraph[] {
   return page.getContentObjects().filter(object => object.kind === 'paragraph').map(object => new FPdfParagraph(page, object.id))

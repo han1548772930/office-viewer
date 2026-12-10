@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Checkbox, Drawer, Form, FormItem, Input, InputNumber, Select, Space, Tabs, TextArea, Upload } from 'antdv-next'
+import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select, Space, Tabs, TextArea, Upload } from 'antdv-next'
 import { FolderOpen, Sheet } from 'lucide-vue-next'
 import type { CellScalar, DocumentPermissionAction } from '../../domain/model'
 import type { DocumentChartData, DocumentDrawingChartDTO } from '../../domain/document-charts'
@@ -22,13 +22,15 @@ import { chartDataMappingControls, chartAggregationControls } from '../../featur
 import { chartNumber } from '../../features/charts/chart-data'
 import { resolveChartType } from '../../features/charts/chart-catalog'
 import { cloneChartDraftConfig } from '../../features/charts/chart-settings-draft'
+import { planChartEditPanelRoute, type ChartEditPanelNavigation, type ChartEditPanelRoute } from '../../features/charts/chart-edit-panel-route.ts'
 import type { ChartConfig } from '../../features/charts/chart-engine'
 import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/client'
 import { createOfficeParserClient, type OfficeParserClient } from '../../services/wasmAdapter'
 import { canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData } from '../../features/document/charts/document-chart-workbook-refresh'
 import DocumentChartDataGrid from './DocumentChartDataGrid.vue'
 import DocumentShapePlacementControl from './DocumentShapePlacementControl.vue'
-const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; error?: string; inserting?: boolean;
+const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; dataPreparing?: boolean; error?: string; inserting?: boolean;
+  route?: ChartEditPanelRoute; getContainer?: () => HTMLElement;
   unitId?: string; computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient;
   parserFactory?: () => OfficeParserClient;
   userId: string; locale?: string; region?: string; direction?: OfficeDirection; themeService?: WorkbenchThemeService;
@@ -38,6 +40,8 @@ const draft = ref<DocumentDrawingChartDTO>(), settings = shallowRef<ChartSetting
   row = ref(0), field = ref(0), textValue = ref(''), scalarType = ref<'text'|'number'|'boolean'|'empty'>('text'), numberValue = ref(0), booleanValue = ref(false)
 const gridOpen = ref(false), gridChart = shallowRef<DocumentDrawingChartDTO>(), gridButton = ref<{ $el?: HTMLElement }>()
 const sourceLoading = ref(false)
+const navigation = shallowRef<ChartEditPanelNavigation>(), navigationKey = ref(0), navigationError = ref(''), dialogShown = ref(false)
+let dataFocusTicket = 0
 const calculated = shallowRef<{ source: DocumentChartData; data: DocumentChartData; region: string; userId: string }>()
 let dataEdited = false
 let computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
@@ -64,10 +68,34 @@ const fieldOptions = computed(() => draft.value?.data.fields.map((name, value) =
 watch(() => [props.open, props.chart], () => {
   gridOpen.value = false
   if (!props.open || !props.chart) { controller?.abort(); return }
-  dataEdited = false; calculated.value = undefined
+  dataEdited = Object.values(props.chart.data.cells ?? {}).some(cell => !!cell.formula); calculated.value = undefined
   draft.value = normalizeDocumentCharts([props.chart])[0]!
   settings.value = documentChartSettingsDraft(draft.value); session.value++; error.value = ''; composing.value = false; row.value = 0; field.value = 0
 }, { immediate: true })
+watch(() => [props.open, props.chart, props.route], () => {
+  navigation.value = undefined; navigationError.value = ''; navigationKey.value++; dataFocusTicket++
+  if (props.open) activeTab.value = props.route?.tab ?? 'style'
+}, { immediate: true, flush: 'sync' })
+watch(() => props.open, () => { dialogShown.value = false; dataFocusTicket++ }, { flush: 'sync' })
+watch(() => [props.open, props.route, settings.value, projection.value], () => {
+  if (!props.open || !props.route || !settings.value || navigation.value || !projection.value.prepared) return
+  try { navigation.value = planChartEditPanelRoute(settings.value.config, props.route, projection.value.data); navigationError.value = '' }
+  catch (reason) { navigationError.value = reason instanceof Error ? reason.message : String(reason) }
+}, { flush: 'post' })
+function navigationCurrent(): boolean {
+  if (!props.open || props.disabled || composing.value || gridOpen.value) return false
+  try { props.assertGridAccess('view'); return true } catch { return false }
+}
+function focusDataRoute(): void {
+  if (props.route?.tab !== 'data' || activeTab.value !== 'data' || !dialogShown.value || !navigationCurrent()) return
+  const ticket = ++dataFocusTicket, requested = props.route
+  void nextTick(() => {
+    const element = gridButton.value?.$el
+    if (ticket === dataFocusTicket && props.route === requested && activeTab.value === 'data' && dialogShown.value
+      && navigationCurrent() && element?.isConnected && !element.matches(':disabled, [aria-disabled="true"]')) element.focus({ preventScroll: true })
+  })
+}
+watch(() => [props.open, props.route, props.disabled, activeTab.value], focusDataRoute, { flush: 'post' })
 watch([row,field,currentValue], ([,,value]) => {
   scalarType.value = value === null ? 'empty' : typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'text'
   if (typeof value === 'number') numberValue.value = value
@@ -208,12 +236,18 @@ onUnmounted(() => { controller?.abort(); cancelWorkbookSource(); computer.dispos
 onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
 </script>
 <template>
-  <Drawer :open="open" :title="inserting?'插入图表':'编辑图表'" :size="560" :mask="false" :keyboard="!composing&&!gridOpen" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="()=>{if(!composing&&!gridOpen)emit('close')}">
+  <Modal :open="open" :title="inserting?'插入图表':'编辑图表'" width="min(1200px, calc(100vw - 32px))" centered
+    :footer="null" :get-container="getContainer" :mask="{ enabled: true, closable: false }" :keyboard="!composing&&!gridOpen"
+    :closable="{ disabled: composing || gridOpen, afterClose: () => emit('closed') }" :focus-trigger-after-close="false"
+    :after-open-change="shown=>{dialogShown=shown;if(shown)focusDataRoute()}" @cancel="()=>{if(!composing&&!gridOpen)emit('close')}">
     <Alert v-if="error||props.error" :message="error||props.error" type="error" show-icon />
+    <Alert v-if="dataPreparing" type="info" message="正在读取图表默认数据…" show-icon />
     <Form v-if="draft&&settings" :model="draft" layout="vertical" :disabled="disabled" @finish="submit" @compositionstart.capture="composing=true" @compositionend.capture="composing=false">
       <Tabs v-model:active-key="activeTab" :items="[{key:'style',label:'样式'},{key:'data',label:'数据'},{key:'position',label:'位置'}]" :animated="false" destroy-on-hidden>
         <template #contentRender="{item:tab}">
-          <ChartSettingsFields v-if="tab.key==='style'" v-model:draft="settings" :projection="projection" :active="open" :session-key="session" panel-tab="style" :date1904="draft.data.date1904" :disabled="controlsDisabled" @resource-loading="resourceLoading=$event" />
+          <ChartSettingsFields v-if="tab.key==='style'" v-model:draft="settings" :projection="projection" :active="open" :session-key="session" panel-tab="style"
+            :navigation="navigation" :navigation-key="navigationKey" :navigation-ready="dialogShown && !gridOpen && !!projection.prepared"
+            :navigation-current="navigationCurrent" :date1904="draft.data.date1904" :disabled="controlsDisabled" @resource-loading="resourceLoading=$event" />
           <template v-else-if="tab.key==='data'">
             <FormItem>
               <Space wrap>
@@ -246,9 +280,10 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
       </Tabs>
       <Alert v-if="preparing" type="info" message="正在准备当前图表数据…" show-icon />
       <Alert v-if="projection.error" type="warning" :message="projection.error" show-icon />
-      <Space class="document-chart-actions"><Button type="primary" html-type="submit" :disabled="controlsDisabled||preparing||!!projection.error">{{inserting?'插入':'应用'}}</Button><Button v-if="!inserting" danger :disabled="controlsDisabled" @click="emit('remove')">删除图表</Button><Button :disabled="composing" @click="emit('close')">关闭</Button></Space>
+      <Alert v-if="navigationError" type="warning" :message="navigationError" show-icon />
+      <Space class="document-chart-actions"><Button type="primary" html-type="submit" :disabled="controlsDisabled||preparing||!!projection.error">{{inserting?'插入':'应用'}}</Button><Button v-if="!inserting" danger :disabled="controlsDisabled" @click="emit('remove')">删除图表</Button><Button :disabled="composing||gridOpen" @click="emit('close')">关闭</Button></Space>
     </Form>
-  </Drawer>
+  </Modal>
   <DocumentChartDataGrid v-model:open="gridOpen" :chart="gridChart" :disabled="disabled || !open" :user-id="userId"
     :locale="locale" :region="region" :direction="direction" :theme-service="themeService" :ribbon-variant="ribbonVariant"
     :assert-access="assertGridAccess" @apply="acceptGridData" @closed="dataGridClosed" />

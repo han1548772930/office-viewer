@@ -1,4 +1,4 @@
-import type { PdfContentRecordLayout, PdfContentTextRunLayout } from '../../features/pdf/pdf-native-client.ts'
+import type { PdfContentMarkerLayout, PdfContentRecordLayout, PdfContentTextRunLayout } from '../../features/pdf/pdf-native-client.ts'
 import type { DrawCommand, RenderRect, RenderScene } from '../../rendering/contracts.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
 
@@ -8,13 +8,14 @@ interface Glyph { start: number; end: number; line: number; text: string; origin
 export interface PdfInlineCanvasGeometry {
   width: number; height: number; vertical: boolean; rtl: boolean
   glyphs: readonly Glyph[]; carets: readonly PdfInlineCaret[]; lines: ReadonlyMap<number, readonly PdfInlineCaret[]>
+  markers: readonly PdfContentMarkerLayout[]
 }
 
 /** Only projects the native writer's geometry; never measures or wraps text in the browser. */
 export function pdfInlineCanvasGeometry(layout: PdfContentRecordLayout | undefined, width: number, height: number,
   direction: string): PdfInlineCanvasGeometry | undefined {
   if (!layout?.textRuns || layout.textRuns.some(run => !run.glyphs) || width <= 0 || height <= 0) return undefined
-  const [left, top, right, bottom] = layout.bounds
+  const [left, top, right, bottom] = layout.editorBounds ?? layout.bounds
   const sx = width / (right - left), sy = height / (bottom - top)
   const segment = (value: Segment): Segment => [(value[0] - left) * sx, (value[1] - top) * sy, (value[2] - left) * sx, (value[3] - top) * sy]
   const glyphs: Glyph[] = [], carets: PdfInlineCaret[] = []
@@ -36,7 +37,10 @@ export function pdfInlineCanvasGeometry(layout: PdfContentRecordLayout | undefin
   }
   for (const line of lines.values()) line.sort((a, b) => caretAxis(a, vertical) - caretAxis(b, vertical)
     || a.offset - b.offset || (a.affinity === b.affinity ? 0 : a.affinity === 'leading' ? -1 : 1))
-  return { width, height, vertical, rtl: direction === 'rtl', glyphs, carets, lines }
+  const point = (value: readonly [number, number]): readonly [number, number] => [(value[0] - left) * sx, (value[1] - top) * sy]
+  const markers = (layout.markers ?? []).map(marker => marker.kind === 'text'
+    ? { ...marker, origin: point(marker.origin) } : { ...marker, points: marker.points.map(point) })
+  return { width, height, vertical, rtl: direction === 'rtl', glyphs, carets, lines, markers }
 }
 
 function caretAxis(caret: PdfInlineCaret, vertical: boolean): number { return caret.bounds[vertical ? 1 : 0] }
@@ -113,17 +117,47 @@ export function pdfInlineCanvasScene(geometry: PdfInlineCanvasGeometry, scale: n
   selection: { start: number; end: number; caret?: PdfInlineCaret; visible: boolean },
   colors: { background: string; selection: string; caret: string }): RenderScene {
   const commands: DrawCommand[] = [], clip: RenderRect = { x: 0, y: 0, width: geometry.width, height: geometry.height }
+  // All backing rectangles precede text; a later glyph's background cannot cover an earlier glyph.
   for (const glyph of geometry.glyphs) {
+    if (glyph.run.textBackgroundColor) commands.push({ kind: 'rect', ...glyph.bounds, fill: annotationHex(glyph.run.textBackgroundColor), clip })
     if (glyph.start < selection.end && glyph.end > selection.start) commands.push({ kind: 'rect', ...glyph.bounds, fill: colors.selection, clip })
+  }
+  for (const marker of geometry.markers) {
+    if (marker.kind === 'text') {
+      // Collapsed source text state keeps its native caret geometry. Emitting
+      // a singular drawing matrix would make WebGPU's text tile projection fail.
+      if ((marker.horizontalScale ?? 100) / 100 === 0) continue
+      commands.push({ kind: 'text', x: marker.origin[0], y: marker.origin[1], text: marker.text,
+      font: `${marker.italic ? 'italic ' : ''}${marker.bold ? '700' : '400'} ${marker.fontSize * scale}px ${JSON.stringify(marker.fontName)}`,
+      color: annotationHex(marker.color), direction: 'ltr', align: 'left', baseline: 'alphabetic', clip,
+      ...(marker.horizontalScale === undefined || marker.horizontalScale === 100 ? {} : {
+        matrix: { a: marker.horizontalScale / 100, b: 0, c: 0, d: 1, e: marker.origin[0] * (1 - marker.horizontalScale / 100), f: 0 },
+      }) })
+    }
+    else {
+      const points = marker.points.map(([x, y]) => ({ x, y }))
+      if (marker.fill) commands.push({ kind: 'polygon', points, fill: annotationHex(marker.fill), clip })
+      if (marker.stroke) for (let index = 0; index < points.length - (marker.closed ? 0 : 1); index++) {
+        const start = points[index]!, end = points[(index + 1) % points.length]!
+        commands.push({ kind: 'line', x1: start.x, y1: start.y, x2: end.x, y2: end.y,
+          color: annotationHex(marker.stroke), width: marker.lineWidth * scale, clip })
+      }
+    }
+  }
+  for (const glyph of geometry.glyphs) {
+    if ((glyph.run.horizontalScale ?? 100) / 100 === 0) continue
     const size = glyph.run.fontSize * scale, [x, y] = glyph.origin
     const color = annotationHex(glyph.run.textColor)
     const family = JSON.stringify(glyph.run.fontName)
     commands.push({ kind: 'text', x, y, text: glyph.text,
       font: `${glyph.run.italic ? 'italic ' : ''}${glyph.run.bold ? '700' : '400'} ${size}px ${family}`,
-      color, direction: 'ltr', align: 'left', baseline: 'alphabetic', clip })
+      color, direction: 'ltr', align: 'left', baseline: 'alphabetic', clip,
+      ...(glyph.run.horizontalScale === undefined || glyph.run.horizontalScale === 100 ? {} : {
+        matrix: { a: glyph.run.horizontalScale / 100, b: 0, c: 0, d: 1, e: x * (1 - glyph.run.horizontalScale / 100), f: 0 },
+      }) })
     for (const [enabled, offset] of [[glyph.run.underline, -.13], [glyph.run.strikeout, .29]] as const) if (enabled) {
-      const line = geometry.vertical ? { x1: x + glyph.width - size * offset, y1: y, x2: x + glyph.width - size * offset, y2: y - size }
-        : { x1: x, y1: y - size * offset, x2: x + glyph.width, y2: y - size * offset }
+      const line = geometry.vertical ? { x1: glyph.bounds.x + glyph.bounds.width - size * offset, y1: y, x2: glyph.bounds.x + glyph.bounds.width - size * offset, y2: y - size }
+        : { x1: glyph.bounds.x, y1: y - size * offset, x2: glyph.bounds.x + glyph.bounds.width, y2: y - size * offset }
       commands.push({ kind: 'line', ...line, width: size * .055, color, clip })
     }
   }
@@ -132,6 +166,24 @@ export function pdfInlineCanvasScene(geometry: PdfInlineCanvasGeometry, scale: n
     commands.push({ kind: 'line', x1, y1, x2, y2, color: colors.caret, width: 1, clip })
   }
   return { width: geometry.width, height: geometry.height, background: colors.background, commands }
+}
+
+/** Other records share the same returned layout, so edited line breaks and list
+ * counters update together without measuring or renumbering in JavaScript. */
+export function pdfInlineContentScene(records: readonly PdfContentRecordLayout[], activeId: string | undefined,
+  width: number, height: number, direction: string, scale: number): RenderScene {
+  const backgrounds: DrawCommand[] = [], foregrounds: DrawCommand[] = []
+  for (const record of records) {
+    if (record.id === activeId) continue
+    const geometry = pdfInlineCanvasGeometry({ ...record, bounds: [0, 0, 1, 1], editorBounds: undefined }, width, height, direction)
+    if (!geometry) continue
+    const [left, top, right, bottom] = record.editorBounds ?? record.bounds
+    const clip = { x: left * width, y: top * height, width: (right - left) * width, height: (bottom - top) * height }
+    const scene = pdfInlineCanvasScene(geometry, scale, { start: 0, end: 0, visible: false },
+      { background: 'transparent', selection: 'transparent', caret: 'transparent' })
+    for (const command of scene.commands) (command.kind === 'rect' ? backgrounds : foregrounds).push({ ...command, clip })
+  }
+  return { width, height, background: 'transparent', commands: [...backgrounds, ...foregrounds] }
 }
 
 /** Inverse CSS rotation around the editor's center; its bounding rect is not its local frame. */

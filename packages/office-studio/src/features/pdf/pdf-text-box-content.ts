@@ -28,6 +28,7 @@ export function pdfTextBoxRecord(body: PdfParagraphContent): PdfParagraphBlock {
     offset += block.text.length
   }
   return { id: body.blocks[0]?.id ?? 'text', text, style: body.blocks[0]?.style,
+    ...(body.blocks[0]?.list === undefined ? {} : { list: body.blocks[0].list }),
     textStyle: body.blocks[0]?.textStyle, textRuns: normalizePdfTextRuns(text, runs) }
 }
 
@@ -56,5 +57,5 @@ export function formatPdfTextBoxContent(body: PdfParagraphContent, style: PdfBlo
 /** A plain typing draft can retain the old compact representation. */
 export function isPlainPdfTextBoxContent(body: PdfParagraphContent): boolean {
   const block = body.blocks[0]
-  return body.blocks.length === 1 && !!block && !block.style && !block.textStyle && !block.textRuns
+  return body.blocks.length === 1 && !!block && !block.style && !block.textStyle && !block.textRuns && block.list === undefined
 }

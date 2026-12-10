@@ -46,6 +46,76 @@ fn creation(unit: &str, bytes: &[u8]) -> CreateUnitWithMedia {
 }
 
 #[test]
+fn pdf_image_formats_stage_and_reopen_with_the_original_confirmed_media() {
+    // Media-binding fixtures only. Frontend Worker and native PDF tests decode real images.
+    for format in ["avif", "bmp", "gif", "jpeg", "png", "webp"] {
+        let mut fixture = Fixture::new();
+        let unit = format!("durable-pdf-{format}");
+        fixture
+            .store()
+            .create_unit_with_media("owner", creation(&unit, b"%PDF source fixture"))
+            .expect("create the PDF before staging authored media");
+        let bytes = format!("{format} media-binding fixture").into_bytes();
+        let sha256 = store::digest(&bytes);
+        let media_id = format!("pdf-{}-{format}-{sha256}", store::digest(unit.as_bytes()));
+        fixture
+            .store()
+            .stage_pdf_media(
+                &unit,
+                "owner",
+                &media_id,
+                &format!("image/{format}"),
+                &format!("sample.{format}"),
+                &bytes,
+            )
+            .expect("stage the original format without converting media on the server");
+        let image_reference = json!({"unitId":unit, "mediaId":media_id,
+            "size":bytes.len(), "sha256":sha256});
+        let changes = request(
+            &format!("insert-{format}"),
+            0,
+            vec![
+                Mutation::Set {
+                    path: vec![key("imageAssets")],
+                    value: json!([{"id":"image", "format":format, "reference":image_reference}]),
+                },
+                Mutation::Set {
+                    path: vec![key("pages"), id("p1"), key("contentObjects")],
+                    value: json!([{"id":"image-object", "kind":"image", "image":{"assetId":"image"}}]),
+                },
+            ],
+        );
+        fixture
+            .store()
+            .commit(&unit, "owner", changes)
+            .expect("confirm the image and its owning page atomically");
+        fixture.reopen();
+        let stored = fixture
+            .store()
+            .media(&unit, "owner", &media_id)
+            .expect("original media remains readable after server restart");
+        assert_eq!(
+            stored.1, bytes,
+            "the server must retain original image bytes"
+        );
+        assert!(
+            fixture
+                .store()
+                .stage_pdf_media(
+                    &unit,
+                    "owner",
+                    &media_id,
+                    "image/svg+xml",
+                    "bad.svg",
+                    &bytes
+                )
+                .is_err(),
+            "an unregistered PDF image format must not reuse confirmed media"
+        );
+    }
+}
+
+#[test]
 fn pdf_media_history_and_export_remain_bound_to_confirmed_revision_after_restart() {
     let mut fixture = Fixture::new();
     let unit = "durable-pdf";

@@ -9,6 +9,7 @@ import { layoutDocumentPageStories } from './document-page-stories'
 import { createDocumentFlowResult, documentLayoutReferencePages, DocumentNoteDecorationLayout, documentNoteReferenceDisplay } from './document-note-layout-common'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
 import type { ParagraphListMarker } from '../model/document-lists'
+import { documentTocLayoutContext } from '../toc/document-toc-layout-context'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
@@ -61,6 +62,7 @@ function refreshStories(model: DocumentModel, result: DocumentLayout, flow: Docu
  */
 export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutMeasurer,
   bodyMarkers?: Map<string, ParagraphListMarker>): Generator<DocumentPaginationProgress, DocumentLayout> {
+  const tocContext = documentTocLayoutContext(model)
   const decorations = new DocumentNoteDecorationLayout(model, measurer)
   let referencePages = new Map<string, number>(), reservations = new Map<number, number>()
   let columnReservations = new Map<number, DocumentFootnoteColumnReservation>()
@@ -138,7 +140,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   }
   for (;;) {
     totalPasses++
-    const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
+    const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model), ...tocContext }
     const { flow, result, endnotes } = yield* layoutBody(display)
     refreshStories(model, result, flow, measurer, display)
     const reached = documentLayoutReferencePages(result)

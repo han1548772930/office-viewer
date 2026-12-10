@@ -4,6 +4,7 @@ import { parseSheetAddress } from '../../sheet-workbench/sheet-workbench.ts'
 import { createDetachedPivotReport, createPivotTable, getPivotSourceFields, normalizePivotSource, PIVOT_AGGREGATIONS, refreshPivotTable,
   setPivotFieldSetting, setPivotOptions, type PivotTableAnchorInput, type PivotTableSourceInput } from './pivot-engine.ts'
 import type { PivotChartCommandContext } from './pivot-chart-api-types.ts'
+import { assertPivotTableLayoutOptions } from './pivot-table-layout-options.ts'
 
 export const CONFIGURE_PIVOT_COMMAND = 'sheet.command.configure-pivot-table'
 export interface PivotPanelField {
@@ -185,6 +186,7 @@ function validateConfiguration(workbook: WorkbookModel, input: ConfigurePivotFro
     if (Object.hasOwn(field, 'showDataAs') && field.area !== 'value') throw new Error('值显示方式只能用于值字段。')
   }
   if (!input.fields.some(field => field.area === 'value')) throw new Error('请至少将一个字段放入“值”区域。')
+  assertPivotTableLayoutOptions(input.options)
   for (const key of ['repeatRowLabels', 'showRowGrandTotal', 'showColGrandTotal', 'showRowSubtotals', 'showColSubtotals', 'allowMultipleFilters'] as const) {
     if (input.options[key] !== undefined && typeof input.options[key] !== 'boolean') throw new Error('汇总选项必须是开关值。')
   }

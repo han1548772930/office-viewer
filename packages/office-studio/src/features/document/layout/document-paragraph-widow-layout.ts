@@ -72,7 +72,7 @@ export function* planDocumentParagraphDestinationWidow(options: DestinationWidow
         geometry, lineIndex: sourceLine, offset: sourceOffset,
         startY: frame.cursor, openingHeight: whole ? options.openingHeight - options.spaceBefore + before : 0, spaceBefore: before,
         maximumHeight: Math.max(room, whole ? frame.fullContentHeight : 0), overflowRows: 2,
-        maximumObjectHeight: frame.fullContentHeight, available: frame.column.width, measureRow,
+        maximumObjectHeight: frame.fullContentHeight, available: frame.column.width, paragraphOriginX: frame.column.x, measureRow,
         wrapBands: (y, height, insetStart, insetEnd) => documentImageWrapBands({ ...frame.column,
           x: frame.column.x + insetStart, width: Math.max(1, frame.column.width - insetStart - insetEnd) },
         y, height, obstacles) })

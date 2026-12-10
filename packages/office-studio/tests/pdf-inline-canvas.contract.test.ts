@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PdfContentRecordLayout, PdfContentTextGlyphLayout, PdfContentTextRunLayout } from '../src/features/pdf/pdf-native-client.ts'
 import { hitPdfInlineCanvas, movePdfInlineCanvasCaret, pdfInlineCanvasCaret, pdfInlineCanvasGeometry,
-  pdfInlineCanvasScene, pdfInlineLocalPoint, pdfInlineWord } from '../src/components/pdf/pdf-inline-canvas.ts'
+  pdfInlineCanvasScene, pdfInlineContentScene, pdfInlineLocalPoint, pdfInlineWord } from '../src/components/pdf/pdf-inline-canvas.ts'
 
 function glyph(start: number, end: number, displayText: string, line: number, left: number, right: number,
   top: number, bottom: number, rtl = false): PdfContentTextGlyphLayout {
@@ -19,6 +19,20 @@ const record: PdfContentRecordLayout = { id: 'mixed', bounds: [0, 0, 1, 1], text
 ], textCarets: [{ offset: 9, line: 2, bounds: [.1, .8, .1, 1] }] }
 
 describe('PDF Canvas uses native scalar and caret geometry', () => {
+  it('scales text around authoritative native origins and retains collapsed-state carets', () => {
+    const spaced: PdfContentRecordLayout = { ...record, textRuns: record.textRuns!.map(run => ({ ...run, horizontalScale: 150, charSpacing: -2 })) }
+    const geometry = pdfInlineCanvasGeometry(spaced, 200, 100, 'ltr')!
+    const scene = pdfInlineCanvasScene(geometry, 1, { start: 0, end: 0, visible: false }, { background: '#fff', selection: '#abc', caret: '#123' })
+    const first = scene.commands.find(command => command.kind === 'text')!
+    expect(first).toMatchObject({ kind: 'text', x: 20, y: 25, matrix: { a: 1.5, b: 0, c: 0, d: 1, e: -10, f: 0 } })
+    expect(geometry.carets.map(caret => caret.bounds)).toEqual(pdfInlineCanvasGeometry(record, 200, 100, 'ltr')!.carets.map(caret => caret.bounds))
+    const collapsed = pdfInlineCanvasGeometry({ ...spaced, textRuns: spaced.textRuns!.map(run => ({ ...run, horizontalScale: 0 })) }, 200, 100, 'ltr')!
+    const caret = pdfInlineCanvasCaret(collapsed, 0)!
+    const collapsedScene = pdfInlineCanvasScene(collapsed, 1, { start: 0, end: 0, visible: true, caret }, { background: '#fff', selection: '#abc', caret: '#123' })
+    expect(collapsedScene.commands.some(command => command.kind === 'text')).toBe(false)
+    expect(collapsedScene.commands.at(-1)).toMatchObject({ kind: 'line', color: '#123' })
+    expect(hitPdfInlineCanvas(collapsed, 20, 20)?.offset).toBe(0)
+  })
   it('hits the current native line before distance along the text and keeps surrogate/tab boundaries', () => {
     const geometry = pdfInlineCanvasGeometry(record, 200, 100, 'ltr')!
     expect(hitPdfInlineCanvas(geometry, 199, 20)?.offset).toBe(5)
@@ -84,5 +98,49 @@ describe('PDF Canvas uses native scalar and caret geometry', () => {
     const geometry = pdfInlineCanvasGeometry({ id: 'empty', bounds: [0, 0, 1, 1], textRuns: [], textCarets: [{ offset: 0, line: 0, bounds: [.1, 0, .1, 1] }] }, 100, 100, 'ltr')!
     expect(hitPdfInlineCanvas(geometry, 99, 50)?.offset).toBe(0)
     expect(pdfInlineWord('A😀B', 2)).toEqual({ start: 1, end: 3 })
+  })
+  it('projects native list markers into the editor backing without adding text offsets or recalculating counters', () => {
+    const listed: PdfContentRecordLayout = { ...record, editorBounds: [0, 0, 1, 1], bounds: [.1, 0, 1, 1],
+      markers: [{ kind: 'text', text: '37.', origin: [.01, .25], fontName: 'Courier', fontSize: 12, bold: true, italic: false, color: [1, 0, 0] },
+        { kind: 'polygon', points: [[0, .4], [.04, .45], [0, .5]], closed: false, fill: null, stroke: [0, 0, 1], lineWidth: 1 }] }
+    const geometry = pdfInlineCanvasGeometry(listed, 200, 100, 'ltr')!
+    expect(geometry.glyphs[0]!.origin[0]).toBe(20)
+    expect(geometry.carets.map(caret => caret.offset)).toEqual(pdfInlineCanvasGeometry(record, 200, 100, 'ltr')!.carets.map(caret => caret.offset))
+    const scene = pdfInlineCanvasScene(geometry, 2, { start: 0, end: 0, visible: false },
+      { background: '#fff', selection: '#abc', caret: '#123' })
+    expect(scene.commands[0]).toMatchObject({ kind: 'text', text: '37.', x: 2, y: 25, font: '700 24px "Courier"', color: '#ff0000' })
+    expect(scene.commands.slice(1, 3)).toMatchObject([
+      { kind: 'line', x1: 0, y1: 40, x2: 8, y2: 45, color: '#0000ff', width: 2 },
+      { kind: 'line', x1: 8, y1: 45, x2: 0, y2: 50, color: '#0000ff', width: 2 },
+    ])
+    expect(scene.commands.filter(command => command.kind === 'text')).toHaveLength(geometry.glyphs.length + 1)
+  })
+  it('uses already shifted native script origins and paints all highlights before glyphs', () => {
+    const highlighted: PdfContentRecordLayout = { ...record, textRuns: record.textRuns!.map((run, index) => ({
+      ...run, baseline: index === 0 ? 'subscript' : 'superscript', textBackgroundColor: [1, 1, 0],
+    })) }
+    const geometry = pdfInlineCanvasGeometry(highlighted, 200, 100, 'ltr')!
+    const scene = pdfInlineCanvasScene(geometry, 1, { start: 0, end: 0, visible: false },
+      { background: '#fff', selection: '#abc', caret: '#123' })
+    const firstText = scene.commands.findIndex(command => command.kind === 'text')
+    expect(scene.commands.slice(0, firstText).every(command => command.kind === 'rect')).toBe(true)
+    expect(scene.commands.slice(firstText).some(command => command.kind === 'rect')).toBe(false)
+    expect(scene.commands[firstText]).toMatchObject({ kind: 'text', x: geometry.glyphs[0]!.origin[0], y: geometry.glyphs[0]!.origin[1] })
+    expect(scene.commands.filter(command => command.kind === 'rect')).toHaveLength(geometry.glyphs.length)
+  })
+  it('projects other records and supplied list counters into one transparent object frame', () => {
+    const active = { ...record, id: 'active' }
+    const other: PdfContentRecordLayout = { id: 'other', bounds: [.1, .4, .9, .8], editorBounds: [0, .4, .9, .8],
+      markers: [{ kind: 'text', text: '9.', origin: [.02, .6], fontName: 'Courier', fontSize: 12, bold: false, italic: false, color: [0, 0, 1] }],
+      textRuns: [{ ...run, start: 0, end: 1, text: 'X', textBackgroundColor: [1, 1, 0], glyphs: [glyph(0, 1, 'X', 0, .2, .3, .5, .7)] }] }
+    const scene = pdfInlineContentScene([active, other], 'active', 200, 100, 'ltr', 2)
+    expect(scene.background).toBe('transparent')
+    expect(scene.commands).toHaveLength(4)
+    expect(scene.commands[0]).toMatchObject({ kind: 'rect', x: 40, y: 50, width: 20, height: 20, fill: '#ffff00' })
+    expect(scene.commands[1]).toMatchObject({ kind: 'text', text: '9.', x: 4, y: 60, font: '400 24px "Courier"' })
+    expect(scene.commands[2]).toMatchObject({ kind: 'text', text: 'X', x: 40, y: 65 })
+    expect(scene.commands.every(command => command.clip?.x === 0 && command.clip?.y === 40
+      && command.clip?.width === 180 && command.clip?.height === 40)).toBe(true)
+    expect(pdfInlineContentScene([active], 'active', 200, 100, 'ltr', 2).commands).toEqual([])
   })
 })

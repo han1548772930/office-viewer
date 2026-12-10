@@ -2,18 +2,22 @@ import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
+import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
+import type { PdfAnnotationBounds } from '../../features/pdf/pdf-annotation-model.ts'
 
-export interface PdfPageRasterFrame { readonly canvas: HTMLCanvasElement; readonly version: number; readonly editingTextBoxId?: string }
+export interface PdfPageRasterFrame { readonly canvas: HTMLCanvasElement; readonly version: number; readonly editingTextBoxId?: string; readonly editingContentObjectId?: string }
 interface FrameOwner {
   pdf: FPdf; page: PdfPage; owner: unknown; revision: number; dpi: number; includeAnnotations: boolean
-  editingTextBoxId?: string; queue: PdfRasterQueue; document: Document
+  editingTextBoxId?: string; editingContentObjectId?: string; editingContentObjectBody?: PdfStructuredContent; editingContentObjectBounds?: PdfAnnotationBounds; queue: PdfRasterQueue; document: Document
 }
 
 /** A page edit keeps the last visible frame until its replacement is complete. */
 export function usePdfPageRaster(options: {
   pdf: () => FPdf; page: () => PdfPage; owner: () => unknown; revision: () => number; dpi: () => number
   includeAnnotations: () => boolean; queue: () => PdfRasterQueue; background: () => boolean
-  editingTextBoxId?: () => string | undefined; enabled: () => boolean; ownerDocument: () => Document | undefined
+  editingTextBoxId?: () => string | undefined; editingContentObjectId?: () => string | undefined; editingContentObjectBody?: () => PdfStructuredContent | undefined
+  editingContentObjectBounds?: () => PdfAnnotationBounds | undefined
+  enabled: () => boolean; ownerDocument: () => Document | undefined
 }) {
   const frame = shallowRef<PdfPageRasterFrame>()
   const loading = ref(false), error = ref('')
@@ -31,12 +35,18 @@ export function usePdfPageRaster(options: {
     const document = options.ownerDocument()
     if (!document || !options.enabled()) return
     return { pdf: options.pdf(), page: options.page(), owner: options.owner(), revision: options.revision(),
-      dpi: options.dpi(), editingTextBoxId: options.editingTextBoxId?.(), includeAnnotations: options.includeAnnotations(), queue: options.queue(), document }
+      dpi: options.dpi(), editingTextBoxId: options.editingTextBoxId?.(), editingContentObjectId: options.editingContentObjectId?.(),
+      editingContentObjectBody: options.editingContentObjectBody?.(),
+      editingContentObjectBounds: options.editingContentObjectBounds?.(),
+      includeAnnotations: options.includeAnnotations(), queue: options.queue(), document }
   }
 
   function matches(context: FrameOwner): boolean {
     return !disposed && options.enabled() && context.pdf === options.pdf() && context.owner === options.owner()
       && context.editingTextBoxId === options.editingTextBoxId?.() && context.page === options.page() && context.revision === options.revision() && context.dpi === options.dpi()
+      && context.editingContentObjectId === options.editingContentObjectId?.()
+      && context.editingContentObjectBody === options.editingContentObjectBody?.()
+      && context.editingContentObjectBounds === options.editingContentObjectBounds?.()
       && context.includeAnnotations === options.includeAnnotations() && context.queue === options.queue()
       && context.document === options.ownerDocument()
   }
@@ -65,12 +75,15 @@ export function usePdfPageRaster(options: {
   }, { flush: 'sync' })
 
   watch([options.pdf, options.page, options.owner, options.revision, options.dpi,
-    options.includeAnnotations, options.queue, options.enabled, options.ownerDocument, () => options.editingTextBoxId?.()], (_value, _previous, cleanup) => {
+    options.includeAnnotations, options.queue, options.enabled, options.ownerDocument, () => options.editingTextBoxId?.(), () => options.editingContentObjectId?.(),
+    () => options.editingContentObjectBody?.(), () => options.editingContentObjectBounds?.()], (_value, _previous, cleanup) => {
     const context = capture()
     if (!context || !owns(context)) { clear(); loading.value = false; error.value = ''; return }
     if (!compatible(context)) clear()
     // Unaffected immutable pages can reuse their frame across another page's edit.
-    if (frame.value && rendered?.page === context.page && rendered.dpi === context.dpi && rendered.editingTextBoxId === context.editingTextBoxId) { loading.value = false; return }
+    if (frame.value && rendered?.page === context.page && rendered.dpi === context.dpi && rendered.editingTextBoxId === context.editingTextBoxId
+      && rendered.editingContentObjectId === context.editingContentObjectId && rendered.editingContentObjectBody === context.editingContentObjectBody
+      && rendered.editingContentObjectBounds === context.editingContentObjectBounds) { loading.value = false; return }
     const controller = new AbortController()
     const { signal } = controller
     pending = controller
@@ -79,7 +92,9 @@ export function usePdfPageRaster(options: {
     error.value = ''
     void context.queue.run(() => {
       if (signal.aborted || !owns(context)) throw new DOMException('PDF page render is stale.', 'AbortError')
-      return context.pdf.renderPage(context.page.id, { dpi: context.dpi, signal, includeAnnotations: context.includeAnnotations, editingTextBoxId: context.editingTextBoxId })
+      return context.pdf.renderPage(context.page.id, { dpi: context.dpi, signal, includeAnnotations: context.includeAnnotations,
+        editingTextBoxId: context.editingTextBoxId, editingContentObjectId: context.editingContentObjectId, editingContentObjectBody: context.editingContentObjectBody,
+        editingContentObjectBounds: context.editingContentObjectBounds })
     }, signal, options.background()).then(raster => {
       if (signal.aborted || !owns(context)) return
       const { width, height, pixels } = raster
@@ -93,7 +108,7 @@ export function usePdfPageRaster(options: {
       canvas.width = width; canvas.height = height
       target.putImageData(image, 0, 0)
       displayed = rendered = context
-      frame.value = { canvas, version: ++version, editingTextBoxId: context.editingTextBoxId }
+      frame.value = { canvas, version: ++version, editingTextBoxId: context.editingTextBoxId, editingContentObjectId: context.editingContentObjectId }
     }).catch(reason => {
       if (!signal.aborted && owns(context)) error.value = reason instanceof Error ? reason.message : '无法显示 PDF 页面。'
     }).finally(() => {

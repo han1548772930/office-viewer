@@ -17,6 +17,8 @@ mod numbering_source;
 mod story;
 #[path = "../table/docx_source_tables.rs"]
 mod tables;
+#[path = "../docx_source_toc.rs"]
+mod toc;
 
 #[cfg(test)]
 #[path = "docx_source_numbering_tests.rs"]
@@ -27,6 +29,9 @@ mod story_tests;
 #[cfg(test)]
 #[path = "../table/docx_source_tables_tests.rs"]
 mod table_tests;
+#[cfg(test)]
+#[path = "../docx_source_toc_tests.rs"]
+mod toc_tests;
 
 const STYLE_LIMIT: usize = 4_096;
 const STYLE_DEPTH_LIMIT: usize = 64;

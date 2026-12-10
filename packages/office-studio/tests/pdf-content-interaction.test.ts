@@ -1,4 +1,4 @@
-import { pdfTextPlacementBounds } from '../src/components/pdf/pdf-content-interaction.ts'
+import { pdfPlacementBounds, pdfPlacementPreview, pdfTextPlacementBounds } from '../src/components/pdf/pdf-content-interaction.ts'
 import { describe, expect, test } from 'vitest'
 import { normalizeContentObject, type PdfContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { hitContentObject, movedObjectBounds, objectControlAt, objectControlLayout, objectCorners, objectFrameCommands, pdfResizeCursor, objectDrawBounds, objectHandleAt, rotatedObjectAngle } from '../src/components/pdf/pdf-content-interaction.ts'
@@ -186,4 +186,27 @@ test('vertical click swaps the clipped horizontal preset but dragging preserves 
   const origin = { x: 0, y: 0 }
   expect(pdfTextPlacementBounds(origin, 600, 800, undefined, true)).toEqual([0, 0, 33 / 600, 132 / 800])
   expect(pdfTextPlacementBounds(origin, 600, 800, { x: .3, y: .2 }, true)).toEqual([0, 0, .3, .2])
+})
+
+test('table placement uses native per-cell defaults and validates the pending picker limits', () => {
+  const spec = { kind: 'table' as const, rows: 3, columns: 4 }
+  const bounds = pdfPlacementBounds(spec, { x: .1, y: .2 }, 400, 600)!
+  expect((bounds[2] - bounds[0]) * 400).toBeCloseTo(288)
+  expect((bounds[3] - bounds[1]) * 600).toBeCloseTo(81)
+  const tiny = pdfPlacementBounds(spec, { x: 1, y: 1 }, 400, 600, { x: 1, y: 1 })!
+  expect((tiny[2] - tiny[0]) * 400).toBeCloseTo(96)
+  expect((tiny[3] - tiny[1]) * 600).toBeCloseTo(54)
+  expect(tiny[2]).toBe(1)
+  expect(tiny[3]).toBe(1)
+  for (const rows of [0, -1, 1.5, 51, NaN]) expect(pdfPlacementBounds({ ...spec, rows }, { x: 0, y: 0 }, 400, 600)).toBeUndefined()
+})
+
+test('rotated table placement keeps physical dimensions and its Canvas preview divides every cell', () => {
+  const spec = { kind: 'table' as const, rows: 3, columns: 4 }
+  const bounds = pdfPlacementBounds(spec, { x: .1, y: .2 }, 600, 400, undefined, 90)!
+  expect((bounds[2] - bounds[0]) * 600).toBeCloseTo(81)
+  expect((bounds[3] - bounds[1]) * 400).toBeCloseTo(288)
+  const commands = pdfPlacementPreview(spec, bounds, 600, 400, 1, 1, '#123456', 'rgba(18,52,86,.06)', 'rgba(18,52,86,.4)', 90)
+  expect(commands.filter(command => command.kind === 'line')).toHaveLength(5)
+  expect(commands[0]).toMatchObject({ kind: 'rect', fill: 'rgba(18,52,86,.06)', dash: [5, 3] })
 })

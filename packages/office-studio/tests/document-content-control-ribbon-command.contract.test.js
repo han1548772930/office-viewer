@@ -9,6 +9,8 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS as UI, DOCUMENT_CONTENT_CONTROL_UI_COMMANDS as EDITOR,
   clearDocumentContentControlEditors } from '../src/api/document-content-control-ribbon-commands.ts'
 import { SET_DOCUMENT_INPUT_SELECTION_OPERATION } from '../src/features/document/model/document-input-session.ts'
+import { createDocumentRibbon } from '../src/components/document/document-ribbon.ts'
+import { createRibbonTranslator } from '../src/i18n/office-i18n.ts'
 
 function fixture({ nested = false, picture = false, rules } = {}) {
   const model = createBlankDocument(); model.id = 'sdt-ribbon-contract'
@@ -39,6 +41,47 @@ function fixture({ nested = false, picture = false, rules } = {}) {
   const invoke = (id, params = {}) => studio.executeCommandSync(id, { unitId: document.id, ...params })
   return { studio, office, document, current, info, history, select, invoke }
 }
+
+test('conditional SDT controls preserve the 1.6.3 source order across every content-control kind', () => {
+  const base = { state: { marks: {}, mixedMarks: [], paragraph: {}, hasSelection: false }, canUndo: false, canRedo: false,
+    outline: false, focus: false, paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: true }
+  const orders = { 'doc-controls-checkbox-style': 0, 'doc-controls-change-picture': 1, 'doc-controls-date-format': 2,
+    'doc-controls-reset-placeholder': 3, 'doc-controls-multiline': 4, 'doc-controls-temporary': 5, 'doc-controls-appearance': 0,
+    'doc-controls-lock': 1, 'doc-controls-properties': 2, 'doc-controls-remove': 3, 'doc-controls-select-parent': -1,
+    'doc-controls-duplicate-item': 0, 'doc-controls-delete-item': 1 }
+  const seen = new Set()
+  for (const type of ['text', 'richText', 'checkbox', 'picture', 'date', 'repeatingSectionItem']) {
+    const tab = createDocumentRibbon({ ...base, selectedContentControl: { id: 'selected', type, placeholder: 'Placeholder', canSelectParent: true } })
+      .find(tab => tab.id === 'content-control')
+    assert.equal(tab.order, 110); assert.deepEqual(tab.groups.map(group => group.order), [0, 1, 2])
+    for (const item of tab.groups.flatMap(group => group.items)) { assert.equal(item.order, orders[item.id], item.id); seen.add(item.id) }
+  }
+  assert.deepEqual([...seen].sort(), Object.keys(orders).sort())
+})
+
+test('repeating row duplication retains its command as an extension while stock actions follow 1.6.3 placement exclusions', () => {
+  const base = { state: { marks: {}, mixedMarks: [], paragraph: {}, hasSelection: false }, canUndo: false, canRedo: false,
+    outline: false, focus: false, paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: true }
+  for (const placement of ['inline', 'block', 'row', 'cell', 'table']) {
+    const selected = { id: 'selected', type: 'repeatingSectionItem', placement, canSelectParent: true, canDuplicateItem: true, canDeleteItem: true }
+    const tab = createDocumentRibbon({ ...base, selectedContentControl: selected }).find(tab => tab.id === 'content-control')
+    const actions = tab.groups.find(group => group.id === 'content-control-actions').items
+    const extensions = tab.groups.find(group => group.id === 'content-control-extensions')?.items ?? []
+    assert.equal(actions.some(item => item.id === 'doc-controls-duplicate-item'), !['row', 'cell', 'table'].includes(placement))
+    assert.equal(actions.some(item => item.id === 'doc-controls-delete-item'), !['cell', 'table'].includes(placement))
+    assert.equal(extensions.length, placement === 'row' ? 1 : 0)
+    if (placement === 'row') {
+      assert.equal(extensions[0].id, 'doc-controls-duplicate-item'); assert.equal(extensions[0].commandId, UI.duplicateItem)
+      assert.deepEqual(extensions[0].gridLayout, { row: 1, column: 1, showLabel: true })
+      const locked = createDocumentRibbon({ ...base, selectedContentControl: { ...selected, disabledCommands: [UI.duplicateItem] } })
+        .find(tab => tab.id === 'content-control').groups.find(group => group.id === 'content-control-extensions').items[0]
+      assert.equal(locked.disabled, true)
+      const translated = createDocumentRibbon({ ...base, selectedContentControl: selected }, createRibbonTranslator('en-US', 'doc'))
+        .find(tab => tab.id === 'content-control').groups.find(group => group.id === 'content-control-extensions')
+      assert.equal(translated.title, 'Extensions')
+    }
+  }
+})
 
 test('an explicit headless SDT alias uses one existing content-history entry and preserves the public canonical facade', () => {
   const state = fixture(), before = cloneModel(state.current())

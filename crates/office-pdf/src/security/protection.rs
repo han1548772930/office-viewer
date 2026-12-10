@@ -82,6 +82,7 @@ pub(crate) enum PdfAccess {
     Export,
     Edit,
     Assemble,
+    CopyPage,
     Owner,
 }
 
@@ -92,6 +93,7 @@ impl PdfFilePermissions {
             PdfAccess::Copy | PdfAccess::Export => self.copy,
             PdfAccess::Edit => self.modify,
             PdfAccess::Assemble => self.assemble,
+            PdfAccess::CopyPage => self.assemble && self.copy,
             PdfAccess::Owner => self.owner,
         }
     }
@@ -361,6 +363,57 @@ mod tests {
 
     const WORKING: usize = 32 * 1024 * 1024;
     const LIMIT: usize = 4 * 1024 * 1024;
+
+    #[test]
+    fn copying_a_native_page_requires_both_reader_copy_and_assembly_permissions() {
+        let plan = [PdfPageSpec::new(Some(0), 240.0, 320.0, 0)];
+        for (copy, assemble) in [(false, true), (true, false), (false, false), (true, true)] {
+            let plain = page_tree::write_pdf(
+                None,
+                &[PdfPageSpec::new(None, 240.0, 320.0, 0)],
+                WORKING,
+                LIMIT,
+            )
+            .expect("build native security fixture");
+            let settings = PdfPermissionSettings {
+                copy,
+                assemble,
+                ..Default::default()
+            };
+            let encrypted =
+                protect_pdf(plain, "copy-reader", "copy-owner", settings, WORKING, LIMIT)
+                    .expect("protect the source with independent operation permissions");
+            let reader = unlock_pdf(
+                encrypted.clone(),
+                "copy-reader",
+                WORKING,
+                PdfAccess::CopyPage,
+                Some(&plan),
+            );
+            if copy && assemble {
+                assert!(
+                    reader.is_ok(),
+                    "both reader permissions authorize page copying"
+                );
+            } else {
+                assert!(
+                    matches!(reader, Err(PdfError::PermissionDenied)),
+                    "either missing permission rejects native page copying"
+                );
+            }
+            assert!(
+                unlock_pdf(
+                    encrypted,
+                    "copy-owner",
+                    WORKING,
+                    PdfAccess::CopyPage,
+                    Some(&plan)
+                )
+                .is_ok(),
+                "an authenticated owner retains full native file access"
+            );
+        }
+    }
 
     #[test]
     fn authenticate_reader_and_owner_preserves_native_aes_security_after_edit() {

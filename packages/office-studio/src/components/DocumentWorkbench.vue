@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import DocumentReviewPanel from './document/DocumentReviewPanel.vue'
-import { DOCUMENT_REVIEW_COMMANDS, isDocumentReviewPanelAction } from '../api/document-revision-commands.ts'
+import { documentReviewActionRequiresWrite } from '../api/document-revision-commands.ts'
 import { documentRevisionState } from '../features/document/model/document-revisions.ts'
 import { isDocumentReviewOnly, nativeDocumentProtectionAllows } from '../features/document/model/document-review-protection'
 import DocumentMailMergePanel from './document/DocumentMailMergePanel.vue'
@@ -29,6 +29,17 @@ import { OFFICE_HISTORY_COMMANDS, canOpenOfficeHistory } from '../features/histo
 import { DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS, DOCUMENT_CONTENT_CONTROL_UI_COMMANDS, documentContentControlRibbonMutationCommand,
   documentContentControlUiRelatedCommand, isDocumentContentControlRibbonCommand, isDocumentContentControlUiCommand,
   type DocumentContentControlRibbonCommandId, type DocumentContentControlUiCommandId, type DocumentContentControlUiRequest } from '../api/document-content-control-ribbon-commands.ts'
+import { DOCUMENT_TABLE_UI_COMMANDS, documentTableUiInput, isDocumentTableUiCommand, resolveDocumentTableUiProperties, type DocumentTableUiCommandId,
+  type DocumentTableUiRequest } from '../api/document-table-ui-commands.ts'
+import { assertDocumentTableRequestData } from '../api/document-table-command-host.ts'
+import { DOCUMENT_WORKBENCH_UI_COMMANDS, documentWorkbenchUiInput, isDocumentWorkbenchUiCommand,
+  type DocumentWorkbenchUiCommandId, type DocumentWorkbenchUiRequest } from '../api/document-workbench-ui-commands.ts'
+import { DOCUMENT_CHART_UI_COMMANDS, documentChartUiInput, documentChartUiCommandAliases, documentChartUiCommandKind,
+  documentChartUiRangeAtSelection, isDocumentChartUiCommand, resolveDocumentChartUiTarget, type DocumentChartUiCommandId, type DocumentChartUiRequest } from '../api/document-chart-ui-commands.ts'
+import { documentChartTypeFromPublicValue } from '../api/document-chart-public-config.ts'
+import { documentChartResourceIds } from '../features/document/charts/document-chart-resources.ts'
+import { documentChartMenuState } from './document/document-chart-menu.ts'
+import { bindWorkbookCommandGuard, workbookCommandGuard, workbookCommandParamsSignature } from '../api/workbook-command-guards.ts'
 import { prepareCollapsedDocumentInputFormat, prepareDocumentClearFormattingInput } from '../api/document-input-commands'
 import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
@@ -44,9 +55,10 @@ import type { DocumentTocLayoutPublication } from '../features/document/toc/docu
 import type { ApiEventMap } from '../api/events'
 import { applyDocumentEditorCommand, type DocumentEditorCommandResult } from '../api/document-editor-commands'
 import { isDocumentClipboardCommand, type DocumentClipboardCommand } from '../api/document-paste-command'
-import { documentHyperlinkTargetLocation, resolveDocumentHyperlinkOperation } from '../api/document-public-body'
+import { documentHyperlinkTargetLocation, documentPublicBodyIndex, resolveDocumentHyperlinkOperation } from '../api/document-public-body'
 import { createBlankDocument } from '../domain/model'
 import DocumentCanvasViewport from './document/DocumentCanvasViewport.vue'
+import type { DocumentFitToWidthOptions } from '../features/document/layout/document-view-scale'
 import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
 import DocumentContentControlPanel from './document/DocumentContentControlPanel.vue'
 import DocumentSignatureFormDialog from './document/DocumentSignatureFormDialog.vue'
@@ -103,7 +115,7 @@ import DocumentTableInsertDialog from './document/DocumentTableInsertDialog.vue'
 import DocumentTablePropertiesDialog, { type DocumentTablePropertiesKind } from './document/DocumentTablePropertiesDialog.vue'
 import { createDocumentTableRibbon, documentTableExtraContextItems, type DocumentTableRibbonContext } from './document/document-table-ribbon'
 import { documentTableCommandState } from '../features/document/commands/table-commands'
-import { isDocumentTableCommand, type DocumentTableCommand, type DocumentTableInsertOptions } from '../features/document/commands/table-command-types'
+import { DOCUMENT_TABLE_COMMAND_IDS, isDocumentTableCommand, type DocumentTableCommand, type DocumentTableInsertOptions } from '../features/document/commands/table-command-types'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../features/document/model/document-table-grid'
 import { documentBlockAncestry, findDocumentBlock, tableForBlock } from '../features/document/model/document-model'
 import WorkbenchRibbon from '../platform/ribbon/WorkbenchRibbon.vue'
@@ -111,9 +123,9 @@ import type { RibbonGroup, RibbonItem, RibbonVariant } from '../platform/ribbon/
 import { useWorkbenchDisplay, workbenchVisibility } from '../platform/workbench-display'
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme'
 import { WorkbenchThemeKey } from '../platform/workbench-theme-colors'
-import { activeOutlineIdForBlock, activeOutlineIdInViewport, buildDocumentOutline, documentOutlineEnabled, documentOutlineParagraphBounds, documentOutlinePlacement, type DocumentOutlineItem } from '../features/document/services/document-outline'
+import { activeOutlineIdForBlock, activeOutlineIdInViewport, buildDocumentOutline, documentOutlineBoundVisible, documentOutlineEnabled, documentOutlineParagraphBounds, documentOutlinePlacement, type DocumentOutlineItem } from '../features/document/services/document-outline'
 import { documentContextItems } from './document/document-context-menu-state'
-import { createDocumentRibbon, documentCommandFromRibbon, documentReviewActionRequiresWrite, documentRibbonSelectionHasCode, documentTableContextMenuItems, documentTocContextMenuItems, type DocumentTocContextActionStates } from './document/document-ribbon'
+import { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode, documentTableContextMenuItems, documentTocContextMenuItems, type DocumentTocContextActionStates } from './document/document-ribbon'
 import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, type DocumentToolbarState } from './document/document-toolbar-state'
 import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } from './document/document-paragraph-settings-state'
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
@@ -126,6 +138,8 @@ import { emptyLayout, lineForPoint, type DocumentLayout } from '../features/docu
 import { findDocumentStoryPage } from '../features/document/layout/document-story-navigation'
 import { createDocumentNumericPageField } from '../features/document/model/document-page-field-result'
 import type { DocumentScrollOffset, DocumentViewportLocation } from '../features/document/layout/document-viewport'
+import type { DocumentPageLayoutType } from '../features/document/layout/document-layout-types'
+import type { DocumentScrollbarConfig } from '../features/document/controllers/document-scrollbar'
 import { blocksFromHtml, cloneDocument, collapsedSelection, documentHtml, documentRunFormatPatch, marksAtPoint, normalizeDocument, orderedSelection, runText, runsForTarget, safeUrl, sameTarget, selectedPlainText, selectionCollapsed, textTargets, type DocumentPoint, type DocumentSelection, type RunPatch } from '../features/document/model/document-model';
 import { DOCUMENT_DEFAULT_TEXT_COLOR, rememberDocumentColors, type DocumentColorMemory } from '../features/document/services/document-colors'
 import { useDocumentPrintEditor } from './document/use-document-print-editor'
@@ -215,7 +229,7 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
   panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
 }
 
-const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { canUndo: undefined, canRedo: undefined, showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { canUndo: undefined, canRedo: undefined, showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
 // Unit disposal can invalidate reactive revision readers before Vue replaces the prop.
 const liveDocumentApi = computed(() => {
   const api = props.documentApi
@@ -338,13 +352,15 @@ const outlineOverride = ref<boolean>()
 const showOutline = computed({ get: () => documentOutlineEnabled(model.value, outlineOverride.value ?? props.showOutline), set: (value: boolean) => { outlineOverride.value = value } })
 const isFocusMode = ref(false)
 const isFullscreen = ref(false)
+let fullscreenRequest = 0
 const workbenchRef = ref<HTMLElement | null>(null)
 const fullscreenDocument = shallowRef<Document>()
 const workbenchWidth = ref(1440)
 const visibleBlockId = ref<string>()
 const outlineNavigationTarget = ref<string>()
 const outlineMode = computed(() => documentOutlinePlacement({ availableWidth: workbenchWidth.value, pageWidth: model.value.page.width, zoom: zoom.value }))
-const outlineParagraphBounds = computed(() => layoutSource.value === model.value ? documentOutlineParagraphBounds(model.value, layout.value.lines) : [])
+const outlineParagraphBounds = computed(() => layoutSource.value === model.value
+  ? documentOutlineParagraphBounds(model.value, layout.value.lines, layout.value.pageLayoutType === 'horizontal') : [])
 const searchStore = useDocumentSearchStore(documentPreferencePinia)
 const searchPreferences = computed(() => searchStore.read(model.value.id ?? 'standalone'))
 function searchPreference<K extends keyof DocumentSearchPreferences>(key: K) {
@@ -443,7 +459,9 @@ const imageOverlayActive = ref(false)
 const tableInsertOpen = ref(false)
 const tableFloatingToolbarOpen = ref(false)
 const tableColors = shallowRef<{ background?: string; border?: string }>({})
-const tableProperties = shallowRef<{ open: boolean; tableId: string; range: DocumentTableCellRange; kind: DocumentTablePropertiesKind; host?: DocumentAuxiliaryBlockHost; type?: 'text' | 'number' | 'date' | 'checkbox' | 'dropdown' }>()
+const tableProperties = shallowRef<{ open: boolean; tableId: string; range: DocumentTableCellRange; kind: DocumentTablePropertiesKind;
+  host?: DocumentAuxiliaryBlockHost; type?: 'text' | 'number' | 'date' | 'checkbox' | 'dropdown'; target?: StructureDialogTarget }>()
+let tablePropertiesClosingTarget: StructureDialogTarget | undefined
 const notice = ref('')
 interface DocumentContextTarget {
   structuredTarget?: DocumentStructuredCanvasTarget
@@ -571,6 +589,7 @@ const latexReadOnly = computed(() => !latexTargetCurrent.value || !!liveDocument
 let latexClosingTarget: StructureDialogTarget | undefined
 const notesPanelOpen = ref(false)
 const fontsPanelOpen = ref(false)
+let fontsPanelOwner: { api?: FDocument; unitId: string; userId: string; workbench: HTMLElement | null } | undefined
 const fontAssetsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
 const notesError = ref('')
@@ -641,19 +660,24 @@ const spelling = useDocumentSpelling({
   locate: (next, host) => { activateSearchSelection(next, host) },
 })
 const { open: spellingOpen, matches: spellingMatches, panelProps: spellingPanelProps, panelEvents: spellingPanelEvents } = spelling
+const mailMergePanelComposing = ref(false)
+const mailMergePanel = ref<InstanceType<typeof DocumentMailMergePanel> | null>(null)
 const mailMerge = useDocumentMailMerge({ studio: () => props.studio, api: () => liveDocumentApi.value,
   permission: () => permissionContext.value,
   model: () => model.value, selection: () => selection.value, host: () => editingHost.value,
-  composing: () => documentInputComposing.value, focus: () => canvasRef.value?.focus(),
+  root: () => workbenchRef.value, panelRoot: () => mailMergePanel.value?.getFocusRoot(), inputEpoch: () => inputStateEpoch,
+  composing: () => documentInputComposing.value, panelComposing: () => mailMergePanelComposing.value, focus: () => canvasRef.value?.focus(),
   select: (next, host) => { activateSearchSelection(next, host) } })
 const { panelOpen: mailMergeOpen, selection: mailMergeSelection, host: mailMergeHost, previewModel: mailMergePreview,
   previewSelection: mailMergePreviewSelection, disabled: mailMergeDisabled, readOnly: mailMergeReadOnly,
   busy: mailMergeBusy, progress: mailMergeProgress, error: mailMergeError, downloads: mailMergeDownloads } = mailMerge
 
 const documentReviewOpen = ref(false)
-let restoreReviewFocus = false
+const documentReviewPanelComposing = ref(false)
+let reviewUiVersion = 0, restoreReviewFocus: (() => void) | undefined
 const documentReviewPanel = ref<InstanceType<typeof DocumentReviewPanel> | null>(null)
-const documentReviewDisabled = computed(() => !liveDocumentApi.value || !canViewDocument.value || !inputStateActive.value || documentInputComposing.value)
+const documentReviewDisabled = computed(() => !liveDocumentApi.value || !canViewDocument.value || !inputStateActive.value
+  || documentInputComposing.value || documentReviewPanelComposing.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.review))
 const documentReviewReadOnly = computed(() => permissionContext.value.readOnly
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'edit').allowed)
 const reviewWritesDisabled = computed(() => documentReviewReadOnly.value || !nativeDocumentProtectionAllows(model.value, 'changeTracking'))
@@ -664,33 +688,76 @@ const documentReviewRevision = computed(() => {
   void model.value; void inputStateVersion.value
   return liveDocumentApi.value?.getModelRevision()
 })
-watch([() => model.value.id, () => props.studio, liveDocumentApi, inputStateActive, canViewDocument, () => permissionContext.value.userId], () => { restoreReviewFocus = false; documentReviewOpen.value = false }, { flush: 'sync' })
-function closeReviewPanel() {
-  restoreReviewFocus = documentReviewOpen.value && !documentReviewDisabled.value
+watch([() => model.value.id, () => props.studio, liveDocumentApi, inputStateActive, canViewDocument, () => permissionContext.value.userId], () => {
+  reviewUiVersion++; restoreReviewFocus = undefined; documentReviewPanelComposing.value = false; documentReviewOpen.value = false
+}, { flush: 'sync' })
+function captureReviewPanelFocus(): (() => void) | undefined {
+  const api = liveDocumentApi.value, source = model.value, studio = props.studio, root = workbenchRef.value, canvas = canvasRef.value
+  if (!api || api.isDisposed || !root || !canvas) return
+  const revision = api.getModelRevision(), history = api.getHistoryGeneration(), session = api.getInputState()
+  const epoch = inputStateEpoch, userId = permissionContext.value.userId, selected = cloneDocumentSelection(selection.value)
+  const host = editingHost.value && cloneModel(editingHost.value), focused = root.ownerDocument.activeElement
+  return () => {
+    try {
+      const latest = api.getInputState(), currentFocus = root.ownerDocument.activeElement
+      if (documentReviewOpen.value || documentReviewDisabled.value || api.isDisposed || api !== liveDocumentApi.value
+        || source !== model.value || studio !== props.studio || root !== workbenchRef.value || canvas !== canvasRef.value
+        || epoch !== inputStateEpoch || userId !== permissionContext.value.userId || userId !== api.getCurrentUserId()
+        || revision !== api.getModelRevision() || history !== api.getHistoryGeneration()
+        || !sameDocumentBlockHost(host, editingHost.value) || JSON.stringify(selected) !== JSON.stringify(selection.value)
+        || (!session ? !!latest : !latest || session.valid !== latest.valid || session.generation !== latest.generation
+          || session.modelRevision !== latest.modelRevision || !sameDocumentInputLocation(session.location, latest.location))
+        || currentFocus && currentFocus !== root.ownerDocument.body && currentFocus !== focused
+          && currentFocus !== root.querySelector('[aria-label="文档文字输入"]')) return
+      canvas.focus()
+    } catch { /* Closing a revision drawer cannot focus a newer owner or input. */ }
+  }
+}
+function closeReviewPanel(): boolean {
+  if (!documentReviewOpen.value) return true
+  if (documentReviewDisabled.value) return false
+  reviewUiVersion++
+  restoreReviewFocus = captureReviewPanelFocus()
   documentReviewOpen.value = false
+  return true
 }
 function reviewPanelClosed() {
-  if (!restoreReviewFocus || documentReviewOpen.value) return
-  restoreReviewFocus = false
-  scheduleInputFocus(() => { if (!documentReviewOpen.value && !documentReviewDisabled.value) canvasRef.value?.focus() })
+  const focus = restoreReviewFocus
+  if (!focus || documentReviewOpen.value) return
+  restoreReviewFocus = undefined
+  scheduleInputFocus(focus)
 }
-function reviewRibbonOperation(params: unknown): void {
+function reviewRibbonOperation(request: DocumentWorkbenchUiRequest): boolean {
   const api = liveDocumentApi.value
-  if (!api || documentReviewDisabled.value) return
-  const action = params && typeof params === 'object' && 'action' in params ? params.action : 'open'
-  if (!isDocumentReviewPanelAction(action) || documentReviewActionRequiresWrite(action) && reviewWritesDisabled.value) return
+  if (!api || documentReviewDisabled.value || !workbenchUiRequestCurrent(api, request)) return false
+  const action = request.action ?? 'open'
+  if (documentReviewActionRequiresWrite(action) && reviewWritesDisabled.value) return false
+  request.assertCurrent()
   if (action === 'toggle') {
-    try { api.setLocalRevisionTracking(!documentReviewTracking.value) }
-    catch (error) { notify(error instanceof Error ? error.message : '未能改变修订跟踪设置。') }
-    return
+    reviewUiVersion++; restoreReviewFocus = undefined
+    try { return api.setLocalRevisionTracking(!documentReviewTracking.value) }
+    catch (error) {
+      if (api === liveDocumentApi.value && request.source === model.value && request.userId === permissionContext.value.userId) {
+        notify(error instanceof Error ? error.message : '未能改变修订跟踪设置。')
+      }
+      return false
+    }
   }
-  const revision = api.getModelRevision()
-  restoreReviewFocus = false
+  const version = ++reviewUiVersion, root = workbenchRef.value
+  restoreReviewFocus = undefined
   documentReviewOpen.value = true
   void nextTick(() => {
-    if (documentReviewOpen.value && api === liveDocumentApi.value && !api.isDisposed && !documentReviewDisabled.value
-      && (!documentReviewActionRequiresWrite(action) || !reviewWritesDisabled.value) && revision === api.getModelRevision()) documentReviewPanel.value?.invoke(action)
+    const assertCurrent = () => {
+      if (version !== reviewUiVersion || root !== workbenchRef.value || !documentReviewOpen.value || documentReviewDisabled.value
+        || !workbenchUiRequestCurrent(api, request) || documentReviewActionRequiresWrite(action) && reviewWritesDisabled.value) {
+        throw new RangeError('审阅动作的文档、选区、参数或界面宿主已改变。')
+      }
+      request.assertCurrent()
+    }
+    try { assertCurrent(); documentReviewPanel.value?.invoke(action, assertCurrent) }
+    catch { /* Superseded or invalidated actions must not run in the current drawer. */ }
   })
+  return true
 }
 
 const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
@@ -706,8 +773,14 @@ const watermarkEditorDisabled = computed(() => !inputStateActive.value || docume
 const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
   pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()), chartThemes: () => chartThemes.value })
-const outlineToggleDisabled = computed(() => !inputStateActive.value || !canViewDocument.value || !chrome.value.leftSidebar
-  || documentCommandLocked('doc.operation.toggle-outline'))
+const outlineToggleDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || !canViewDocument.value || !chrome.value.leftSidebar
+  || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.outline))
+const focusToggleDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || !canViewDocument.value
+  || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.focus))
+const fullscreenToggleDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || !canViewDocument.value
+  || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen) || !workbenchRef.value
+  || (workbenchRef.value.ownerDocument.fullscreenElement
+    ? typeof workbenchRef.value.ownerDocument.exitFullscreen !== 'function' : typeof workbenchRef.value.requestFullscreen !== 'function'))
 const printDisabled = computed(() => !printEditor.canOpen())
 const permissionPanelDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
@@ -768,19 +841,43 @@ const activeLatexFormula = computed(() => legacyStoryActive.value ? undefined : 
 const pages = computed(() => layout.value.pages)
 const footerLocale = computed(() => officeLocale.value.replaceAll('_', '-'))
 const footerSelection = computed(() => !editingHost.value && !legacyStoryActive.value && !selectionCollapsed(selection.value) ? selection.value : undefined)
-const { statistics: footerDocumentStatistics, pending: footerDocumentStatisticsPending } = useDocumentFooterStatistics(() => chrome.value.footer
-  ? { model: model.value, locale: footerLocale.value } : undefined)
-const { statistics: footerSelectionStatistics, pending: footerSelectionStatisticsPending } = useDocumentFooterStatistics(() => chrome.value.footer && footerSelection.value
-  ? { model: model.value, locale: footerLocale.value, selection: footerSelection.value } : undefined)
+const { statistics: footerDocumentStatistics, pending: footerDocumentStatisticsPending } = useDocumentFooterStatistics(() => chrome.value.footer && inputStateActive.value && canViewDocument.value
+  ? { model: model.value, locale: footerLocale.value, permission: permissionContext.value } : undefined)
+const { statistics: footerSelectionStatistics, pending: footerSelectionStatisticsPending } = useDocumentFooterStatistics(() => chrome.value.footer && inputStateActive.value && canViewDocument.value && footerSelection.value
+  ? { model: model.value, locale: footerLocale.value, selection: footerSelection.value, permission: permissionContext.value } : undefined)
 const footerStatisticsOpen = ref(false)
+const footerCurrentPage = ref<number | null>(null)
+let footerPageTimer: ReturnType<typeof setTimeout> | undefined
+function clearFooterPageTimer() {
+  if (footerPageTimer !== undefined) globalThis.clearTimeout(footerPageTimer)
+  footerPageTimer = undefined
+}
+watch([model, liveDocumentApi, workbenchRef, canvasRef, blockHostInspection, inputStateActive, canViewDocument, () => permissionContext.value.userId,
+  () => props.pageLayoutType, () => props.pageMarginLeft, () => props.pageMarginTop, () => props.fitToWidth, () => props.container], () => {
+  clearFooterPageTimer()
+  footerCurrentPage.value = null
+}, { flush: 'sync' })
+watch(canvasRef, () => {
+  // Layout/font generations belong to a Canvas instance, which may be rebuilt
+  // while the document model stays the same.
+  tocLayoutPublication.value = undefined
+  tocLayoutSnapshot.value = undefined
+  layoutSource.value = undefined
+  inspectionLayoutSource.value = undefined
+  for (const listener of tocLayoutListeners) listener()
+}, { flush: 'sync' })
+watch([() => model.value.id, liveDocumentApi, inputStateActive, canViewDocument, () => chrome.value.footer, () => permissionContext.value.userId], () => {
+  footerStatisticsOpen.value = false
+}, { flush: 'sync' })
+onUnmounted(clearFooterPageTimer)
 const footerLayoutPublication = computed(() => {
   const publication = tocLayoutPublication.value
-  return publication?.source === model.value ? publication : undefined
+  return inputStateActive.value && canViewDocument.value && publication?.source === model.value ? publication : undefined
 })
 const footerPhysicalStatistics = computed(() => {
   const publication = footerLayoutPublication.value
   if (footerStatisticsOpen.value && publication?.complete && publication.layout) {
-    return documentPhysicalStatistics(publication.layout, model.value, footerSelection.value)
+    return documentPhysicalStatistics(publication.layout, model.value, footerSelection.value, permissionContext.value)
   }
   return undefined
 })
@@ -798,6 +895,8 @@ const tableRibbonContext = computed<DocumentTableRibbonContext>(() => {
   return { model: editingModel.value, selection: selection.value, permission: permissionContext.value, mode: pageMode.value,
     composing: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !!editingHost.value && storyLinkedToPrevious.value, floatingToolbarOpen: tableFloatingToolbarOpen.value,
     lastBackgroundColor: tableColors.value.background, lastBorderColor: tableColors.value.border,
+    disabledUiCommands: Object.values(DOCUMENT_TABLE_UI_COMMANDS).filter(id => documentCommandLocked(id)),
+    disabledCommands: DOCUMENT_TABLE_COMMAND_IDS.filter(id => documentCommandLocked(id)),
     ...(table && heights?.length === table.rows.length ? { measuredRowHeights: heights } : {}) }
 })
 const tableContextActions = computed<RibbonItem[]>(() => {
@@ -806,7 +905,7 @@ const tableContextActions = computed<RibbonItem[]>(() => {
   const tableItemState = (item: RibbonItem): RibbonItem => {
     const command = documentCommandFromRibbon(item.commandId ?? '', item.params)
     const state = command && isDocumentTableCommand(command) ? documentTableCommandState(editingModel.value, selection.value, command, permissionContext.value) : { available: false, reason: '表格命令无效' }
-    return { ...item, disabled: context.composing || !state.available, disabledReason: state.reason }
+    return { ...item, disabled: context.composing || !state.available || !!item.commandId && context.disabledCommands?.includes(item.commandId), disabledReason: state.reason }
   }
   // Univer TableInsert/TableDeleteMenuItemFactory: submenu disabled only by edit permission; each child checks table selection.
   const basic = documentTableContextMenuItems(createRibbonTranslator(officeLocale.value, 'doc')).map(menu => {
@@ -815,10 +914,12 @@ const tableContextActions = computed<RibbonItem[]>(() => {
   })
   const extra = tab?.groups.flatMap(group => group.items).filter(item => !['doc-table-insert', 'doc-table-delete'].includes(item.id) && !item.hidden).map(item => {
     if (item.inlineComponent) return { ...item, type: 'button' as const, inlineComponent: undefined, commandId: 'doc.operation.open-table-properties',
+      disabled: item.disabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
       children: undefined, params: { tableId: toolbarState.value.table!.blockId, range: { startRow: toolbarState.value.table!.startRow, endRow: toolbarState.value.table!.endRow,
         startColumn: toolbarState.value.table!.startColumn, endColumn: toolbarState.value.table!.endColumn }, kind: item.id === 'doc-table-background' ? 'background' : 'border' } }
     // Width/style selectors are represented by the same complete border form in a menu.
     if (item.type === 'select') return { ...item, type: 'button' as const, commandId: 'doc.operation.open-table-properties',
+      disabled: item.disabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
       params: { tableId: toolbarState.value.table!.blockId, range: { startRow: toolbarState.value.table!.startRow, endRow: toolbarState.value.table!.endRow,
         startColumn: toolbarState.value.table!.startColumn, endColumn: toolbarState.value.table!.endColumn }, kind: 'border' } }
     return item
@@ -967,7 +1068,7 @@ const baseContextMenuActions = computed(() => {
   if (story) return [{
     id: 'doc-context-paragraph-settings', title: translate('doc.context.paragraph-settings', 'Paragraph settings'),
     commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined,
-    disabled: paragraphFormattingDisabled.value, group: 'layout' as const,
+    disabled: paragraphFormattingDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.paragraphSettings), group: 'layout' as const,
   }, ...(documentStoryRangeHasField(resolveSectionHeaderFooter(model.value, story.sectionId), story.story, story) ? [{
     id: 'doc-context-update-fields', title: translate('docs-ui.headerFooter.refreshFields', '更新字段'),
     commandId: 'doc.command.update-selected-fields', params: undefined,
@@ -990,7 +1091,7 @@ const baseContextMenuActions = computed(() => {
   const paragraphSettings = {
     id: 'doc-context-paragraph-settings', title: translate('doc.context.paragraph-settings', 'Paragraph settings'),
     commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined,
-    disabled: paragraphFormattingDisabled.value, group: 'layout' as const,
+    disabled: paragraphFormattingDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.paragraphSettings), group: 'layout' as const,
   }
   const layoutActions = [paragraphSettings]
   if (sectionSettingsVisible.value) layoutActions.push({
@@ -1041,7 +1142,10 @@ const baseContextMenuActions = computed(() => {
     activeBlockId: structured?.id, activeType: structured && ['quote', 'callout', 'code', 'columns'].includes(structured.type) ? structured.type as DocumentStructuredParagraphMenuContext['activeType'] : undefined,
     codeAllowed: structured?.children ? structured.children.every(isDocumentTextBlock) : !!paragraph && isDocumentTextBlock(paragraph),
     columns: columnGroup?.columns, columnGroupId: columnGroup?.id,
-    columnId: columnGroup?.columns?.columns.find(column => !!documentBlockAncestry({ blocks: column.blocks }, paragraphId))?.id }
+    columnId: columnGroup?.columns?.columns.find(column => !!documentBlockAncestry({ blocks: column.blocks }, paragraphId))?.id,
+    chartInsertion: { ...documentChartMenuState(model.value, selection.value, editingHost.value, afterBlockId, permissionContext.value,
+      !inputStateActive.value || documentInputComposing.value || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.insert)
+      || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.legacyEditor)), title: translate('doc.items.doc-insert-chart', '图表') } }
   const paragraphActions = !selection.value.tableSelection && paragraph ? [
     documentStructuredParagraphMenuItems({ paragraphId, disabled: menuContext.disabled, inColumns: menuContext.inColumns })[0]!,
     ...(isDocumentTextBlock(paragraph) && runText(paragraph.runs).length === 0 ? [{ id: 'doc-context-empty-paragraph-insert', type: 'menu' as const, title: '插入内容',
@@ -1148,8 +1252,14 @@ const documentFontList = computed(() => {
 function applyFontAsset(asset: DocumentFontAsset) { execute({ id: 'doc.command.set-font-asset', asset }, false) }
 function removeFontAsset(fontId: string) { execute({ id: 'doc.command.remove-font-asset', fontId }, false) }
 function onFontsPanelClosed() {
-  const source = model.value, api = liveDocumentApi.value
-  scheduleInputFocus(() => { if (!fontsPanelOpen.value && source === model.value && api === liveDocumentApi.value) canvasRef.value?.focus() })
+  const owner = fontsPanelOwner
+  if (!owner || fontsPanelOpen.value) return
+  scheduleInputFocus(() => {
+    if (fontsPanelOwner === owner && !fontsPanelOpen.value && !documentInputComposing.value && owner.api === liveDocumentApi.value
+      && owner.unitId === model.value.id && owner.userId === permissionContext.value.userId && owner.workbench === workbenchRef.value) {
+      fontsPanelOwner = undefined; canvasRef.value?.focus()
+    }
+  })
 }
 let applyingPainter = false
 const painter = shallowRef<{ format: DocumentPainterFormat; continuous: boolean }>()
@@ -1232,7 +1342,7 @@ const ribbonTabs = computed(() => {
   return createDocumentRibbon({
     freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
     printDisabled: printDisabled.value, permissionPanelDisabled: permissionPanelDisabled.value, findDisabled: cannotOpenSearchPanel(),
-    mailMergeDisabled: mailMergeDisabled.value,
+    mailMergeDisabled: mailMergeDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.mailMerge),
     reviewDisabled: documentReviewDisabled.value, reviewReadOnly: reviewWritesDisabled.value,
     reviewTracking: documentReviewTracking.value,
     shapes: {canInsert:shapeEditor.canInsert.value,shape:shapeEditor.selected.value,editable:shapeEditor.editable(),toolbarVisible:shapeEditor.toolbarVisible.value},
@@ -1248,7 +1358,7 @@ const ribbonTabs = computed(() => {
     locale: officeLocale.value,
     direction: officeDirection.value,
     fontSizeNotation: fontSizeNotation.value,
-    fontsDisabled: fontAssetsDisabled.value,
+    fontsDisabled: fontAssetsDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.fontAssets),
     watermarkDisabled: watermarkEditorDisabled.value,
     characterPreferences: characterPreferences.value,
     lastTextColor: colorMemory.value.color, lastHighlightColor: colorMemory.value.highlight,
@@ -1256,6 +1366,7 @@ const ribbonTabs = computed(() => {
     numbering: { canRestart: canRestartDocumentNumbering(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value), canContinue: canContinueDocumentNumbering(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value) },
     listNesting: documentListNestingMenuState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value),
     paragraphFormattingDisabled: paragraphFormattingDisabled.value,
+    paragraphSettingsDisabled: paragraphFormattingDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.paragraphSettings),
     indentation: { canDecrease: canChangeDocumentParagraphIndent(paragraphContext.value.model, paragraphContext.value.selection, -1, permissionContext.value), canIncrease: canChangeDocumentParagraphIndent(paragraphContext.value.model, paragraphContext.value.selection, 1, permissionContext.value) },
     painterActive: !!painter.value, painterUnavailable: !canSamplePainter.value,
     clearFormatting: clearFormattingState.value,
@@ -1273,11 +1384,13 @@ const ribbonTabs = computed(() => {
     tableInsertionRequestScope: `${paragraphSettingsSelectionKey.value}:${permissionContext.value.userId}:${fieldOpenHistoryGeneration.value}`,
     tableInsertionOwner: model.value,
     persistentHistory: persistentHistoryState.value,
-    structureInsertion: structureInsertion.value, chartInsertionDisabled: !chartEditor.canInsert.value,
+    structureInsertion: structureInsertion.value, chartInsertionDisabled: !chartEditor.canInsert.value
+      || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.insert) || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.legacyEditor),
     controlInsertionDisabled: contentControlInsertionLocked.value || !nativeDocumentProtectionAllows(model.value, 'edit'), textControlInsertion: textControlInsertion.value, tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
     imageInsertionDisabled: imageInsertionDisabled.value,
     codeInsertionDisabled: codeDialogComposing.value || !!paragraphContext.value.selection.tableSelection,
-    pageSettingsDisabled: pageSettingsDisabled.value || documentCommandLocked('doc.operation.open-page-settings'),
+    pageSettingsDisabled: pageSettingsDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.pageSettings)
+      || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.legacyPageSettings),
     headerFooterOpenDisabled: !headerFooterNavigationAvailable.value || !headerFooterDefaultLocation.value
       || !canViewHeaderFooterStory(headerFooterDefaultLocation.value),
     textFormattingDisabled: !inputStateActive.value || !textFormattingState.value.available,
@@ -1313,8 +1426,8 @@ const ribbonTabs = computed(() => {
     canUndo: !undoDisabledReason.value, undoDisabledReason: undoDisabledReason.value,
     canRedo: !redoDisabledReason.value, redoDisabledReason: redoDisabledReason.value,
     outline: showOutline.value && chrome.value.leftSidebar && canViewDocument.value, outlineDisabled: outlineToggleDisabled.value,
-    focus: isFocusMode.value,
-    fullscreen: isFullscreen.value,
+    focus: isFocusMode.value, focusDisabled: focusToggleDisabled.value,
+    fullscreen: isFullscreen.value, fullscreenDisabled: fullscreenToggleDisabled.value,
     paper: paperSize.value,
     orientation: orientation.value,
     zoom: zoom.value,
@@ -1454,7 +1567,20 @@ watch(() => liveDocumentApi.value, (api, _previous, onCleanup) => {
 watch([liveDocumentApi, () => model.value.id, inputStateActive], ([api, unitId, enabled], _previous, onCleanup) => {
   if (!api || !enabled || api.id !== unitId) return
   const handle = api.bindContentControlEditor(request => acceptContentControlUiRequest(api, request))
-  onCleanup(() => handle.dispose())
+  const tableHandle = api.bindTableEditor(request => acceptTableUiRequest(api, request))
+  onCleanup(() => { handle.dispose(); tableHandle.dispose() })
+}, { immediate: true, flush: 'sync' })
+watch([liveDocumentApi, () => model.value.id, () => permissionContext.value.userId, inputStateActive], (current, previous) => {
+  if (!current[3] || previous && (current[0] !== previous[0] || current[1] !== previous[1] || current[2] !== previous[2])) {
+    fontsPanelOpen.value = false; fontsPanelOwner = undefined
+  }
+}, { flush: 'sync' })
+watch([liveDocumentApi, () => model.value.id, inputStateActive], ([api, unitId, enabled], _previous, onCleanup) => {
+  if (!api || !enabled || api.id !== unitId) return
+  const handle = api.bindWorkbenchUiEditor({ execute: request => acceptWorkbenchUiRequest(api, request),
+    fullscreen: request => acceptWorkbenchFullscreenRequest(api, request) })
+  const chartHandle = api.bindChartUiEditor({ execute: request => acceptChartUiRequest(api, request) })
+  onCleanup(() => { handle.dispose(); chartHandle.dispose() })
 }, { immediate: true, flush: 'sync' })
 watch(() => liveDocumentApi.value, (api, _previous, onCleanup) => {
   if (!api) return
@@ -1486,6 +1612,13 @@ watch([() => liveDocumentApi.value, () => model.value, () => selection.value, ()
   if (bookmarkPanelOpen.value && bookmarkPanelTarget.value && !structureTargetCurrent(bookmarkPanelTarget.value)) bookmarkPanelOpen.value = false
   if (hyperlinkInfoTarget.value && !structureTargetCurrent(hyperlinkInfoTarget.value.target)) hideHyperlinkInfo()
   if (contentControlPanelOpen.value && !contentControlPropertiesViewCurrent()) closeContentControlProperties(false)
+  const tableTarget = tableProperties.value?.target
+  if (tableProperties.value?.open && tableTarget && (!inputStateActive.value || tableTarget.api !== liveDocumentApi.value
+    || tableTarget.unitId !== model.value.id || tableTarget.userId !== permissionContext.value.userId
+    || !sameDocumentBlockHost(tableTarget.host, editingHost.value) || JSON.stringify(tableTarget.selection) !== JSON.stringify(selection.value)
+    || tableTarget.api?.getHistoryGeneration() !== tableTarget.historyGeneration
+    || tableTarget.api && tableTarget.api.getModelRevision() === tableTarget.revision
+      && tableTarget.api.getInputState()?.generation !== tableTarget.inputGeneration)) setTablePropertiesOpen(false, false)
 }, { flush: 'post' })
 watch(modalOpen, open => { insertModalComposing.value = false; if (!open) abortPictureImageRead() }, { flush: 'sync' })
 
@@ -1685,9 +1818,10 @@ function activateStoryBlockEditing(point?: DocumentSelection) {
   liveDocumentApi.value?.setInputSelection(selection.value, undefined, host)
 }
 function scheduleInputFocus(focus: () => void) {
-  const epoch = inputStateEpoch, documentId = model.value.id, api = liveDocumentApi.value
+  const epoch = inputStateEpoch, documentId = model.value.id, api = liveDocumentApi.value, userId = permissionContext.value.userId, workbench = workbenchRef.value
   void nextTick(() => {
-    if (inputStateActive.value && !imageOverlayActive.value && epoch === inputStateEpoch && documentId === model.value.id && api === liveDocumentApi.value) focus()
+    if (inputStateActive.value && !imageOverlayActive.value && !documentInputComposing.value && epoch === inputStateEpoch
+      && documentId === model.value.id && api === liveDocumentApi.value && userId === permissionContext.value.userId && workbench === workbenchRef.value) focus()
   })
 }
 function captureNoteOverlayFocus(): () => void {
@@ -1940,6 +2074,7 @@ function structureTargetCurrent(target: StructureDialogTarget): boolean {
     && target.api.getModelRevision() === target.revision && target.api.getHistoryGeneration() === target.historyGeneration
 }
 function structuredCanvasTargetCurrent(target: DocumentStructuredCanvasTarget): boolean {
+  if (target.userId !== undefined && target.userId !== permissionContext.value.userId) return false
   return documentStructuredCanvasTargetCurrent(target, { source: model.value, selection: selection.value, host: editingHost.value,
     session: captureInputSession(), requireSession: !!liveDocumentApi.value,
     disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
@@ -1949,6 +2084,13 @@ function onStructuredCanvasCommand(request: DocumentStructuredCanvasCommandReque
 }
 function onStructuredCanvasOperation(request: DocumentStructuredCanvasOperationRequest) {
   if (!structuredCanvasTargetCurrent(request)) return
+  if (isDocumentChartUiCommand(request.id)) {
+    const params = documentChartUiInput(request.params)
+    requestChartUiCommand(request.id, bindWorkbookCommandGuard(params, () => {
+      if (!structuredCanvasTargetCurrent(request)) throw new RangeError('图表上下文的文档或输入位置已改变。')
+    }))
+    return
+  }
   const command = documentLatexCommandFromMenu(request.id, request.params)
   if (command) {
     if (selectedLatexFormula(editingModel.value, request.selection)?.rangeId === command.rangeId) execute(command)
@@ -2517,7 +2659,8 @@ function pageSettingsTargetCurrent() {
 }
 function setPageSettingsOpen(open: boolean, restoreFocus = true) {
   if (open) {
-    if (pageSettingsDisabled.value || documentCommandLocked('doc.operation.open-page-settings') || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
+    if (pageSettingsDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.pageSettings)
+      || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.legacyPageSettings) || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
     pageSettingsClosingFocus = undefined
     pageSettingsError.value = ''
     pageSettingsTarget.value = { unitId: model.value.id, api: liveDocumentApi.value, adapter: props.fieldCacheAdapter,
@@ -2571,7 +2714,7 @@ function applyParagraphSettings(patch: Partial<DocumentParagraphStyle>) {
   execute({ id: 'doc.command.format-paragraph', patch }, false)
 }
 function setParagraphSettingsPanelOpen(open: boolean) {
-  if (open && paragraphFormattingDisabled.value) return
+  if (open && (paragraphFormattingDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.paragraphSettings))) return
   if (open && legacyStoryActive.value) activateStoryBlockEditing()
   if (open) sectionSettingsPanelOpen.value = false
   paragraphSettingsPanelOpen.value = open
@@ -2801,10 +2944,22 @@ function selectComment(commentId: string) {
 }
 function importFile(file: File): false { emit('import-file', file); return false }
 function movePage(direction: -1 | 1) { setActivePage(Math.max(0, Math.min(pages.value.length - 1, activePageIndex.value + direction))) }
-function setActivePage(index: number) {
+function setActivePage(index: number): boolean {
+  if (!inputStateActive.value || documentInputComposing.value || !canViewDocument.value || blockHostInspection.value
+    || !footerLayoutPublication.value?.complete || layoutSource.value !== model.value
+    || !Number.isSafeInteger(index) || index < 0 || index >= pages.value.length) return false
+  const source = model.value, api = liveDocumentApi.value, root = workbenchRef.value, canvas = canvasRef.value
+  const publication = footerLayoutPublication.value, page = pages.value[index], userId = permissionContext.value.userId
+  if (!root?.isConnected || !canvas) return false
+  const current = () => source === model.value && api === liveDocumentApi.value && root === workbenchRef.value
+    && root.isConnected && canvas === canvasRef.value && inputStateActive.value && !documentInputComposing.value
+    && !blockHostInspection.value
+    && canViewDocument.value && userId === permissionContext.value.userId && publication === footerLayoutPublication.value
+    && publication?.complete && layoutSource.value === source && pages.value[index] === page
+  if (!current()) return false
   activePageIndex.value = index
-  if (blockHostInspection.value) { closeStory(false); scheduleInputFocus(() => canvasRef.value?.scrollToPage(index)) }
-  else canvasRef.value?.scrollToPage(index)
+  canvas.scrollToPage(index)
+  return true
 }
 function jumpToHeading(id: string, offset = 0) {
   if (!inputStateActive.value || documentInputComposing.value) return
@@ -2820,13 +2975,15 @@ function jumpToHeading(id: string, offset = 0) {
   if (model.value !== source || liveDocumentApi.value !== api) return
   scheduleInputFocus(() => { canvasRef.value?.scrollToBlock(paragraphId); canvasRef.value?.focus() })
 }
-function onDocumentLayout(value: DocumentLayout, source: DocumentModel) {
+function onDocumentLayout(value: DocumentLayout, source: DocumentModel, canvasOwner?: object) {
+  if (!canvasRef.value || (canvasOwner && canvasOwner !== canvasRef.value.getLayoutOwner()) || source !== model.value) return
   if (value.inspectionHost) {
     if (blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(value.inspectionHost, blockHostInspection.value?.host)) {
       inspectionLayout.value = value; inspectionLayoutSource.value = source
     }
     return
   }
+  if (blockHostInspection.value) return
   layout.value = value
   layoutSource.value = source
 }
@@ -2852,8 +3009,11 @@ function bindTocLayout() {
     return openTocUpdateDialog(selectedTocId.value)
   } })
 }
-function onDocumentLayoutState(publication: DocumentTocLayoutPublication) {
+function onDocumentLayoutState(publication: DocumentTocLayoutPublication, canvasOwner?: object) {
+  if (!canvasRef.value || (canvasOwner && canvasOwner !== canvasRef.value.getLayoutOwner()) || publication.source !== model.value) return
   const previous = tocLayoutPublication.value
+  if (previous?.source === publication.source && (publication.layoutGeneration < previous.layoutGeneration
+    || publication.fontVersion < previous.fontVersion)) return
   tocLayoutPublication.value = publication
   if (previous?.source === publication.source && previous.layoutGeneration === publication.layoutGeneration
     && previous.fontVersion === publication.fontVersion && previous.complete === publication.complete
@@ -2868,18 +3028,37 @@ function onDocumentLayoutState(publication: DocumentTocLayoutPublication) {
   }
   for (const listener of tocLayoutListeners) listener()
 }
-function onViewportChange(location: DocumentViewportLocation) {
+function onViewportChange(location: DocumentViewportLocation, source?: DocumentModel, canvasOwner?: object) {
+  if (canvasOwner && canvasOwner !== canvasRef.value?.getLayoutOwner()) return
   if (blockHostInspection.value) return
+  clearFooterPageTimer()
+  if (!inputStateActive.value || !canViewDocument.value || !canvasRef.value || source !== model.value || layoutSource.value !== source) {
+    footerCurrentPage.value = null
+    return
+  }
+  const api = liveDocumentApi.value, root = workbenchRef.value, canvas = canvasRef.value, userId = permissionContext.value.userId
+  const updatePage = () => {
+    footerPageTimer = undefined
+    if (inputStateActive.value && canViewDocument.value && root?.isConnected && canvas && source === model.value && layoutSource.value === source
+      && api === liveDocumentApi.value && root === workbenchRef.value && canvas === canvasRef.value
+      && userId === permissionContext.value.userId && !blockHostInspection.value) footerCurrentPage.value = location.pageIndex ?? null
+  }
+  if (location.scrollbar !== 'dragging') {
+    if (location.reason === 'scroll') footerPageTimer = globalThis.setTimeout(updatePage, 120)
+    else updatePage()
+  }
+  if (location.pageIndex !== undefined) activePageIndex.value = location.pageIndex
+  const horizontal = layout.value.pageLayoutType === 'horizontal' ? { left: location.left, right: location.right } : undefined
   const target = outlineNavigationTarget.value
   if (target) {
     const heading = outlineParagraphBounds.value.find(candidate => candidate.blockId === target)
     // A short page may not scroll at all; keep the explicitly selected heading
     // while it is visible, including the programmatic scroll emitted by navigation.
-    if (heading && heading.top < location.bottom && heading.bottom > location.top) { visibleBlockId.value = target; return }
+    if (heading && documentOutlineBoundVisible(heading, location.top, location.bottom, horizontal)) { visibleBlockId.value = target; return }
     if (location.reason !== 'scroll') return
     outlineNavigationTarget.value = undefined
   }
-  const outlineId = activeOutlineIdInViewport(outlineItems.value, outlineParagraphBounds.value, location.top, location.bottom)
+  const outlineId = activeOutlineIdInViewport(outlineItems.value, outlineParagraphBounds.value, location.top, location.bottom, horizontal)
   visibleBlockId.value = outlineItems.value.find(item => item.id === outlineId)?.blockId ?? location.firstVisibleParagraphId ?? location.firstVisibleBlockId
 }
 function navigateOutline(item: DocumentOutlineItem) {
@@ -2891,7 +3070,7 @@ function navigateOutline(item: DocumentOutlineItem) {
 }
 function captureDocumentContextTarget(story = currentStoryRange.value): DocumentContextTarget {
   return {
-    ...(!story ? { structuredTarget: captureDocumentStructuredCanvasTarget(model.value, selection.value, editingHost.value, liveDocumentApi.value ? captureInputSession(model.value) : undefined) } : {}),
+    ...(!story ? { structuredTarget: captureDocumentStructuredCanvasTarget(model.value, selection.value, editingHost.value, liveDocumentApi.value ? captureInputSession(model.value) : undefined, permissionContext.value.userId) } : {}),
     fieldRequest: { source: model.value, requestScope: storyActionVersion.value,
       ...(editingHost.value ? { host: { ...editingHost.value } } : {}),
       ...(story ? { story: { ...story } } : { bodySelection: cloneDocumentSelection(selection.value) }) },
@@ -2925,6 +3104,15 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
   }
 }
 function runContextMenuAction(action: { id: string; commandId?: string; params?: unknown }, context: DocumentContextTarget | undefined = documentContextMenu.value) {
+  if (action.commandId && isDocumentChartUiCommand(action.commandId)) {
+    const target = context?.structuredTarget; documentContextMenu.value = undefined
+    if (!target || !structuredCanvasTargetCurrent(target)) return
+    const params = documentChartUiInput(action.params)
+    requestChartUiCommand(action.commandId, bindWorkbookCommandGuard(params, () => {
+      if (!structuredCanvasTargetCurrent(target)) throw new RangeError('图表上下文的文档或输入位置已改变。')
+    }))
+    return
+  }
   const marker = context?.noteMarker
   if (marker && action.commandId === DOCUMENT_NOTE_COMMANDS['edit-body-marker'][marker.kind]) {
     documentContextMenu.value = undefined
@@ -3006,25 +3194,75 @@ function selectDocumentContextMenuItem(info: { key: string | number; commandId?:
     params: typeof config.params === 'function' ? config.params() : config.params ?? info.params ?? action.params }
     : info.commandId ? { ...action, commandId: info.commandId, params: info.params } : action, context)
 }
-function openTableProperties(params?: unknown) {
-  if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !params || typeof params !== 'object' || Array.isArray(params)) return
-  const parsed = documentCommandFromRibbon('doc.command.table-set-background', { ...params, color: null })
-  if (!parsed || !isDocumentTableCommand(parsed)) return
-  const tableId = parsed.tableId ?? toolbarState.value.table?.blockId, block = tableId && findDocumentBlock(editingModel.value, tableId), table = block && tableForBlock(block)
-  if (!tableId || !table) return
-  const requestedKind = 'kind' in params ? params.kind : 'table'
-  if (requestedKind !== 'table' && requestedKind !== 'row' && requestedKind !== 'column' && requestedKind !== 'cell' && requestedKind !== 'header'
-    && requestedKind !== 'type' && requestedKind !== 'move' && requestedKind !== 'background' && requestedKind !== 'border') return
-  const type = 'type' in params ? params.type : undefined
-  tableProperties.value = { open: true, tableId, range: parsed.range ?? documentTableWholeRange(documentTableGrid(table)), kind: requestedKind,
-    ...(editingHost.value ? { host: { ...editingHost.value } } : {}),
-    ...(type === 'text' || type === 'number' || type === 'date' || type === 'checkbox' || type === 'dropdown' ? { type } : {}) }
+function acceptTableUiRequest(api: FDocument, request: DocumentTableUiRequest): boolean {
+  request.assertCurrent()
+  if (api !== liveDocumentApi.value || !inputStateActive.value || request.unitId !== model.value.id || request.source !== model.value
+    || request.userId !== permissionContext.value.userId || api.getCurrentUserId() !== request.userId
+    || api.getModelRevision() !== request.revision || api.getHistoryGeneration() !== request.historyGeneration
+    || !sameDocumentBlockHost(request.host, editingHost.value)) return false
+  if (request.kind === 'toggle-toolbar') { tableFloatingToolbarOpen.value = !tableFloatingToolbarOpen.value; return true }
+  if (documentInputComposing.value || legacyStoryActive.value || !request.tableId || !request.range || !request.propertiesKind
+    || !request.inputSession?.valid || !request.selection || JSON.stringify(request.selection) !== JSON.stringify(selection.value)) return false
+  const target = captureStructureTarget(false)
+  if (!target || !structureTargetCurrent(target)) return false
+  tablePropertiesClosingTarget = undefined
+  tableProperties.value = { open: true, tableId: request.tableId, range: { ...request.range }, kind: request.propertiesKind,
+    host: request.host && { ...request.host }, type: request.columnType, target }
+  return true
+}
+function executeTableUiCommand(id: DocumentTableUiCommandId, params?: unknown): boolean {
+  const api = liveDocumentApi.value
+  if (!inputStateActive.value || api && api.id !== model.value.id) return false
+  try {
+    const values = documentTableUiInput(params)
+    if (!api) {
+      if (!canViewDocument.value || documentCommandLocked(id)) return false
+      if (values.unitId !== undefined && values.unitId !== model.value.id
+        || values.expectedUserId !== undefined && values.expectedUserId !== permissionContext.value.userId
+        || values.expectedRevision !== undefined || values.expectedHistoryGeneration !== undefined || values.inputGeneration !== undefined
+        || Object.hasOwn(values, 'host') && !sameDocumentBlockHost(values.host, editingHost.value)) return false
+      if (id !== DOCUMENT_TABLE_UI_COMMANDS.properties) {
+        const alias = id === DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar ? DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar : DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar
+        if (documentCommandLocked(alias)) return false
+        tableFloatingToolbarOpen.value = !tableFloatingToolbarOpen.value
+        return true
+      }
+      const target = captureStructureTarget(false)
+      if (!target || !structureTargetCurrent(target)) return false
+      const properties = resolveDocumentTableUiProperties(editingModel.value, selection.value, values)
+      if (!properties || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
+        permissionTargetsForBlock(editingModel.value, properties.tableId)).allowed) return false
+      tablePropertiesClosingTarget = undefined
+      tableProperties.value = { open: true, tableId: properties.tableId, range: { ...properties.range }, kind: properties.propertiesKind,
+        host: target.host && { ...target.host }, type: properties.columnType, target }
+      return true
+    }
+    const input = api.getInputState(), host = editingHost.value && { ...editingHost.value }
+    return api.executeTableUiCommand(id, { ...values, host, expectedRevision: api.getModelRevision(),
+      expectedHistoryGeneration: api.getHistoryGeneration(), expectedUserId: api.getCurrentUserId(),
+      ...(input?.valid && input.location.kind === 'body' && sameDocumentBlockHost(input.location.host, host) ? { inputGeneration: input.generation } : {}) })
+  } catch (error) { notify(error instanceof Error ? error.message : String(error)); return false }
 }
 function applyTableProperties(command: DocumentTableCommand) {
-  if (!tableProperties.value || !sameDocumentBlockHost(tableProperties.value.host, editingHost.value)) return
-  if (execute(command, false) && tableProperties.value) tableProperties.value = { ...tableProperties.value, open: false }
+  const dialog = tableProperties.value, target = dialog?.target
+  if (!dialog?.open || !target || !structureTargetCurrent(target) || command.tableId !== dialog.tableId
+    || !sameDocumentBlockHost(dialog.host, editingHost.value)) return
+  const feedback = { selectionCurrent: true }
+  if (execute(command, false, feedback) && tableProperties.value === dialog) {
+    tablePropertiesClosingTarget = feedback.selectionCurrent ? captureStructureTarget(false) : undefined
+    tableProperties.value = { ...dialog, open: false }
+  }
 }
-function closeTableProperties() { scheduleInputFocus(() => canvasRef.value?.focus()) }
+function setTablePropertiesOpen(open: boolean, restoreFocus = true) {
+  const dialog = tableProperties.value
+  if (!dialog) return
+  tablePropertiesClosingTarget = !open && restoreFocus && dialog.target && structureTargetCurrent(dialog.target) ? dialog.target : undefined
+  tableProperties.value = { ...dialog, open }
+}
+function closeTableProperties() {
+  const target = tablePropertiesClosingTarget; tablePropertiesClosingTarget = undefined
+  if (target && structureTargetCurrent(target)) scheduleInputFocus(() => { if (structureTargetCurrent(target)) canvasRef.value?.focus() })
+}
 function insertTableFromDialog(size: { rows: number; columns: number; options?: DocumentTableInsertOptions }) {
   if (!tableInsertOpen.value || tableInsertionDisabled.value) return
   tableInsertOpen.value = false
@@ -3176,6 +3414,7 @@ const freehandStyle = computed(() => freehandTool.value === 'pen' || freehandToo
   ? freehandStyles.value[freehandTool.value] : undefined)
 watch([() => model.value.id, editingHost, freehandEditable], () => { freehandTool.value = 'select' })
 const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentChartEditor({source:()=>model.value,model:()=>editingModel.value,selection:()=>selection.value,host:()=>editingHost.value,session:()=>captureInputSession(),beginSession:()=>captureInputSession(model.value),permission:()=>permissionContext.value,
+  owner:()=>liveDocumentApi.value??props.studio,root:()=>workbenchRef.value,historyGeneration:()=>liveDocumentApi.value?.getHistoryGeneration(),
   assertHostAccess: action => {
     const unitId = model.value.id, studio = props.studio, api = liveDocumentApi.value
     if (unitId) studio?.assertContentReadAllowed(unitId)
@@ -3190,10 +3429,14 @@ const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentC
       else if (unitId) studio?.assertCanExportDocument(unitId)
     }
   },
-  inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value,execute,focus:()=>canvasRef.value?.focus()})
+  inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value||!canViewDocument.value,execute,
+  workerFactory:()=>liveDocumentApi.value?.createAuxiliaryWorker('documentChartData')??props.studio?.createAuxiliaryWorker('documentChartData',model.value.id)
+    ??new Worker(new URL('../features/document/charts/document-chart-data.worker.ts',import.meta.url),{type:'module',name:'office-document-chart-data'}),
+  translate:(key,fallback)=>documentTranslator.value(key,fallback),
+  focus:()=>scheduleInputFocus(()=>canvasRef.value?.focus())})
 const {open:chartPanelOpen,inserting:chartInserting,draft:chartDraft,error:chartError,
   apply:applyChartEditor,remove:removeChartEditor,close:closeChartEditor,closed:closedChartEditor}=chartEditor
-const chartEditorDisabled=computed(()=>!chartPanelOpen.value||!chartEditor.current())
+const chartEditorDisabled=computed(()=>!chartPanelOpen.value||!chartEditor.current()||!chartEditor.dataReady.value)
 function onDrawingSelection(refs:DocumentDrawingRef[]){selectedDrawingRefs.value=refs;if(refs.length){selectedImageId.value=undefined;shapeEditor.select();documentContextMenu.value=undefined}}
 function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=captureInputSession();if(request.source!==model.value||JSON.stringify(request.selection)!==JSON.stringify(selection.value)||!sameDocumentBlockHost(request.host,editingHost.value)||!inputStateActive.value||documentInputComposing.value
   ||request.userId!==undefined&&request.userId!==permissionContext.value.userId
@@ -3202,11 +3445,19 @@ function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=ca
   const selected=selectedDrawingRefs.value,feedback={selectionCurrent:true}
   const accepted=execute({...request.command,...(request.host?{host:request.host}:{})},true,feedback)
   if(accepted&&feedback.selectionCurrent&&selected===selectedDrawingRefs.value&&['doc.command.remove-drawings','doc.command.group-drawings','doc.command.ungroup-drawings'].includes(request.command.id))selectedDrawingRefs.value=[]}
+let chartDrawingUiGuard: { source: DocumentModel; api: FDocument | undefined; refs: DocumentDrawingRef[] } | undefined
 function onDrawingOperation(object:DocumentCanvasDrawing,target:DocumentDrawingUiTarget){const session=captureInputSession();if(object.ref.kind==='chart'&&target.source===model.value&&target.userId===permissionContext.value.userId
   &&inputStateActive.value&&!documentInputComposing.value&&sameDocumentBlockHost(target.host,editingHost.value)&&JSON.stringify(target.selection)===JSON.stringify(selection.value)
   &&target.refs.length===1&&target.refs[0]?.kind==='chart'&&target.refs[0]?.id===object.ref.id
   &&selectedDrawingRefs.value.length===1&&selectedDrawingRefs.value[0]?.kind==='chart'&&selectedDrawingRefs.value[0]?.id===object.ref.id
-  &&(!liveDocumentApi.value||target.session?.valid&&session?.valid&&target.session.generation===session.generation&&target.session.modelRevision===session.modelRevision&&sameDocumentInputLocation(target.session.location,session.location)))chartEditor.show(object.ref.id)}
+  &&(!liveDocumentApi.value||target.session?.valid&&session?.valid&&target.session.generation===session.generation&&target.session.modelRevision===session.modelRevision&&sameDocumentInputLocation(target.session.location,session.location))){
+    const chart=editingModel.value.charts?.find(chart=>chart.id===object.ref.id)
+    if(!chart)return
+    const previous=chartDrawingUiGuard
+    chartDrawingUiGuard={source:model.value,api:liveDocumentApi.value,refs:selectedDrawingRefs.value}
+    try{requestChartUiCommand(DOCUMENT_CHART_UI_COMMANDS.edit,{chartId:documentChartResourceIds(chart).chartId,drawingId:chart.id})}
+    finally{chartDrawingUiGuard=previous}
+  }}
 watch(()=>[model.value.id,liveDocumentApi.value,editingHost.value,permissionContext.value.userId,inputStateActive.value],()=>{selectedDrawingRefs.value=[]},{flush:'sync'})
 function navigateShapeOwner(shape:DocumentDrawingShapeDTO):boolean{
   const point=documentShapePlaceholderIndex(model.value).get(shape.id),scoped=shape.placement.host?documentModelForBlockHost(model.value,shape.placement.host):model.value
@@ -3990,18 +4241,181 @@ function canDocumentPermission(action: 'edit' | 'copy' | 'comment' | 'print' | '
   return decision.allowed
 }
 function syncFullscreen() { isFullscreen.value = workbenchRef.value?.ownerDocument.fullscreenElement === workbenchRef.value }
-async function toggleFullscreen() {
+function workbenchUiRequestCurrent(api: FDocument | undefined, request: DocumentWorkbenchUiRequest): boolean {
+  try { request.assertCurrent() } catch { return false }
+  return api === liveDocumentApi.value && inputStateActive.value && !documentInputComposing.value
+    && request.unitId === model.value.id && request.source === model.value && request.userId === permissionContext.value.userId
+    && canViewDocument.value && !documentCommandLocked(request.commandId)
+}
+function acceptWorkbenchUiRequest(api: FDocument | undefined, request: DocumentWorkbenchUiRequest): boolean {
+  request.assertCurrent()
+  if (!workbenchUiRequestCurrent(api, request)) return false
+  switch (request.commandId) {
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.outline:
+      if (outlineToggleDisabled.value) return false
+      showOutline.value = request.value ?? !showOutline.value
+      return true
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.focus: {
+      if (focusToggleDisabled.value) return false
+      const value = request.value ?? !isFocusMode.value
+      isFocusMode.value = value
+      scheduleInputFocus(() => {
+        if (isFocusMode.value === value && workbenchUiRequestCurrent(api, request)) canvasRef.value?.focus()
+      })
+      return true
+    }
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.fontAssets:
+      if (request.value !== false && fontAssetsDisabled.value) return false
+      if (request.value !== false) fontsPanelOwner = { api, unitId: request.unitId, userId: request.userId, workbench: workbenchRef.value }
+      fontsPanelOpen.value = request.value ?? true
+      return true
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.paragraphSettings:
+      setParagraphSettingsPanelOpen(request.value ?? true)
+      return paragraphSettingsPanelOpen.value === (request.value ?? true)
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.sectionSettings:
+      if (request.value === false) { closeSectionSettings(); return true }
+      if (!sectionSettingsEditable.value) return false
+      paragraphSettingsPanelOpen.value = false; commentsPanelOpen.value = false; sectionSettingsPanelOpen.value = true
+      return true
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.pageSettings:
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.legacyPageSettings:
+      if (documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.pageSettings) || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.legacyPageSettings)) return false
+      setPageSettingsOpen(request.value ?? true)
+      return pageSettingsOpen.value === (request.value ?? true)
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.mailMerge:
+      if (mailMergePanelComposing.value) return false
+      if (request.value === false) { mailMerge.close(); return !mailMergeOpen.value }
+      return mailMerge.open()
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.review:
+      if (request.value === false) return closeReviewPanel()
+      return reviewRibbonOperation(request)
+    default: return false
+  }
+}
+async function acceptWorkbenchFullscreenRequest(api: FDocument | undefined, request: DocumentWorkbenchUiRequest): Promise<boolean> {
+  request.assertCurrent()
+  if (!workbenchUiRequestCurrent(api, request) || fullscreenToggleDisabled.value) return false
   const workbench = workbenchRef.value
-  if (!workbench) return
-  const hostDocument = workbench.ownerDocument
+  if (!workbench) return false
+  const hostDocument = workbench.ownerDocument, requestId = ++fullscreenRequest, entering = !hostDocument.fullscreenElement
   try {
-    if (hostDocument.fullscreenElement) {
-      await hostDocument.exitFullscreen()
+    if (entering) await workbench.requestFullscreen()
+    else await hostDocument.exitFullscreen()
+    if (requestId !== fullscreenRequest || workbench !== workbenchRef.value || !workbenchUiRequestCurrent(api, request)) {
+      if (entering && requestId === fullscreenRequest && hostDocument.fullscreenElement === workbench) await hostDocument.exitFullscreen()
+      return false
+    }
+    syncFullscreen()
+    return true
+  } catch (error) {
+    if (requestId === fullscreenRequest && workbenchUiRequestCurrent(api, request)) notify(error instanceof Error ? error.message : '无法切换全屏')
+    return false
+  }
+}
+function requestWorkbenchUiCommand(id: DocumentWorkbenchUiCommandId, params?: unknown): void {
+  const api = liveDocumentApi.value, source = model.value, userId = permissionContext.value.userId
+  const report = (error: unknown) => {
+    if (api === liveDocumentApi.value && source === model.value && userId === permissionContext.value.userId) notify(error instanceof Error ? error.message : String(error))
+  }
+  try {
+    const guard = workbookCommandGuard(params)
+    guard?.()
+    const input = documentWorkbenchUiInput(params, id), signature = workbookCommandParamsSignature(params), assertParams = () => {
+      guard?.(); documentWorkbenchUiInput(params, id)
+      if (workbookCommandParamsSignature(params) !== signature) throw new RangeError('文档工作台命令参数已改变。')
+    }
+    if (api) {
+      const state = api.getInputState(), request = bindWorkbookCommandGuard({ ...input, expectedRevision: input.expectedRevision ?? api.getModelRevision(),
+        expectedHistoryGeneration: input.expectedHistoryGeneration ?? api.getHistoryGeneration(), expectedUserId: input.expectedUserId ?? userId,
+        ...(state?.valid ? { inputGeneration: input.inputGeneration ?? state.generation } : {}) }, assertParams)
+      if (id === DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen) void api.executeWorkbenchUiCommandAsync(id, request).catch(report)
+      else api.executeWorkbenchUiCommand(id, request)
       return
     }
-    await workbench.requestFullscreen()
+    if (input.unitId !== undefined && input.unitId !== source.id
+      || input.expectedRevision !== undefined || input.expectedHistoryGeneration !== undefined || input.inputGeneration !== undefined
+      || input.expectedUserId !== undefined && input.expectedUserId !== userId) return
+    if (id === DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen && input.value !== undefined) return
+    const epoch = inputStateEpoch, host = editingHost.value && cloneModel(editingHost.value), selected = cloneDocumentSelection(selection.value)
+    const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: source.id, source, userId, value: input.value, action: input.action, revision: 0, historyGeneration: 0,
+      assertCurrent() {
+        assertParams()
+        if (liveDocumentApi.value || source !== model.value || userId !== permissionContext.value.userId || epoch !== inputStateEpoch
+          || !inputStateActive.value || !sameDocumentInputLocation({ kind: 'body', host, selection: selected },
+            { kind: 'body', host: editingHost.value, selection: selection.value })) throw new RangeError('独立文档工作台的宿主或输入位置已改变。')
+      } }
+    if (id === DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen) void acceptWorkbenchFullscreenRequest(undefined, request).catch(report)
+    else acceptWorkbenchUiRequest(undefined, request)
+  } catch (error) { report(error) }
+}
+function acceptChartUiRequest(api: FDocument | undefined, request: DocumentChartUiRequest): boolean {
+  request.assertCurrent()
+  if (api !== liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value
+    || request.source !== model.value || request.unitId !== model.value.id || request.userId !== permissionContext.value.userId
+    || !canViewDocument.value || !sameDocumentBlockHost(request.host, editingHost.value)
+    || documentCommandLocked(request.commandId)
+    || documentChartUiCommandAliases(request.commandId, request.kind).some(documentCommandLocked)) return false
+  const guard = chartDrawingUiGuard
+  if (guard && (guard.api !== api || guard.source !== request.source || guard.refs !== selectedDrawingRefs.value
+    || guard.refs.length !== 1 || guard.refs[0]?.kind !== 'chart' || guard.refs[0]?.id !== request.chart?.id)) return false
+  if (request.kind === 'edit' && !request.chart) return false
+  if (request.kind === 'insert' && request.commandId !== DOCUMENT_CHART_UI_COMMANDS.legacyEditor
+    && (request.host || !request.insertAfterBlockId && ((request.selection ?? selection.value).focus.row !== undefined
+      || (request.selection ?? selection.value).focus.cellBlockId))) return false
+  const options = request.kind === 'insert'
+    ? { type: documentChartTypeFromPublicValue(request.input.defaultChartType ?? request.input.value ?? 4),
+      ...(request.input.defaultTableText !== undefined ? { tableText: request.input.defaultTableText } : {}),
+      ...(request.selection ? { selection: request.selection } : {}),
+      ...(request.insertAfterBlockId ? { insertAfterBlockId: request.insertAfterBlockId } : {}) }
+    : { ...(request.input.route ? { route: request.input.route } : {}) }
+  request.assertCurrent()
+  return chartEditor.show(request.chart?.id, { ...options, assertCurrent: request.assertCurrent })
+}
+function documentChartDialogContainer(): HTMLElement { return workbenchRef.value ?? document.body }
+function requestChartUiCommand(id: DocumentChartUiCommandId, params?: unknown): boolean {
+  const api = liveDocumentApi.value, source = model.value, userId = permissionContext.value.userId
+  try {
+    const guard = workbookCommandGuard(params)
+    guard?.()
+    const input = documentChartUiInput(params), kind = documentChartUiCommandKind(id, input), signature = workbookCommandParamsSignature(params),
+      assertParams = () => {
+        guard?.(); documentChartUiInput(params)
+        if (workbookCommandParamsSignature(params) !== signature) throw new RangeError('图表界面命令参数已改变。')
+      }
+    if (api) {
+      const state = captureInputSession(source)
+      return api.executeChartUiCommand(id, bindWorkbookCommandGuard({ ...input, expectedRevision: input.expectedRevision ?? api.getModelRevision(),
+        expectedHistoryGeneration: input.expectedHistoryGeneration ?? api.getHistoryGeneration(), expectedUserId: input.expectedUserId ?? userId,
+        ...(state?.valid ? { inputGeneration: input.inputGeneration ?? state.generation } : {}) }, assertParams))
+    }
+    if (input.unitId !== undefined && input.unitId !== source.id
+      || input.expectedRevision !== undefined || input.expectedHistoryGeneration !== undefined || input.inputGeneration !== undefined
+      || input.expectedUserId !== undefined && input.expectedUserId !== userId) return false
+    const legacy = id === DOCUMENT_CHART_UI_COMMANDS.legacyEditor,
+      index = kind === 'insert' && !input.insertRange && !legacy ? documentPublicBodyIndex(source) : undefined,
+      insertRange = index && documentChartUiRangeAtSelection(source, selection.value, index)
+    if (index && (editingHost.value || !insertRange)) return false
+    const target = resolveDocumentChartUiTarget(source, kind, insertRange ? { ...input, insertRange } : input, undefined, legacy, index)
+    if (!target) return false
+    if (kind === 'insert' && !input.insertRange && legacy) {
+      target.host = editingHost.value && cloneModel(editingHost.value)
+      target.selection = cloneDocumentSelection(selection.value)
+    }
+    const epoch = inputStateEpoch, host = editingHost.value && cloneModel(editingHost.value), selected = cloneDocumentSelection(selection.value),
+      root = workbenchRef.value
+    const request: DocumentChartUiRequest = { ...target, commandId: id, input, unitId: source.id, source, userId, revision: 0, historyGeneration: 0,
+      assertCurrent() {
+        assertParams()
+        if (liveDocumentApi.value || source !== model.value || userId !== permissionContext.value.userId || epoch !== inputStateEpoch
+          || root !== workbenchRef.value || !inputStateActive.value
+          || !sameDocumentInputLocation({ kind: 'body', host, selection: selected }, { kind: 'body', host: editingHost.value, selection: selection.value })) {
+          throw new RangeError('独立图表工作台的宿主或输入位置已改变。')
+        }
+      } }
+    return acceptChartUiRequest(undefined, request)
   } catch (error) {
-    notify(error instanceof Error ? error.message : '无法切换全屏')
+    if (api === liveDocumentApi.value && source === model.value && userId === permissionContext.value.userId) notify(error instanceof Error ? error.message : String(error))
+    return false
   }
 }
 function notify(message: string) { notice.value = message; emit('notify', message) }
@@ -4545,6 +4959,9 @@ function executeSelectedContentControlRibbonCommand(id: DocumentContentControlRi
   } catch (error) { notify(error instanceof Error ? error.message : String(error)); return false }
 }
 function onRibbonExecute(id: string, params?: unknown) {
+  if (isDocumentWorkbenchUiCommand(id)) { requestWorkbenchUiCommand(id, params); return }
+  if (isDocumentChartUiCommand(id)) { requestChartUiCommand(id, params); return }
+  if (isDocumentTableUiCommand(id)) { executeTableUiCommand(id, params); return }
   if (isDocumentContentControlUiCommand(id)) { executeSelectedContentControlUiCommand(id); return }
   if (isDocumentContentControlRibbonCommand(id) && id !== DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.duplicateItem
     && id !== DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.deleteItem) {
@@ -4572,13 +4989,9 @@ function onRibbonExecute(id: string, params?: unknown) {
     if (style) freehandStyles.value = { ...freehandStyles.value, [style.tool]: style }
     return
   }
-  if (id === DOCUMENT_REVIEW_COMMANDS.open) { reviewRibbonOperation(params); return }
   if (id === DOCUMENT_SPELLING_COMMANDS.open) { openDocumentSpelling(); return }
-  if (id === 'doc.operation.open-mail-merge') { mailMerge.open(); return }
   const extensions = menuExtensions.value
   if (id === INVOKE_WORKBENCH_MENU && extensions) { void extensions.execute(params).catch(error => extensions.reportError(error)); return }
-  if (id === 'doc.operation.open-font-assets') { if (!fontAssetsDisabled.value) fontsPanelOpen.value = true; return }
-  if(id==='doc.operation.open-chart-editor'){chartEditor.show(params&&typeof params==='object'&&'chartId'in params&&typeof params.chartId==='string'?params.chartId:undefined);return}
   if(Object.values(DOCUMENT_SHAPE_UI_COMMANDS).some(value=>value===id)||isDocumentShapeCommand({id})){shapeEditor.dispatch(id,params);return}
   if (isDocumentHeaderFooterCommand(id)) { requestHeaderFooterOperation(id, params); return }
   if (id === DOCUMENT_LATEX_POPUP_OPERATIONS.open || id === DOCUMENT_LATEX_POPUP_OPERATIONS.localOpen) { requestLatexPopup(params); return }
@@ -4586,12 +4999,6 @@ function onRibbonExecute(id: string, params?: unknown) {
   if (id === DOCUMENT_LATEX_TEMPLATE_OPERATION || id === DOCUMENT_LATEX_TEMPLATE_LOCAL_OPERATION) { requestLatexTemplate(params); return }
   if ((id === 'doc.command.unwrap-structured-block' || id === 'doc.command.exit-structured-block' || id === 'doc.command.remove-structured-block')
     && params && typeof params === 'object' && 'blockId' in params && typeof params.blockId === 'string') { execute({ id, blockId: params.blockId }); return }
-  if (id === 'doc.operation.open-table-properties') { openTableProperties(params); return }
-  if (id === 'doc.operation.toggle-table-floating-toolbar') {
-    if (!inputStateActive.value) return
-    tableFloatingToolbarOpen.value = !tableFloatingToolbarOpen.value
-    return
-  }
   if (id === 'ui.operation.activate-format-painter' || id === 'ui.operation.continuous-format-painter') { activatePainter(id === 'ui.operation.continuous-format-painter'); return }
   if (id === 'doc.operation.header-footer-control') { handleStoryAction(params); return }
   if (id === CONTENT_HISTORY_COMMANDS.undo) { requestHistory('undo'); return }
@@ -4730,9 +5137,6 @@ function onRibbonExecute(id: string, params?: unknown) {
       executeSelectedRepeatingItem('doc.command.delete-repeating-section-item', DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.deleteItem)
       break
     }
-    case 'doc.operation.toggle-outline': if (!outlineToggleDisabled.value) showOutline.value = !showOutline.value; break
-    case 'doc.operation.toggle-focus': isFocusMode.value = !isFocusMode.value; void nextTick(() => canvasRef.value?.focus()); break
-    case 'doc.operation.toggle-fullscreen': void toggleFullscreen(); break
     case 'doc.operation.set-zoom':
       if (typeof params !== 'number') break
       if (setZoom(params)) scheduleInputFocus(() => canvasRef.value?.focus())
@@ -4748,15 +5152,6 @@ function onRibbonExecute(id: string, params?: unknown) {
       break
     case 'ui.operation.open-find-dialog': openSearchPanel(); break
     case 'ui.operation.open-replace-dialog': openSearchPanel(true); break
-    case 'doc.operation.open-page-settings':
-      setPageSettingsOpen(true)
-      break
-    case 'sidebar.operation.doc-paragraph-setting-panel': setParagraphSettingsPanelOpen(true); break
-    case 'sidebar.operation.doc-section-setting-panel':
-      if (sectionSettingsEditable.value && !documentCommandLocked(id)) {
-        paragraphSettingsPanelOpen.value = false; commentsPanelOpen.value = false; sectionSettingsPanelOpen.value = true
-      }
-      break
     case 'doc.command.set-paper-size':
       if (pageSettingsDisabled.value) break
       if (params === 'Custom') { setPageSettingsOpen(true); break }
@@ -4830,7 +5225,8 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <DocumentOutline :items="outlineItems" v-if="chrome.leftSidebar && canViewDocument && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
+          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
+            :chart-command-disabled="documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.insert) || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.legacyEditor)"
             :freehand-tool="freehandTool" :freehand-style="freehandStyle" @freehand-exit="freehandTool = 'select'"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
@@ -4846,7 +5242,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             :paste-options-mode="visiblePasteOptions?.mode" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="recentPaste = undefined"
             @selection-committed="applyPainter"
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
-            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @active-page="activePageIndex = $event" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
+            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
         </SplitterPanel>
         <SplitterPanel :size="documentDockOpen ? (commentsPanelOpen ? documentDockWidth : settingsDockWidth) : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
           <aside v-if="paragraphSettingsPanelOpen" class="document-settings-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.paragraph-settings.title', 'Paragraph settings')">
@@ -4884,13 +5280,16 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       :anchor="documentEmbedding" @close="closeDocumentEmbedding" />
     <WorkbenchUIPart part="footer" :unit-id="model.id" />
     <WorkbenchUIPart part="custom-footer" :unit-id="model.id" />
-    <DocumentFooter v-if="chrome.footer" :get-zoom-owner="() => zoomOwner" :active-page="activePageIndex" :page-count="footerLayoutPublication?.complete ? pages.length : undefined"
-      :show-pages="pageMode === 'traditional'" :viewing-selection="!!footerSelection" :locale="footerLocale" :layout-pending="footerLayoutPublication?.pending"
+    <DocumentFooter v-if="chrome.footer && canViewDocument" :get-zoom-owner="() => zoomOwner" :active-page="activePageIndex"
+      :current-page="!blockHostInspection && footerLayoutPublication?.layout && layoutSource === model ? footerCurrentPage : null"
+      :page-count="footerLayoutPublication?.complete ? pages.length : undefined"
+      :page-navigation-disabled="!inputStateActive || documentInputComposing || !canViewDocument || !!blockHostInspection || !footerLayoutPublication?.complete || layoutSource !== model || footerCurrentPage === null"
+      :show-pages="pageMode === 'traditional'" :viewing-selection="!!footerSelection" :locale="footerLocale" :region="officeRegion" :direction="officeDirection" :translate="t" :layout-pending="footerLayoutPublication?.pending"
       :layout-progress="footerLayoutPublication?.progress"
       :document-statistics="footerDocumentStatistics" :selection-statistics="footerSelectionStatistics" :physical-statistics="footerPhysicalStatistics"
       :statistics-pending="footerDocumentStatisticsPending || footerSelectionStatisticsPending" :zoom="zoom" :zoom-disabled="zoomDisabled"
-      :modified="model.modified" :focus-mode="isFocusMode" @statistics-open="footerStatisticsOpen = $event"
-      @navigate="movePage" @zoom="setZoom" @exit-focus="isFocusMode = false" />
+      :modified="model.modified" :focus-mode="isFocusMode" :focus-disabled="focusToggleDisabled" @statistics-open="footerStatisticsOpen = $event"
+      @navigate="movePage" @zoom="setZoom" @exit-focus="onRibbonExecute(DOCUMENT_WORKBENCH_UI_COMMANDS.focus, { value: false })" />
     <DocumentBookmarkDialog :open="bookmarkPanelOpen" :items="bookmarkItems" :editable-ids="bookmarkEditableIds" :can-add="bookmarkSelectionState.available"
       :disabled="!bookmarkPanelCurrent" :error="bookmarkPanelError" :locale="officeLocale.replaceAll('_', '-')" :include-hidden="bookmarkIncludeHidden"
       @update:open="setBookmarkPanelOpen" @update:include-hidden="bookmarkIncludeHidden = $event" @action="onBookmarkAction" @composing="bookmarkPanelComposing = $event" @closed="onBookmarkPanelClosed" />
@@ -4928,16 +5327,18 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
         <Button type="primary" :disabled="insertModalComposing || !insertModalAvailable" @click="confirmModal">{{ t('common.apply', '应用') }}</Button>
       </template>
     </Modal>
-    <DocumentReviewPanel ref="documentReviewPanel" :open="documentReviewOpen" @update:open="open => { if (!open) closeReviewPanel() }" :document-api="liveDocumentApi"
+    <DocumentReviewPanel ref="documentReviewPanel" :open="documentReviewOpen" @update:open="open => { if (!open) requestWorkbenchUiCommand(DOCUMENT_WORKBENCH_UI_COMMANDS.review, { value: false }) }" :document-api="liveDocumentApi"
       :model-revision="documentReviewRevision" :user-id="permissionContext.userId ?? 'local-user'" :read-only="documentReviewReadOnly"
       :navigation-disabled="documentReviewDisabled || legacyStoryActive" :selection="legacyStoryActive ? undefined : selection" :host="editingHost"
-      @navigate="(next, host) => activateSearchSelection(next, host, !!host)" @closed="reviewPanelClosed" />
+      @navigate="(next, host) => activateSearchSelection(next, host, !!host)" @closed="reviewPanelClosed" @composing="documentReviewPanelComposing = $event" />
     <DocumentSpellingPanel v-model:open="spellingOpen" v-bind="spellingPanelProps" v-on="spellingPanelEvents" />
-    <DocumentMailMergePanel :open="mailMergeOpen" :document-api="liveDocumentApi" :selection="mailMergeSelection" :host="mailMergeHost"
-      :read-only="mailMergeReadOnly" :after-close="mailMerge.closed" :output-busy="mailMergeBusy" :output-progress="mailMergeProgress"
-      :output-error="mailMergeError" :downloads="mailMergeDownloads" @update:open="open => { if (!open) mailMerge.close() }"
+    <DocumentMailMergePanel ref="mailMergePanel" :open="mailMergeOpen" :document-api="liveDocumentApi" :selection="mailMergeSelection" :host="mailMergeHost"
+      :read-only="mailMergeReadOnly" :close-disabled="documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.mailMerge) || documentInputComposing"
+      :after-close="mailMerge.closed" :output-busy="mailMergeBusy" :output-progress="mailMergeProgress"
+      :output-error="mailMergeError" :downloads="mailMergeDownloads"
+      @update:open="open => { if (!open) requestWorkbenchUiCommand(DOCUMENT_WORKBENCH_UI_COMMANDS.mailMerge, { value: false }) }"
       @saved="mailMerge.saved" @inserted="mailMerge.inserted" @preview="mailMerge.preview" @output="mailMerge.output"
-      @cancel-output="mailMerge.cancelOutput" @download="mailMerge.download" @error="notify" />
+      @cancel-output="mailMerge.cancelOutput" @download="mailMerge.download" @composing="mailMergePanelComposing=$event" @error="notify" />
     <Modal :open="!!mailMergePreview" title="邮件合并预览" :width="1000" :footer="null" destroy-on-hidden @cancel="mailMerge.closePreview">
       <div v-if="mailMergePreview && mailMergePreviewSelection" style="height: 70vh; overflow: auto">
         <DocumentCanvasViewport :model="mailMergePreview" :selection="mailMergePreviewSelection" :zoom="100" :stories-enabled="true"
@@ -4945,7 +5346,8 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       </div>
     </Modal>
     <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :parser-factory="documentChartParserFactory"
-      :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" :user-id="permissionContext.userId"
+      :route="chartEditor.route.value" :get-container="documentChartDialogContainer"
+      :inserting="chartInserting" :disabled="chartEditorDisabled" :data-preparing="chartEditor.preparingData.value" :error="chartError" :user-id="permissionContext.userId"
       :locale="officeLocale" :region="officeRegion" :direction="officeDirection" :theme-service="workbenchThemeService" :ribbon-variant="ribbonVariant"
       :assert-grid-access="chartEditor.assertGridAccess" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
     <DocumentShapePanels :editor="shapeEditor" />
@@ -4965,8 +5367,9 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
     <DocumentTableInsertDialog v-model:open="tableInsertOpen" :disabled="tableInsertionDisabled" @insert="insertTableFromDialog" />
     <DocumentTablePropertiesDialog v-if="tableProperties" :open="tableProperties.open" :model="editingModel" :selection="selection" :permission="permissionContext"
       :table-id="tableProperties.tableId" :range="tableProperties.range" :kind="tableProperties.kind" :type="tableProperties.type" :composing="tableRibbonContext.composing"
+      :stale="!!tableProperties.target && !structureTargetCurrent(tableProperties.target)" :disabled-commands="tableRibbonContext.disabledCommands"
       :layout="editingLayoutSource === model ? editingLayout : undefined"
-      @update:open="open => { if (tableProperties) tableProperties = { ...tableProperties, open } }" @submit="applyTableProperties" @closed="closeTableProperties" />
+      @update:open="open => setTablePropertiesOpen(open)" @submit="applyTableProperties" @closed="closeTableProperties" />
     <DocumentPageSettings :open="pageSettingsOpen" :page="model.page" :mode="pageMode" :disabled="pageSettingsDisabled" :error="pageSettingsError"
       :document-id="model.id" :history-generation="fieldOpenHistoryGeneration" @update:open="setPageSettingsOpen" @apply="applyPageSetup" @closed="onPageSettingsClosed" />
     <DocumentHeaderFooterPanel :position-locked="documentCommandLocked('doc.command.set-section-setup')" v-model:open="headerFooterPanelOpen" :model="model" :section-id="headerFooterSectionId" :setup="activeSectionSetup" :read-only="!canEditHeaderFooterSection" :editable-stories="editableHeaderFooterStories" @apply="applyHeaderFooter" @position="applyHeaderFooterPosition" @insert-page-field="insertPageField" @closed="canvasRef?.focus()" />

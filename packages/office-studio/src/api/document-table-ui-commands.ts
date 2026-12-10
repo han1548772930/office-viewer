@@ -5,7 +5,7 @@ import { cloneModel } from '../domain/serialization.ts'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableColumnTypeConfig } from '../features/document/model/document-model.ts'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
 import { cloneDocumentInputSession, sameDocumentInputLocation, type DocumentInputSession } from '../features/document/model/document-input-session.ts'
-import { documentModelForBlockHost } from '../features/document/services/document-block-host.ts'
+import { documentModelForBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
 import { documentTableSelection } from '../features/document/commands/table-commands.ts'
 import { assertDocumentTableRange, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
   type DocumentTableCellRange } from '../features/document/model/document-table-grid.ts'
@@ -70,7 +70,7 @@ export function clearDocumentTableEditors(api: OfficeStudio, unitId?: string): v
 export function isDocumentTableUiCommand(id: string): id is DocumentTableUiCommandId {
   return Object.values(DOCUMENT_TABLE_UI_COMMANDS).some(command => command === id)
 }
-function tableUiInput(raw: unknown): DocumentTableUiInput {
+export function documentTableUiInput(raw: unknown): DocumentTableUiInput {
   assertDocumentTableRequestData(raw ?? {})
   if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new TypeError('表格界面命令参数必须是普通对象。')
   const input = cloneModel(raw ?? {}) as DocumentTableUiInput
@@ -84,11 +84,30 @@ function tableUiInput(raw: unknown): DocumentTableUiInput {
     throw new TypeError('表格属性类型无效。')
   }
   if (input.type !== undefined && !['text', 'number', 'date', 'checkbox', 'dropdown'].includes(input.type)) throw new TypeError('表格列类型无效。')
+  if (input.host !== undefined) validateDocumentBlockHost(input.host)
+  if (input.range !== undefined && (!input.range || typeof input.range !== 'object' || Array.isArray(input.range)
+    || ![input.range.startRow, input.range.endRow, input.range.startColumn, input.range.endColumn].every(value => Number.isSafeInteger(value) && value >= 0)
+    || input.range.endRow < input.range.startRow || input.range.endColumn < input.range.startColumn)) throw new TypeError('表格属性范围无效。')
   return input
+}
+/** The API and modelValue-only workbench resolve the same logical table range. */
+export function resolveDocumentTableUiProperties(scoped: DocumentModel, selection: DocumentSelection | undefined, raw: unknown):
+  { tableId: string; range: DocumentTableCellRange; propertiesKind: DocumentTableUiPropertiesKind;
+    columnType?: DocumentTableColumnTypeConfig['type']; selection: DocumentSelection } | undefined {
+  const input = documentTableUiInput(raw), selected = selection && documentTableSelection(scoped, selection), tableId = input.tableId ?? selected?.blockId
+  const block = tableId && findDocumentBlock(scoped, tableId), table = block && tableForBlock(block)
+  if (!tableId || !table) return undefined
+  const grid = documentTableGrid(table), range = input.range ?? (selected?.blockId === tableId ? {
+    startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn,
+  } : documentTableWholeRange(grid))
+  assertDocumentTableRange(grid, range)
+  const expanded = expandDocumentTableRange(grid, range)
+  return { tableId, range: expanded, propertiesKind: input.kind ?? 'table', columnType: input.type,
+    selection: selection ? cloneModel(selection) : createDocumentTableViewSelection(scoped, tableId, expanded, 'range') }
 }
 function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
   if (!isDocumentTableUiCommand(id)) return undefined
-  const input = tableUiInput(raw), unitId = input.unitId ?? api.activeDocumentId, source = unitId && api.getDocumentModel(unitId)
+  const input = documentTableUiInput(raw), unitId = input.unitId ?? api.activeDocumentId, source = unitId && api.getDocumentModel(unitId)
   if (!source) return undefined
   const revision = api.getDocumentRevision(unitId), history = api.editor.history.units[unitId], historyGeneration = api.editor.history.captureSavepoint(unitId).generation
   const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state), userId = api.currentUserId
@@ -103,7 +122,7 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
     throw new RangeError('表格界面命令的文档、用户、历史或输入位置已改变。')
   }
   return { unitId, input, source, scoped, revision, historyGeneration, session, userId, host, owner, assertCurrent() {
-    tableUiInput(raw)
+    documentTableUiInput(raw)
     const latest = api.getDocumentInputState(unitId)
     if (api.isDisposed || api.getDocumentModel(unitId) !== source || api.getDocumentRevision(unitId) !== revision
       || api.currentUserId !== userId || api.editor.history.units[unitId] !== history
@@ -134,17 +153,10 @@ export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
       host: host && cloneModel(host), selection: selection && cloneModel(selection), inputSession: session && cloneDocumentInputSession(session),
       assertCurrent: target.assertCurrent }
     if (id === DOCUMENT_TABLE_UI_COMMANDS.properties) {
-      const selected = selection && documentTableSelection(scoped, selection), tableId = input.tableId ?? selected?.blockId
-      const block = tableId && findDocumentBlock(scoped, tableId), table = block && tableForBlock(block)
-      if (!tableId || !table) return false
-      const grid = documentTableGrid(table), range = input.range ?? (selected?.blockId === tableId ? {
-        startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn,
-      } : documentTableWholeRange(grid))
-      assertDocumentTableRange(grid, range)
-      request.tableId = tableId; request.range = expandDocumentTableRange(grid, range); request.propertiesKind = input.kind ?? 'table'
-      request.columnType = input.type
-      request.selection ??= createDocumentTableViewSelection(scoped, tableId, request.range, 'range')
-      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(scoped, tableId))
+      const properties = resolveDocumentTableUiProperties(scoped, selection, input)
+      if (!properties) return false
+      Object.assign(request, properties)
+      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(scoped, properties.tableId))
     } else {
       const alias = id === DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar ? DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar : DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar
       if (api.getCommandDisabledReasons(alias, unitId).length) return false

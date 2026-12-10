@@ -1,6 +1,7 @@
 import { shallowRef, type Component, type ComputedRef, type InjectionKey } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { Disposable } from '../../api/events'
+import { workbookCommandGuard } from '../../api/workbook-command-guards.ts'
 import { pdfUnitsFor } from '../../api/pdf-facade.ts'
 import { WorkbenchFontCatalog, type OfficeFontCatalogInput } from './workbench-font-catalog'
 import type { OfficeFontList } from './ribbon-fonts'
@@ -275,11 +276,13 @@ export class WorkbenchMenuRegistry {
   captureInvocation(params: unknown): { unitId: string; assertCurrent(): void } {
     this.alive()
     const invocation = invocationInput(params)
+    const guard = workbookCommandGuard(params)
     if (invocation.unitId) {
       const context = pdfUnitsFor(this.api).captureView(invocation.unitId)
       const registrationVersion = this.version.value, signature = JSON.stringify(invocation)
       return { unitId: invocation.unitId, assertCurrent: () => {
         this.alive()
+        guard?.()
         context.assertCurrent()
         if (registrationVersion !== this.version.value || signature !== JSON.stringify(invocationInput(params))) {
           throw new Error('菜单的工作台、参数、内容或权限已更改。')
@@ -293,6 +296,7 @@ export class WorkbenchMenuRegistry {
       registrationVersion = this.version.value, signature = JSON.stringify(invocationInput(params))
     return { unitId, assertCurrent: () => {
       this.alive()
+      guard?.()
       invocationInput(params)
       if (kind !== this.api.editor.state.activeKind || unitId !== (kind === 'workbook' ? this.api.activeWorkbookId : this.api.activeDocumentId)
         || owner !== (kind === 'workbook' ? this.api.getWorkbookModel(unitId) : this.api.getDocumentModel(unitId))

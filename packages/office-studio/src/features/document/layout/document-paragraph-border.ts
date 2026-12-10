@@ -49,6 +49,7 @@ export function documentParagraphBorderPlan(blocks: readonly DocumentBlock[], in
 export function bindDocumentParagraphBorderFrame(line: LayoutLine, left: number, width: number,
   geometry: { indent: number; firstIndent: number; rightIndent: number }, top?: number, bottom?: number): void {
   const inset = Math.min(geometry.indent, geometry.firstIndent)
+  line.paragraphOriginXOffset = left - line.x
   line.paragraphBorderFrame = { xOffset: left + inset - line.x, width: Math.max(1, width - inset - geometry.rightIndent),
     ...(top === undefined ? {} : { topOffset: top - line.y }), ...(bottom === undefined ? {} : { bottomOffset: bottom - line.y }) }
 }

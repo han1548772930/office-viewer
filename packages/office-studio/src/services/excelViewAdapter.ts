@@ -147,6 +147,8 @@ export interface ExcelSheetView {
   /** null explicitly clears an existing override in view patches. */
   gridlinesColor?: string | null
   visible?: boolean
+  /** Preserved worksheet visibility; very hidden sheets are absent from Unhide. */
+  hiddenState?: 0 | 1 | 2
   defaultColumnWidth?: number
   defaultRowHeight?: number
   defaultRowAutoHeight?: boolean
@@ -271,7 +273,11 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         tableFilterHeaders: (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && table.showHeaderRow && table.showAutoFilter !== false)
           .map(table => ({ row: table.range.startRow, columns: table.columns.flatMap((column, index) => column.showFilterButton === false ? [] : [table.range.startCol + index]) })),
         showGridlines: sheet.showGridlines, zoom: sheet.zoom, zoomToFit: sheet.zoomToFit, chartSheet: readChartSheet(sheet),
-        gridlinesColor: sheet.gridlinesColor ?? null, visible: sheet.visible,
+        gridlinesColor: sheet.gridlinesColor ?? null,
+        visible: sheet.visible === false || sheet.metadata?.hiddenState === 1 || sheet.metadata?.hiddenState === 2
+          || sheet.metadata?.hiddenState === 'hidden' || sheet.metadata?.hiddenState === 'veryHidden' ? false : sheet.visible,
+        hiddenState: sheet.metadata?.hiddenState === 2 || sheet.metadata?.hiddenState === 'veryHidden' ? 2
+          : sheet.metadata?.hiddenState === 1 || sheet.metadata?.hiddenState === 'hidden' || sheet.visible === false ? 1 : 0,
         defaultColumnWidth: sheet.defaultColumnWidth, defaultRowHeight: sheet.defaultRowHeight,
         defaultRowAutoHeight: sheet.defaultRowAutoHeight,
         date1904: workbook.date1904,
@@ -520,6 +526,16 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
           : Object.hasOwn(source, 'autoFilter') ? undefined
             : original?.autoFilter ? cloneModel(original.autoFilter) : undefined,
       }
+      if (source.hiddenState !== undefined || source.visible !== undefined) {
+        if (source.hiddenState !== undefined && source.hiddenState !== 0 && source.hiddenState !== 1 && source.hiddenState !== 2) throw new TypeError('工作表隐藏状态无效。')
+        const priorVeryHidden = original?.metadata?.hiddenState === 2 || original?.metadata?.hiddenState === 'veryHidden'
+        // Preserve the accepted visible patch contract. hiddenState retains the
+        // hidden/veryHidden distinction when the view explicitly stays hidden.
+        const hiddenState = source.visible === true ? 0 : source.visible === false
+          ? source.hiddenState === 2 || source.hiddenState === undefined && priorVeryHidden ? 2 : 1 : source.hiddenState ?? 0
+        if (hiddenState !== 0 || next.metadata?.hiddenState !== undefined) next.metadata = { ...next.metadata, hiddenState }
+        next.visible = hiddenState === 0
+      }
       const sortInfo = normalizeWorksheetSortState(Object.hasOwn(source, 'sortInfo') ? source.sortInfo : original?.sortInfo)
       const legacySortHint = normalizeLegacySortHint(Object.hasOwn(source, 'legacySortHint') ? source.legacySortHint : original?.legacySortHint)
       const legacyQueryTables = normalizeLegacyQueryTables(Object.hasOwn(source, 'legacyQueryTables') ? source.legacyQueryTables : original?.legacyQueryTables)
@@ -623,6 +639,7 @@ function clonePivotTableModel(pivot: PivotTableModel): PivotTableModel {
     options: { ...pivot.options },
     outputRange: pivot.outputRange ? { ...pivot.outputRange } : undefined,
     generatedCellKeys: pivot.generatedCellKeys ? [...pivot.generatedCellKeys] : undefined,
+    axisOutput: pivot.axisOutput ? cloneModel(pivot.axisOutput) : undefined,
     drillDownMap: pivot.drillDownMap ? Object.fromEntries(Object.entries(pivot.drillDownMap).map(([key, entry]) => [key, {
       ...entry,
       fieldFilters: { ...entry.fieldFilters },

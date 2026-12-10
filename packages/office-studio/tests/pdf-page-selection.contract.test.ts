@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { dropPdfPageSelection, pdfThumbnailSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
+import { dropPdfPageSelection, pdfThumbnailSelection, reconcilePdfThumbnailSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
 describe('PDF organizer selected-page movement', () => {
   const pages: PdfPage[] = ['a', 'b', 'c', 'd', 'e'].map((id, sourceIndex) => ({ id, sourceIndex, width: 200, height: 300, rotation: 0 }))
+  it('initially selects the active page and keeps a surviving group when the reading page changes', () => {
+    const initial = reconcilePdfThumbnailSelection(pages, new Set(), '', 'b')
+    expect([...initial.ids]).toEqual(['b'])
+    expect(initial.anchor).toBe('b')
+    const next = reconcilePdfThumbnailSelection(pages, new Set(['d', 'b', 'missing']), 'missing', 'a')
+    expect([...next.ids]).toEqual(['b', 'd'])
+    expect(next.anchor).toBe('d')
+    const remaining = reconcilePdfThumbnailSelection(pages.filter(page => page.id !== 'b'), new Set(['b']), 'b', 'c')
+    expect([...remaining.ids]).toEqual(['c'])
+    expect(remaining.anchor).toBe('c')
+    expect([...reconcilePdfThumbnailSelection(pages, new Set(), '', 'missing').ids]).toEqual([])
+  })
   it('extends backwards from the last toggle and does not union a Ctrl+Shift range', () => {
     const first = pdfThumbnailSelection(pages, new Set(), '', 'e')
     const next = pdfThumbnailSelection(pages, first.ids, first.anchor, 'd', true)

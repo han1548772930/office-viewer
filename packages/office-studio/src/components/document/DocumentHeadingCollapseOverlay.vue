@@ -54,7 +54,9 @@ function activate(event: MouseEvent, section: DocumentHeadingSection) {
   tooltipId.value = undefined
   emit('command', { id: SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, paragraphId: section.paragraphId, collapsed: !section.collapsed })
 }
-watch([() => props.model, () => props.disabled, () => props.viewport.scrollLeft, () => props.viewport.scrollTop, () => props.viewport.zoom],
+watch([() => props.model, () => props.layout, () => props.disabled, () => context.value.userId,
+  () => props.viewport.scrollLeft, () => props.viewport.scrollTop, () => props.viewport.zoom,
+  () => props.viewport.width, () => props.viewport.height, () => props.viewport.pageAlign, () => props.viewport.pagePaddingX],
   () => { pressed.value = undefined; tooltipId.value = undefined })
 </script>
 

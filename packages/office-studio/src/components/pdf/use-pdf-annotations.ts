@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAnnotationKind, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
@@ -43,6 +43,7 @@ export function usePdfAnnotations(options: {
   const error = ref('')
   const dialog = computed(() => request.value?.value)
   let focusOwner: (() => void) | undefined
+  let disposed = false
 
   const annotations = computed(() => {
     void options.revision.value
@@ -60,7 +61,7 @@ export function usePdfAnnotations(options: {
   }
 
   function sameView(owner: Context): boolean {
-    return options.visible() && !owner.studio.isDisposed && owner.pdf === options.pdf() && owner.studio === options.studio()
+    return !disposed && options.visible() && !owner.studio.isDisposed && owner.pdf === options.pdf() && owner.studio === options.studio()
       && owner.userId === owner.studio.currentUserId && owner.page.id === options.page()?.id && owner.pdf.can('view')
   }
 
@@ -83,8 +84,11 @@ export function usePdfAnnotations(options: {
   }
 
   function restoreSoon(): void {
+    const owner = capture(), revision = owner?.pdf.getRevision(), selected = selectedId.value
     const restore = options.captureFocus()
-    void nextTick(() => { if (!request.value) restore() })
+    void nextTick(() => {
+      if (owner && !request.value && sameView(owner) && owner.pdf.getRevision() === revision && selectedId.value === selected) restore()
+    })
   }
 
   function select(id: string, openPanel = true): void {
@@ -97,10 +101,12 @@ export function usePdfAnnotations(options: {
   function create(input: PdfAnnotationInput, selectNew = false): boolean {
     const owner = capture()
     if (!owner || !owns(owner)) return false
+    const previousMode = mode.value, previousSelection = selectedId.value, previousRequest = request.value
     try {
       const id = owner.pdf.addAnnotation(owner.page.id, { ...input, author: input.author ?? owner.userId })
       if (!id) return false
-      if (sameView(owner)) {
+      if (sameView(owner) && owner.pdf.getRevision() === owner.revision + 1
+        && mode.value === previousMode && selectedId.value === previousSelection && request.value === previousRequest) {
         options.clearSelection()
         if (selectNew) select(id, false)
         restoreSoon()
@@ -157,10 +163,15 @@ export function usePdfAnnotations(options: {
     const owner = capture()
     const stamp = PDF_BUILTIN_STAMPS.find(entry => entry.name === (requested ?? lastStamp.value))
     if (!owner || !stamp || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
-    const placed = create({ kind: 'stamp', stampName: stamp.name, color: stamp.color, bounds: pdfStampBounds(stamp.name, point, owner.page),
+    const bounds = pdfStampBounds(stamp.name, point, owner.page), previousMode = mode.value, previousRequest = request.value
+    if (!bounds) return false
+    const placed = create({ kind: 'stamp', stampName: stamp.name, color: stamp.color, bounds,
       ...(stamp.group === 'dynamic' ? { stampDate: pdfStampDate(new Date()) } : {}),
     }, true)
-    if (placed && sameView(owner)) { mode.value = null; lastStamp.value = stamp.name }
+    if (placed && sameView(owner) && owner.pdf.getRevision() === owner.revision + 1
+      && mode.value === previousMode && request.value === previousRequest) {
+      mode.value = null; lastStamp.value = stamp.name
+    }
     return placed
   }
 
@@ -264,6 +275,7 @@ export function usePdfAnnotations(options: {
     if (selectedId.value && !selected.value) selectedId.value = ''
   })
   watch(() => options.pdf(), () => { panelOpen.value = false; show.value = true; styles.value = {}; lastStamp.value = 'D_Approved' })
+  onScopeDispose(() => { disposed = true; stop(); selectedId.value = ''; panelOpen.value = false; close(false) })
 
   return { mode, lastKind, lastStamp, style, show, panelOpen, annotations, selected, dialog, error, activate, applyMarker, stop, finishInk, placeNote, placeStamp, moveStamp,
     select, clearSelection, edit, remove, reply, resolve, canResolve, settings, setInkColor, submitLocked, submit, close, closed }

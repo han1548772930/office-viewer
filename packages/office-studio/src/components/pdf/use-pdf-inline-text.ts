@@ -1,12 +1,13 @@
 ﻿import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { PDF_COMMANDS, type FPdf, type PdfContentObject } from '../../api/pdf-facade.ts'
-import type { PdfBlockTextStyle, PdfParagraphStyle, PdfStructuredContent, PdfTableCellStyle, PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
+import type { PdfBlockTextStyle, PdfParagraphStyle, PdfStructuredContent, PdfTableCellStyle, PdfTableTheme, PdfTextListStyle } from '../../features/pdf/pdf-structured-content.ts'
+import { formatPdfTextList, pdfTextRecordListStyle } from '../../features/pdf/pdf-text-formatting.ts'
 import { formatPdfTableCell } from '../../features/pdf/pdf-table-formatting.ts'
 import { nextPdfRecordId, normalizePdfStructuredContent, normalizePdfTextRuns, pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
 import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
-import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, pdfListItemLevelRange, pdfTextRecordStyleAt,
-  setPdfListItemLevel, setPdfTextRecordRangeStyle, splitPdfTextRecord, validatePdfTextRecordSelection } from '../../features/pdf/pdf-structured-records.ts'
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, enterPdfTextRecord, pdfListItemLevelRange, pdfTextRecordStyleAt,
+  setPdfListItemLevel, setPdfTextRecordRangeStyle, validatePdfTextRecordSelection } from '../../features/pdf/pdf-structured-records.ts'
 import { navigatePdfTableCell, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { isPlainPdfTextBoxContent, pdfTextBoxContent, pdfTextBoxText } from '../../features/pdf/pdf-text-box-content.ts'
 import { changePdfInlineRecord, pdfInlineAppearance, pdfInlineRecordAtPoint, pdfInlineRecords } from './pdf-inline-record.ts'
@@ -16,6 +17,7 @@ import { pdfInlinePlacement } from './pdf-inline-record.ts'
 
 interface Draft {
   object: PdfContentObject; value: string; composing: boolean; body?: PdfStructuredContent; initialBody?: PdfStructuredContent
+  initialBounds: PdfContentObject['bounds']; autoFitOverflow?: boolean
   recordId?: string; records: readonly PdfContentRecordLayout[]; layoutBody?: PdfStructuredContent; focusVersion: number; caret?: number
   selection: { start: number; end: number }
 }
@@ -23,6 +25,7 @@ interface Draft {
 export function usePdfInlineText(host: {
   pdf: () => FPdf; studio: () => OfficeStudio; pageId: () => string; revision: () => number
   allowed: () => boolean; selectedId?: () => string | undefined
+  zoom?: () => number
   focus: () => void; report: (reason: unknown) => void
 }) {
   const draft = shallowRef<Draft>()
@@ -36,6 +39,7 @@ export function usePdfInlineText(host: {
   let task: AbortController | undefined
   let reflowTask: AbortController | undefined
   let reflowTimer: ReturnType<typeof setTimeout> | undefined
+  let pendingCommit: { owner: NonNullable<typeof origin>; body: PdfStructuredContent; focus: boolean } | undefined
   function owned(): boolean {
     return !!origin && !origin.studio.isDisposed && origin.pdf === host.pdf() && origin.studio === host.studio()
       && origin.pageId === host.pageId() && origin.userId === origin.studio.currentUserId
@@ -50,7 +54,7 @@ export function usePdfInlineText(host: {
     reflowTask?.abort(); reflowTask = undefined
   }
   function abort(): void { abortReflow(); task?.abort(); task = undefined; busy.value = false }
-  function clear(): void { abort(); origin = undefined; draft.value = undefined; pendingStyle.value = undefined }
+  function clear(): void { abort(); origin = undefined; draft.value = undefined; pendingStyle.value = undefined; pendingCommit = undefined }
   function cancel(): void { clear(); host.focus() }
   function commit(focus = false): boolean {
     const editing = draft.value, owner = origin
@@ -62,7 +66,7 @@ export function usePdfInlineText(host: {
     if (editing.composing || locked.value) return false
     publishing = true
     try {
-      let patch: { body: PdfStructuredContent } | { text: string } | undefined
+      let patch: Partial<Pick<PdfContentObject, 'body' | 'text' | 'bounds'>> | undefined
       if (editing.body) {
         if (editing.body !== editing.initialBody
           && JSON.stringify(normalizePdfStructuredContent(editing.body)) !== JSON.stringify(normalizePdfStructuredContent(editing.initialBody!))) {
@@ -70,6 +74,15 @@ export function usePdfInlineText(host: {
             && isPlainPdfTextBoxContent(editing.body) ? { text: pdfTextBoxText(editing.body) } : { body: editing.body }
         }
       } else if (editing.value !== editing.object.text) patch = { text: editing.value }
+      const resized = editing.initialBounds.some((value, index) => Math.abs(value - editing.object.bounds[index]!) > 1e-10)
+      if (resized) patch = { ...patch, bounds: editing.object.bounds }
+      if (patch && editing.body && autoFits(editing.object, editing.body) && editing.layoutBody !== editing.body) {
+        pendingCommit = { owner, body: editing.body, focus }
+        if (reflowTimer !== undefined) clearTimeout(reflowTimer)
+        reflowTimer = undefined
+        if (!reflowTask) void reflow()
+        return false
+      }
       if (patch && !owner.pdf.updateContentObject(owner.pageId, editing.object.id, patch)) return false
       // A successful update advances revision; compare session identity and
       // view ownership, not the pre-commit model revision.
@@ -89,7 +102,7 @@ export function usePdfInlineText(host: {
     const owner = { pdf, studio, revision: pdf.getRevision(), pageId: host.pageId(), userId: studio.currentUserId, objectId: object.id }
     origin = owner
     if (!current()) { clear(); return false }
-    if (!object.body && object.wordArt) { draft.value = { object, value: object.text, composing: false, records: [], focusVersion: 0, selection: emptySelection }; return true }
+    if (!object.body && object.wordArt) { draft.value = { object, initialBounds: object.bounds, value: object.text, composing: false, records: [], focusVersion: 0, selection: emptySelection }; return true }
     const controller = new AbortController()
     task = controller; busy.value = true
     try {
@@ -113,12 +126,12 @@ export function usePdfInlineText(host: {
       let caret: number | undefined
       const layout = records.find(layout => layout.id === record.id)
       if (point && layout) {
-        const box = pdfInlinePlacement(object, layout.bounds, w, h, page.rotation)
+        const box = pdfInlinePlacement(object, layout.editorBounds ?? layout.bounds, w, h, page.rotation)
         const local = pdfInlineLocalPoint(point.x * w, point.y * h, box.left + box.width / 2, box.top + box.height / 2, box.width, box.height, box.angle)
         const geometry = pdfInlineCanvasGeometry(layout, box.width, box.height, object.direction)
         if (geometry) caret = hitPdfInlineCanvas(geometry, local.x, local.y)?.offset
       }
-      draft.value = { object, body, initialBody: body, layoutBody: body, recordId: record.id, value: record.text, records, composing: false, focusVersion: 0, caret,
+      draft.value = { object, initialBounds: object.bounds, body, initialBody: body, layoutBody: body, recordId: record.id, value: record.text, records, composing: false, focusVersion: 0, caret,
         selection: { start: caret ?? 0, end: caret ?? 0 } }
       pendingStyle.value = undefined
       return true
@@ -166,6 +179,7 @@ export function usePdfInlineText(host: {
       // Body and UTF-16 selection are one publication so synchronous toolbar readers
       // never observe the old range against shortened or replaced text.
       draft.value = { ...editing, value, body, selection: nextSelection }
+      pendingCommit = undefined
       scheduleReflow()
     } catch (reason) { host.report(reason) }
   }
@@ -224,6 +238,16 @@ export function usePdfInlineText(host: {
       return true
     } catch (reason) { host.report(reason); return false }
   }
+  function formatList(style: PdfTextListStyle | null): boolean {
+    const editing = draft.value, body = editing?.body, id = editing?.recordId
+    if (!editing || !body || !id || !current() || editing.composing || busy.value) return false
+    try {
+      const next = normalizePdfStructuredContent(formatPdfTextList(body, style, id))
+      draft.value = { ...editing, body: next }
+      scheduleReflow()
+      return true
+    } catch (reason) { host.report(reason); return false }
+  }
   function clearCellFormatting(): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
     if (!editing || body?.kind !== 'table' || !id || !current() || editing.composing || busy.value) return false
@@ -259,15 +283,34 @@ export function usePdfInlineText(host: {
     // Coalesce typing; input remains available while the native layout is pending.
     reflowTimer = setTimeout(() => { reflowTimer = undefined; void reflow() }, 100)
   }
+  function autoFits(object: PdfContentObject, body: PdfStructuredContent): boolean {
+    return object.autoFit === 'resizeShape' && object.direction !== 'vertical' && body.kind === 'paragraph'
+      && !object.wordArt && (object.kind === 'paragraph' || object.kind === 'text')
+  }
+  async function layoutPreview(owner: NonNullable<typeof origin>, object: PdfContentObject, body: PdfStructuredContent, signal: AbortSignal) {
+    if (autoFits(object, body)) {
+      const fit = await owner.pdf.getContentAutoFitLayout(owner.pageId, object.id, { body, zoom: host.zoom?.() ?? 1, signal })
+      return { object: { ...object, bounds: fit.bounds }, records: fit.records, overflow: fit.overflow }
+    }
+    const records = await owner.pdf.getContentLayout(owner.pageId, object.id, { body, signal })
+    return { object, records, overflow: false }
+  }
   async function reflow(): Promise<void> {
     const editing = draft.value, owner = origin, body = editing?.body
     if (!editing || !owner || !body || editing.composing || busy.value || !current()) return
     const controller = new AbortController()
     reflowTask = controller
     try {
-      const records = await owner.pdf.getContentLayout(owner.pageId, editing.object.id, { body, signal: controller.signal })
+      const { object, records, overflow } = await layoutPreview(owner, editing.object, body, controller.signal)
       if (reflowTask !== controller || origin !== owner || !current() || draft.value?.body !== body || draft.value.composing) return
-      if (records.some(record => record.id === editing.recordId)) draft.value = { ...draft.value, records, layoutBody: body }
+      if (overflow || records.some(record => record.id === editing.recordId)) {
+        draft.value = { ...draft.value, object, records, layoutBody: body, autoFitOverflow: overflow }
+        const requested = pendingCommit
+        if (requested?.owner === owner && requested.body === body) {
+          pendingCommit = undefined
+          commit(requested.focus)
+        }
+      }
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
     finally { if (reflowTask === controller) reflowTask = undefined }
   }
@@ -278,14 +321,14 @@ export function usePdfInlineText(host: {
     const controller = new AbortController()
     task = controller; busy.value = true
     try {
-      const records = await owner.pdf.getContentLayout(owner.pageId, editing.object.id, { body, signal: controller.signal })
+      const { object, records, overflow } = await layoutPreview(owner, editing.object, body, controller.signal)
       if (task !== controller || origin !== owner || !current() || draft.value !== editing) return
       const record = pdfInlineRecords(body).find(record => record.id === id)
-      if (!record || !records.some(layout => layout.id === id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
+      if (!record || !overflow && !records.some(layout => layout.id === id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
       if (body.kind === 'table' && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
         throw new RangeError('单元格内边距占满了输入区域，请先减小内边距或扩大表格。')
       }
-      draft.value = { ...editing, body, layoutBody: body, records, recordId: id, value: record.text, focusVersion: editing.focusVersion + 1, caret,
+      draft.value = { ...editing, object, body, layoutBody: body, records, autoFitOverflow: overflow, recordId: id, value: record.text, focusVersion: editing.focusVersion + 1, caret,
         selection: { start: caret ?? 0, end: caret ?? 0 } }
       pendingStyle.value = carryStyle ? { recordId: id, offset: caret ?? 0, style: carryStyle } : undefined
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
@@ -297,7 +340,7 @@ export function usePdfInlineText(host: {
     try {
       const pending = pendingStyle.value?.recordId === id && pendingStyle.value.offset === start && start === end ? pendingStyle.value.style : undefined
       if (body.kind === 'paragraph') {
-        const result = splitPdfTextRecord(body.blocks, id, start, end)
+        const result = enterPdfTextRecord(body.blocks, id, start, end)
         let next: PdfStructuredContent = { ...body, blocks: result.records }
         if (pending && !result.records.find(record => record.id === result.id)?.text) next = formatRange(next, result.id, 0, 0, pending)
         void transition(next, result.id, 0, pending)
@@ -336,7 +379,12 @@ export function usePdfInlineText(host: {
       if (body.kind === 'table') {
         const next = navigatePdfTableCell(body, { row: Math.floor(index / body.columnCount), column: index % body.columnCount }, direction)
         void transition(next.table, next.table.cells[next.cell.row * next.table.columnCount + next.cell.column]!.id)
-      } else if (body.kind === 'list' && !body.items[index]?.paragraph && index > 0 && start === 0) {
+      } else if (body.kind === 'paragraph' && start === 0 && pdfTextRecordListStyle(body, id)) {
+        const list = pdfTextRecordListStyle(body, id)!
+        const level = (list.level ?? 0) + (direction === 'forward' ? 1 : -1)
+        if (level < 0 || level > 8) return false
+        void transition(formatPdfTextList(body, { ...list, level }, id), id, 0)
+      } else if (body.kind === 'list' && pdfTextRecordListStyle(body, id) && index > 0 && start === 0) {
         const level = body.items[index]!.level + (direction === 'forward' ? 1 : -1)
         const range = pdfListItemLevelRange(body.items, index)
         if (level < range.min || level > range.max) return false
@@ -367,10 +415,13 @@ export function usePdfInlineText(host: {
     return pending ? { ...base, fontName: pending.fontFamily ?? editing.object.fontName, fontSize: pending.fontSize ?? editing.object.fontSize,
       bold: pending.bold ?? editing.object.bold, italic: pending.italic ?? editing.object.italic,
       underline: pending.underline ?? editing.object.underline, strikeout: pending.strikeout ?? editing.object.strikeout,
+      baseline: pending.baseline ?? editing.object.baseline,
+      textBackgroundColor: pending.textBackgroundColor === undefined ? editing.object.textBackgroundColor
+        : pending.textBackgroundColor === null ? null : pdfStructuredRgb(pending.textBackgroundColor),
       textColor: pending.fill ? pdfStructuredRgb(pending.fill) : editing.object.textColor } : base
   })
-  const bounds = computed(() => recordLayout.value?.bounds)
+  const bounds = computed(() => recordLayout.value?.editorBounds ?? recordLayout.value?.bounds)
   const textBounds = computed(() => recordLayout.value?.textBounds)
   return { draft, busy, locked, appearance, bounds, textBounds, layout: recordLayout, layoutCurrent, selection, insertionStyle,
-    start, commit, cancel, change, select, formatText, formatParagraph, formatTable, clearCellFormatting, composition, split, navigate, deleteBoundary }
+    start, commit, cancel, change, select, formatText, formatParagraph, formatList, formatTable, clearCellFormatting, composition, split, navigate, deleteBoundary }
 }

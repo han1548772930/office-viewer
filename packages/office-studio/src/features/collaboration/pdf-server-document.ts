@@ -1,7 +1,7 @@
 import type { PdfSnapshot } from '../../api/pdf-facade.ts'
 import type { OfficeOleAttachmentRef } from '../../domain/office-ole-attachment.ts'
 import { officeOleBase64, officeOleDigest } from '../attachments/office-ole-io.ts'
-import { MAX_PDF_IMAGE_BYTES, type PdfContentImageAsset } from '../pdf/pdf-content-object-model.ts'
+import { isPdfContentImageFormat, MAX_PDF_IMAGE_BYTES, type PdfContentImageAsset } from '../pdf/pdf-content-object-model.ts'
 import { type OfficeServerClient, type OfficeServerPreparedMedia, type OfficeServerRequestOptions } from './office-server-client.ts'
 import { cloneSyncValue, OfficeServerError, syncIdentity, syncInteger, syncRecord, syncString, type SyncRecord, type SyncSnapshot } from './office-server-protocol.ts'
 
@@ -24,7 +24,7 @@ const PDF_MIME = 'application/pdf'
 const MAX_CREATE_JSON_BYTES = 128 * 1024 * 1024
 
 function imageFormat(value: unknown): PdfContentImageAsset['format'] {
-  if (value !== 'jpeg' && value !== 'png') throw new OfficeServerError('PROTOCOL_INVALID', '服务端 PDF 包含未知图片格式。')
+  if (!isPdfContentImageFormat(value)) throw new OfficeServerError('PROTOCOL_INVALID', '服务端 PDF 包含未知图片格式。')
   return value
 }
 

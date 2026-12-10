@@ -1,9 +1,35 @@
 import { describe, expect, test } from 'vitest'
 import { MAX_PDF_PARAGRAPH_BLOCKS, normalizePdfStructuredContent, type PdfListContent, type PdfListItem } from '../src/features/pdf/pdf-structured-content.ts'
-import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, movePdfListItem, pdfListItemLevelRange, removePdfListItem, setPdfListItemLevel,
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, enterPdfTextRecord, movePdfListItem, pdfListItemLevelRange, removePdfListItem, setPdfListItemLevel,
   setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord } from '../src/features/pdf/pdf-structured-records.ts'
 
 describe('PDF paragraph and list split records', () => {
+  test('empty explicit lists outdent and exit on Enter without changing durable identity', () => {
+    const records = [{ id: 'listed', text: '', list: { kind: 'ordered' as const, preset: 'orderedDecimalDot' as const, level: 1 } },
+      { id: 'next', text: 'Next' }]
+    const outdent = enterPdfTextRecord(records, 'listed', 0, 0)
+    expect(outdent).toMatchObject({ id: 'listed', records: [{ id: 'listed', list: { level: 0 } }, { id: 'next' }] })
+    const exit = enterPdfTextRecord(outdent.records, 'listed', 0, 0)
+    expect(exit.records[0]).toMatchObject({ id: 'listed', text: '', list: null })
+    expect(exit.records[1]).toBe(records[1])
+    expect(records[0]!.list.level).toBe(1)
+  })
+
+  test('Backspace outdents explicit lists before joining source text and retains null overrides', () => {
+    const records = [{ id: 'previous', text: 'Left' }, { id: 'listed', text: 'Right',
+      list: { kind: 'unordered' as const, preset: 'unorderedSquare' as const, level: 1 } }]
+    const first = deletePdfTextRecordBoundary(records, 'listed', 'backward', 0)!
+    expect(first).toMatchObject({ id: 'listed', offset: 0, records: [{ text: 'Left' }, { text: 'Right', list: { level: 0 } }] })
+    const second = deletePdfTextRecordBoundary(first.records, 'listed', 'backward', 0)!
+    expect(second.records[1]).toMatchObject({ id: 'listed', text: 'Right', list: null })
+    const joined = deletePdfTextRecordBoundary(second.records, 'listed', 'backward', 0)!
+    expect(joined).toMatchObject({ id: 'previous', offset: 4, records: [{ id: 'previous', text: 'LeftRight' }] })
+    const legacy = [{ id: 'plain', text: '', level: 0, list: null }, { id: 'after', text: 'After', level: 0 }]
+    const split = enterPdfListItem(legacy, 'plain', 0, 0)
+    expect(split.id).not.toBe('plain')
+    expect(split.records).toHaveLength(3)
+    expect(split.records[0]).toMatchObject({ id: 'plain', list: null })
+  })
   test('splitting a selected range preserves the source identity, local styles, and surrounding records', () => {
     const records = [
       { id: 'before', text: 'Before' },
@@ -156,6 +182,23 @@ describe('PDF record boundary deletion', () => {
     expect(() => deletePdfListItemBoundary(items, 'left-8', 'forward', 1)).toThrow(/nesting level limit/)
     expect(items).toHaveLength(18)
     expect(items[10]?.level).toBe(1)
+  })
+  test('merging into an explicit ordinary item promotes descendants and keeps both level representations aligned', () => {
+    const list = (level: number) => ({ kind: 'ordered' as const, preset: 'orderedMultilevel' as const, level })
+    const ordinary = [{ id: 'plain', text: 'P', level: 0, list: null },
+      { id: 'root', text: 'R', level: 0, list: list(0) }, { id: 'child', text: 'C', level: 1, list: list(1) },
+      { id: 'deep', text: 'D', level: 2, list: list(2) }]
+    const promoted = deletePdfListItemBoundary(ordinary, 'plain', 'forward', 1)!
+    expect(promoted.records).toMatchObject([{ id: 'plain', text: 'PR', level: 0, list: null },
+      { id: 'child', level: 0, list: { level: 0 } }, { id: 'deep', level: 1, list: { level: 1 } }])
+    expect(normalizePdfStructuredContent(body(promoted.records))).toMatchObject({ items: promoted.records })
+    const nested = [{ id: 'root', text: 'R', level: 0, list: list(0) }, { id: 'left', text: 'L', level: 1, list: list(1) },
+      { id: 'right', text: 'R', level: 2, list: list(2) }, { id: 'child', text: 'C', level: 3, list: list(3) }]
+    const joined = deletePdfListItemBoundary(nested, 'left', 'forward', 1)!
+    expect(joined.records).toMatchObject([{ id: 'root', level: 0 }, { id: 'left', text: 'LR', level: 1 },
+      { id: 'child', level: 2, list: { level: 2 } }])
+    expect(ordinary[2]).toMatchObject({ level: 1, list: { level: 1 } })
+    expect(nested[3]).toMatchObject({ level: 3, list: { level: 3 } })
   })
 })
 

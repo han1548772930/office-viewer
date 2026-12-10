@@ -58,6 +58,8 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
       backgroundOwner = undefined
     },
     render(scene: ReadonlyRenderScene) {
+      context.setTransform(1, 0, 0, 1, 0, 0)
+      context.clearRect(0, 0, canvas.width, canvas.height)
       // One optional viewport cache is capped at 64 MiB of backing pixels.
       // Larger surfaces keep the complete command path and identical content.
       const retained = canvas.width * canvas.height * 4 <= 64 * 1024 * 1024 ? scene.retainedBackground : undefined

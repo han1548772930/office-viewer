@@ -9,6 +9,7 @@ import type { WasmTaskBudget, WasmTaskControl } from '../platform/wasm/task-prot
 import { writerSnapshotByteLimit } from '../platform/wasm/snapshot-budget.ts'
 import { workbookTableThemeExportContext } from '../features/sheet-tables/sheet-table-export-context.ts'
 import { prepareDocumentCodeTabExport } from '../features/document/services/document-code-tab-export.ts'
+import { prepareDocumentTocTabExport } from '../features/document/services/document-toc-tab-export.ts'
 import { prepareDocumentMathExportSources } from '../features/document/latex/latex-math-export.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import type { SheetWatermarkUser } from '../domain/sheet-watermark.ts'
@@ -220,9 +221,12 @@ async function exportModel(kind: OfficeKind, model: WorkbookModel | DocumentMode
       if (detached.kind === 'document') {
         const measured = await prepareDocumentCodeTabExport(detached, { ...preparationOptions, requestId })
         checkPreparation()
-        await prepareDocumentMathExportSources(measured, { ...preparationOptions, documentId: context.unitId, modelRevision: context.baseRevision })
+        const withTocTabs = await prepareDocumentTocTabExport(measured, { ...preparationOptions, requestId,
+          documentId: context.unitId, modelRevision: context.baseRevision })
         checkPreparation()
-        candidate = await prepareDocumentWatermarkExport(measured, { ...preparationOptions, user: watermarkUser })
+        await prepareDocumentMathExportSources(withTocTabs, { ...preparationOptions, documentId: context.unitId, modelRevision: context.baseRevision })
+        checkPreparation()
+        candidate = await prepareDocumentWatermarkExport(withTocTabs, { ...preparationOptions, user: watermarkUser })
       } else {
         const watermarked = await prepareSheetWatermarkExport(detached, { ...preparationOptions, user: watermarkUser })
         checkPreparation()

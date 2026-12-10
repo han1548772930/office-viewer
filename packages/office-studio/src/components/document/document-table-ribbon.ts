@@ -13,11 +13,14 @@ import type { DocumentTableCommand } from '../../features/document/commands/tabl
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
 import DocumentTableColorControl from './DocumentTableColorControl.vue'
+import { DOCUMENT_TABLE_UI_COMMANDS } from '../../api/document-table-ui-commands.ts'
 
 export interface DocumentTableRibbonContext {
   model: DocumentModel; selection: DocumentSelection; permission: DocumentPermissionContext
   mode: 'traditional' | 'modern'; composing?: boolean; floatingToolbarOpen: boolean
   lastBackgroundColor?: string; lastBorderColor?: string; measuredRowHeights?: number[]
+  disabledUiCommands?: readonly string[]
+  disabledCommands?: readonly string[]
 }
 export const DOCUMENT_TABLE_BORDER_LABELS: Record<DocumentTableBorderPreset, string> = {
   all: '所有边框', inner: '内部边框', outer: '外侧边框', top: '上边框', bottom: '下边框', left: '左边框', right: '右边框',
@@ -30,7 +33,7 @@ function action(context: DocumentTableRibbonContext, id: string, title: string, 
   const state = context.composing ? { available: false, reason: '请先完成当前输入法输入' }
     : documentTableCommandState(context.model, context.selection, command, context.permission)
   const { id: commandId, ...params } = command
-  return { id, type: 'button', title, icon, commandId, params, order, disabled: !state.available, disabledReason: state.reason,
+  return { id, type: 'button', title, icon, commandId, params, order, disabled: !state.available || context.disabledCommands?.includes(commandId), disabledReason: state.reason,
     gridLayout: { row, column, showLabel }, showLabel }
 }
 
@@ -51,7 +54,10 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
     disabled: children.every(child => child.disabled), disabledReason: children.find(child => child.disabledReason)?.disabledReason,
   })
   const operation = (id: string, title: string, icon: Component, commandId: string, params: Record<string, unknown>, probe: DocumentTableCommand,
-    row: number, column: number, order: number): RibbonItem => ({ ...button(id, title, icon, probe, row, column, order, true), commandId, params })
+    row: number, column: number, order: number): RibbonItem => {
+    const item = button(id, title, icon, probe, row, column, order, true)
+    return { ...item, commandId, params, disabled: item.disabled || context.disabledUiCommands?.includes(commandId) }
+  }
   const colors = (field: 'background' | 'border', row: number, column: number, order: number): RibbonItem => {
     const id = field === 'background' ? 'doc-table-background' : 'doc-table-border-color', title = field === 'background' ? '单元格背景' : '边框颜色'
     const command: DocumentTableCommand = field === 'background' ? { id: 'doc.command.table-set-background', ...target, color: background ?? '#ffffff' }
@@ -101,7 +107,8 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
         const command: DocumentTableCommand = { id: 'doc.command.table-set-column-type', ...target, config: { type, ...(type === 'dropdown' ? { dropdownOptions: source.columnTypes?.[range.startColumn]?.dropdownOptions ?? [] } : {}) } }
         const item = button(`doc-table-type-${type}`, label, SlidersHorizontal, command, 1, 1, index)
         return { ...item, activated: (source.columnTypes?.[range.startColumn]?.type ?? 'text') === type,
-          ...(type === 'dropdown' ? { commandId: 'doc.operation.open-table-properties', params: { ...target, kind: 'type', type } } : {}) }
+          ...(type === 'dropdown' ? { commandId: DOCUMENT_TABLE_UI_COMMANDS.properties, params: { ...target, kind: 'type', type },
+            disabled: item.disabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties) } : {}) }
       }), true),
     ] },
     { id: 'doc-table-options', title: '选项', order: 3, items: [
@@ -113,7 +120,9 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
         button('doc-table-delete-columns', '删除列', Columns3, { id: 'doc.command.table-delete-columns', ...target }, 1, 1, 1),
         button('doc-table-delete-table', '删除表格', Table2, { id: 'doc.command.table-delete', ...target }, 1, 1, 2),
       ], true),
-      { id: 'doc-table-floating-toolbar', type: 'button', title: '浮动工具栏', icon: SlidersHorizontal, commandId: 'doc.operation.toggle-table-floating-toolbar',
+      { id: 'doc-table-floating-toolbar', type: 'button', title: '浮动工具栏', icon: SlidersHorizontal, commandId: DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar,
+        disabled: context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar)
+          || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar),
         params: target, activated: context.floatingToolbarOpen, order: 3, showLabel: true, gridLayout: { row: 2, column: 2, showLabel: true } },
     ] },
   ] }
@@ -126,6 +135,7 @@ export function documentTableExtraContextItems(context: DocumentTableRibbonConte
   const target = { tableId: selected.blockId, range: { startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn } }
   return ([['table', '表格属性'], ['row', '行高与跨页'], ['column', '列宽'], ['cell', '单元格边距'], ['type', '列类型选项'], ['move', '移动表格或行列']] as const).map(([kind, title]) => ({
     id: `doc-table-properties-${kind}`, type: 'button', title, icon: SlidersHorizontal, commandId: 'doc.operation.open-table-properties', params: { ...target, kind },
-    disabled: context.composing, disabledReason: context.composing ? '请先完成当前输入法输入' : undefined,
+    disabled: context.composing || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
+    disabledReason: context.composing ? '请先完成当前输入法输入' : undefined,
   }))
 }

@@ -40,7 +40,7 @@ export function registerDocumentTocInsertCommand(api: OfficeStudio, commit: (req
       command: { id: DOCUMENT_TOC_INSERT_COMMAND, levels: input.levels, minimumLevel: input.minimumLevel,
         showPageNumbers: input.showPageNumbers, rightAlignPageNumbers: input.rightAlignPageNumbers,
         tabLeader: input.tabLeader, format: input.format, title: input.title, pageNumbers: input.pageNumbers, pageLocations: input.pageLocations,
-        hiddenPageNumberLevels: input.hiddenPageNumberLevels, pageNumberSeparator: input.pageNumberSeparator, sources: input.sources },
+        hiddenPageNumberLevels: input.hiddenPageNumberLevels, pageNumberSeparator: input.pageNumberSeparator, preserveTabs: input.preserveTabs, sources: input.sources },
       expectedRevision: input.expectedRevision === undefined ? revision : input.expectedRevision,
       expectedHistoryGeneration: input.expectedHistoryGeneration === undefined ? api.editor.history.captureSavepoint(unitId).generation : input.expectedHistoryGeneration,
       inputGeneration: input.inputGeneration === undefined ? session.generation : input.inputGeneration,

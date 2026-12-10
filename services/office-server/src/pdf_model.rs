@@ -116,8 +116,12 @@ fn media<'doc>(value: &'doc Value, unit: &str) -> Result<(&'doc str, &'doc str, 
 
 fn image_mime(format: &Value) -> Result<&'static str> {
     match format.as_str() {
+        Some("avif") => Ok("image/avif"),
+        Some("bmp") => Ok("image/bmp"),
+        Some("gif") => Ok("image/gif"),
         Some("png") => Ok("image/png"),
         Some("jpeg") => Ok("image/jpeg"),
+        Some("webp") => Ok("image/webp"),
         _ => Err(ApiError::invalid("Unknown PDF image format.")),
     }
 }

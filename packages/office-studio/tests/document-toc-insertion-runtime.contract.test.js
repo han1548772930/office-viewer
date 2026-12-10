@@ -29,6 +29,36 @@ function fixture(id = 'toc-runtime') {
   document.setInputSelection(selection(4))
   return { studio, document }
 }
+
+test('flat insertion keeps the numbered marker, native w switch and one save/reopen history transaction', async () => {
+  const { studio, document } = fixture('toc-numbered-runtime')
+  const heading = document.getModel().blocks.find(block => block.id === 'heading')
+  heading.runs[0].text = 'Heading\tsection'
+  heading.metadata.numberingDefinition = {
+    abstract: { abstractNumId: 7, levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] },
+    instance: { numId: 9, abstractNumId: 7 },
+    levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }],
+  }
+  heading.metadata.numberingListId = 'runtime-numbering'
+  const before = copy(document.getModel()), renderer = bindLayout(studio, document)
+  const inserted = await studio.executeCommand('doc.command.insert-table-of-contents', { unitId: document.id, preserveTabs: true })
+  assert.equal(inserted, true)
+  await pagination.waitForDocumentTocPagination(studio, document.id)
+  const after = copy(document.getModel()), entry = after.blocks.find(block => block.metadata.documentToc?.role === 'entry')
+  assert.match(model.runText(entry.runs), /^3\.\tHeading\tsection\t\d+$/)
+  assert.equal(entry.metadata.documentToc.options.preserveTabs, true)
+  assert.equal(entry.metadata.numberingDefinition, undefined)
+  const outer = fields.documentTextFieldRanges(after).find(range => range.field.field === 'TOC')
+  assert.match(outer.field.instruction, /\\w(?:\s|$)/)
+  assert.deepEqual(history(studio, document.id), { undo: 1, redo: 0, dirty: true })
+  document.undo(); assert.deepEqual(document.getModel(), before)
+  document.redo(); assert.deepEqual(document.getModel(), after)
+  const saved = document.save(), reopenedStudio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studios.add(reopenedStudio)
+  const reopened = new FDocument(reopenedStudio, document.id).getModel()
+  assert.equal(model.runText(reopened.blocks.find(block => block.id === entry.id).runs), model.runText(entry.runs))
+  assert.match(fields.documentTextFieldRanges(reopened).find(range => range.field.field === 'TOC').field.instruction, /\\w(?:\s|$)/)
+  renderer.dispose()
+})
 const history = (studio, id) => ({ undo: studio.editor.history.units[id]?.undo.length ?? 0,
   redo: studio.editor.history.units[id]?.redo.length ?? 0, dirty: studio.editor.history.isDirty(id) })
 

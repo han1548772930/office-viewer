@@ -5,6 +5,7 @@ import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../m
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { codeBlockData } from '../code-blocks/code-blocks'
+import { documentTocTitleTabs } from '../toc/document-toc-title-tabs'
 import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
@@ -220,7 +221,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           sourceOffset += run.text.length
         }
         const nativeTable = parentCode !== undefined || options.tableCellId !== undefined
-        let available = contentWidth, measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode,
+        const hasTitleTabs = !code && !!documentTocTitleTabs(paragraph, display?.tocDefaultTabStop, display?.tocNoTabHangIndent)
+        let available = contentWidth, measuredTabOffset = 0, measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode,
           resumed?.lineIndex ?? 0, resumed?.offset ?? 0, maximumImageHeight, nativeTable)
         let geometry = measured.geometry, rawLines = measured.lines, rawIndex = 0, lineIndex = resumed?.lineIndex ?? 0,
           baseOffset = resumed?.offset ?? 0, heightFloor = 0
@@ -253,7 +255,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           cursor = bands[0]!.y
           if (bands.length > 1) {
             const rowStart = baseOffset + raw.start, row = yield* measureDocumentImageTextRowSteps(paragraph, list, contentWidth, bands,
-              measurer, display, parentCode, lineIndex, rowStart, maximumImageHeight, nativeTable)
+              measurer, display, parentCode, lineIndex, rowStart, maximumImageHeight, nativeTable, left)
             if (row.height > Math.max(minimumHeight, heightFloor) + 1e-6) { heightFloor = row.height; continue }
             const rowKey = `${paragraph.id}:relative:${cursor}:${rowStart}`
             for (const [fragmentIndex, fragment] of row.fragments.entries()) {
@@ -274,7 +276,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
               appendDocumentInlineImages(line, output.images); output.lines.push(line)
             }
             cursor += row.height; baseOffset = row.nextOffset; lineIndex++; rawIndex = 0; heightFloor = 0
-            available = contentWidth
+            available = contentWidth; measuredTabOffset = 0
             measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
             geometry = measured.geometry; rawLines = row.complete ? [] : measured.lines
             continue
@@ -286,11 +288,13 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           cursor = band.y
           if (actualBands.length > 1) continue
           const measurementWidth = band.width + wholeIndent + wholeGeometry.rightIndent
-          if (Math.abs(available - measurementWidth) > 1e-6) {
+          const tabOffset = hasTitleTabs ? band.x - left - wholeIndent : 0
+          if (Math.abs(available - measurementWidth) > 1e-6 || hasTitleTabs && Math.abs(measuredTabOffset - tabOffset) > 1e-6) {
             // Rewrap only the unplaced suffix, retaining original UTF-16 offsets
             // for selection, note references, fields and nested-cell commands.
-            baseOffset += raw.start; available = measurementWidth
-            measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
+            baseOffset += raw.start; available = measurementWidth; measuredTabOffset = tabOffset
+            measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable, 0,
+              hasTitleTabs ? { offsetPx: tabOffset, widthPx: contentWidth } : undefined)
             geometry = measured.geometry; rawLines = measured.lines; rawIndex = 0
             continue
           }

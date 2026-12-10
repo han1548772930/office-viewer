@@ -44,6 +44,32 @@ export const DEFAULT_PDF_TABLE_THEME_PALETTE: Readonly<PdfTableThemePalette> = O
   purple: ramp('#9333ea', '#e9d5ff', '#faf5ff', '#f3e8ff'), pink: ramp('#db2777', '#fbcfe8', '#fdf2f8', '#fce7f3'),
 })
 
+/** Resolves the fixed PDF release's token paths and fallback order. */
+export function resolvePdfTableThemePalette(getColorFromTheme?: ((token: string) => string | undefined) | null): Readonly<PdfTableThemePalette> {
+  const defaults = DEFAULT_PDF_TABLE_THEME_PALETTE
+  function color(paths: readonly string[], fallback: string): string {
+    for (const path of paths) {
+      const value = getColorFromTheme?.(path)
+      if (typeof value === 'string' && value) return value
+    }
+    return fallback
+  }
+  function family(name: string, fallback: PdfTableThemeColorRamp): PdfTableThemeColorRamp {
+    return ramp(color([`${name}.600`, `${name}.700`], fallback.strong),
+      color([`${name}.100`, `${name}.200`, `${name}.50`], fallback.medium),
+      color([`${name}.50`, `${name}.100`], fallback.subtle),
+      color([`${name}.100`, `${name}.50`], fallback.subtleAlt),
+      color(name === 'gray' ? ['gray.300', 'gray.200'] : [`${name}.600`], fallback.border ?? fallback.strong))
+  }
+  const neutral = family('gray', defaults.neutral!)
+  return Object.freeze({ background: color(['bg.white'], defaults.background), border: neutral.border ?? defaults.border,
+    primary: color(['primary.600'], defaults.primary), primarySubtle: color(['primary.50'], defaults.primarySubtle),
+    primarySubtleAlt: color(['primary.100', 'primary.50'], defaults.primarySubtleAlt), neutral,
+    blue: family('blue', defaults.blue!), cyan: family('cyan', defaults.cyan!), green: family('green', defaults.green!),
+    orange: family('orange', defaults.orange!), purple: family('purple', defaults.purple!), pink: family('pink', defaults.pink!),
+  })
+}
+
 const families = ['neutral', 'primary', 'blue', 'cyan', 'green', 'orange', 'purple', 'pink'] as const
 type Family = typeof families[number]
 type Variant = 'PlainGrid' | 'Header' | 'HeaderBandedRows' | 'StrongHeader' | 'LightPlainGrid' | 'LightHeader'
@@ -65,16 +91,16 @@ export const DEFAULT_PDF_TABLE_THEME_PRESETS: readonly Readonly<PdfTableThemePre
   definitions.map(({ id, group }) => Object.freeze({ id, group })),
 )
 const definitionById = new Map(definitions.map(entry => [entry.id, entry]))
-const familyNames: Record<Family, string> = { neutral: '中性', primary: '主题', blue: '蓝色', cyan: '青色', green: '绿色', orange: '橙色', purple: '紫色', pink: '粉色' }
+const familyNames: Record<Family, string> = { neutral: 'Neutral', primary: 'Primary', blue: 'Blue', cyan: 'Cyan', green: 'Green', orange: 'Orange', purple: 'Purple', pink: 'Pink' }
 const variantNames: Record<Variant, string> = {
-  PlainGrid: '网格', Header: '标题行', HeaderBandedRows: '标题行与交替行', StrongHeader: '突出标题行',
-  LightPlainGrid: '浅色网格', LightHeader: '浅色标题行', LightHeaderBandedRows: '浅色标题行与交替行',
-  MediumStrongHeader: '中等标题行', MediumFirstColumn: '中等首列', MediumHeaderFirstColumn: '中等标题行与首列',
-  HorizontalLines: '水平线', SoftGrid: '柔和网格',
+  PlainGrid: 'Plain Grid', Header: 'Header', HeaderBandedRows: 'Header Banded Rows', StrongHeader: 'Strong Header',
+  LightPlainGrid: 'Light Plain Grid', LightHeader: 'Light Header', LightHeaderBandedRows: 'Light Header Banded Rows',
+  MediumStrongHeader: 'Medium Header', MediumFirstColumn: 'Medium First Column', MediumHeaderFirstColumn: 'Medium Header First Column',
+  HorizontalLines: 'Horizontal Lines', SoftGrid: 'Soft Grid',
 }
 export function pdfTableThemeName(id: string): string {
   const entry = definitionById.get(id)
-  return entry ? `${familyNames[entry.family]}${variantNames[entry.variant]}` : id
+  return entry ? `${familyNames[entry.family]} ${variantNames[entry.variant]}` : id
 }
 export function isPdfTableThemePreset(id: unknown): id is string { return typeof id === 'string' && definitionById.has(id) }
 

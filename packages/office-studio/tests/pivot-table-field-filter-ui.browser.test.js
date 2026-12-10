@@ -39,7 +39,13 @@ const member = key => popup().getByRole('checkbox', { name: `选择透视表标�
 const all = () => popup().getByRole('checkbox', { name: '全选所有项目', exact: true })
 const report = value => value.model.pivotTables.find(pivot => pivot.id === value.pivotId)
 const field = (value, name) => report(value).fields.find(field => field.name === name)
-const total = value => value.data.slice(1).flatMap(row => row.slice(1)).reduce((sum, value) => sum + (typeof value === 'number' ? value : 0), 0)
+const total = value => {
+  const axes = report(value).axisOutput
+  const rows = axes?.rowAxis ?? value.data.slice(1).map((_, index) => ({ index: index + 1 }))
+  const columns = axes?.columnAxis ?? value.data[0].slice(1).map((_, index) => ({ index: index + 1 }))
+  return rows.flatMap(row => columns.map(column => value.data[row.index]?.[column.index]))
+    .reduce((sum, value) => sum + (typeof value === 'number' ? value : 0), 0)
+}
 const sourceCells = value => value.model.sheets.find(sheet => sheet.id === ids.source).cells
 async function mount(options = {}) { await page.evaluate(options => window.pivotTableFieldFilterFixture.mount(options), options) }
 async function choose(name, label, target = main()) {
@@ -48,7 +54,7 @@ async function choose(name, label, target = main()) {
 async function openMain() {
   if (await main().count() && await main().isVisible()) return
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  const trigger = page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '数据透视表', exact: true })
+  const trigger = page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '透视表设置', exact: true })
   await expect(trigger).toBeEnabled(); await trigger.click(); await expect(main()).toBeVisible()
   await choose('选择数据透视表', /^数据透视表 1 ·/)
 }
@@ -85,6 +91,93 @@ async function changeOwner(kind) {
   }, kind)
 }
 async function reread() { await main().getByRole('button', { name: '重新读取', exact: true }).click() }
+
+const reportSidebar = () => page.getByRole('complementary', { name: '数据透视表', exact: true })
+const reportSourcePicker = () => page.getByRole('dialog', { name: '数据源', exact: true })
+async function openReportSidebar() {
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.activate('A25'))
+  await expect(reportSidebar()).toBeVisible()
+}
+
+test.each(['classic', 'grid'])('%s primary report selection opens the fixed sidebar and leaving the report closes it', async variant => {
+  await mount({ variant }); const before = await state(); await openReportSidebar()
+  const side = reportSidebar(), box = await side.boundingBox()
+  assert.equal(Math.round(box.width), 346)
+  await expect(side.getByRole('textbox', { name: '数据源', exact: true })).toHaveValue("'Data'!D3:H7")
+  await expect(side.getByRole('combobox', { name: '选择数据透视表', exact: true })).toHaveCount(0)
+  await expect(side.getByRole('checkbox', { name: /^添加字段 / })).toHaveCount(5)
+  assert.equal((await state()).history.undo, before.history.undo); assert.deepEqual((await state()).model, before.model)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.activate('B1'))
+  await expect(side).not.toBeVisible(); assert.deepEqual((await state()).model, before.model)
+})
+
+test('sidebar options execute real commands immediately and survive undo, redo and snapshot reopening', async () => {
+  await openReportSidebar(); const side = reportSidebar(), before = await state()
+  await side.getByRole('radio', { name: '高级配置', exact: true }).check()
+  await expect(side.getByTestId('pivot-table-config-fields')).toBeVisible()
+  await choose('报表布局', '大纲形式', side); await waitHistory(before.history.undo + 1)
+  await choose('行小计位置', '组的底部', side); await waitHistory(before.history.undo + 2)
+  const wrap = side.getByRole('spinbutton', { name: '报表筛选字段数量', exact: true })
+  await wrap.fill('2'); await wrap.press('Tab'); await waitHistory(before.history.undo + 3)
+  await choose('排列字段', '先向右，再向下', side); await waitHistory(before.history.undo + 4)
+  await side.getByRole('checkbox', { name: '重复列标签', exact: true }).check(); await waitHistory(before.history.undo + 5)
+  const changed = await state(), options = report(changed).options
+  assert.equal(options.layout, 'outline'); assert.equal(options.rowSubtotalPosition, 'bottom')
+  assert.equal(options.pageWrap, 2); assert.equal(options.pageOverThenDown, true); assert.equal(options.repeatColLabels, true)
+  assert.deepEqual(sourceCells(changed), sourceCells(before))
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.undo())
+  assert.equal(report(await state()).options.repeatColLabels ?? false, false)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.redo())
+  assert.deepEqual(report(await state()).options, options)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.reopen()); await openReportSidebar()
+  assert.deepEqual(report(await state()).options, options)
+  assert.equal(report(await state()).axisOutput.headerRows, report(changed).axisOutput.headerRows)
+})
+
+test('source reference Enter and blur publish one source change with a reversible report body', async () => {
+  await openReportSidebar(); const before = await state(), input = reportSidebar().getByRole('textbox', { name: '数据源', exact: true })
+  await input.fill("'Data'!D3:H6"); await input.press('Enter'); await input.press('Tab')
+  await waitHistory(before.history.undo + 1)
+  const changed = await state(); assert.equal(report(changed).source.range.endRow, 5)
+  assert.deepEqual(sourceCells(changed), sourceCells(before)); await expect(reportSidebar()).toBeVisible()
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.undo())
+  assert.deepEqual(report(await state()).source, report(before).source)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.redo())
+  assert.deepEqual(report(await state()).source, report(changed).source)
+})
+
+test('the real source picker previews the source sheet, cancels with Escape, and keeps authoritative selection and history', async () => {
+  await openReportSidebar(); const before = await state()
+  await reportSidebar().getByRole('button', { name: '选择范围', exact: true }).click()
+  await expect(reportSourcePicker()).toBeVisible()
+  const input = reportSourcePicker().getByRole('textbox', { name: '数据源', exact: true })
+  await expect(input).toHaveValue("'Data'!D3:H7")
+  const preview = await state()
+  assert.deepEqual(preview.model, before.model); assert.deepEqual(preview.selection, before.selection)
+  assert.equal(preview.activeSheetId, before.activeSheetId); assert.equal(preview.navigation, before.navigation)
+  await input.press('Escape'); await expect(reportSourcePicker()).not.toBeVisible(); await expect(reportSidebar()).toBeVisible()
+  const after = await state(); assert.deepEqual(after.model, before.model); assert.deepEqual(after.selection, before.selection)
+  assert.deepEqual(after.history, before.history)
+  await reportSidebar().getByRole('button', { name: '选择范围', exact: true }).click()
+  await reportSourcePicker().getByRole('button', { name: /^确\s*定$/ }).click()
+  await expect(reportSourcePicker()).not.toBeVisible(); assert.deepEqual((await state()).history, before.history)
+})
+
+test('date mode confirmation clears the actual date grouping once and undo restores it', async () => {
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.dateGroup('year'))
+  await openReportSidebar(); const side = reportSidebar(), before = await state()
+  await side.getByRole('radio', { name: '高级配置', exact: true }).check()
+  await choose('日期分组模式', '按日期单位（Excel 样式）', side)
+  const dialog = page.getByRole('dialog', { name: '更改日期分组模式？', exact: true })
+  await expect(dialog).toBeVisible(); assert.deepEqual((await state()).history, before.history)
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  assert.equal(field(await state(), 'Date').dateGroupType, 'year')
+  await choose('日期分组模式', '按日期单位（Excel 样式）', side)
+  await dialog.getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(before.history.undo + 1)
+  assert.equal(report(await state()).dateGroupingMode, 'excelLike'); assert.equal(field(await state(), 'Date').dateGroupType, undefined)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.undo())
+  assert.equal(field(await state(), 'Date').dateGroupType, 'year')
+})
 
 test.each(['classic', 'grid'])('%s real Ribbon opens ordinary report with the full shared member/condition Ant surface', async variant => {
   await mount({ variant }); await openMain(); const before = await state(); await open('Date')
@@ -351,4 +444,76 @@ test('disposing the actual workbench rejects late ordinary members without attac
   await openMain(); await page.evaluate(() => window.pivotTableFieldFilterFixture.delayMembers()); await fieldMenu(); await page.getByRole('menuitem', { name: '筛选字段', exact: true }).click()
   await page.waitForFunction(() => window.pivotTableFieldFilterFixture.pendingMembers().length === 1); await page.evaluate(() => window.pivotTableFieldFilterFixture.dispose())
   await expect(popup()).toHaveCount(0); await expect(page.locator('#app')).toBeEmpty()
+})
+
+const canvasFilterPopup = () => page.getByTestId('sheet-pivot-table-canvas-filter')
+async function canvasControl(name, kind = 'filter') {
+  const item = await page.evaluate(name => window.pivotTableFieldFilterFixture.field(name), name)
+  return page.locator(`[data-pivot-control="${kind}"][data-pivot-table="${ids.primary}"][data-pivot-field="${item.id}"]`).first()
+}
+
+for (const [variant, direction, dark] of [['classic', 'ltr', false], ['grid', 'rtl', true]]) test(`${variant}/${direction} Canvas filter uses Ant dialog, dragging, one content command, history and snapshot reopen`, async () => {
+  await mount({ variant, direction, dark }); const before = await state(), trigger = await canvasControl('Region')
+  await expect(trigger).toBeVisible(); await trigger.click(); await expect(canvasFilterPopup()).toBeVisible()
+  const heading = canvasFilterPopup().locator('.field-heading'), initial = await heading.boundingBox()
+  await page.mouse.move(initial.x + 20, initial.y + 8); await page.mouse.down()
+  await page.mouse.move(initial.x + 55, initial.y + 23); await page.mouse.up()
+  const moved = await heading.boundingBox(); assert.ok(moved.x > initial.x + 20); assert.ok(moved.y > initial.y + 10)
+  await canvasFilterPopup().getByRole('checkbox', { name: '全选所有项目', exact: true }).uncheck()
+  await canvasFilterPopup().getByRole('checkbox', { name: '选择透视表标签South', exact: true }).check()
+  await canvasFilterPopup().getByRole('button', { name: '应用透视表字段筛选', exact: true }).click()
+  await expect(canvasFilterPopup()).toHaveCount(0); await waitHistory(before.history.undo + 1)
+  const saved = await state(); assert.deepEqual(field(saved, 'Region').selectedItems, ['South'])
+  assert.deepEqual(sourceCells(saved), sourceCells(before)); assert.equal(total(saved), 60)
+  assert.equal(saved.commands.filter(command => command.id === 'sheet.operation.open-pivot-table-filter-panel').length, 1)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.undo()); assert.deepEqual((await state()).model, before.model)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.redo()); assert.deepEqual((await state()).model, saved.model)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.reopen())
+  await expect(await canvasControl('Region')).toHaveAttribute('aria-pressed', 'true')
+  assert.deepEqual(field(await state(), 'Region').selectedItems, ['South'])
+})
+
+test('Canvas filters exclude right clicks, support keyboard activation and retire a pending 200ms click on sheet change', async () => {
+  const trigger = await canvasControl('Region'), before = await state()
+  await trigger.click({ button: 'right' }); await page.waitForTimeout(250)
+  await expect(canvasFilterPopup()).toHaveCount(0); assert.deepEqual((await state()).model, before.model)
+  await trigger.focus(); await trigger.press('Enter'); await expect(canvasFilterPopup()).toBeVisible()
+  await canvasFilterPopup().getByRole('textbox', { name: '搜索透视表筛选标签', exact: true }).press('Escape')
+  await expect(canvasFilterPopup()).toHaveCount(0)
+  const count = (await state()).commands.filter(command => command.id === 'sheet.operation.open-pivot-table-filter-panel').length
+  await trigger.evaluate(async node => {
+    node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, isPrimary: true }))
+    await window.pivotTableFieldFilterFixture.switchSheet()
+  })
+  await page.waitForTimeout(250); await expect(canvasFilterPopup()).toHaveCount(0)
+  assert.equal((await state()).commands.filter(command => command.id === 'sheet.operation.open-pivot-table-filter-panel').length, count)
+})
+
+for (const change of ['source', 'history', 'user', 'sheet', 'selection']) test(`late Canvas filter members cannot reopen after ${change} invalidates the owner`, async () => {
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.delayMembers())
+  await (await canvasControl('Region')).click()
+  await page.waitForFunction(() => window.pivotTableFieldFilterFixture.pendingMembers().length === 1)
+  if (change === 'source') await page.evaluate(() => window.pivotTableFieldFilterFixture.changeSource())
+  if (change === 'history') await page.evaluate(() => window.pivotTableFieldFilterFixture.clearHistory())
+  if (change === 'user') await page.evaluate(() => window.pivotTableFieldFilterFixture.changeUser())
+  if (change === 'sheet') await page.evaluate(() => window.pivotTableFieldFilterFixture.switchSheet())
+  if (change === 'selection') await page.evaluate(() => window.pivotTableFieldFilterFixture.activate('C27'))
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.releaseMember())
+  await expect(canvasFilterPopup()).toHaveCount(0)
+  assert.equal((await state()).commands.some(command => command.id === 'sheet.command.set-pivot-filter'), false)
+})
+
+test('Canvas ancestor collapse and expand retain actual report axes, one history per edit, linked data and snapshot reopen', async () => {
+  await mount({ valuesUi: true, dimensions: 2, variant: 'grid' })
+  const before = await state(), trigger = await canvasControl('Region', 'collapse')
+  await expect(trigger).toBeVisible(); await expect(trigger).toHaveAttribute('aria-expanded', 'true'); await trigger.click()
+  await waitHistory(before.history.undo + 1); const collapsed = await state()
+  assert.ok(report(collapsed).axisOutput.rowAxis.some(item => item.kind === 'collapsed'))
+  assert.deepEqual(sourceCells(collapsed), sourceCells(before))
+  assert.equal(collapsed.commands.filter(command => command.id === 'sheet.command.set-pivot-cell-collapse').length, 1)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.undo()); assert.deepEqual((await state()).model, before.model)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.redo()); assert.deepEqual((await state()).model, collapsed.model)
+  await page.evaluate(() => window.pivotTableFieldFilterFixture.reopen()); await expect(await canvasControl('Region', 'collapse')).toHaveAttribute('aria-expanded', 'false')
+  await (await canvasControl('Region', 'collapse')).click(); await waitHistory(1)
+  assert.equal(report(await state()).axisOutput.rowAxis.some(item => item.kind === 'collapsed'), false)
 })

@@ -1,5 +1,6 @@
 import type { FPdfPage } from './pdf-facade.ts'
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
+import { pdfDefaultElementInsertionPlacement } from '../features/pdf/pdf-content-placement.ts'
 import { normalizeContentObject, normalizePdfDividerStyle, pdfDividerStrokeColor, type PdfContentObject, type PdfContentObjectInput, type PdfDividerStrokeStyle } from '../features/pdf/pdf-content-object-model.ts'
 
 /** Top-left position, frame size, and initial stroke in PDF points. */
@@ -19,6 +20,8 @@ export interface PdfDividerInsertOptions {
 export interface PdfDividerStroke extends Partial<PdfDividerStrokeStyle> {
   readonly width?: number
   readonly color?: string | readonly number[]
+  /** False removes the painted stroke while retaining the editable divider. */
+  readonly enabled?: boolean
 }
 
 export interface PdfDividerTransform {
@@ -64,16 +67,19 @@ export class FPdfDivider {
 
   getStroke(): Readonly<PdfDividerStroke> {
     const data = this.getData()
-    return Object.freeze({ ...data.dividerStyle, color: data.stroke!, width: data.lineWidth })
+    return Object.freeze({ ...data.dividerStyle, color: data.stroke ?? pdfDividerStrokeColor(), width: data.lineWidth,
+      ...(data.stroke === null ? { enabled: false } : {}) })
   }
 
   setStroke(stroke: PdfDividerStroke): this {
     if (!stroke || typeof stroke !== 'object' || Array.isArray(stroke) || Object.keys(stroke).some(key =>
-      !['color', 'width', 'dash', 'dashPhase', 'opacity', 'lineCap', 'lineJoin', 'miterLimit'].includes(key))) {
+      !['color', 'width', 'enabled', 'dash', 'dashPhase', 'opacity', 'lineCap', 'lineJoin', 'miterLimit'].includes(key))) {
       throw new TypeError('Invalid PDF divider stroke.')
     }
-    const { color, width = 1, ...style } = stroke
-    return this.update({ stroke: pdfDividerStrokeColor(color), lineWidth: width, dividerStyle: normalizePdfDividerStyle(style) })
+    const { color, width = 1, enabled = true, ...style } = stroke
+    if (typeof enabled !== 'boolean') throw new TypeError('Invalid PDF divider stroke visibility.')
+    const normalizedColor = pdfDividerStrokeColor(color)
+    return this.update({ stroke: enabled ? normalizedColor : null, lineWidth: width, dividerStyle: normalizePdfDividerStyle(style) })
   }
 
   getTransform(): PdfDividerTransform {
@@ -124,8 +130,9 @@ export class FPdfDivider {
 // https://docs.univer.ai/reference/facade/pdf-page#insertdivider
 export function insertPdfDivider(page: DividerPage, options: PdfDividerInsertOptions = {}): FPdfDivider {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid PDF divider insertion options.')
-  const [pageWidth] = displayedSize(page)
-  const { left = 0, top = 0, width = Math.min(200, pageWidth), height = 1, rotation = 0, strokeWidth = 1, strokeColor, id, index } = options
+  const defaults = pdfDefaultElementInsertionPlacement(page.getGeometry(), { kind: 'divider' })
+  const { left = defaults.left, top = defaults.top, width = defaults.width, height = defaults.height,
+    rotation = 0, strokeWidth = 1, strokeColor, id, index } = options
   const objectId = page.addContentObject({ kind: 'divider', bounds: boundsInPage(page, { left, top, width, height }), angle: rotation,
     lineWidth: strokeWidth, stroke: pdfDividerStrokeColor(strokeColor) }, { id, index })
   if (!objectId) throw new Error('PDF divider insertion was not accepted.')

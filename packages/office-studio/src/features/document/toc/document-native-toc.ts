@@ -34,6 +34,7 @@ function nativeOptions(instruction: string): { options: DocumentTocOptions; hype
     const token = tokens[index]!.toLowerCase()
     if (token === '\\h') { hyperlinks = true; continue }
     if (token === '\\u') { sources.outline = true; sourceSwitch = true; continue }
+    if (token === '\\w') { options.preserveTabs = true; continue }
     if (token === '\\z') continue
     if (token === '\\f') {
       sourceSwitch = true
@@ -227,6 +228,8 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
       const number = /^\d+$/.test(text) && Number.isSafeInteger(Number(text)) && Number(text) > 0 ? Number(text) : undefined
       metadata.push({ id: tocId, role: 'entry', options: { ...options },
         ...(heading ? { headingId: heading.id, headingText: heading.text, level: heading.level,
+          ...(heading.numberingPrefix && runText(block.runs).startsWith(heading.numberingPrefix) ? { numberingPrefix: heading.numberingPrefix,
+            ...(heading.numberingText ? { numberingText: heading.numberingText } : {}) } : {}),
           ...(heading.paragraphId ? { headingParagraphId: heading.paragraphId, headingOffset: heading.sourceOffset ?? 0 } : {}),
           ...(heading.sourceFieldId ? { sourceFieldId: heading.sourceFieldId } : {}), ...(heading.hidePageNumber ? { hidePageNumber: true } : {}) } : {}),
         ...(number !== undefined ? { pageNumber: number } : {}),

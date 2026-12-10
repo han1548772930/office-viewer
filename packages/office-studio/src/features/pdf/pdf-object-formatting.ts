@@ -1,10 +1,11 @@
 import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput } from './pdf-content-object-model.ts'
 import { normalizePdfWordArt } from './pdf-word-art.ts'
 import { pdfTextRecordStyleAt, validatePdfTextRecordSelection } from './pdf-structured-records.ts'
-import { pdfStructuredRgb, type PdfBlockTextStyle, type PdfParagraphStyle, type PdfStructuredContent, type PdfTableCellStyle } from './pdf-structured-content.ts'
+import { pdfStructuredRgb, type PdfBlockTextStyle, type PdfParagraphStyle, type PdfStructuredContent, type PdfTableCellStyle, type PdfTextListStyle } from './pdf-structured-content.ts'
 import { pdfTableRangeAtCell } from './pdf-table-structure.ts'
 import type { PdfContentRecordLayout } from './pdf-native-client.ts'
-import type { PdfTextFormattingSelection } from './pdf-text-formatting.ts'
+import { pdfTextRecordListStyle, type PdfTextFormattingSelection } from './pdf-text-formatting.ts'
+import { pdfTextBoxContent } from './pdf-text-box-content.ts'
 
 type FormatGroup = 'text' | 'table' | 'shape' | 'line' | 'divider' | 'wordArt'
 export interface PdfObjectFormattingSelection extends PdfTextFormattingSelection {
@@ -18,6 +19,7 @@ export interface PdfObjectFormatting {
   readonly textStyle?: PdfBlockTextStyle
   readonly paragraphStyle?: PdfParagraphStyle
   readonly cellStyle?: PdfTableCellStyle
+  readonly listStyle?: PdfTextListStyle | null
 }
 
 function formattingGroup({ kind, wordArt }: PdfContentObject): FormatGroup | undefined {
@@ -35,6 +37,8 @@ export function pdfObjectFormatting(object: PdfContentObject, selection: PdfObje
   const group = formattingGroup(object)
   if (!group) return undefined
   const { fill, stroke, lineWidth, fontName, fontSize, bold, italic, underline, strikeout, textColor, alignment, wrap, direction, dividerStyle, wordArt } = object
+  const baseline = object.baseline ?? 'normal', textBackgroundColor = object.textBackgroundColor ?? null
+  const horizontalScale = object.horizontalScale ?? 100, charSpacing = object.charSpacing ?? 0
   const frame = { fill, stroke, lineWidth }
   const body = selection.body ?? object.body
   if (group === 'table' && body?.kind === 'table') {
@@ -44,13 +48,20 @@ export function pdfObjectFormatting(object: PdfContentObject, selection: PdfObje
     const cell = body.cells[range.top * body.columnCount + range.left]!
     const layout = selection.tableLayout?.find(record => record.id === cell.id)
     if (!layout?.fill || !layout.textColor) throw new RangeError('PDF table formatting requires current native cell colors.')
-    return { group, patch: {}, cellStyle: { ...cell.style, fill: layout.fill, fontColor: layout.textColor,
-      fontFamily: cell.style?.fontFamily ?? fontName, fontSize: cell.style?.fontSize ?? fontSize,
-      bold: cell.style?.bold ?? bold, italic: cell.style?.italic ?? italic,
-      underline: cell.style?.underline ?? underline ?? false, strikeout: cell.style?.strikeout ?? strikeout ?? false,
-      horizontalAlignment: cell.style?.horizontalAlignment ?? alignment } }
+    const native = layout.textRuns?.[0]
+    const local = { ...body.defaultCellStyle, ...cell.style }
+    return { group, patch: {}, listStyle: cell.list ?? null, cellStyle: { ...cell.style, fill: layout.fill, fontColor: layout.textColor,
+      fontFamily: local.fontFamily ?? fontName, fontSize: local.fontSize ?? fontSize,
+      horizontalScale: native?.horizontalScale ?? local.horizontalScale ?? horizontalScale,
+      charSpacing: native?.charSpacing ?? local.charSpacing ?? charSpacing,
+      bold: local.bold ?? bold, italic: local.italic ?? italic,
+      underline: local.underline ?? underline ?? false, strikeout: local.strikeout ?? strikeout ?? false,
+      baseline: native?.baseline ?? local.baseline ?? baseline,
+      textBackgroundColor: native?.textBackgroundColor ?? (local.textBackgroundColor === undefined ? textBackgroundColor : local.textBackgroundColor),
+      horizontalAlignment: local.horizontalAlignment ?? alignment } }
   }
-  const patch = group === 'text' || group === 'wordArt' ? { ...frame, fontName, fontSize, bold, italic, textColor, alignment, wrap, direction, wordArt }
+  const patch = group === 'text' || group === 'wordArt' ? { ...frame, fontName, fontSize,
+    ...(group === 'text' ? { horizontalScale, charSpacing } : {}), bold, italic, textColor, baseline, textBackgroundColor, alignment, wrap, direction, wordArt }
     : group === 'divider' ? { stroke, lineWidth, dividerStyle } : frame
   if (group !== 'text') return { group, patch }
   const records = body?.kind === 'paragraph' ? body.blocks : body?.kind === 'list' ? body.items : undefined
@@ -61,11 +72,18 @@ export function pdfObjectFormatting(object: PdfContentObject, selection: PdfObje
   const local = { ...(record && pdfTextRecordStyleAt(record, start, start === end ? 'backward' : 'forward')),
     ...(start === end ? selection.insertionStyle : undefined) }
   const textStyle = { fontFamily: local?.fontFamily ?? fontName, fontSize: local?.fontSize ?? fontSize,
+    horizontalScale: local?.horizontalScale ?? horizontalScale, charSpacing: local?.charSpacing ?? charSpacing,
     bold: local?.bold ?? bold, italic: local?.italic ?? italic, fill: local?.fill ?? textColor,
     underline: local?.underline ?? underline ?? false, strikeout: local?.strikeout ?? strikeout ?? false }
+  const resolved = { ...textStyle, baseline: local?.baseline ?? baseline,
+    textBackgroundColor: local?.textBackgroundColor === undefined ? textBackgroundColor : local.textBackgroundColor }
   return { group, patch: { ...patch, fontName: textStyle.fontFamily, fontSize: textStyle.fontSize,
+    horizontalScale: textStyle.horizontalScale, charSpacing: textStyle.charSpacing,
     bold: textStyle.bold, italic: textStyle.italic, underline: textStyle.underline, strikeout: textStyle.strikeout,
-    textColor: pdfStructuredRgb(textStyle.fill), alignment: record?.style?.align ?? alignment }, textStyle,
+    textColor: pdfStructuredRgb(textStyle.fill), baseline: resolved.baseline,
+    textBackgroundColor: resolved.textBackgroundColor === null ? null : pdfStructuredRgb(resolved.textBackgroundColor),
+    alignment: record?.style?.align ?? alignment }, textStyle: resolved,
+    listStyle: record && body ? pdfTextRecordListStyle(body, record.id) : null,
     paragraphStyle: { ...record?.style, align: record?.style?.align ?? alignment } }
 }
 
@@ -73,10 +91,13 @@ export function pdfFormattingPatch(format: PdfObjectFormatting, target: PdfConte
   if (formattingGroup(target) !== format.group) return undefined
   if (format.group === 'table' && target.body?.kind === 'table' && format.cellStyle) {
     const id = tableAnchorId(target.body, recordId)
-    return { body: { ...target.body, cells: target.body.cells.map(cell => cell.id === id ? { ...cell, style: format.cellStyle } : cell) } }
+    return { body: { ...target.body, cells: target.body.cells.map(cell => cell.id === id ? { ...cell, style: format.cellStyle,
+      ...(format.listStyle === undefined ? {} : { list: format.listStyle }) } : cell) } }
   }
-  if (!target.body || format.group !== 'text') return format.patch
-  return { ...format.patch, body: replaceRecordFormatting(target.body, format.textStyle, format.paragraphStyle) }
+  if (format.group !== 'text') return format.patch
+  const body = target.body ?? (target.kind === 'text' && format.listStyle
+    ? pdfTextBoxContent(target.text) : undefined)
+  return body ? { ...format.patch, body: replaceRecordFormatting(body, format.textStyle, format.paragraphStyle, format.listStyle) } : format.patch
 }
 
 function tableAnchorId(body: Extract<PdfStructuredContent, { kind: 'table' }>, recordId?: string): string {
@@ -86,11 +107,14 @@ function tableAnchorId(body: Extract<PdfStructuredContent, { kind: 'table' }>, r
   return body.cells[range.top * body.columnCount + range.left]!.id
 }
 
-function replaceRecordFormatting(body: PdfStructuredContent, textStyle?: PdfBlockTextStyle, style?: PdfParagraphStyle): PdfStructuredContent {
+function replaceRecordFormatting(body: PdfStructuredContent, textStyle?: PdfBlockTextStyle, style?: PdfParagraphStyle, list?: PdfTextListStyle | null): PdfStructuredContent {
   const format = <T extends { textStyle?: PdfBlockTextStyle; textRuns?: unknown; style?: PdfParagraphStyle }>(record: T): T =>
-    ({ ...record, textStyle, textRuns: undefined, style })
+    ({ ...record, textStyle, textRuns: undefined, style, ...(list === undefined ? {} : { list }) })
   if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(format) }
-  if (body.kind === 'list') return { ...body, items: body.items.map(format) }
+  if (body.kind === 'list') return { ...body, items: body.items.map(record => {
+    const next = format(record)
+    return list ? { ...next, paragraph: undefined, list: { ...list, level: record.level } } : next
+  }) }
   return body
 }
 
@@ -103,6 +127,8 @@ export function pdfClearFormattingPatch(object: PdfContentObject, recordId?: str
   const defaults = normalizeContentObject({
     ...object, fill: undefined, stroke: undefined, lineWidth: undefined, dividerStyle: undefined,
     fontName: undefined, fontSize: undefined, bold: undefined, italic: undefined, underline: undefined, strikeout: undefined, textColor: undefined,
+    baseline: undefined, textBackgroundColor: undefined,
+    horizontalScale: undefined, charSpacing: undefined,
     alignment: undefined, wrap: undefined, direction: undefined,
     wordArt: object.wordArt && normalizePdfWordArt({ preset: object.wordArt.preset }),
   })

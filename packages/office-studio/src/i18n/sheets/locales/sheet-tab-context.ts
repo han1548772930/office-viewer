@@ -30,6 +30,33 @@ const translationKeys = [
   'sheet.context-menu.insert-row-below', 'sheet.context-menu.insert-column-right',
 ] as const
 
+/** Copyright DreamNum Co., Ltd. (Apache-2.0). Normal delete confirmation from Univer 1.6.3;
+ * traditional Chinese omits an irreversible-delete sentence because this project retains undo. */
+const deleteConfirmations: Record<keyof typeof labels, string> = {
+  "ar-SA": "تأكيد حذف ورقة العمل هذه؟",
+  "ca-ES": "Confirmeu per suprimir aquest full de càlcul?",
+  "de-DE": "Möchten Sie dieses Arbeitsblatt wirklich löschen?",
+  "en-US": "Confirm to delete this worksheet?",
+  "es-ES": "¿Confirmar para eliminar esta hoja de cálculo?",
+  "fa-IR": "تایید حذف این برگه؟",
+  "fr-FR": "Confirmer la suppression de cette feuille de calcul ?",
+  "id-ID": "Konfirmasi hapus lembar kerja ini?",
+  "it-IT": "Confermi di eliminare questo foglio di lavoro?",
+  "ja-JP": "このシートを削除してもよいですか？",
+  "ko-KR": "이 시트를 삭제하시겠습니까?",
+  "pl-PL": "Potwierdzić usunięcie tego arkusza?",
+  "pt-BR": "Confirmar a exclusão desta planilha?",
+  "ru-RU": "Подтвердите удаление этого листа?",
+  "sk-SK": "Potvrdiť odstránenie tohto hárka?",
+  "vi-VN": "Xác nhận xóa trang bảng này?",
+  "zh-CN": "确认删除此工作表？",
+  "zh-HK": "您確定要刪除此工作表嗎？",
+  "zh-TW": "您確定要刪除此工作表嗎？"
+}
+
 export const sheetTabContextLocales = Object.fromEntries(
-  Object.entries(labels).map(([locale, values]) => [locale, Object.fromEntries(translationKeys.map((key, index) => [key, values[index]!]))]),
-) as Record<keyof typeof labels, Record<(typeof translationKeys)[number], string>>
+  Object.entries(labels).map(([locale, values]) => [locale, {
+    ...Object.fromEntries(translationKeys.map((key, index) => [key, values[index]!])),
+    'sheet.footer.delete-confirm': deleteConfirmations[locale as keyof typeof labels],
+  }]),
+) as Record<keyof typeof labels, Record<(typeof translationKeys)[number] | 'sheet.footer.delete-confirm', string>>

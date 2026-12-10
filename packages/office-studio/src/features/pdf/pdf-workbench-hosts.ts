@@ -2,6 +2,7 @@ import type { Disposable } from '../../api/events.ts'
 import type { PdfWorkbenchAction, PdfWorkbenchActionParams } from './pdf-workbench-actions.ts'
 import { normalizePdfDestination } from './pdf-destination.ts'
 import { normalizePdfTableTheme } from './pdf-structured-content.ts'
+import { assertPdfControlData } from './pdf-control-data.ts'
 
 export interface PdfWorkbenchHost {
   current(): boolean
@@ -12,6 +13,7 @@ export interface PdfWorkbenchHost {
 }
 
 function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
+  assertPdfControlData(value)
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }

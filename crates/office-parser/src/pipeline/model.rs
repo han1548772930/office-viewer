@@ -82,6 +82,8 @@ pub struct DocumentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_style: Option<DocumentDefaultStylePayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_toc_style_source: Option<crate::document_format_sidecar::DocumentTocStyleSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub native_field_source: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_xml_parts: Option<Vec<office_io_common::document_custom_xml::DocumentCustomXmlPart>>,

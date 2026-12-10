@@ -12,6 +12,7 @@ import type { UniverBodyRecord } from './document-body-style'
 import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model'
 import { documentShapeFieldsFromInput } from './document-shape-input'
 import { normalizeDocumentCompatibility } from '../features/document/model/document-compatibility'
+import { normalizeDocumentTocStyleSource } from '../features/document/toc/document-toc-native-font'
 import { normalizeOfficeSignedPackageSource } from '../features/signatures/office-signature-source.ts'
 
 const SCOPES = ['document', 'section', 'paragraph', 'entity'] as const
@@ -78,6 +79,7 @@ export function readOfficeDocumentSnapshotSource(value: unknown): OfficeDocument
   if (raw.version !== 1) throw new RangeError('Office 文档快照扩展版本不匹配。')
   const metadata: UniverBodyRecord | undefined = raw.metadata === undefined ? undefined : cloneModel(publicDocumentRecord(raw.metadata, 'officeStudio.metadata'))
   if (metadata?.documentCompatibility !== undefined) metadata.documentCompatibility = normalizeDocumentCompatibility(metadata.documentCompatibility)
+  if (metadata?.documentTocStyleSource !== undefined) metadata.documentTocStyleSource = normalizeDocumentTocStyleSource(metadata.documentTocStyleSource)
   for (const key of ['univerDocumentSource', 'univerBodySource', 'univerBodyFirstSectionSource', 'documentEditingBlockHost',
     'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds', 'documentEditingPublicSectionId']) if (metadata) delete metadata[key]
   return { version: 1, ...(metadata === undefined ? {} : { metadata }),

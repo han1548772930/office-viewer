@@ -19,7 +19,7 @@ export type OfficeWriterFactory = () => OfficeWriterClient
 export type OfficeComputeWorkerFactory = () => ComputeWorkerPort
 export type OfficeSignatureFactory = () => OfficeSignatureClient
 export type OfficeAuxiliaryWorkerKind = 'formulaExpressions' | 'smartArt' | 'pdfWriter' | 'pdfNative' | 'documentSearch'
-  | 'documentMath' | 'documentPagination' | 'documentMailMergeQuery' | 'documentSnapshot' | 'documentSpelling' | 'officeSignature'
+  | 'documentMath' | 'documentPagination' | 'documentMailMergeQuery' | 'documentSnapshot' | 'documentSpelling' | 'documentChartData' | 'officeSignature'
 export interface OfficeAuxiliaryWorkerRequest { kind: OfficeAuxiliaryWorkerKind; url: URL; options: WorkerOptions; unitId?: string }
 /** The existing feature protocol and authoritative engine remain unchanged. */
 export type OfficeAuxiliaryWorkerFactory = (request: Readonly<OfficeAuxiliaryWorkerRequest>) => Worker

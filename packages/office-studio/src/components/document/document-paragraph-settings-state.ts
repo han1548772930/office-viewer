@@ -1,6 +1,5 @@
 import type { DocumentParagraphStyle } from '../../domain/model'
 import { DOCUMENT_PARAGRAPH_STYLE_FIELDS } from '../../features/document/services/document-settings'
-import { DOCUMENT_LINE_SPACING_INPUT_MAXIMUM, DOCUMENT_LINE_SPACING_MINIMUM } from '../../features/document/model/document-paragraph-spacing'
 
 export const DOCUMENT_PARAGRAPH_SETTING_FIELDS = DOCUMENT_PARAGRAPH_STYLE_FIELDS
 
@@ -43,6 +42,7 @@ export function changeDocumentParagraphSpacingRule(
 }
 
 export function documentParagraphLineSpacingInput(rule: DocumentParagraphSpacingRule) {
-  return rule === 'auto' ? { min: .5, max: 132, step: .01, precision: 2 }
-    : { min: Math.ceil(DOCUMENT_LINE_SPACING_MINIMUM * 100) / 100, max: DOCUMENT_LINE_SPACING_INPUT_MAXIMUM, step: .1, precision: 2 }
+  // Fixed 1.6.3 docs-ui/views/paragraph-setting/line-spacing.ts.
+  // UI input bounds do not clamp authored or imported model values.
+  return rule === 'auto' ? { min: 1, max: 5, step: .1 } : { min: 1, max: 100 }
 }

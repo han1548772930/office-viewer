@@ -22,6 +22,9 @@ pub(crate) use comments::restore_sdt_comment_targets_from_document as restore_sd
 #[path = "../formatting/document_default_style.rs"]
 mod default_style;
 pub(crate) use default_style::{canonical_resource, read_document_default_style, read_document_style_sheet};
+#[path = "../formatting/document_toc_style_source.rs"]
+mod toc_style_source;
+pub(crate) use toc_style_source::{DocumentTocStyleSource, read_document_toc_style_source};
 #[path = "../formatting/document_legacy_default_style.rs"]
 mod legacy_default_style;
 pub(crate) use legacy_default_style::{read_doc_default_style, read_odt_default_style};

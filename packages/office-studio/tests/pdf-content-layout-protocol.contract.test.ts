@@ -25,10 +25,111 @@ function workerHarness() {
 }
 
 describe('PDF content layout Worker boundary', () => {
+  it('returns auto-fit metrics and validates native records through the existing layout boundary', async () => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentAutoFitLayout', source: null,
+      input: { object: { ...object, autoFit: 'resizeShape' }, width: 200, height: 54, autoFit: { maximumHeight: 300, zoom: 1 } } }, {})
+    const records = [{ id: 'first', bounds: [0, 0, 1, .5] }], autoFit = { requiredHeight: 120, appliedHeight: 120, overflow: false }
+    h.replyInspection(await h.sent, { records, autoFit })
+    expect(await result).toEqual({ records, ...autoFit })
+    expect(h.worker.terminated).toBe(1)
+  })
+  it.each([
+    { minimum: 180, requiredHeight: 100, appliedHeight: 180, zoom: 1, overflow: false },
+    { minimum: 0, requiredHeight: 300.3, appliedHeight: 300, zoom: 1, overflow: false },
+    { minimum: 0, requiredHeight: 300.3, appliedHeight: 300, zoom: 4, overflow: true },
+  ])('retains the authored minimum and zoom-dependent page-bottom feedback %j', async value => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentAutoFitLayout', source: null,
+      input: { object: { ...object, autoFit: 'resizeShape', autoFitMinHeight: value.minimum }, width: 200, height: 54,
+        autoFit: { maximumHeight: 300, zoom: value.zoom } } }, {})
+    const records = [{ id: 'first', bounds: [0, 0, 1, .5] }]
+    const autoFit = { requiredHeight: value.requiredHeight, appliedHeight: value.appliedHeight, overflow: value.overflow }
+    h.replyInspection(await h.sent, { records, autoFit })
+    expect(await result).toEqual({ records, ...autoFit })
+    expect(h.worker.terminated).toBe(1)
+  })
+  it.each([undefined, null, {}, { requiredHeight: NaN, appliedHeight: 100, overflow: false },
+    { requiredHeight: 100, appliedHeight: 0, overflow: false }, { requiredHeight: 100, appliedHeight: 301, overflow: false },
+    { requiredHeight: 100, appliedHeight: Infinity, overflow: false }, { requiredHeight: 100, appliedHeight: 100, overflow: 'false' },
+    { requiredHeight: 100, appliedHeight: 90, overflow: false }, { requiredHeight: 100, appliedHeight: 100, overflow: true },
+    { requiredHeight: 350, appliedHeight: 300, overflow: false },
+  ])('rejects old modules or invalid auto-fit metrics %j', async autoFit => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentAutoFitLayout', source: null,
+      input: { object: { ...object, autoFit: 'resizeShape' }, width: 200, height: 54, autoFit: { maximumHeight: 300, zoom: 1 } } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.replyInspection(await h.sent, { records: [{ id: 'first', bounds: [0, 0, 1, .5] }], autoFit })
+    await rejected
+    expect(h.worker.terminated).toBe(1)
+  })
+  it('refuses an auto-fit result whose native record belongs to another story', async () => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentAutoFitLayout', source: null,
+      input: { object: { ...object, autoFit: 'resizeShape' }, width: 200, height: 54, autoFit: { maximumHeight: 300, zoom: 1 } } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.replyInspection(await h.sent, { records: [{ id: 'another', bounds: [0, 0, 1, .5] }],
+      autoFit: { requiredHeight: 120, appliedHeight: 120, overflow: false } })
+    await rejected
+  })
   const fragment = { start: 0, end: 5, text: 'First', bounds: [0, 0, .6, .2], fontName: 'Courier', fontSize: 12,
     bold: true, italic: false, underline: true, strikeout: false, textColor: [1, 0, 0] }
   const glyph = { start: 0, end: 1, line: 0, displayText: 'F', origin: [0, .15], bounds: [0, 0, .1, .2],
     leading: [0, 0, 0, .2], trailing: [.1, 0, .1, .2] }
+  const textMarker = { kind: 'text', text: '1.', origin: [.05, .15], fontName: 'Courier', fontSize: 12,
+    bold: false, italic: false, color: [0, 0, 1] }
+  const polygonMarker = { kind: 'polygon', points: [[.02, .05], [.04, .07], [.02, .09]],
+    closed: true, fill: [0, 0, 1], stroke: null, lineWidth: 1 }
+  it('retains native list markers separately from editable UTF16 text and includes their editor slot', async () => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const records = [{ id: 'first', bounds: [.1, 0, 1, .5], editorBounds: [0, 0, 1, .5], markers: [textMarker, polygonMarker],
+      textRuns: [{ ...fragment, bounds: [.1, 0, .6, .2], baseline: 'superscript', textBackgroundColor: [1, 1, 0] }] }]
+    h.reply(await h.sent, records)
+    expect(await result).toEqual(records)
+    expect(h.worker.terminated).toBe(1)
+    expect(h.worker.onmessage).toBeNull()
+  })
+  it.each([
+    { editorBounds: [.2, 0, 1, .5] }, { editorBounds: [0, 0, Infinity, .5] },
+    { markers: [{ ...textMarker, text: '' }] }, { markers: [{ ...textMarker, text: 'x'.repeat(8193) }] },
+    { markers: [{ ...textMarker, origin: [NaN, 0] }] }, { markers: [{ ...textMarker, fontName: '字'.repeat(342) }] },
+    { markers: [{ ...textMarker, fontSize: 0 }] }, { markers: [{ ...textMarker, bold: 'false' }] },
+    { markers: [{ ...textMarker, horizontalScale: Infinity }] }, { markers: [{ ...textMarker, horizontalScale: '125' }] },
+    { markers: [{ ...polygonMarker, points: [[0, 0]] }] }, { markers: [{ ...polygonMarker, points: Array(65).fill([0, 0]) }] },
+    { markers: [{ ...polygonMarker, points: [[0, 0], [Infinity, 1]] }] }, { markers: [{ ...polygonMarker, fill: null }] },
+    { markers: [{ ...polygonMarker, fill: [1, -1, 0] }] }, { markers: [{ ...polygonMarker, lineWidth: 0 }] },
+    { markers: [{ kind: 'unknown' }] }, { markers: Array(129).fill(textMarker) },
+  ])('rejects invalid marker geometry, styles and oversized record arrays %j', async patch => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.reply(await h.sent, [{ id: 'first', bounds: [.1, 0, 1, .5], ...patch }])
+    await rejected
+    expect(h.worker.terminated).toBe(1)
+    expect(h.worker.onmessage).toBeNull()
+  })
+  it('does not coerce an object into a baseline enum at the Worker boundary', async () => {
+    let coerced = 0
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [{ ...fragment,
+      baseline: { toString() { coerced++; return 'normal' } } }] }])
+    await rejected
+    expect(coerced).toBe(0)
+    expect(h.worker.terminated).toBe(1)
+  })
+  it('enforces the logical layout byte budget across many individually valid fragments', async () => {
+    const text = 'x'.repeat(16_384), input = { ...object, body: { kind: 'paragraph' as const, blocks: [{ id: 'first', text }] } }
+    const textRuns = Array.from({ length: text.length }, (_, start) => ({ ...fragment, start, end: start + 1, text: 'x', fontName: 'A'.repeat(1024) }))
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object: input, width: 200, height: 80 } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], textRuns }])
+    await rejected
+    expect(h.worker.terminated).toBe(1)
+  })
   it('preserves clipped glyphs, RTL visual order and unclipped native caret segments', async () => {
     const h = workerHarness()
     const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
@@ -98,6 +199,8 @@ describe('PDF content layout Worker boundary', () => {
     { start: -1 }, { start: .5 }, { end: 6 }, { end: 0 }, { text: 'Other' }, { bounds: [0, 0, 1, .8] },
     { fontName: '' }, { fontName: ' \t\n ' }, { fontName: 'A'.repeat(1025) }, { fontName: '字'.repeat(342) },
     { fontSize: Infinity }, { fontSize: 0 }, { bold: 'true' }, { textColor: [1, -1, 0] },
+    { horizontalScale: NaN }, { horizontalScale: '100' }, { horizontalScale: null }, { charSpacing: Infinity }, { charSpacing: {} },
+    { baseline: 'upper' }, { baseline: null }, { textBackgroundColor: [1, 2, 0] }, { textBackgroundColor: '#ffff00' },
   ])('rejects an invalid native text fragment %j', async patch => {
     const h = workerHarness()
     const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})

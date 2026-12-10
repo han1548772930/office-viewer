@@ -37,12 +37,15 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
   if (!record) return object
   if (body.kind === 'table') {
     const cell = body.cells.find(cell => cell.id === id)!
-    const fill = cell.style?.fill
-    return { ...object, body, text: cell.text, alignment: cell.style?.horizontalAlignment ?? object.alignment,
-      fontName: cell.style?.fontFamily ?? object.fontName, fontSize: cell.style?.fontSize ?? object.fontSize,
-      bold: cell.style?.bold ?? object.bold, italic: cell.style?.italic ?? object.italic,
-      underline: cell.style?.underline ?? object.underline, strikeout: cell.style?.strikeout ?? object.strikeout,
-      textColor: layout?.textColor ?? (cell.style?.fontColor ? pdfStructuredRgb(cell.style.fontColor) : object.textColor),
+    const style = { ...body.defaultCellStyle, ...cell.style }, fill = style.fill
+    return { ...object, body, text: cell.text, alignment: style.horizontalAlignment ?? object.alignment,
+      fontName: style.fontFamily ?? object.fontName, fontSize: style.fontSize ?? object.fontSize,
+      bold: style.bold ?? object.bold, italic: style.italic ?? object.italic,
+      underline: style.underline ?? object.underline, strikeout: style.strikeout ?? object.strikeout,
+      baseline: style.baseline ?? object.baseline,
+      textBackgroundColor: style.textBackgroundColor === undefined ? object.textBackgroundColor
+        : style.textBackgroundColor === null ? null : pdfStructuredRgb(style.textBackgroundColor),
+      textColor: layout?.textColor ?? (style.fontColor ? pdfStructuredRgb(style.fontColor) : object.textColor),
       fill: layout?.fill !== undefined ? layout.fill : fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
   }
   const block = body.kind === 'paragraph' ? body.blocks.find(block => block.id === id)! : body.items.find(item => item.id === id)!
@@ -50,6 +53,9 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
   return { ...object, body, text: block.text, fontName: style?.fontFamily ?? object.fontName,
     fontSize: style?.fontSize ?? object.fontSize, bold: style?.bold ?? object.bold,
     italic: style?.italic ?? object.italic, underline: style?.underline ?? object.underline, strikeout: style?.strikeout ?? object.strikeout,
+    baseline: style?.baseline ?? object.baseline,
+    textBackgroundColor: style?.textBackgroundColor === undefined ? object.textBackgroundColor
+      : style.textBackgroundColor === null ? null : pdfStructuredRgb(style.textBackgroundColor),
     alignment: block.style?.align ?? object.alignment,
     textColor: style?.fill ? pdfStructuredRgb(style.fill) : object.textColor }
 }

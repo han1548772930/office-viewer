@@ -21,6 +21,7 @@ import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import { documentParagraphDirection } from './document-bidi-line'
 import { documentParagraphBorderPlan } from './document-paragraph-border'
+import { documentTocLayoutContext } from '../toc/document-toc-layout-context'
 
 export function createDocumentFlowResult(flow: DocumentSectionFlow): DocumentLayout {
   return { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [],
@@ -107,7 +108,7 @@ export class DocumentNoteDecorationLayout {
     const host: DocumentAuxiliaryBlockHost = { kind: 'noteDecoration', noteKind: kind, decoration }
     const content = migrateDocumentStoryBlocks(cloneModel(source), [], host, documentDefaultStyle(this.model))
     const laidOut = createDocumentFlowResult(flow)
-    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model) } })
+    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model), ...documentTocLayoutContext(this.model) } })
     const fragments = documentFlowContentFragments(laidOut, flow, host, sectionId).map(fragment => ({
       x: fragment.x, y: fragment.y, width: fragment.width, height: fragment.height, page: fragment.page,
       noteKind: kind, kind: decoration, continuedBefore: fragment.continuedBefore, continuedAfter: fragment.continuedAfter,
@@ -135,7 +136,7 @@ export class DocumentNoteDecorationLayout {
       content: { x: 0, y: 0, width, height: Number.POSITIVE_INFINITY }, sectionId, orientation: setup.orientation,
       pageNumber: 1, pageNumberStart: 1, sectionPageIndex: 0, isParityBlank: false, maximumContentHeight: Number.POSITIVE_INFINITY }) })
     const result = createDocumentFlowResult(flow)
-    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model) } })
+    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model), ...documentTocLayoutContext(this.model) } })
     const measured: LayoutNoteDecoration = { x: 0, y: 0, width, height: Math.max(0, flow.cursor), page: 0, noteKind: kind, kind: decoration,
       lines: result.lines, cells: result.cells, images: result.images, dividers: result.dividers, tableFragments: result.tableFragments ?? [] }
     measured.containers = result.containers; measured.sourceBreaks = result.sourceBreaks; measured.structureFragments = result.structureFragments

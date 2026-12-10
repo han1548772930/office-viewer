@@ -30,17 +30,20 @@ pub use content::search::{
     PdfSearch, PdfSearchMatch, PdfSearchOutcome, PdfSearchPage, PdfSearchRectangle,
 };
 pub use content::structured_content::{
-    PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
-    PdfStructuredContent, PdfTableCell, PdfTableCellBorders, PdfTableCellPadding,
-    PdfTableCellStroke, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions, PdfTableThemeSnapshot,
-    PdfTableVerticalAlign, PdfTextRun,
+    PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphLineHeightMode,
+    PdfParagraphStyle, PdfStructuredContent, PdfTableCell, PdfTableCellBorders,
+    PdfTableCellPadding, PdfTableCellStroke, PdfTableRange, PdfTableTheme, PdfTableThemeId,
+    PdfTableThemeOptions, PdfTableThemeSnapshot, PdfTableVerticalAlign, PdfTextListStyle,
+    PdfTextRun,
 };
 pub use content::structured_layout::{
+    PdfContentAutoFitLayout, PdfContentAutoFitRequest, PdfContentMarkerLayout,
     PdfContentRecordLayout, PdfContentTextCaretLayout, PdfContentTextGlyphLayout,
-    PdfContentTextRunLayout, layout_content_records,
+    PdfContentTextRunLayout, layout_content_auto_fit, layout_content_records,
 };
 pub use content::text_edit::PdfTextEdit;
 pub use content::text_layer::{PdfTextGlyph, PdfTextSpan, read_pdf_text};
+pub use content::text_style::{PdfTextAutoFit, PdfTextBaseline};
 pub use content::word_art::{
     PdfWordArtGlow, PdfWordArtGradient, PdfWordArtOutline, PdfWordArtPreset, PdfWordArtShadow,
     PdfWordArtStyle,
@@ -50,6 +53,7 @@ pub use document::document_info::{
 };
 pub use document::merge::{PdfMergeResult, merge_pdf};
 pub use document::page_boxes::{PdfPageFrameEdit, edit_pdf_page_frame};
+pub use document::page_copy::copy_pdf_page;
 pub use document::page_tree::{PdfError, PdfPageGeometry, PdfPageSpec, inspect_pdf, write_pdf};
 pub use export::docx::{PdfDocxExtract, PdfDocxModel};
 pub use export::download::{

@@ -13,14 +13,16 @@ export interface DocumentStructuredCanvasTarget {
   host?: DocumentAuxiliaryBlockHost
   inputSession?: DocumentInputSession
   standaloneSnapshot?: string
+  userId?: string
 }
 export interface DocumentStructuredCanvasCommandRequest extends DocumentStructuredCanvasTarget { command: DocumentStructureCommand }
 export interface DocumentStructuredCanvasOperationRequest extends DocumentStructuredCanvasTarget { id: string; params?: unknown }
 
 export function captureDocumentStructuredCanvasTarget(source: DocumentModel, selection: DocumentSelection,
-  host?: DocumentAuxiliaryBlockHost, inputSession?: DocumentInputSession): DocumentStructuredCanvasTarget {
+  host?: DocumentAuxiliaryBlockHost, inputSession?: DocumentInputSession, userId?: string): DocumentStructuredCanvasTarget {
   return { source, selection: cloneDocumentSelection(selection), ...(host ? { host: { ...host } } : {}),
-    ...(inputSession ? { inputSession: cloneDocumentInputSession(inputSession) } : { standaloneSnapshot: JSON.stringify(source) }) }
+    ...(inputSession ? { inputSession: cloneDocumentInputSession(inputSession) } : { standaloneSnapshot: JSON.stringify(source) }),
+    ...(userId === undefined ? {} : { userId }) }
 }
 
 export function documentStructuredCanvasTargetCurrent(target: DocumentStructuredCanvasTarget, current: {

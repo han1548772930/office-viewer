@@ -1,9 +1,10 @@
-import type { PivotTableModel, WorkbookModel } from '../../../domain/model.ts'
+import type { PivotDateGroupingMode, PivotFieldArea, PivotTableModel, PivotTableOptions, WorkbookModel } from '../../../domain/model.ts'
 import { assertPivotReportEditPermission } from './pivot-report-permissions.ts'
 import { configurePivotFromPanel, CONFIGURE_PIVOT_COMMAND, type ConfigurePivotFromPanelInput } from './pivot-panel-state.ts'
 import { clearPivotFieldFilters, refreshPivotTable, setPivotDateFilter, setPivotDateGroupType, setPivotFieldSetting,
   setPivotLabelConditionFilter, setPivotLabelFilter, setPivotManualGroups, setPivotNumberGroup, setPivotShowDataAs,
-  setPivotSort, setPivotValueFilter } from './pivot-engine.ts'
+  setPivotSort, setPivotValueFilter, setPivotField, removePivotFields, setPivotOptions, setPivotDateGroupingMode } from './pivot-engine.ts'
+import { setPivotCellCollapse, updatePivotSourceRange, type PivotTableSourceInput } from './pivot-engine.ts'
 import { normalizePivotDateFilterInput, normalizePivotLabelConditionInput,
   type PivotDateFilterInput, type PivotLabelConditionInput } from './pivot-filter-api.ts'
 import type { PivotReportCommandTarget } from './pivot-report-api-types.ts'
@@ -20,6 +21,12 @@ type ReportCommand<Id extends string, Payload extends object = Record<never, nev
 type PivotReportPanelCommand =
   | { id: typeof CONFIGURE_PIVOT_COMMAND; input: ConfigurePivotFromPanelInput }
   | ReportCommand<'sheet.command.refresh-pivot-table' | 'sheet.command.remove-pivot-table'>
+  | ReportCommand<'sheet.command.update-pivot-source', { source: PivotTableSourceInput }>
+  | ReportCommand<'sheet.command.set-pivot-cell-collapse', { row: number; col: number; collapse: boolean }>
+  | ReportCommand<'sheet.command.set-pivot-field', { fieldId: string | number; area: PivotFieldArea; index?: number; separateInstance?: boolean; instanceId?: string }>
+  | ReportCommand<'sheet.command.remove-pivot-field', { fieldIds: string[] }>
+  | ReportCommand<'sheet.command.set-pivot-options', { options: Partial<PivotTableOptions> }>
+  | ReportCommand<'sheet.command.set-pivot-date-grouping-mode', { mode: PivotDateGroupingMode }>
   | ReportCommand<'sheet.command.set-pivot-field-setting', { fieldId: string; setting: Parameters<typeof setPivotFieldSetting>[3] }>
   | ReportCommand<'sheet.command.set-pivot-show-data-as', { fieldId: string; showDataAs: Parameters<typeof setPivotShowDataAs>[3] }>
   | ReportCommand<'sheet.command.set-pivot-value-filter', { fieldId: string; filter: Parameters<typeof setPivotValueFilter>[3] }>
@@ -86,6 +93,19 @@ export function applyPivotTablePanelCommand(workbook: WorkbookModel, command: Pi
   const report = requireReport(workbook, reportId)
   assertPivotReportEditPermission(workbook, report, userId)
   switch (command.id) {
+    case 'sheet.command.set-pivot-field': {
+      const input = command.input
+      if (input.separateInstance !== undefined && typeof input.separateInstance !== 'boolean') throw new TypeError('Invalid pivot field instance creation flag')
+      if (input.instanceId !== undefined && (typeof input.instanceId !== 'string' || !input.instanceId.trim())) throw new TypeError('Pivot field instance ID must be a nonempty string')
+      if (input.instanceId !== undefined && input.separateInstance === true) throw new TypeError('A pivot field move cannot create another instance')
+      setPivotField(workbook, report, input.fieldId, input.area, input.index, 'worksheet', input.instanceId ?? (input.separateInstance === true ? null : undefined))
+      break
+    }
+    case 'sheet.command.remove-pivot-field': removePivotFields(workbook, report, command.input.fieldIds); break
+    case 'sheet.command.set-pivot-options': setPivotOptions(workbook, report, command.input.options); break
+    case 'sheet.command.set-pivot-date-grouping-mode': setPivotDateGroupingMode(workbook, report, command.input.mode); break
+    case 'sheet.command.update-pivot-source': updatePivotSourceRange(workbook, report, command.input.source); break
+    case 'sheet.command.set-pivot-cell-collapse': setPivotCellCollapse(workbook, report, command.input.row, command.input.col, command.input.collapse); break
     case 'sheet.command.refresh-pivot-table': refreshPivotTable(workbook, report); break
     case 'sheet.command.remove-pivot-table': {
       const sheet = workbook.sheets.find(sheet => sheet.id === report.anchor.subUnitId)

@@ -2,17 +2,24 @@
 import WorkbenchZoomInput from '../WorkbenchZoomInput.vue'
 import WorkbenchZoomSlider from '../WorkbenchZoomSlider.vue'
 import { SHEET_VIEW_ZOOM_PRESETS } from '../../domain/view-zoom.ts'
-import { computed, h, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, h, inject, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
 import '../../platform/ribbon/office-menu-popup.css'
 import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Grid2X2, List, Lock, MoreHorizontal, Plus, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
 import { formatSelectionStatistic, selectSelectionStatistic, visibleSheetMenuEntries } from '../../features/sheet-workbench/sheet-workbench'
 import type { calculateSelectionStatistics, SelectionStatisticType } from '../../features/sheet-workbench/sheet-workbench'
-import { createSheetTabMenu } from './sheet-tab-menu.ts'
+import { WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
+import { SHEET_TAB_UI_COMMANDS, type SheetTabUiCommandId, type SheetTabUiInput, type SheetTabUiRequest } from '../../api/sheet-tab-ui-commands.ts'
+import { useSheetTabActions } from '../../features/sheet-workbench/use-sheet-tab-actions.ts'
+import SheetTabRenameInput from './SheetTabRenameInput.vue'
+import SheetTabContextMenu from './SheetTabContextMenu.vue'
+import SheetTabDeleteDialog from './SheetTabDeleteDialog.vue'
 import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n.ts'
-import { sheetTabDropOrder } from '../../features/sheet-workbench/sheet-tab-drag-sort.ts'
-import { sheetTabNavigationIndex, snapshotSheetTabOwner, sameSheetTabOwner } from '../../features/sheet-workbench/sheet-tab-navigation.ts'
+import { createSheetTabDragController, type SheetTabDragState } from '../../features/sheet-workbench/sheet-tab-drag-controller.ts'
+import { sheetTabNavigationIndex, snapshotSheetTabOwner, sameSheetTabOwner, snapshotSheetTabContext,
+  sameSheetTabContext, sameSheetTabHost, type SheetTabContext } from '../../features/sheet-workbench/sheet-tab-navigation.ts'
+import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
 import type { WorksheetLifecycleCommandInput } from '../../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import SheetTabColorDialog from './SheetTabColorDialog.vue'
 import { SHEET_CROSSHAIR_OPERATIONS, type SheetCrosshairState, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
@@ -20,24 +27,26 @@ import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-col
 import { parseColor } from '../../rendering/geometry'
 import { sheetGridlinePaint } from '../../rendering/spreadsheet/gridline-paint'
 
-const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; structureEditable?: boolean; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
-  gridlines?: { visible: boolean; disabled: boolean }; crosshair?: SheetCrosshairState; crosshairPalette?: readonly SheetCrosshairSwatch[]; editorOwner?: string; activationBlocked?: boolean; zoomBlocked?: boolean; getZoomOwner: () => unknown }>()
+const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; structureEditable?: boolean; contentEditable?: boolean; menuBlocked?: boolean; isTabCommandDisabled?: (commandId: string, sheetId: string) => boolean; executeTabUiCommand?: (id: SheetTabUiCommandId, input: SheetTabUiInput) => boolean; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
+  gridlines?: { visible: boolean; disabled: boolean }; crosshair?: SheetCrosshairState; crosshairPalette?: readonly SheetCrosshairSwatch[]; editorOwner?: string; activationBlocked?: boolean; zoomBlocked?: boolean; getZoomOwner: () => unknown; getTabContext?: () => SheetTabContext }>()
 const emit = defineEmits<{
   (event: 'activate', id: string): void
   (event: 'add'): void
-  (event: 'rename', id: string): void
-  (event: 'copy', id: string): void
-  (event: 'move', id: string, order: number): void
-  (event: 'tab-color', id: string, color: string, context?: WorksheetLifecycleCommandInput): void
+  (event: 'rename', id: string, name?: string, context?: WorksheetLifecycleCommandInput, complete?: (applied: boolean) => void): void
+  (event: 'copy', id: string, context?: WorksheetLifecycleCommandInput): void
+  (event: 'move', id: string, order: number, context?: WorksheetLifecycleCommandInput): void
+  (event: 'tab-color', id: string, color: string, context?: WorksheetLifecycleCommandInput, complete?: (applied: boolean) => void): void
   (event: 'protect-sheet', id: string): void
   (event: 'unprotect-sheet', id: string): void
-  (event: 'delete', id: string): void
-  (event: 'hide', id: string): void
-  (event: 'show', id: string): void
+  (event: 'delete', id: string, context?: WorksheetLifecycleCommandInput, complete?: (applied: boolean) => void): void
+  (event: 'hide', id: string, context?: WorksheetLifecycleCommandInput): void
+  (event: 'show', id: string, context?: WorksheetLifecycleCommandInput): void
   (event: 'view-command', id: string, input?: unknown): void
+  (event: 'tab-command', id: string, input?: unknown): void
   (event: 'update:zoom', value: number): void
 }>()
 const tabs = ref<HTMLElement | null>(null)
+const allSheetsOpen = ref(false), allSheetsOwner = shallowRef<SheetTabContext>()
 const crosshairPaletteOpen = ref(false)
 watch(() => [props.workbookId, props.activeSheetId, props.embeddedTab], () => { crosshairPaletteOpen.value = false })
 const { token } = theme.useToken()
@@ -62,65 +71,143 @@ const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) =
 const preferredStatistic = ref<SelectionStatisticType>('SUM')
 const visibleSheets = computed(() => props.sheets.filter(sheet => sheet.visible !== false))
 const sheetOrder = computed(() => props.sheetOrder ?? props.sheets.map(sheet => sheet.id))
-const draggingTab = ref<{ id: string; order: string } | null>(null)
-const tabDrop = ref<{ id: string; after: boolean } | null>(null)
-const tabColorRequest = ref<{ sheetId: string; name: string; color?: string; context: WorksheetLifecycleCommandInput } | null>(null)
+interface TabInteraction { owner: SheetTabContext; root: HTMLElement }
+const draggingTab = shallowRef<SheetTabDragState>()
+const tabColorDialogId = ref(0)
+const tabColorRequest = shallowRef<TabInteraction & { requestId: number; sheetId: string; name: string; color?: string; context: WorksheetLifecycleCommandInput } | null>(null)
+let stopped = false, focusGeneration = 0
+let tabColorFocus: TabInteraction & { requestId: number; generation: number; element: Element | null; dialog: Element | null } | undefined
+
+function readTabContext(): SheetTabContext {
+  return snapshotSheetTabContext(props.getTabContext?.() ?? {
+    owner: props.getZoomOwner(), source: props.sheets, workbookId: props.workbookId, activeSheetId: props.activeSheetId,
+    revision: props.revision, historyGeneration: props.historyGeneration,
+  })
+}
+function interactionCurrent(interaction: TabInteraction): boolean {
+  return !stopped && interaction.root === tabs.value && interaction.root.isConnected
+    && sameSheetTabContext(interaction.owner, readTabContext())
+}
+function commandContext(owner: SheetTabContext): WorksheetLifecycleCommandInput {
+  return { unitId: owner.workbookId, expectedRevision: owner.revision, expectedHistoryGeneration: owner.historyGeneration,
+    ...(owner.workbookId ? { host: { unitId: owner.workbookId, sheetId: owner.activeSheetId } } : {}) }
+}
+const tabDrag = createSheetTabDragController({ root: () => tabs.value, order: () => sheetOrder.value,
+  visibleIds: () => visibleSheets.value.map(sheet => sheet.id), context: readTabContext,
+  allowed: () => !stopped && props.structureEditable !== false && !props.activationBlocked && !tabRenameRequest.value && !tabDeleteRequest.value,
+  preview: state => { draggingTab.value = state }, move: (id, order, context) => emit('move', id, order, context),
+})
+const menuExtensions = inject(WorkbenchMenuRegistryKey, undefined)
+const { menuRequest: tabMenuRequest, renameRequest: tabRenameRequest, deleteRequest: tabDeleteRequest,
+  menu: tabMenu, current: tabActionCurrent, openMenu: openTabMenu, closeMenu: closeTabMenu,
+  startRename: startTabRename, requestRename: requestTabRename, startDelete: startTabDelete, confirmRename: confirmTabRename, cancelRename: cancelTabRename,
+  confirmDelete: confirmTabDelete, cancelDelete: cancelTabDelete } = useSheetTabActions({
+  root: () => tabs.value, context: readTabContext, sheets: () => props.sheets,
+  blocked: () => Boolean(props.activationBlocked || props.menuBlocked), structureEditable: () => props.structureEditable !== false,
+  contentEditable: () => props.contentEditable !== false, registry: () => menuExtensions?.value,
+  editorOwner: () => props.editorOwner, translate,
+  commandDisabled: (commandId, sheetId) => props.isTabCommandDisabled?.(commandId, sheetId) ?? false,
+  rename: (id, name, context, complete) => emit('rename', id, name, context, complete),
+  remove: (id, context, complete) => emit('delete', id, context, complete), copy: (id, context) => emit('copy', id, context),
+  hide: (id, context) => emit('hide', id, context), show: (id, context) => emit('show', id, context),
+  color: (id, value, context, complete) => emit('tab-color', id, value, context, complete), customColor: openTabColor,
+  protect: id => emit('protect-sheet', id), unprotect: id => emit('unprotect-sheet', id),
+  viewProtection: id => emit('view-command', 'sheet.operation.open-range-protection', { sheetId: id }),
+  command: (id, params) => emit('tab-command', id, params),
+  ...(props.executeTabUiCommand ? { uiCommand: (id: SheetTabUiCommandId, input: SheetTabUiInput) => props.executeTabUiCommand!(id, input) } : {}),
+  showMenu: () => setAllSheetsOpen(true),
+})
+function setAllSheetsOpen(open: boolean): boolean {
+  if (open && (props.activationBlocked || tabRenameRequest.value || tabDeleteRequest.value)) return false
+  allSheetsOwner.value = open ? readTabContext() : undefined
+  allSheetsOpen.value = open
+  return true
+}
+function requestUi(request: Pick<SheetTabUiRequest, 'commandId' | 'sheetId' | 'assertCurrent'>): boolean {
+  request.assertCurrent()
+  if (request.commandId === SHEET_TAB_UI_COMMANDS.rename) return startTabRename(request.sheetId)
+  if (request.commandId === SHEET_TAB_UI_COMMANDS.removeConfirm) return startTabDelete(request.sheetId)
+  if (request.commandId === SHEET_TAB_UI_COMMANDS.showMenu) return setAllSheetsOpen(true)
+  return false
+}
+defineExpose({ requestUi })
+function clearTabColorFocus() { focusGeneration++; tabColorFocus = undefined }
 
 function openTabColor(id: string) {
-  const sheet = props.sheets.find(candidate => candidate.id === id)
-  if (!sheet) return
-  tabColorRequest.value = { sheetId: id, name: sheet.name, color: sheet.tabColor,
-    context: { unitId: props.workbookId, expectedRevision: props.revision, expectedHistoryGeneration: props.historyGeneration,
-      ...(props.workbookId ? { host: { unitId: props.workbookId, sheetId: props.activeSheetId } } : {}) } }
+  const sheet = props.sheets.find(candidate => candidate.id === id), root = tabs.value
+  if (!sheet || !root?.isConnected || props.activationBlocked || props.contentEditable === false
+    || props.isTabCommandDisabled?.('sheet.command.set-tab-color', id)) return
+  clearTabColorFocus()
+  const owner = readTabContext()
+  tabColorRequest.value = { requestId: ++tabColorDialogId.value, sheetId: id, name: sheet.name, color: sheet.tabColor, root, owner, context: commandContext(owner) }
 }
-function confirmTabColor(color: string) {
+function closeTabColor(restore: boolean, owner = readTabContext()) {
   const request = tabColorRequest.value
-  if (!request || request.context.unitId !== props.workbookId) return
-  const sheet = props.sheets.find(candidate => candidate.id === request.sheetId)
-  if (!sheet || sheet.tabColor !== request.color || request.context.host && request.context.host.sheetId !== props.activeSheetId) return
-  emit('tab-color', request.sheetId, color, request.context)
+  clearTabColorFocus()
+  if (restore && request && request.root === tabs.value && request.root.isConnected && sameSheetTabHost(request.owner, owner)) {
+    const element = request.root.ownerDocument.activeElement
+    tabColorFocus = { requestId: request.requestId, root: request.root, owner: snapshotSheetTabContext(owner), generation: focusGeneration,
+      element, dialog: element?.closest('[role="dialog"]') ?? null }
+  }
   tabColorRequest.value = null
 }
-function restoreTabFocus() {
-  void nextTick(() => tabs.value?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus())
-}
-watch(() => [props.workbookId, props.activeSheetId, props.revision, props.sheets], () => {
+function cancelTabColor(requestId: number) {
   const request = tabColorRequest.value
-  if (request && (request.context.unitId !== props.workbookId || request.context.expectedRevision !== props.revision
-    || request.context.host && request.context.host.sheetId !== props.activeSheetId
-    || props.sheets.find(sheet => sheet.id === request.sheetId)?.tabColor !== request.color)) tabColorRequest.value = null
+  if (request?.requestId !== requestId) return
+  closeTabColor(Boolean(request && interactionCurrent(request)))
+}
+function confirmTabColor(color: string, requestId: number) {
+  const request = tabColorRequest.value
+  if (!request || request.requestId !== requestId) return
+  const sheet = props.sheets.find(candidate => candidate.id === request.sheetId)
+  if (!interactionCurrent(request) || !sheet || sheet.tabColor !== request.color) { closeTabColor(false); return }
+  const context = bindWorkbookCommandGuard({ ...request.context }, () => {
+    if (tabColorRequest.value !== request || !interactionCurrent(request)) throw new Error('标签颜色的工作表宿主或内容已更改。')
+  })
+  let applied: boolean | undefined
+  emit('tab-color', request.sheetId, color, context, result => { applied = result })
+  if (tabColorRequest.value !== request) return
+  if (applied === false && interactionCurrent(request) && color.trim() !== (request.color ?? '').trim()) return
+  const owner = readTabContext()
+  closeTabColor(sameSheetTabHost(request.owner, owner), owner)
+}
+function restoreTabFocus(requestId: number) {
+  const request = tabColorFocus
+  if (request?.requestId !== requestId) return
+  tabColorFocus = undefined
+  if (!request || request.generation !== focusGeneration || tabColorRequest.value || props.activationBlocked || !interactionCurrent(request)) return
+  const document = request.root.ownerDocument, active = document.activeElement
+  if (active && active !== document.body && active !== document.documentElement && active !== request.element
+    && !request.root.contains(active) && !request.dialog?.contains(active)) return
+  const target = request.root.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+  if (target?.isConnected && !target.disabled) target.focus({ preventScroll: true })
+}
+watch(() => [props.workbookId, props.activeSheetId, props.revision, props.historyGeneration, props.sheets,
+  props.activationBlocked, props.structureEditable, props.getTabContext?.()], () => {
+  tabDrag.refresh()
+  const request = tabColorRequest.value
+  if (request && (!interactionCurrent(request) || props.activationBlocked
+    || props.sheets.find(sheet => sheet.id === request.sheetId)?.tabColor !== request.color)) closeTabColor(false)
+  if (tabColorFocus && !interactionCurrent(tabColorFocus)) clearTabColorFocus()
+  if (allSheetsOwner.value && (!sameSheetTabContext(allSheetsOwner.value, readTabContext()) || props.activationBlocked)) setAllSheetsOpen(false)
 })
 
-function startTabDrag(event: DragEvent, id: string) {
-  if (props.structureEditable === false) { event.preventDefault(); return }
-  draggingTab.value = { id, order: JSON.stringify(sheetOrder.value) }
-  tabDrop.value = null
-  if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', id) }
+function onTabPointerDown(event: PointerEvent, id: string) {
+  if (props.activationBlocked || tabRenameRequest.value || tabDeleteRequest.value || event.defaultPrevented) return
+  const wasActive = readTabContext().activeSheetId === id
+  emit('activate', id)
+  if (wasActive) tabDrag.start(event, id)
 }
-function overTabDrag(event: DragEvent, id: string) {
-  if (!draggingTab.value) return
-  event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  const element = event.currentTarget
-  if (!(element instanceof HTMLElement)) return
-  const bounds = element.getBoundingClientRect()
-  const rtl = getComputedStyle(element).direction === 'rtl'
-  tabDrop.value = { id, after: rtl ? event.clientX < bounds.left + bounds.width / 2 : event.clientX > bounds.left + bounds.width / 2 }
-  if (tabs.value) {
-    const viewport = tabs.value.getBoundingClientRect()
-    if (event.clientX < viewport.left + 24) tabs.value.scrollBy({ left: -16 })
-    else if (event.clientX > viewport.right - 24) tabs.value.scrollBy({ left: 16 })
-  }
+function onTabClick(event: MouseEvent, id: string) {
+  if (event.detail === 0 && !props.activationBlocked && !tabRenameRequest.value && !tabDeleteRequest.value) emit('activate', id)
 }
-function endTabDrag() { draggingTab.value = null; tabDrop.value = null }
-function dropTab(event: DragEvent, id: string) {
-  const drag = draggingTab.value, drop = tabDrop.value
-  if (!drag) return
+function onTabWheel(event: WheelEvent) {
+  const root = tabs.value
+  if (!root || root.scrollWidth <= root.clientWidth) return
+  const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+  if (!delta) return
   event.preventDefault()
-  endTabDrag()
-  if (props.structureEditable === false || drag.order !== JSON.stringify(sheetOrder.value) || !drop || drop.id !== id) return
-  const order = sheetTabDropOrder(sheetOrder.value, visibleSheets.value.map(sheet => sheet.id), drag.id, id, drop.after)
-  if (order !== undefined && order >= 0 && order !== sheetOrder.value.indexOf(drag.id)) emit('move', drag.id, order)
+  root.scrollLeft += delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? root.clientWidth : 1)
 }
 const menuEntries = computed(() => visibleSheetMenuEntries(props.sheets, props.activeSheetId))
 const statistic = computed(() => selectSelectionStatistic(props.statistics, preferredStatistic.value))
@@ -134,35 +221,32 @@ const statisticsMenu = computed(() => ({
     if (item) preferredStatistic.value = item.id
   },
 }))
-const allSheetsMenu = computed(() => ({
-  items: menuEntries.value.filter(sheet => !sheet.hidden || props.structureEditable !== false).map(sheet => ({ key: sheet.id, label: h('span', { 'data-ribbon-editor-owner': props.editorOwner },
-    `${sheet.name}${sheet.hidden ? '（隐藏，点击显示）' : ''}`), disabled: props.activationBlocked })),
+const allSheetsMenu = computed(() => {
+  const owner = allSheetsOwner.value
+  return {
+  items: menuEntries.value.map(sheet => ({ key: sheet.id, label: h('span', { 'data-ribbon-editor-owner': props.editorOwner },
+    `${sheet.name}${sheet.hidden ? '（隐藏，点击显示）' : ''}`), disabled: Boolean(props.activationBlocked || sheet.hidden && (props.structureEditable === false
+      || props.isTabCommandDisabled?.('sheet.command.set-worksheet-show', sheet.id))) })),
   selectedKeys: [props.activeSheetId],
   onClick: ({ key }: { key: string | number }) => {
-    if (props.activationBlocked) return
+    if (props.activationBlocked || !allSheetsOpen.value || !owner || owner !== allSheetsOwner.value || !sameSheetTabContext(owner, readTabContext())) return
     const sheet = menuEntries.value.find(entry => entry.id === String(key))
-    if (sheet?.hidden && props.structureEditable !== false) emit('show', sheet.id)
+    if (sheet?.hidden && (props.structureEditable === false || props.isTabCommandDisabled?.('sheet.command.set-worksheet-show', sheet.id))) return
+    setAllSheetsOpen(false)
+    if (sheet?.hidden && props.structureEditable !== false) emit('show', sheet.id, bindWorkbookCommandGuard(commandContext(owner), () => {
+      if (!sameSheetTabContext(owner, readTabContext())) throw new Error('工作表列表的工作台或内容已更改。')
+    }))
     else if (sheet && !sheet.hidden) emit('activate', sheet.id)
   },
-}))
-
-function sheetMenu(id: string) {
-  const targetSheet = props.sheets.find(sheet => sheet.id === id)
-  return createSheetTabMenu(id, visibleSheets.value.length, Boolean(targetSheet?.worksheetProtection), translate, {
-    rename: sheetId => emit('rename', sheetId),
-    copy: sheetId => emit('copy', sheetId),
-    protect: sheetId => emit('protect-sheet', sheetId),
-    unprotect: sheetId => emit('unprotect-sheet', sheetId),
-    setColor: (sheetId, color) => emit('tab-color', sheetId, color),
-    customColor: openTabColor,
-    hide: sheetId => emit('hide', sheetId),
-    delete: sheetId => emit('delete', sheetId),
-  }, props.structureEditable !== false)
-}
+  }
+})
 
 function onTabKeydown(event: KeyboardEvent, index: number) {
   if (props.activationBlocked || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   const sheets = visibleSheets.value
+  if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) {
+    event.preventDefault(); event.stopPropagation(); if (sheets[index]) openTabMenu(sheets[index]!.id); return
+  }
   const next = sheetTabNavigationIndex(sheets.length, index, event.key)
   if (next === undefined) return
   event.preventDefault()
@@ -198,18 +282,20 @@ watch(() => [props.activeSheetId, props.sheets.map(sheet => `${sheet.id}:${sheet
   })
 })
 onMounted(() => { if (tabs.value) { observer = new ResizeObserver(measureTabs); observer.observe(tabs.value); measureTabs() } })
-onUnmounted(() => { observer?.disconnect(); endTabDrag() })
+onUnmounted(() => { stopped = true; observer?.disconnect(); tabDrag.dispose(); clearTabColorFocus() })
 </script>
 
 <template>
   <footer class="sheet-bar" :style="footerTheme" :data-ribbon-editor-owner="editorOwner" data-testid="sheet-footer" @keydown.stop>
     <div class="sheet-navigation">
       <Tooltip title="添加工作表"><Button type="text" size="small" aria-label="添加工作表" :disabled="structureEditable === false" @click="emit('add')"><Plus :size="17" /></Button></Tooltip>
-      <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner"><List :size="16" /></Button></Dropdown>
-      <div ref="tabs" class="sheet-tabs" role="tablist" aria-label="工作表" @scroll="measureTabs">
-        <Dropdown v-for="(sheet, index) in visibleSheets" :key="sheet.id" :trigger="['contextmenu']" placement="topLeft" :menu="sheetMenu(sheet.id)" :classes="{ root: 'office-command-menu' }">
-          <Button class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id, 'drop-before': tabDrop?.id === sheet.id && !tabDrop.after, 'drop-after': tabDrop?.id === sheet.id && tabDrop.after }" :style="tabStyle(sheet)" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :disabled="activationBlocked" :data-sheet-id="sheet.id" :draggable="structureEditable !== false" @dragstart="startTabDrag($event, sheet.id)" @dragover="overTabDrag($event, sheet.id)" @drop="dropTab($event, sheet.id)" @dragend="endTabDrag" @click="emit('activate', sheet.id)" @dblclick="structureEditable !== false && emit('rename', sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.nativeProtection?.flags.sheet || sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>
-        </Dropdown>
+      <Dropdown :open="allSheetsOpen" :trigger="['click']" placement="topLeft" :menu="allSheetsMenu" :classes="{ root: 'office-command-menu' }" @update:open="setAllSheetsOpen"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner" :disabled="activationBlocked || Boolean(tabRenameRequest || tabDeleteRequest)"><List :size="16" /></Button></Dropdown>
+      <div ref="tabs" class="sheet-tabs" role="tablist" aria-label="工作表" @scroll="measureTabs" @wheel="onTabWheel" @dragstart.prevent>
+        <div v-for="(sheet, index) in visibleSheets" :key="sheet.id" class="sheet-tab-slot" :data-sheet-id="sheet.id">
+          <SheetTabRenameInput v-if="tabRenameRequest?.sheetId === sheet.id" :key="tabRenameRequest.requestId" :request="tabRenameRequest"
+            :sheets="sheets" :current="tabActionCurrent" :editor-owner="editorOwner" @confirm="confirmTabRename" @cancel="cancelTabRename" />
+          <Button v-else class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id }" :style="[tabStyle(sheet), draggingTab && { transform: `translateX(${draggingTab.offsets[sheet.id] ?? 0}px)`, transition: draggingTab.id === sheet.id ? 'none' : 'transform 150ms' }]" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :disabled="activationBlocked" :data-sheet-id="sheet.id" :draggable="false" @pointerdown="onTabPointerDown($event, sheet.id)" @click="onTabClick($event, sheet.id)" @dblclick="requestTabRename(sheet.id)" @contextmenu.prevent="openTabMenu(sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.nativeProtection?.flags.sheet || sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>
+        </div>
       </div>
       <div v-if="canScrollLeft || canScrollRight" class="sheet-scroll-controls">
         <Button type="text" size="small" aria-label="向左滚动工作表" :disabled="!canScrollLeft" @click="scrollTabs(-1)"><ChevronLeft :size="14" /></Button>
@@ -219,7 +305,7 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
     <Dropdown v-if="statistic && !embeddedTab" :trigger="['click']" placement="topRight" :menu="statisticsMenu" :classes="{ root: 'office-command-menu' }">
       <Button class="selection-statistic" type="text" size="small" aria-label="选区统计" :title="statisticCaption(statistic)"><span class="statistic-caption">{{ statisticCaption(statistic) }}</span><span class="statistic-compact" aria-hidden="true">Σ</span><ChevronDown :size="12" /></Button>
     </Dropdown>
-    <Dropdown :trigger="['click']" placement="topRight" :menu="sheetMenu(activeSheetId)" :classes="{ root: 'office-command-menu' }"><Button class="sheet-menu" type="text" size="small" aria-label="工作表操作"><MoreHorizontal :size="16" /></Button></Dropdown>
+    <Button class="sheet-menu" type="text" size="small" aria-label="工作表操作" :aria-expanded="Boolean(tabMenuRequest)" :disabled="activationBlocked || menuBlocked || Boolean(tabRenameRequest || tabDeleteRequest)" @click="openTabMenu(activeSheetId)"><MoreHorizontal :size="16" /></Button>
     <div v-if="!embeddedTab" class="sheet-footer-views" :data-ribbon-editor-owner="editorOwner">
       <template v-if="crosshair">
         <Tooltip title="十字高亮">
@@ -253,7 +339,10 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
       <Tooltip title="放大"><Button type="text" size="small" aria-label="放大工作表" :disabled="zoomBlocked || zoom >= 400" @click="emit('update:zoom', Math.min(400, zoom + 10))"><ZoomIn :size="15" /></Button></Tooltip>
       <WorkbenchZoomInput :get-owner="getZoomOwner" :value="zoom" :presets="SHEET_VIEW_ZOOM_PRESETS" :disabled="zoomBlocked" label="工作表缩放百分比" @change="value => emit('update:zoom', value)" />
     </div>
-    <SheetTabColorDialog :request="tabColorRequest" @confirm="confirmTabColor" @cancel="tabColorRequest = null" @closed="restoreTabFocus" />
+    <SheetTabColorDialog :key="tabColorDialogId" :request-id="tabColorDialogId" :request="tabColorRequest" @confirm="confirmTabColor" @cancel="cancelTabColor" @closed="restoreTabFocus" />
+    <SheetTabContextMenu v-if="tabMenuRequest && tabMenu.items.length" :key="tabMenuRequest.requestId" :request="tabMenuRequest" :items="tabMenu.items" :selected-keys="tabMenu.selectedKeys"
+      :current="tabActionCurrent" :editor-owner="editorOwner" @select="key => tabMenu.onClick({ key })" @close="closeTabMenu" />
+    <SheetTabDeleteDialog v-if="tabDeleteRequest" :key="tabDeleteRequest.requestId" :request="tabDeleteRequest" :current="tabActionCurrent" @confirm="confirmTabDelete" @cancel="cancelTabDelete" />
   </footer>
 </template>
 
@@ -263,12 +352,11 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
 .sheet-bar :deep(.ant-btn) { display: inline-flex; flex-shrink: 0; height: 28px; align-items: center; justify-content: center; padding: 0 6px; color: var(--sheet-footer-text); font-size: 12px; }
 .sheet-tabs { position: relative; display: flex; min-width: 0; height: 100%; flex: 1; align-items: stretch; overflow-x: auto; scrollbar-width: none; }
 .sheet-tabs::-webkit-scrollbar { display: none; }
-.sheet-tab.ant-btn { display: flex; flex-shrink: 0; height: calc(100% - 8px); margin: 4px; align-items: center; border: 0; border-radius: 4px; border-right: 1px solid transparent; border-left: 1px solid transparent; padding: 0 8px; color: var(--sheet-tab-color-text, var(--sheet-footer-text)); background: var(--sheet-tab-color, transparent); cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; transition: background-color 150ms, color 150ms, box-shadow 150ms; }
+.sheet-tab-slot { display: flex; flex-shrink: 0; height: calc(100% - 8px); margin: 4px; align-items: stretch; }
+.sheet-tab.ant-btn { display: flex; flex-shrink: 0; height: 100%; align-items: center; border: 0; border-radius: 4px; border-right: 1px solid transparent; border-left: 1px solid transparent; padding: 0 8px; color: var(--sheet-tab-color-text, var(--sheet-footer-text)); background: var(--sheet-tab-color, transparent); cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; transition: background-color 150ms, color 150ms, box-shadow 150ms; }
 .sheet-tab.ant-btn:hover { background: var(--sheet-tab-color, var(--sheet-tab-hover-bg)); }
 .sheet-tab.ant-btn.active { color: var(--sheet-tab-active-text); background: var(--sheet-tab-active-bg); box-shadow: inset 0 -2px 0 var(--sheet-tab-color, transparent), 0 1px 3px rgb(0 0 0 / 10%); font-weight: 500; }
-.sheet-tab.ant-btn.dragging { opacity: 0.6; }
-.sheet-tab.ant-btn.drop-before { border-inline-start-color: var(--sheet-tab-active-text); }
-.sheet-tab.ant-btn.drop-after { border-inline-end-color: var(--sheet-tab-active-text); }
+.sheet-tab.ant-btn.dragging { position: relative; z-index: 2; cursor: move; }
 .sheet-tab:focus-visible { outline: 2px solid var(--sheet-tab-focus); outline-offset: -3px; }
 .sheet-scroll-controls, .sheet-zoom { display: flex; flex-shrink: 0; align-items: center; }
 .selection-statistic { max-width: 230px; }

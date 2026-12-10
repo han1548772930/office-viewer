@@ -4,7 +4,7 @@ import { Button, Slider, Tooltip } from 'antdv-next'
 import { zoomPercentToPosition, zoomPositionToPercent } from '../domain/zoom-slider.ts'
 import { handleZoomSliderKey } from '../platform/dom/zoom-slider-key.ts'
 
-const props = withDefaults(defineProps<{ getOwner: () => unknown; value: number; label: string; disabled?: boolean; min?: number; max?: number }>(), { min: 10, max: 400 })
+const props = withDefaults(defineProps<{ getOwner: () => unknown; value: number; label: string; disabled?: boolean; min?: number; max?: number; resetLabel?: string; resetAriaLabel?: string }>(), { min: 10, max: 400, resetLabel: '重置缩放 (100%)' })
 const emit = defineEmits<{ change: [percent: number] }>()
 const preview = ref<number>()
 const root = ref<HTMLElement>()
@@ -95,8 +95,8 @@ function text(value?: number): string { return `${zoomPositionToPercent(value ??
     <Slider :min="0" :max="100" :step="0.01" :value="position" :disabled="disabled" :keyboard="false"
       :aria-label-for-handle="label" :aria-value-text-formatter-for-handle="text" :tooltip="{ formatter: text }"
       @change="change" @change-complete="finish" />
-    <Tooltip title="重置缩放 (100%)">
-      <Button type="text" size="small" class="zoom-reset" data-u-comp="zoom-reset" :aria-label="label + '重置为 100%'"
+    <Tooltip :title="resetLabel">
+      <Button type="text" size="small" class="zoom-reset" data-u-comp="zoom-reset" :aria-label="resetAriaLabel ?? label + '重置为 100%'"
         :disabled="disabled" @pointerdown.stop @click="reset"><span class="zoom-reset-mark" aria-hidden="true" /></Button>
     </Tooltip>
   </div>

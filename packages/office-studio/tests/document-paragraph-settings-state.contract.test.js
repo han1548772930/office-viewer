@@ -31,10 +31,13 @@ test('switching line spacing preserves measured height or uses the fixed Univer 
   assert.equal(changeDocumentParagraphSpacingRule(25, 'exact', 'auto', { glyphLineHeight: 18, renderedLineHeight: 25 }), 1.39)
 })
 
-test('line spacing inputs include half spacing and physical dimensions larger than 100 px', () => {
-  assert.equal(documentParagraphLineSpacingInput('auto').min, .5)
-  assert.equal(documentParagraphLineSpacingInput('auto').max, 132)
-  assert.ok(documentParagraphLineSpacingInput('exact').max > 100)
+test('line spacing controls use the fixed Univer 1.6.3 bounds while preserving authored values outside the picker', () => {
+  assert.deepEqual(documentParagraphLineSpacingInput('auto'), { min: 1, max: 5, step: .1 })
+  assert.deepEqual(documentParagraphLineSpacingInput('exact'), { min: 1, max: 100 })
+  assert.deepEqual(documentParagraphLineSpacingInput('atLeast'), { min: 1, max: 100 })
+  const source = { lineHeight: 145.25, spacingRule: 'exact' }, before = { ...source }
+  assert.equal(documentParagraphSettingsStyle(source).lineHeight, 145.25)
+  assert.deepEqual(source, before)
   for (const rule of ['auto', 'atLeast', 'exact']) assert.equal(isDocumentParagraphSpacingRule(rule), true)
   for (const rule of ['multiple', '', undefined, null, 1]) assert.equal(isDocumentParagraphSpacingRule(rule), false)
 })

@@ -15,15 +15,15 @@
 
 ## 参考来源与采用范围
 
-Univer 参考仓库为 `../univer-reference`，固定版本 **1.6.3**（标签 `v1.6.3`），提交 `fbd23961232b6704a14c4ff91ab567f20d89023e`。对照同时包含 `.codex-artifacts/univer-1.6.3` 的同版本 Sheets（Excel）、Docs、PDF 发行包及相关共享模块，以共享工作台、Ribbon、菜单和各产品源码核对整条功能链路，覆盖页内内容、Canvas 绘制、样式及交互、命令与 Facade 行为。源码未公开的 PDF 和 Pro 部分用 REA 静态核对同版本发行包，并结合 Univer 公开文档、API 和演示，记录实际可观察行为、适用模式和待核实项。 [Univer PDF 指南](https://docs.univer.ai/guides/pdfs) [Univer PDF 演示](https://univer.ai/demo/pdf)
+Univer 参考仓库为 `../univer`，固定版本 **1.6.3**（标签 `v1.6.3`），提交 `fbd23961232b6704a14c4ff91ab567f20d89023e`。对照同时包含 `.codex-artifacts/univer-1.6.3` 的同版本 Sheets（Excel）、Docs、PDF 发行包及相关共享模块，以共享工作台、Ribbon、菜单和各产品源码核对整条功能链路，覆盖页内内容、Canvas 绘制、样式及交互、命令与 Facade 行为。源码未公开的 PDF 和 Pro 部分用 REA 静态核对同版本发行包，并结合 Univer 公开文档、API 和演示，记录实际可观察行为、适用模式和待核实项。 [Univer PDF 指南](https://docs.univer.ai/guides/pdfs) [Univer PDF 演示](https://univer.ai/demo/pdf)
 
 | 本地参考仓库 | 固定提交 | 职责 |
 | --- | --- | --- |
-| `../univer-reference` | `v1.6.3` / `fbd23961232b6704a14c4ff91ab567f20d89023e` | 工作台、Ribbon、菜单、功能行为与状态、Canvas 绘制和交互、Facade 与扩展 |
+| `../univer` | `v1.6.3` / `fbd23961232b6704a14c4ff91ab567f20d89023e` | 工作台、Ribbon、菜单、功能行为与状态、Canvas 绘制和交互、Facade 与扩展 |
 | `.codex-artifacts/univer-1.6.3` | `@univerjs-pro/*` **1.6.3**，每包归档与哈希见 `retained-packages.json` | Sheets、Docs、PDF 和相关共享模块的发行 ESM、类型、Facade、Worker、样式及资源，补充未公开源码的静态依据 |
 | `../onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | ONLYOFFICE 底层数据参考。使用 C++ core、x2t/WASM 和 `core/PdfFile` 中适用于 Rust/WASM 的解析、写出、数据表示和纯计算算法 |
 
-- 参考仓库路径相对 `office-viewer` 仓库根目录。当前检出版本与固定提交不同时，用 `git -C ../univer-reference show <固定提交>:<源码路径>` 核对，不切换参考仓库工作树。
+- 参考仓库路径相对 `office-viewer` 仓库根目录。当前检出版本与固定提交不同时，用 `git -C ../univer show <固定提交>:<源码路径>` 核对，不切换参考仓库工作树。
 - 版本、提交和包范围共用 [scripts/univer-reference.json](../scripts/univer-reference.json)。用 `python scripts/cache-univer-pro-release.py` 重建参考包；`registry-inventory.json` 保存来源、依赖链、未发布包及排除项。仅下载 Sheets、Docs、PDF 和相关共享包，Boards、Slides、Bases 等独立产品即使出现在共享依赖中也只记录，不下载；此缓存用于静态对照。旧版的移植来源声明保留原始提交，旧版行为证据须重新核对，不能直接视为 1.6.3 结论。
 - ONLYOFFICE 源码用于 Worker/Rust/WASM 数据内核。已确认纳入的补充功能与其他能力共用 Univer 的工作台结构、控件布局、产品和命令行为、Canvas 样式与交互、功能导出和可定制化约定。
 - 用户已授权直接采用有用代码。保留来源路径/提交、原始版权、许可证及要求的声明；在相关源码和 `third_party` 记录依赖、修改和适配。现有许可文件及法律声明保留。

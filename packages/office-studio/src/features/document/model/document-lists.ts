@@ -1,7 +1,6 @@
 import type { DocumentBlock } from '../../../domain/model'
 import definitions from '../../../domain/document-list-presets.json'
-import { tableForBlock } from './document-model'
-import { documentTableCellContentContainers } from './document-table-continuations'
+import { documentBlockChildContainers } from './document-structural-blocks'
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, blockNumberingLevelIndex, consecutiveNumberingGroup, normalizeNumberingLevel, numberingRecord, type DocumentNumberingDefinition, type DocumentNumberingLevel, type DocumentNumberingPicture } from './document-numbering'
 import { numberingOrdinal } from './document-numbering-format'
 
@@ -119,7 +118,7 @@ function markerAppearance(block: DocumentBlock, level: DocumentNumberingLevel | 
   }
 }
 
-/** Numbering instances share one sequence across the body and table cells, in document order. */
+/** Numbering instances share one sequence across body, table and structured containers, in document order. */
 export function paragraphListMarkers(blocks: readonly DocumentBlock[]): Map<string, ParagraphListMarker> {
   const markers = new Map<string, ParagraphListMarker>()
   type Sequence = { counters: Array<number | undefined>; total?: number; initialized: Map<string, Set<number>> }
@@ -128,10 +127,10 @@ export function paragraphListMarkers(blocks: readonly DocumentBlock[]): Map<stri
   const visit = (container: readonly DocumentBlock[]) => {
     let previous: string | undefined, legacyId = 0
     for (const block of container) {
-      const table = tableForBlock(block)
-      if (table) {
+      const children = documentBlockChildContainers(block)
+      if (children.length) {
         previous = undefined
-        for (const row of table.rows) for (const cell of row.cells) for (const content of documentTableCellContentContainers(cell)) visit(content)
+        for (const content of children) visit(content)
         continue
       }
       if (!blockHasNumbering(block) || block.type === 'checklist') { previous = undefined; continue }

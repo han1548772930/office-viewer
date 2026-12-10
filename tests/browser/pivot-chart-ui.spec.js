@@ -47,7 +47,7 @@ for (const variant of ['classic', 'grid']) test(`${variant} opens range authorin
   await page.evaluate(variant => window.pivotChartUIFixture.mount({ existing: false, variant }), variant)
   await page.evaluate(() => window.pivotChartUIFixture.selectSourceRange()); const before = await state()
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  const root = page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: /^(?:数据)?透视图$/ })
+  const root = page.locator('[data-ribbon-item="sheet.operation.open-pivot-chart"]:visible').getByRole('button', { name: '透视图编辑器', exact: true }).first()
   await expect(root).toBeEnabled(); await root.click(); await expect(dialog()).toBeVisible()
   await expect(dialog().getByRole('textbox', { name: '透视图来源区域', exact: true })).toHaveValue('D3:H7')
   for (const area of ['筛选', '轴（类别）', '图例（系列）', '值']) await expect(dialog().getByRole('combobox', { name: `添加${area}字段`, exact: true })).toBeVisible()

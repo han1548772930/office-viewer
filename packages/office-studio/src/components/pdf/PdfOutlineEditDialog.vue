@@ -15,7 +15,7 @@ export interface PdfOutlineEditRequest {
   readonly parentId?: string | null
   readonly pageId?: string
 }
-const props = defineProps<{ request?: PdfOutlineEditRequest; entries: readonly PdfOutlineEntry[]; pages: readonly PdfPage[]; pageLabels?: readonly string[]; busy: boolean; error: string }>()
+const props = defineProps<{ request?: PdfOutlineEditRequest; entries: readonly PdfOutlineEntry[]; pages: readonly PdfPage[]; pageLabels?: readonly string[]; busy: boolean; disabled?: boolean; error: string }>()
 const emit = defineEmits<{ submit: [change: PdfOutlineChange]; close: []; closed: [] }>()
 const fieldsId = useId()
 const draft = ref({ title: '', pageId: '', parentId: '', position: 1 as number | null, expanded: false })
@@ -60,7 +60,7 @@ function selectParent(value: unknown): void {
 
 function confirm(): void {
   const request = props.request, value = draft.value
-  if (!request || composing.value || props.busy) return
+  if (!request || composing.value || props.busy || props.disabled) return
   const { id, mode, entry } = request
   const parentId = value.parentId || null, pageId = value.pageId || null
   if (mode !== 'move' && (!value.title.trim() || new TextEncoder().encode(value.title).byteLength > 16_384)) {
@@ -89,9 +89,9 @@ function confirm(): void {
 <template>
   <Modal :open="!!request" :title="title" width="min(455px, calc(100vw - 24px))" :focusable="{ focusTriggerAfterClose: false }"
     :closable="{ afterClose: () => emit('closed'), disabled: composing }" :keyboard="!composing" :mask="{ closable: false }"
-    :ok-button-props="{ loading: busy, disabled: composing }" :cancel-button-props="{ disabled: composing }"
+    :ok-button-props="{ loading: busy, disabled: composing || disabled }" :cancel-button-props="{ disabled: composing }"
     ok-text="应用书签设置" :cancel-text="busy ? '取消处理' : '取消'" destroy-on-hidden @ok="confirm" @cancel="() => { if (!composing) emit('close') }">
-    <Form v-if="request" layout="vertical" :model="draft" :disabled="busy" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
+    <Form v-if="request" layout="vertical" :model="draft" :disabled="busy || disabled" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="request.mode !== 'move'">
         <FormItem label="标题" required><Input v-model:value="draft.title" :maxlength="16384" aria-label="书签标题" /></FormItem>
         <FormItem label="目标页面" :html-for="`${fieldsId}-page`"><Select :id="`${fieldsId}-page`" v-model:value="draft.pageId"

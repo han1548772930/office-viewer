@@ -15,7 +15,8 @@ import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/d
 import { resolveDocumentBlockHost } from '../services/document-block-host'
 import { appendDocumentContainerDecoration } from './document-container-scene'
 import type { LayoutAuxiliaryContent, LayoutGlyph, LayoutImage, LayoutNoteDecoration, LayoutRect } from '../layout/document-layout-types'
-import { documentPageStartAt } from '../layout/document-viewport'
+import { documentPageFlowAxis, documentPageStartAt } from '../layout/document-viewport'
+import { documentHorizontalSceneOrigin, type DocumentHorizontalView } from '../layout/document-view-scale'
 import { documentGlyphSourceRangeRect } from '../layout/document-form-comb-layout'
 import { documentImageFrameGeometry, type DocumentImageFrame } from '../layout/document-image-layout'
 import type { DocumentPageWatermarkSources } from '../watermark/document-watermark-page-cache'
@@ -44,7 +45,7 @@ import { officeOleCarriers } from '../../attachments/office-ole-carriers'
 import { readOfficeOleResource } from '../../attachments/office-ole-resource'
 import { officeOleCanvasCommands } from '../../attachments/office-ole-canvas'
 
-export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
+export interface DocumentViewport extends DocumentHorizontalView { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
 /** Resolved host tokens for editing chrome. Author colors and paper stay in the document model. */
 export interface DocumentSceneInteractionTheme {
   background: string; pageBorder: string; pageShadow: string; primary: string; handle: string
@@ -79,22 +80,27 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const caretColor = interaction?.caret ?? '#24569c'
   const errorColor = interaction?.error ?? options.formulaErrorColor ?? '#ff4d4f'
   options.glyphRaster?.beginFrame()
+  const scale = viewport.zoom / 100
+  if (!Number.isFinite(scale) || scale <= 0) return {
+    width: viewport.width, height: viewport.height, background: interaction?.background ?? '#eef1f5', commands,
+  }
   const drawingProperties=documentDrawingEffectiveProperties(model)
   const drawingLayers=new Map<DrawCommand,{page:number;front:boolean}>(),pushDrawing=(command:DrawCommand,page:number,front:boolean)=>{commands.push(command);drawingLayers.set(command,{page,front})}
-  const scale = viewport.zoom / 100
   const { x: pageOffsetX, y: pageOffsetY } = sceneOffset(layout, viewport)
   const x = (value: number) => pageOffsetX + value * scale
   const y = (value: number) => pageOffsetY + value * scale
   const rect = (source: RenderRect): RenderRect => ({ x: x(source.x), y: y(source.y), width: source.width * scale, height: source.height * scale })
   const visible = (source: RenderRect) => y(source.y + source.height) >= -20 && y(source.y) <= viewport.height + 20 && x(source.x + source.width) >= -20 && x(source.x) <= viewport.width + 20
   const visibleTextLine = (line: LayoutStoryLine) => visible(line) || line.tabBars?.some(position => visible({ x: position, y: line.y, width: 1, height: line.height }))
-  // ONLYOFFICE Word SDK 9.4.0, sdkjs/word/sdk-all.js:13649-13652
-  // (onlyoffice-web-comp 99dbe25) computes its drawing range at viewport scroll.
+  // Fixed Univer Documents/Liquid traverse physical pages along their selected
+  // page axis; content and hit testing share these projected page positions.
   const visiblePages = new Set<number>()
-  let pageIndex = scale > 0 ? documentPageStartAt(layout.pages, (-20 - pageOffsetY) / scale) : 0
+  const pageAxis = layout.pageLayoutType === 'horizontal' ? 'x' : documentPageFlowAxis(layout.pages)
+  let pageIndex = scale > 0 ? documentPageStartAt(layout.pages,
+    pageAxis === 'x' ? (-20 - pageOffsetX) / scale : (-20 - pageOffsetY) / scale, pageAxis) : 0
   for (; pageIndex < layout.pages.length; pageIndex++) {
     const page = layout.pages[pageIndex]!
-    if (scale > 0 && y(page.y) > viewport.height + 20) break
+    if (scale > 0 && (pageAxis === 'x' ? x(page.x) > viewport.width + 20 : y(page.y) > viewport.height + 20)) break
     if (visible(page)) visiblePages.add(page.index)
   }
   const auxiliaryByPage = new Map<number, Array<LayoutAuxiliaryContent | LayoutNoteDecoration>>()
@@ -530,5 +536,5 @@ function codeTokenColor(kind: CodeTokenKind): string {
 }
 
 export function sceneOffset(layout: DocumentLayout, viewport: DocumentViewport): { x: number; y: number } {
-  return { x: Math.max(0, (viewport.width - layout.width * viewport.zoom / 100) / 2) - viewport.scrollLeft, y: -viewport.scrollTop }
+  return { x: documentHorizontalSceneOrigin(layout, viewport) - viewport.scrollLeft, y: -viewport.scrollTop }
 }

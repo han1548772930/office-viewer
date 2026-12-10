@@ -8,12 +8,12 @@ import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme'
 import { RibbonPopupScopeKey, RibbonEditorFocusScopeKey } from '../../platform/ribbon/ribbon-popup-scope'
 
 const props = withDefaults(defineProps<{
-  title: string; field: SheetColorField | 'border'; commandId: string; icon?: Component;
+  title: string; field: SheetColorField | 'border' | 'tab'; commandId: string; icon?: Component;
   defaultColor?: string; lastColor?: string; selectedColor?: string | null; mixed?: boolean;
   resetCommandId?: string; resetTitle?: string; open?: boolean; disabled?: boolean;
-  measurement?: boolean; grid?: boolean; overflow?: boolean; iconSize?: number; split?: boolean;
-}>(), { mixed: false, disabled: false, measurement: false, grid: false, overflow: false, iconSize: 16, split: true, open: undefined })
-const emit = defineEmits<{ execute: [commandId: string, params?: string]; 'update:open': [value: boolean] }>()
+  measurement?: boolean; grid?: boolean; overflow?: boolean; iconSize?: number; split?: boolean; inline?: boolean;
+}>(), { mixed: false, disabled: false, measurement: false, grid: false, overflow: false, iconSize: 16, split: true, inline: false, open: undefined })
+const emit = defineEmits<{ execute: [commandId: string, params?: string, complete?: (applied: boolean) => void]; 'update:open': [value: boolean] }>()
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const direction = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
 const themeStyle = useRibbonTheme()
@@ -23,16 +23,17 @@ const mainColor = computed(() => sheetColorHex(props.lastColor) ?? defaultColor.
 const selectedPreview = computed(() => sheetColorHex(props.selectedColor) ?? props.selectedColor ?? defaultColor.value)
 const automatic = computed(() => !props.mixed && props.selectedColor == null)
 const automaticTitle = computed(() => props.field === 'background' ? translate('sheet.color.no-fill', '无填充')
-  : props.field === 'color' ? translate('sheet.color.automatic', '自动文字颜色') : translate('sheet.color.unset-border', '未设置边框颜色'))
+  : props.field === 'color' ? translate('sheet.color.automatic', '自动文字颜色') : props.field === 'tab'
+    ? translate('sheet.footer.no-color', '无颜色') : translate('sheet.color.unset-border', '未设置边框颜色'))
 const optionsTitle = computed(() => props.split ? translate('sheet.color.options', '{title}选项').replace('{title}', props.title) : props.title)
 const popupId = useId(), inputId = `${popupId}-value`
 const popupScope = inject(RibbonPopupScopeKey, undefined)
 const editorFocusScope = inject(RibbonEditorFocusScopeKey, undefined)
-const root = ref<HTMLElement>(), palette = ref<HTMLElement>(), trigger = ref<HTMLElement>(), more = ref<HTMLElement>()
+const root = ref<HTMLElement>(), palette = ref<HTMLElement>(), trigger = ref<HTMLElement>(), more = ref<HTMLElement>(), inlineHost = ref<HTMLElement>()
 const localOpen = ref(false), custom = ref(false), composing = ref(false)
 const paletteFocusRequest = ref<'first' | 'last' | null>(null)
 const unavailable = computed(() => props.disabled || props.measurement)
-const popupOpen = computed(() => props.open ?? (popupScope ? popupScope.activeId.value === popupId : localOpen.value))
+const popupOpen = computed(() => props.inline || (props.open ?? (popupScope ? popupScope.activeId.value === popupId : localOpen.value)))
 const draft = ref(selectedPreview.value), format = ref<SheetColorInputFormat>('hex')
 const draftForm = reactive({ color: selectedPreview.value })
 const draftFormModel = computed(() => ({ ...draftForm, format: format.value }))
@@ -44,6 +45,8 @@ const PanelNode = ({ node }: { node: VNode }) => node
 // Keep nested palettes within their owning popup while escaping its scrolling content.
 const popupContainer = (triggerNode: HTMLElement) => props.open === undefined && popupScope
   ? root.value?.closest<HTMLElement>('.ant-popover') ?? triggerNode.ownerDocument.body : triggerNode.ownerDocument.body
+const nestedPopupContainer = (triggerNode: HTMLElement) => props.inline
+  ? root.value?.closest<HTMLElement>('.office-command-submenu') ?? root.value ?? triggerNode.ownerDocument.body : triggerNode.ownerDocument.body
 
 function resetDraft() {
   draft.value = selectedPreview.value
@@ -53,13 +56,14 @@ function resetDraft() {
 function setOpen(value: boolean) {
   if (value && unavailable.value) return
   localOpen.value = value
-  if (props.open === undefined && popupScope) {
+  if (!props.inline && props.open === undefined && popupScope) {
     if (value) popupScope.activeId.value = popupId
     else if (popupScope.activeId.value === popupId) popupScope.close()
   }
   if (!value) { custom.value = false; composing.value = false; paletteFocusRequest.value = null }
   emit('update:open', value)
 }
+function onPopupOpen(value: boolean) { if (!props.inline) setOpen(value) }
 watch(() => [popupOpen.value, selectedPreview.value, props.mixed] as const, async ([open], previous) => {
   resetDraft()
   if (!open || !previous[0]) { custom.value = false; composing.value = false; format.value = 'hex' }
@@ -85,6 +89,12 @@ watch([palette, popupOpen], async () => {
 function apply(value: unknown) {
   const color = sheetColorHex(value)
   if (!color || unavailable.value || composing.value) return
+  if (props.inline) {
+    let applied: boolean | undefined
+    emit('execute', props.commandId, color, result => { applied = result })
+    if (applied !== false) closePalette()
+    return
+  }
   closePalette(); emit('execute', props.commandId, color)
 }
 function resetColor() {
@@ -203,6 +213,7 @@ function onWindowKeydown(event: KeyboardEvent) {
     if (input && (event.key === 'Enter' || event.key === 'Escape')) event.stopPropagation()
     return
   }
+  if (props.inline && !custom.value) return
   if (custom.value && event.target.closest('[role="slider"], input[type="range"]') && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
     draftTouched.value = false
     void nextTick(refreshDraftFields)
@@ -221,15 +232,17 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
 </script>
 
 <template>
-  <span ref="root" class="sheet-color-control" :class="{ 'is-grid': grid, 'is-overflow': overflow, 'is-select': !split }" :style="themeStyle">
-    <Tooltip v-if="split" :title="measurement ? undefined : title" :open="popupOpen || measurement ? false : undefined" :mouse-enter-delay="0.6">
+  <span ref="root" class="sheet-color-control" :class="{ 'is-grid': grid, 'is-overflow': overflow, 'is-select': !split, 'is-inline': inline }" :style="themeStyle">
+    <span v-if="inline" ref="inlineHost" class="sheet-color-inline-host" />
+    <Tooltip v-if="split && !inline" :title="measurement ? undefined : title" :open="popupOpen || measurement ? false : undefined" :mouse-enter-delay="0.6">
       <Button type="text" size="small" class="sheet-color-main" :styles="{ root: { border: 0 } }" :disabled="unavailable || composing" :aria-label="title" @mousedown.prevent @click="apply(mainColor)">
         <span class="sheet-color-icon" aria-hidden="true"><component :is="icon" v-if="icon" :size="iconSize" /><span class="sheet-color-bar" :style="{ backgroundColor: mainColor }" /></span>
         <span v-if="overflow" class="sheet-color-main-label">{{ title }}</span>
       </Button>
     </Tooltip>
-    <ColorPicker :value="draft" :open="popupOpen" value-format="hex" :format="format" :disabled-format="true" :disabled-alpha="true" :disabled="unavailable" :placement="overflow ? 'bottom' : direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :styles="{ popup: { root: { minWidth: 0, maxWidth: 'calc(100vw - 16px)' }, container: { minWidth: 0, maxWidth: 'calc(100vw - 16px)', padding: 8, boxSizing: 'border-box' } } }" :get-popup-container="popupContainer" :arrow="false" :destroy-on-hidden="true" @update:value="updateDraft" @update:open="setOpen">
-      <span ref="trigger" class="sheet-color-arrow">
+    <ColorPicker v-if="!inline || inlineHost" :value="draft" :open="popupOpen" value-format="hex" :format="format" :disabled-format="true" :disabled-alpha="true" :disabled="unavailable" :placement="overflow ? 'bottom' : direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :styles="{ popup: { root: { minWidth: 0, maxWidth: 'calc(100vw - 16px)', ...(inline ? { display: 'none' } : {}) }, container: { minWidth: 0, maxWidth: 'calc(100vw - 16px)', padding: 8, boxSizing: 'border-box' } } }" :get-popup-container="popupContainer" :arrow="false" :destroy-on-hidden="true" @update:value="updateDraft" @update:open="onPopupOpen">
+      <span v-if="inline" style="display: none" aria-hidden="true" />
+      <span v-else ref="trigger" class="sheet-color-arrow">
         <Tooltip :title="measurement ? undefined : optionsTitle" :open="popupOpen || measurement ? false : undefined" :mouse-enter-delay="0.6">
           <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="unavailable || composing" :aria-label="optionsTitle" aria-haspopup="dialog" :aria-expanded="popupOpen" :aria-controls="popupId" @mousedown.prevent @keydown="onTriggerKeydown">
             <span v-if="!split" class="sheet-color-swatch" :style="{ backgroundColor: mainColor }" aria-hidden="true" /><ChevronDown :size="12" />
@@ -237,12 +250,15 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
         </Tooltip>
       </span>
       <template #panelRender="{ panel }">
+        <!-- ColorPicker exposes its panel through this public slot. Teleport keeps
+             the actual Ant inputs inside the menu rather than a second popup. -->
+        <Teleport :to="inlineHost ?? 'body'" :disabled="!inline">
         <div :id="popupId" ref="palette" class="sheet-color-panel" :data-ribbon-editor-owner="editorFocusScope?.ownerId" role="dialog" :aria-label="optionsTitle" :dir="direction" :style="themeStyle" @keydown="onPanelKeydown" @compositionstart.capture="composing = true" @compositionend.capture="onCompositionEnd">
           <span v-if="mixed" class="sheet-color-state">{{ translate('sheet.color.mixed', '混合') }}</span>
-          <span v-else-if="automatic" class="sheet-color-state">{{ automaticTitle }}</span>
+          <span v-else-if="automatic && !inline" class="sheet-color-state">{{ automaticTitle }}</span>
           <Form v-if="custom" :model="draftFormModel" layout="vertical" class="sheet-color-custom" @input.capture="onDraftInput" @pointerdown.capture="onCustomPointerDown" @finish="confirmCustom">
             <FormItem name="format" :label="formatTitle">
-              <Select v-model:value="format" :options="[{ value: 'hex', label: 'HEX' }, { value: 'rgb', label: 'RGB' }, { value: 'hsb', label: 'HSB' }]" :aria-label="formatTitle" size="small" />
+              <Select v-model:value="format" :options="[{ value: 'hex', label: 'HEX' }, { value: 'rgb', label: 'RGB' }, { value: 'hsb', label: 'HSB' }]" :get-popup-container="nestedPopupContainer" :aria-label="formatTitle" size="small" />
             </FormItem>
             <FormItem name="color" :label="valueTitle" :html-for="inputId" :validate-status="invalidDraft ? 'error' : undefined" :help="invalidDraft ? translate('sheet.color.invalid', '请输入有效的颜色值') : undefined">
               <PanelNode :node="panel" />
@@ -272,6 +288,7 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
             </template>
           </template>
         </div>
+        </Teleport>
       </template>
     </ColorPicker>
   </span>
@@ -279,6 +296,9 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
 
 <style scoped>
 .sheet-color-control { display: inline-flex; box-sizing: border-box; min-width: calc(var(--ribbon-icon-size, 16px) + 24px); align-items: center; height: var(--ribbon-selector-height, 28px); }
+.sheet-color-control.is-inline { display: block; width: 288px; max-width: calc(100vw - 48px); min-width: 0; height: auto; }
+.sheet-color-inline-host { display: block; }
+.sheet-color-control.is-inline .sheet-color-panel { width: 100%; max-width: 100%; }
 .sheet-color-control.is-grid { width: 100%; min-width: calc(var(--ribbon-icon-size, 16px) + 20px); height: 100%; }
 .sheet-color-main { display: inline-flex; box-sizing: border-box; align-items: center; justify-content: center; min-width: calc(var(--ribbon-icon-size, 16px) + 8px); height: 100%; padding: 0 4px; color: var(--ribbon-text); border: 0; }
 .sheet-color-control.is-grid .sheet-color-main { flex: 1 1 auto; min-width: calc(var(--ribbon-icon-size, 16px) + 4px); height: 100%; padding-inline: 2px; }

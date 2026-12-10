@@ -178,7 +178,7 @@ test('PDF zoom buttons preserve odd percentages and the slider uses bounded keyb
   await expect(slider).toHaveAttribute('aria-valuenow', '124')
   await status.getByRole('button', { name: '缩小', exact: true }).click()
   for (const [key, percentage] of [['ArrowLeft', '104'], ['PageUp', '204'], ['ArrowUp', '214'],
-    ['End', '400'], ['PageDown', '300'], ['Home', '35'], ['PageDown', '35']] as const) {
+    ['End', '400'], ['PageDown', '300'], ['Home', '10'], ['PageDown', '10']] as const) {
     await slider.press(key)
     await expect(slider).toHaveAttribute('aria-valuenow', percentage)
   }
@@ -196,8 +196,8 @@ test('PDF percent entry commits once, restores rejected values and shares its co
   await expect(input).toHaveValue('125%')
   const preset = workbench.getByRole('button', { name: 'PDF 缩放百分比预设' })
   await preset.click()
-  await page.getByRole('menuitem', { name: '250%', exact: true }).click()
-  await expect(input).toHaveValue('250%')
+  await page.getByRole('menuitem', { name: '200%', exact: true }).click()
+  await expect(input).toHaveValue('200%')
   const calls = await evaluateWorkbench(page, ({ studio }) => {
     const seen: string[] = []
     studio.events.addEvent('BeforeCommandExecute', event => {
@@ -207,9 +207,9 @@ test('PDF percent entry commits once, restores rejected values and shares its co
     return seen.length
   })
   expect(calls).toBe(0)
-  await input.fill('200%')
+  await input.fill('150%')
   await input.press('Enter')
-  await expect(input).toHaveValue('250%')
+  await expect(input).toHaveValue('200%')
   expect(await page.evaluate(() => (window as Window & { readZoomCalls(): number }).readZoomCalls())).toBe(1)
 })
 
@@ -258,6 +258,43 @@ test('PDF focused canvas sends Ctrl and Meta wheel zoom to the view command only
   expect(await wheel(false, true, 80)).toBe(true)
   await expect(percentage).toHaveText('100%')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
+test('PDF thumbnail initial selection and right-click navigation retain zoom and reject a vetoed target', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const first = workbench.getByRole('button', { name: '第 1 页', exact: true })
+  await expect(first).toHaveAttribute('aria-pressed', 'true')
+  const ids = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.insertPage(1); pdf.insertPage(2)
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 300 })
+    return pdf.getPages().map(page => page.id)
+  })
+  const viewport = workbench.locator('.pdf-viewport')
+  const third = workbench.getByRole('button', { name: '第 3 页', exact: true })
+  await third.locator('.pdf-thumbnail-number').click({ button: 'right' })
+  await expect(third).toHaveAttribute('aria-pressed', 'true')
+  await expect(first).toHaveAttribute('aria-pressed', 'false')
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 3 页，共 3 页')
+  await expect(workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })).toHaveValue('300%')
+  const rotate = page.getByRole('menuitem', { name: '向左旋转', exact: true })
+  await expect(rotate).toBeVisible()
+  // A native mutation makes this menu's captured revision stale.
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.insertPage(3))
+  await expect(rotate).toBeHidden()
+  await evaluateWorkbench(page, ({ studio }, targetId) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      const params = event.params as { pageId?: string } | undefined
+      if (event.id === 'pdf.ui.go-to-page' && params?.pageId === targetId) event.cancel = true
+    })
+    Object.assign(window, { releasePdfThumbnailMenuVeto: () => veto.dispose() })
+  }, ids[1])
+  const second = workbench.getByRole('button', { name: '第 2 页', exact: true })
+  await second.locator('.pdf-thumbnail-number').click({ button: 'right' })
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 3 页，共 4 页')
+  await expect(second).toHaveAttribute('aria-pressed', 'false')
+  await expect(rotate).toBeHidden()
+  await page.evaluate(() => (window as Window & { releasePdfThumbnailMenuVeto(): void }).releasePdfThumbnailMenuVeto())
 })
 
 test('sidebar Ctrl selection deletes just the pressed pages with one undo', async ({ page }) => {
@@ -392,6 +429,64 @@ test('dragging inside the thumbnail viewport preserves the grab offset without p
   await page.mouse.move(x + box.width * .04, y + box.height * .06, { steps: 6 }); await page.mouse.up()
   await expect.poll(async () => Math.abs((await region()).y - r.y - .06)).toBeLessThan(.005)
   await expect.poll(async () => Math.abs((await region()).x - r.x - .04)).toBeLessThan(.005)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
+for (const rotation of [90, 180, 270] as const) test(`thumbnail pan uses the final release in the ${rotation} degree display frame`, async ({ page }) => {
+  const workbench = await openPdf(page)
+  const before = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPages()[0]!
+    pdf.getPageById(first.id)!.rotate(rotation === 270 ? -90 : rotation)
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 300 })
+    return pdf.getRevision()
+  })
+  const viewport = workbench.locator('.pdf-viewport')
+  await viewport.evaluate(element => { element.scrollLeft = 300; element.scrollTop = 400 })
+  const thumb = workbench.locator('.pdf-region-control').first(), marker = thumb.locator('[data-pdf-thumbnail-viewport-selection]')
+  const raster = thumb.locator('[data-pdf-viewport-region]')
+  const region = async () => JSON.parse((await raster.getAttribute('data-pdf-viewport-region'))!)
+  await expect.poll(async () => (await region()).y).toBeGreaterThan(.05)
+  const r = await region(), box = (await thumb.boundingBox())!
+  const x = box.x + (r.x + r.width / 2) * box.width, y = box.y + (r.y + r.height / 2) * box.height
+  await marker.evaluate(element => element.addEventListener('pointerdown', event => {
+    Object.assign(window, { pdfThumbnailPointerId: (event as PointerEvent).pointerId })
+  }, { once: true }))
+  await page.mouse.move(x, y); await page.mouse.down()
+  await marker.evaluate((element, point) => {
+    const pointerId = (window as Window & { pdfThumbnailPointerId: number }).pdfThumbnailPointerId
+    const send = (type: string, dx: number, dy: number) => element.dispatchEvent(new PointerEvent(type, {
+      pointerId, bubbles: true, cancelable: true, clientX: point.x + dx * point.width, clientY: point.y + dy * point.height,
+    }))
+    send('pointermove', .01, .02); send('pointermove', .02, .03); send('pointerup', .04, .06)
+  }, { x, y, width: box.width, height: box.height })
+  await page.mouse.up()
+  await expect.poll(async () => Math.abs((await region()).x - r.x - .04)).toBeLessThan(.005)
+  await expect.poll(async () => Math.abs((await region()).y - r.y - .06)).toBeLessThan(.005)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
+})
+
+for (const reason of ['blur', 'escape', 'lock'] as const) test(`thumbnail resize cancels its pending frame on ${reason}`, async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 250 }))
+  const grip = workbench.locator('[data-pdf-thumbnail-viewport-resize-handle]'), dot = (await grip.boundingBox())!
+  await grip.evaluate(element => element.addEventListener('pointerdown', event => {
+    Object.assign(window, { pdfThumbnailPointerId: (event as PointerEvent).pointerId })
+  }, { once: true }))
+  await page.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2); await page.mouse.down()
+  if (reason === 'lock') await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const lock = studio.acquireCommandLock(['pdf.ui.set-zoom'], { id: 'thumbnail-resize', message: '缩放已锁定' }, { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releaseThumbnailResizeLock: () => lock.dispose() })
+  })
+  await grip.evaluate((element, reason) => {
+    const pointerId = (window as Window & { pdfThumbnailPointerId: number }).pdfThumbnailPointerId, rect = element.getBoundingClientRect()
+    element.dispatchEvent(new PointerEvent('pointermove', { pointerId, bubbles: true, cancelable: true, clientX: rect.left - 20, clientY: rect.top - 20 }))
+    if (reason === 'blur') window.dispatchEvent(new Event('blur'))
+    if (reason === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  }, reason)
+  await page.mouse.up()
+  if (reason === 'lock') await page.evaluate(() => (window as Window & { releaseThumbnailResizeLock: () => void }).releaseThumbnailResizeLock())
+  await expect(workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })).toHaveValue('250%')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
 })
 
 test('PDF thumbnail arrow and end navigation use cancellable page commands and retain keyboard focus', async ({ page }) => {

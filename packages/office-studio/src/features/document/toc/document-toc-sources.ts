@@ -1,7 +1,10 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { runText } from '../model/document-model'
 import { documentTextFieldParagraphs, documentTextFieldRanges } from '../model/document-text-fields'
+import { blockListLevel, blockListPreset, paragraphListMarkers, type ParagraphListMarker } from '../model/document-lists'
+import { officeNumberingPrefixContract, officeNumberingPrefixLength } from '../model/document-office-numbering-marker'
 import { documentTocInstructionTokens } from './document-toc-instructions'
+import { documentNativeParagraphStyleDefinitions } from './document-toc-native-style'
 import type { DocumentTocHeading, DocumentTocOptions } from './document-toc'
 
 export interface DocumentTocSources {
@@ -43,6 +46,17 @@ function paragraphStyleNames(model: DocumentModel, block: DocumentBlock): string
   return names.map(name => name.trim().toLowerCase())
 }
 
+/** Native paragraph definitions already have their inheritance resolved by the
+ * Rust parser. Fixed getTocTitleTabOffsets uses only explicit positive indents. */
+export function documentTocTitleTabOffsets(model: DocumentModel): number[] {
+  return documentNativeParagraphStyleDefinitions(model).flatMap(style => {
+    const name = typeof style.name === 'string' ? style.name : style.id
+    if (typeof name !== 'string' || !/^toc[1-9]$/.test(name.replace(/\s+/g, '').toLowerCase())) return []
+    const left = record(style.indent).leftTwips
+    return typeof left === 'number' && Number.isSafeInteger(left) && left > 0 ? [left / 15] : []
+  }).sort((left, right) => left - right)
+}
+
 export interface DocumentTocTcEntry { text: string; level: number; identifier: string; hidePageNumber: boolean }
 export function documentTocTcEntry(instruction: string): DocumentTocTcEntry | undefined {
   const tokens = documentTocInstructionTokens(instruction)
@@ -63,12 +77,31 @@ export function documentTocTcEntry(instruction: string): DocumentTocTcEntry | un
   return result.text.trim() ? result : undefined
 }
 
+function tocNumberingStyle(block: DocumentBlock, marker: ParagraphListMarker): DocumentTocHeading['numberingStyle'] {
+  const level = blockListLevel(block).level, style = record(level?.runStyle), inherited = block.runs[0]
+  const eastAsiaFontFamily = style.resolvedFontFamilyEastAsia ?? style.fontFamilyEastAsia ?? style.eastAsiaFontFamily
+  return {
+    ...(!blockListPreset(block) && marker.fontFamily !== inherited?.fontFamily ? { fontFamily: marker.fontFamily } : {}),
+    ...(typeof eastAsiaFontFamily === 'string' && eastAsiaFontFamily && eastAsiaFontFamily !== inherited?.eastAsiaFontFamily ? { eastAsiaFontFamily } : {}),
+    ...(typeof style.bold === 'boolean' ? { bold: style.bold } : {}),
+    ...(typeof style.italic === 'boolean' ? { italic: style.italic } : {}),
+  }
+}
+
+function importedNumberingPrefixLength(block: DocumentBlock): number | undefined {
+  const length = officeNumberingPrefixLength(block)
+  if (length === undefined) return undefined
+  const marker = record(block.metadata.officeNumberingMarker), baseline = record(marker.baseline)
+  const current = officeNumberingPrefixContract(block, String(marker.text))
+  return JSON.stringify(current) === JSON.stringify(baseline.prefix) ? length : undefined
+}
+
 /** Source order is the same flattened body order used by fields, bookmarks
  * and the Canvas model. Multiple TC fields in one paragraph keep distinct IDs. */
 export function collectDocumentTocSourceHeadings(model: DocumentModel, options: DocumentTocOptions): DocumentTocHeading[] {
   const sources = options.sources ?? {}, styles = new Map((sources.styleMappings ?? []).map(item => [item.style.toLowerCase(), item.level])),
     fields = sources.tc ? documentTextFieldRanges(model).filter(range => range.field.field.toUpperCase() === 'TC' && record(range.field.metadata?.source).nestedInInstruction !== true) : [],
-    seen = new Set<string>(), output: DocumentTocHeading[] = []
+    seen = new Set<string>(), output: DocumentTocHeading[] = [], numbering = paragraphListMarkers(model.blocks)
   const fieldsByParagraph = new Map<string, typeof fields>()
   for (const field of fields) { const values = fieldsByParagraph.get(field.block.id) ?? []; values.push(field); fieldsByParagraph.set(field.block.id, values) }
   for (const { block } of documentTextFieldParagraphs(model)) {
@@ -79,8 +112,21 @@ export function collectDocumentTocSourceHeadings(model: DocumentModel, options: 
       const raw = record(record(block.metadata.source).details), outline = record(raw.style).outlineLevel ?? record(block.metadata.style).outlineLevel
       if (Number.isInteger(outline) && Number(outline) >= 0 && Number(outline) < options.levels && Number(outline) + 1 >= (options.minimumLevel ?? 1)) level = Number(outline) + 1
     }
-    const text = runText(block.runs).replace(/[\r\n\t]/g, ' ').trim(), prefix = typeof block.metadata.listLabel === 'string' ? block.metadata.listLabel.trim() : ''
-    if (level !== undefined && text && !seen.has(block.id)) { seen.add(block.id); output.push({ id: block.id, text: prefix ? `${prefix} ${text}` : text, level }) }
+    const marker = blockListLevel(block).level?.text === undefined ? undefined : numbering.get(block.id)
+    const label = marker?.marker.replace(/[ \t]+$/, '') ?? ''
+    // Imported materialized markers have an explicit, checked prefix contract.
+    // Text that merely resembles numbering is authored content and stays intact.
+    const importedPrefixLength = marker ? importedNumberingPrefixLength(block) : undefined
+    let text = runText(block.runs).slice(importedPrefixLength ?? 0).replace(/[\r\n]/g, ' ').trim()
+    if (label && !options.preserveTabs) text = text.replace(/\t/g, ' ')
+    const separator = blockListLevel(block).level?.suffix === 'tab' ? '\t' : ' '
+    const prefix = label ? label + separator : ''
+    if (level !== undefined && text && !seen.has(block.id)) {
+      seen.add(block.id)
+      output.push({ id: block.id, text: prefix + text, level,
+        ...(prefix ? { numberingPrefix: prefix, numberingStyle: tocNumberingStyle(block, marker!) } : {}),
+        ...(label && separator === '\t' ? { numberingText: label } : {}) })
+    }
     for (const range of fieldsByParagraph.get(block.id) ?? []) {
       const entry = documentTocTcEntry(range.field.instruction ?? ''), tc = sources.tc!
       if (!entry || tc.identifier !== undefined && entry.identifier.toLowerCase() !== tc.identifier.toLowerCase() || entry.level < (tc.minimumLevel ?? 1) || entry.level > (tc.maximumLevel ?? 9) || seen.has(range.field.id)) continue

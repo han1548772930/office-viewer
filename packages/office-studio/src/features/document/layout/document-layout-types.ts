@@ -27,11 +27,18 @@ export function completeDocumentLayout<T>(steps: Generator<DocumentPaginationPro
 }
 
 export interface LayoutRect { x: number; y: number; width: number; height: number }
+export type DocumentPageLayoutType = 'vertical' | 'horizontal'
 export interface LayoutFlowLocation { sectionId: string; sectionFragment: number; column: number }
 export type LayoutTabLeader = 'none' | 'dots' | 'dashes' | 'underline' | 'middleDots'
-/** A transient right tab in the wrapped text; right is CSS px from that line's text origin. */
-export interface LayoutRightTabStop { offset: number; right?: number; leader: LayoutTabLeader }
-export interface LayoutTabGlyph { leader: LayoutTabLeader; leaderText: string; leaderWidth: number }
+/** A transient destination in wrapped text; right is CSS px from the line's text origin.
+ * Omitted alignment retains the existing right-aligned page-tab contract. */
+export interface LayoutRightTabStop { offset: number; right?: number; leader: LayoutTabLeader; alignment?: 'left' | 'right' }
+export interface LayoutTabGlyph {
+  leader: LayoutTabLeader; leaderText: string; leaderWidth: number
+  /** Resolved native stop from the paragraph origin, independent of the glyph gap. */
+  positionPx?: number
+  alignment?: 'left' | 'center' | 'right' | 'decimal'
+}
 export interface LayoutNoteGlyphAddress { noteKind: DocumentNoteKind; noteId: string; role: 'reference' | 'bodyLabel'; markerId?: string }
 export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: string; label: string; textStyle?: DocumentDefaultStyle['text'] }
 export interface LayoutPositionedNoteGlyphDisplay extends LayoutNoteGlyphDisplay {
@@ -48,6 +55,12 @@ export interface DocumentTextLayoutDisplay {
   /** Derived document settings for nested cell paragraph pagination. */
   paragraphCompatibilityMode?: number
   paragraphKeepLinesDefault?: boolean
+  /** Derived native TOC named-style indents, kept outside the author snapshot. */
+  tocTitleTabOffsets?: readonly number[]
+  /** Typed native hanging-indent tab setting; absent keeps entry provenance. */
+  tocNoTabHangIndent?: boolean
+  /** Authored native default stop in layout pixels, or the fixed source fallback. */
+  tocDefaultTabStop?: number
   shapes?: ReadonlyMap<string, DocumentDrawingShapeDTO>
   charts?:ReadonlyMap<string,DocumentDrawingChartDTO>
   shapeGroups?: ReadonlyMap<string, DocumentShapeLayoutGroup>
@@ -68,6 +81,8 @@ export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   rowKey?: string; fragmentIndex?: number; fragmentCount?: number
   paragraphBorderFrame?: { xOffset: number; width: number; topOffset?: number; bottomOffset?: number }
+  /** Relative physical paragraph origin, independent from list and first-line indents. */
+  paragraphOriginXOffset?: number
   /** Reserved border/paragraph space retained when a table suffix is rewrapped. */
   paragraphBorderContinuationOffset?: number
   paragraphBorderOpeningHeight?: number
@@ -181,6 +196,8 @@ export interface LayoutNoteDecoration extends LayoutRect {
 }
 export interface DocumentLayout {
   width: number; height: number; pages: LayoutPage[]; pageContent: LayoutPageContent[]
+  /** Render-only page arrangement; the authoritative pagination stays unchanged. */
+  pageLayoutType?: DocumentPageLayoutType
   lines: LayoutLine[]; cells: LayoutCell[]; images: LayoutImage[]; dividers: LayoutDivider[]; columnSeparators: LayoutDivider[]
   pageHeaderFooters: LayoutPageHeaderFooter[]; headings: Array<{ id: string; text: string; level: number; y: number; page: number }>
   tableFragments?: LayoutTableFragment[]

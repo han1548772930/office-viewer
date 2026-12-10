@@ -1,4 +1,5 @@
 import { cloneCommandPayload } from '../platform/commands/command-payload.ts'
+import { bindWorkbookCommandGuard, workbookCommandGuard } from './workbook-command-guards.ts'
 
 /** Abort signals are runtime owners, never snapshot or event payload data. */
 export function pivotCommandParts(value: unknown): { dto: unknown; signal?: AbortSignal } {
@@ -23,7 +24,10 @@ export function pivotCommandParts(value: unknown): { dto: unknown; signal?: Abor
 }
 
 export function clonePivotCommandInput<T extends object>(value: T): T {
+  const guard = workbookCommandGuard(value)
+  guard?.()
   const { dto, signal } = pivotCommandParts(value)
   if (!dto || typeof dto !== 'object' || Array.isArray(dto)) throw new TypeError('透视命令参数必须是对象。')
-  return { ...cloneCommandPayload(dto), ...(signal === undefined ? {} : { signal }) } as T
+  const input = { ...cloneCommandPayload(dto), ...(signal === undefined ? {} : { signal }) } as T
+  return guard ? bindWorkbookCommandGuard(input, guard) : input
 }

@@ -37,8 +37,10 @@ const report = value => kind === 'table' ? value.model.pivotTables.find(report =
 const source = value => value.model.sheets.find(sheet => sheet.id === ids.source).cells
 function assertRendered(value, position, index) {
   const matrix = kind === 'table' ? value.data : value.reportMatrix, effective = index < 0 ? 2 : Math.min(index, 2)
-  if (position === 'row') { const labels = ['Region', 'Date']; labels.splice(effective, 0, 'Values'); assert.deepEqual(matrix[1].slice(0, 3), labels) }
-  else assert.deepEqual([...new Set(matrix[effective].slice(2))].sort(), ['Amount average', 'Amount sum'])
+  if (position === 'row') {
+    const labels = ['Region', 'Date']; labels.splice(effective, 0, 'Values')
+    assert.deepEqual(matrix.find(row => row.includes('Region') && row.includes('Date') && row.includes('Values')).slice(0, 3), labels)
+  } else assert.deepEqual([...new Set(matrix[effective + 1].slice(2))].sort(), ['Amount average', 'Amount sum'])
 }
 async function choose(target, name, label) {
   await chooseAntSelect(page, target.getByRole('combobox', { name, exact: true }), label)
@@ -46,7 +48,7 @@ async function choose(target, name, label) {
 const indexLabel = index => index === -1 ? '自动末尾' : index === 0 ? '第 1 个位置（首位）' : index === 2 ? '第 3 个位置（末位）' : '第 2 个位置'
 async function openTable() {
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  await page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '数据透视表', exact: true }).click()
+  await page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '透视表设置', exact: true }).click()
   await expect(tablePanel()).toBeVisible(); await choose(tablePanel(), '选择数据透视表', /^数据透视表 1 ·/)
 }
 async function openChart(chartId = ids.owned) {

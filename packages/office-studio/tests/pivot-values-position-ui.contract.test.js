@@ -42,7 +42,7 @@ function assertRendered(f, report, position, index) {
   if (position === 'row') {
     const labels = ['Region', 'Date']; labels.splice(effective, 0, 'Values')
     assert.deepEqual(output.values[output.headerRows - 1].slice(0, 3), labels)
-  } else assert.deepEqual([...new Set(output.values[effective].slice(2))].sort(), ['Amount average', 'Amount sum'])
+  } else assert.deepEqual([...new Set(output.values[effective + 1].slice(2))].sort(), ['Amount average', 'Amount sum'])
   return output.values
 }
 function controller(f) {

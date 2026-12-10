@@ -64,6 +64,7 @@ export function prepareDocumentTocInsertion(model: DocumentModel, selection: Doc
     || request.minimumLevel !== undefined && (typeof request.minimumLevel !== 'number' || !Number.isFinite(request.minimumLevel))
     || request.hiddenPageNumberLevels !== undefined && (!Array.isArray(request.hiddenPageNumberLevels) || request.hiddenPageNumberLevels.some(level => !Number.isInteger(level) || level < 1 || level > 9))
     || request.pageNumberSeparator !== undefined && (typeof request.pageNumberSeparator !== 'string' || request.pageNumberSeparator.length > 256 || /[\r\n\u0000]/.test(request.pageNumberSeparator))
+    || request.preserveTabs !== undefined && typeof request.preserveTabs !== 'boolean'
     || request.showPageNumbers !== undefined && typeof request.showPageNumbers !== 'boolean'
     || request.rightAlignPageNumbers !== undefined && typeof request.rightAlignPageNumbers !== 'boolean'
     || request.tabLeader !== undefined && !['none', 'dots', 'dashes', 'underline'].includes(request.tabLeader)
@@ -74,6 +75,7 @@ export function prepareDocumentTocInsertion(model: DocumentModel, selection: Doc
     ...(request.minimumLevel === undefined ? {} : { minimumLevel: Math.min(9, Math.max(1, Math.trunc(request.minimumLevel))) }),
     ...(request.hiddenPageNumberLevels === undefined ? {} : { hiddenPageNumberLevels: [...request.hiddenPageNumberLevels] }),
     ...(request.pageNumberSeparator === undefined ? {} : { pageNumberSeparator: request.pageNumberSeparator }),
+    ...(request.preserveTabs === undefined ? {} : { preserveTabs: request.preserveTabs }),
     ...(request.showPageNumbers === undefined ? {} : { showPageNumbers: request.showPageNumbers }),
     ...(request.rightAlignPageNumbers === undefined ? {} : { rightAlignPageNumbers: request.rightAlignPageNumbers }),
     ...(request.tabLeader === undefined ? {} : { tabLeader: request.tabLeader }),
@@ -84,7 +86,7 @@ export function prepareDocumentTocInsertion(model: DocumentModel, selection: Doc
   const labels = request.pageNumbers === undefined ? {} : request.pageNumbers
   if (!labels || typeof labels !== 'object' || Array.isArray(labels)
     || Object.values(labels).some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 1))) throw new TypeError('目录布局页码无效。')
-  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources)
+  const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources, options.preserveTabs)
   if (!headings.length) throw new RangeError('文档中没有可用于目录的标题。')
   assertDocumentPermission(model.permissionRules ?? [], context, 'view', headingPermissionTargets(model, headings))
   const pageNumbers = Object.fromEntries(headings.map(heading => [heading.id, documentTocShowsPageNumber(options, heading.level) && !heading.hidePageNumber && Object.hasOwn(labels, heading.id) ? labels[heading.id] : undefined]))
@@ -118,7 +120,7 @@ export function prepareDocumentTocAction(
     const metadata = blocks.map(block => block.metadata.documentToc as { options?: DocumentTocOptions; headingId?: string; native?: { pageHeadingIds?: Record<string, string> } } | undefined)
     const options = metadata.find(value => value?.options)?.options
     const pageSourceIds = new Set(metadata.flatMap(value => [...(value?.headingId ? [value.headingId] : []), ...Object.values(value?.native?.pageHeadingIds ?? {})]))
-    const headings = options ? collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources) : undefined
+    const headings = options ? collectDocumentTocHeadings(model, options.levels, options.minimumLevel, options.sources, options.preserveTabs) : undefined
     if (headings) assertDocumentPermission(model.permissionRules ?? [], context, 'view', headingPermissionTargets(model,
       headings.filter(heading => action === 'all' || pageSourceIds.has(heading.id))))
     const ids = new Set(blocks.map(block => block.id))

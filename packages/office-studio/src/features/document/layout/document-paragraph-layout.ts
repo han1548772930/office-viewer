@@ -6,7 +6,8 @@ import { documentCodeTabFont, documentCodeTabGrid, documentCodeTabRun } from '..
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutImage, type LayoutLine, type LayoutMeasurer, type LayoutRect } from './document-layout-types'
 import type { DocumentParagraphDestinationFrame, DocumentParagraphTailRequirement, DocumentSectionFlow } from './document-section-flow'
 import { paragraphLineHeight, positionLine, runFont, wrapRunSteps, type RawLine } from './document-text-layout'
-import { documentTocPageTab } from '../toc/document-toc-layout'
+import { documentTocEntryTab, documentTocPageTab } from '../toc/document-toc-layout'
+import { documentTocTitleTabs } from '../toc/document-toc-title-tabs'
 import { planDocumentParagraphFragment } from './document-pagination-rules'
 import { appendDocumentInlineImages, type DocumentImageObstacle } from './document-image-layout'
 import { bindDocumentFloatingShapeOrigins, type DocumentFloatingShape } from './document-shape-layout'
@@ -77,25 +78,31 @@ export interface DocumentImageTextRow {
   geometry: ParagraphGeometry; height: number; nextOffset: number; complete: boolean
 }
 
+/** Physical fragment offset within its owning column or cell. */
+export interface DocumentParagraphTabFrame { offsetPx: number; widthPx: number }
+
 /** Each fragment consumes the same source suffix once; all share one baseline. */
 export function measureDocumentImageTextRow(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   bands: readonly LayoutRect[], measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
-  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): DocumentImageTextRow {
+  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined,
+  paragraphOriginX?: number): DocumentImageTextRow {
   return completeDocumentLayout(measureDocumentImageTextRowSteps(block, list, available, bands, measurer, display,
-    parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable))
+    parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable, paragraphOriginX))
 }
 
 export function* measureDocumentImageTextRowSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   bands: readonly LayoutRect[], measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
   lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER,
-  nativeTable = parentCode !== undefined): Generator<DocumentPaginationProgress, DocumentImageTextRow> {
+  nativeTable = parentCode !== undefined, paragraphOriginX?: number): Generator<DocumentPaginationProgress, DocumentImageTextRow> {
   const geometry = paragraphGeometry(block, list, available, measurer), indent = lineIndex === 0 ? geometry.firstIndent : geometry.indent
+  const origin = paragraphOriginX ?? (bands[0]?.x ?? indent) - indent
   const fragments: DocumentImageTextRow['fragments'] = []
   let nextOffset = baseOffset, complete = false
   for (const band of bands) {
     const fragmentDisplay = fragments.length && display ? { ...display, leadingLabels: undefined } : display
     const measured = yield* measureDocumentParagraphSteps(block, list, band.width + indent + geometry.rightIndent,
-      measurer, fragmentDisplay, parentCode, lineIndex, nextOffset, maximumImageHeight, nativeTable), first = measured.lines[0]!, following = measured.lines[1]
+      measurer, fragmentDisplay, parentCode, lineIndex, nextOffset, maximumImageHeight, nativeTable, 0,
+      { offsetPx: band.x - origin - indent, widthPx: available }), first = measured.lines[0]!, following = measured.lines[1]
     fragments.push({ band, raw: { ...first, start: nextOffset + first.start, end: nextOffset + first.end,
       glyphs: first.glyphs.map(glyph => ({ ...glyph, offset: nextOffset + glyph.offset, end: nextOffset + glyph.end })) } })
     nextOffset += following?.start ?? first.end
@@ -113,31 +120,41 @@ export function* measureDocumentImageTextRowSteps(block: DocumentBlock, list: Pa
  * code settings and actual line heights. Only geometry is returned here. */
 export function measureDocumentParagraphLines(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
-  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined, leadingHeight = 0): DocumentParagraphLineMeasurement {
-  return completeDocumentLayout(measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable, leadingHeight))
+  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined, leadingHeight = 0,
+  tabFrame?: DocumentParagraphTabFrame): DocumentParagraphLineMeasurement {
+  return completeDocumentLayout(measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable, leadingHeight, tabFrame))
 }
 
 export function* measureDocumentParagraphSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, lineIndex = 0, baseOffset = 0,
-  maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined, leadingHeight = 0): Generator<DocumentPaginationProgress, DocumentParagraphLineMeasurement> {
+  maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined, leadingHeight = 0,
+  tabFrame?: DocumentParagraphTabFrame): Generator<DocumentPaginationProgress, DocumentParagraphLineMeasurement> {
   const codeData = codeBlockData(block), geometry = paragraphGeometry(block, list, available, measurer)
   const embeddedHeight = documentEmbeddedBlockHeight(block, maximumImageHeight)
   const code = parentCode ?? (codeData ? { language: codeData.language, showLineNumbers: codeData.lineNumbers, tabSize: codeData.tabSize ?? 4, wrap: codeData.wrap ?? true } : undefined)
   const codeTabGrid = code ? documentCodeTabGrid(block, code.tabSize,
     measurer.measure(' '.repeat(code.tabSize), runFont(documentCodeTabRun(documentCodeTabFont(block)))), undefined, nativeTable) : undefined
+  const titleTabs = code ? undefined : documentTocTitleTabs(block, display?.tocDefaultTabStop, display?.tocNoTabHangIndent)
+  if (titleTabs && tabFrame && (!Number.isFinite(tabFrame.offsetPx) || !Number.isFinite(tabFrame.widthPx) || tabFrame.widthPx <= 0))
+    throw new RangeError('目录制表网格缺少有效的物理段落坐标。')
+  const tabOrigin = (index: number) => (index + lineIndex === 0 ? geometry.firstIndent : geometry.indent) + (titleTabs ? tabFrame?.offsetPx ?? 0 : 0)
   const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize,
-    codeTabGrid,
-    tabOriginPx: (index: number) => index + lineIndex === 0 ? geometry.firstIndent : geometry.indent } : {}), maximumImageHeight,
+    codeTabGrid } : {}), ...(titleTabs ? { paragraphTabGrid: titleTabs.grid,
+    paragraphTabOffsets: new Set([...titleTabs.offsets].filter(offset => offset >= baseOffset).map(offset => offset - baseOffset)) } : {}),
+    ...(code || titleTabs ? { tabOriginPx: tabOrigin } : {}), maximumImageHeight,
     direction: documentParagraphDirection(block), paragraphRuns: block.runs, sourceOffset: baseOffset,
     combControls: display?.combControls?.get(block.id) }
   const pageTab = documentTocPageTab(block)
-  const rightTabs = (index: number) => !pageTab || pageTab.offset < baseOffset ? [] : pageTab.stops.map(stop => ({ ...stop,
-    offset: pageTab.offset - baseOffset,
-    ...(stop.right === undefined ? {} : { right: Math.max(0, stop.right - (index + lineIndex === 0 ? geometry.firstIndent : geometry.indent)) }),
+  const entryTab = documentTocEntryTab(block, measurer, (titleTabs ? tabFrame?.widthPx ?? available : available) - geometry.rightIndent,
+    { titleTabOffsets: display?.tocTitleTabOffsets, noTabHangIndent: display?.tocNoTabHangIndent })
+  const tabs = [...(entryTab ? [entryTab] : []), ...(pageTab ? pageTab.stops.map(stop => ({ ...stop, offset: pageTab.offset })) : [])]
+  const rightTabs = (index: number) => tabs.filter(stop => stop.offset >= baseOffset).map(stop => ({ ...stop,
+    offset: stop.offset - baseOffset,
+    ...(stop.right === undefined ? {} : { right: Math.max(0, stop.right - tabOrigin(index)) }),
   }))
   const remaining = baseOffset === 0 ? block.runs as DocumentRun[] : sliceRuns(block.runs as DocumentRun[], baseOffset, runText(block.runs).length, true)
   if (!remaining.length && block.runs.length) remaining.push({ ...block.runs.at(-1)!, text: '' })
-  let lines = yield* wrapRunSteps(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
+  let lines = yield* wrapRunSteps(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, tabs.length ? rightTabs : undefined,
     { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined,
       bodyLabels: display?.positionedNoteLabels?.get(block.id) },
     embeddedHeight === undefined ? wrapping : { ...wrapping, softWrap: false })
@@ -242,7 +259,8 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       return height + openingDifference + (includesTail ? tailHeight(contentHeight + openingDifference) - tail : 0)
     })
   }
-  let available = flow.column.width
+  const hasTitleTabs = !codeData && !parentCode && !!documentTocTitleTabs(block, display?.tocDefaultTabStop, display?.tocNoTabHangIndent)
+  let available = flow.column.width, measuredTabOffset = 0, measuredTabWidth = flow.column.width
   let measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
     flow.fullPageContentHeight, parentCode !== undefined, openingHeight)
   let geometry = measured.geometry, lines = measured.lines, rawIndex = 0, fragmentEnd = -1
@@ -339,7 +357,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
     if (currentKey !== flowKey()) { fragmentEnd = -1; continue }
     if (readingBands.length > 1) {
       const rowStart = baseOffset + raw.start, row = yield* measureDocumentImageTextRowSteps(block, list, flow.column.width, readingBands,
-        measurer, display, parentCode, lineIndex, rowStart, flow.fullPageContentHeight)
+        measurer, display, parentCode, lineIndex, rowStart, flow.fullPageContentHeight, parentCode !== undefined, flow.column.x)
       const occupiedHeight = row.height + leading
       if (occupiedHeight > Math.max(minimumHeight, imageBandHeightFloor) + 1e-6) { imageBandHeightFloor = occupiedHeight; continue }
       const beforeFrame = flowKey(), referenceFloor = flow.referencePageFloor(row.fragments.flatMap(fragment =>
@@ -377,7 +395,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       floatingCommitted = true
       flow.consume(occupiedHeight)
       baseOffset = row.nextOffset; lineIndex++; rawIndex = 0; fragmentEnd = -1; imageBandHeightFloor = 0
-      available = flow.column.width
+      available = flow.column.width; measuredTabOffset = 0; measuredTabWidth = flow.column.width
       measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
         flow.fullPageContentHeight, parentCode !== undefined, openingHeight)
       geometry = measured.geometry; lines = row.complete ? [] : measured.lines
@@ -396,13 +414,17 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
     if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
     if (actualBands.length > 1) continue
     const measurementWidth = imageBand.width + wholeIndent + wholeGeometry.rightIndent
-    if (Math.abs(available - measurementWidth) > 1e-6) {
+    const tabOffset = hasTitleTabs ? imageBand.x - flow.column.x - wholeIndent : 0
+    if (Math.abs(available - measurementWidth) > 1e-6 || hasTitleTabs
+      && (Math.abs(measuredTabOffset - tabOffset) > 1e-6 || Math.abs(measuredTabWidth - flow.column.width) > 1e-6)) {
       // A continuous section can retain the old page's margins until overflow.
       // Rewrap only the unplaced suffix, with its original UTF-16 positions.
       baseOffset += raw.start
       available = measurementWidth
+      measuredTabOffset = tabOffset; measuredTabWidth = flow.column.width
       measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
-        flow.fullPageContentHeight, parentCode !== undefined, openingHeight)
+        flow.fullPageContentHeight, parentCode !== undefined, openingHeight,
+        hasTitleTabs ? { offsetPx: tabOffset, widthPx: flow.column.width } : undefined)
       geometry = measured.geometry; lines = measured.lines; rawIndex = 0; fragmentEnd = -1
       continue
     }

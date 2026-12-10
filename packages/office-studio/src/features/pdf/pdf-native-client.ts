@@ -14,6 +14,7 @@ import { contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_CONTENT_OBJECTS, MAX
 import { MAX_PDF_TEXT_REPLACEMENT_TARGETS } from './pdf-content-replacement.ts'
 import { pdfStructuredBytes } from './pdf-structured-content.ts'
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentImageFormat, PdfContentObject, PdfContentObjectInput } from './pdf-content-object-model.ts'
+import { PDF_IMAGE_MAX_SIDE } from './pdf-image-bytes.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import type { NativePdfOutlineEdit } from './pdf-outline-model.ts'
 import { normalizePdfDestination, type PdfDestination } from './pdf-destination.ts'
@@ -149,22 +150,50 @@ export interface PdfContentTextRunLayout {
   readonly bounds: readonly [number, number, number, number]
   readonly fontName: string
   readonly fontSize: number
+  /** Resolved percentage; absent in earlier public layout fixtures means 100. */
+  readonly horizontalScale?: number
+  /** Resolved physical PDF points; origins already include the resulting advance. */
+  readonly charSpacing?: number
   readonly bold: boolean
   readonly italic: boolean
   readonly underline: boolean
   readonly strikeout: boolean
   readonly textColor: readonly [number, number, number]
+  /** Glyph origins already include the native baseline displacement. */
+  readonly baseline?: 'normal' | 'subscript' | 'superscript'
+  readonly textBackgroundColor?: readonly [number, number, number]
   readonly glyphs?: readonly PdfContentTextGlyphLayout[]
+}
+/** Marker commands from the native layout; they never participate in text selection offsets. */
+export type PdfContentMarkerLayout = {
+  readonly kind: 'text'; readonly text: string; readonly origin: readonly [number, number]
+  readonly fontName: string; readonly fontSize: number; readonly bold: boolean; readonly italic: boolean
+  readonly horizontalScale?: number
+  readonly color: readonly [number, number, number]
+} | {
+  readonly kind: 'polygon'; readonly points: readonly (readonly [number, number])[]; readonly closed: boolean
+  readonly fill: readonly [number, number, number] | null; readonly stroke: readonly [number, number, number] | null
+  readonly lineWidth: number
 }
 export interface PdfContentRecordLayout {
   readonly id: string
   readonly bounds: readonly [number, number, number, number]
+  /** Backing area containing the native text region and its reserved marker slot. */
+  readonly editorBounds?: readonly [number, number, number, number]
+  readonly markers?: readonly PdfContentMarkerLayout[]
   /** Author-oriented normalized text area, including native padding/alignment. */
   readonly textBounds?: readonly [number, number, number, number]
   readonly textColor?: readonly [number, number, number]
   readonly fill?: readonly [number, number, number] | null
   readonly textRuns?: readonly PdfContentTextRunLayout[]
   readonly textCarets?: readonly PdfContentTextCaretLayout[]
+}
+/** Native paragraph preview in physical points, with records relative to its applied height. */
+export interface NativePdfContentAutoFitLayout {
+  readonly records: readonly PdfContentRecordLayout[]
+  readonly requiredHeight: number
+  readonly appliedHeight: number
+  readonly overflow: boolean
 }
 interface NativePdfMergeResult { bytes: Uint8Array<ArrayBuffer>; warnings: readonly string[] }
 interface NativePdfImageInfo { width: number; height: number }
@@ -179,6 +208,8 @@ interface PdfNativeTextReplacement {
 }
 export type NativePdfRequest = (
   | { type: 'contentLayout'; source: null; input: { object: PdfContentObject; width: number; height: number } }
+  | { type: 'contentAutoFitLayout'; source: null; input: { object: PdfContentObject; width: number; height: number;
+    autoFit: { maximumHeight: number; zoom: number } } }
   | { type: 'inspect'; source: Blob }
   | { type: 'signatures'; source: Blob }
   | { type: 'inspectImage'; source: Blob; format: PdfContentImageFormat }
@@ -196,6 +227,7 @@ export type NativePdfRequest = (
     permissions: PdfFilePermissionSettings; openingCredential?: Uint8Array<ArrayBuffer>; ownerCredential?: Uint8Array<ArrayBuffer> }
   | { type: 'download'; source: Blob | null; plan: readonly NativePdfWritePage[]; output: NativePdfDownload }
   | { type: 'merge'; source: Blob | null; plan: readonly NativePdfWritePage[]; additions: readonly Blob[]; index: number }
+  | { type: 'copyPage'; source: Blob | null; plan: readonly NativePdfWritePage[]; index: number }
   | { type: 'render'; source: Blob | null; input: { page: NativePdfWritePage; dpi: number; includeAnnotations: boolean } }
   | { type: 'search'; source: Blob | null; input: {
     query: string; matchCase: boolean; wholeWord: boolean; pages: readonly { sourceIndex: number; rotation: PdfPage['rotation'] }[]
@@ -456,6 +488,10 @@ export function runNativePdf(
 ): Promise<readonly PdfContentRecordLayout[]>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'contentAutoFitLayout' }>, options: NativePdfTaskOptions,
+): Promise<NativePdfContentAutoFitLayout>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
   request: Extract<NativePdfRequest, { type: 'inspect' }>, options: NativePdfTaskOptions,
 ): Promise<PdfInspection>
 export function runNativePdf(
@@ -476,7 +512,7 @@ export function runNativePdf(
 ): Promise<Uint8Array<ArrayBuffer>>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
-  request: Extract<NativePdfRequest, { type: 'merge' }>, options: NativePdfTaskOptions,
+  request: Extract<NativePdfRequest, { type: 'merge' | 'copyPage' }>, options: NativePdfTaskOptions,
 ): Promise<NativePdfMergeResult>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
@@ -507,7 +543,7 @@ export async function runNativePdf(
 }
 
 type NativePdfResult = PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
-  | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[] | readonly PdfNativeSignatureReport[] | readonly PdfContentRecordLayout[]
+  | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[] | readonly PdfNativeSignatureReport[] | readonly PdfContentRecordLayout[] | NativePdfContentAutoFitLayout
 
 function requestNativePdf(
   createWorker: () => Worker,
@@ -517,8 +553,12 @@ function requestNativePdf(
   options: NativePdfTaskOptions,
 ): Promise<NativePdfResult> {
   options.signal?.throwIfAborted()
+  if (request.type === 'copyPage' && (!Array.isArray(request.plan) || request.plan.length < 1 || request.plan.length >= 4000
+    || !Number.isSafeInteger(request.index) || request.index < 0 || request.index >= request.plan.length)) {
+    throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF copy page.')
+  }
   const context = createWasmTaskControl(request.type === 'inspect' || request.type === 'inspectImage' || request.type === 'readObjectImage' || request.type === 'signatures' ? 'parse'
-    : ['write', 'merge', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
+    : ['write', 'merge', 'copyPage', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
     : request.type === 'search' || request.type === 'text' || request.type === 'replace' ? 'documentSearch' : 'layout',
     `pdf-${++taskSequence}`, unitId, baseRevision, options.budget)
   const sourceBytes = (request.source?.size ?? 0) + (request.type === 'merge' ? request.additions.reduce((size, file) => size + file.size, 0) : 0)
@@ -547,6 +587,7 @@ function requestNativePdf(
     worker.onerror = event => fail(new WasmProtocolError('PDF_WORKER_FAILED', 'PDF Worker failed.', event.message))
     worker.onmessageerror = () => fail(new WasmProtocolError('PDF_WORKER_FAILED', 'PDF result could not be transferred.'))
     worker.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (settled) return
       try {
         if (!isWasmRecord(data) || !matchesWasmTaskControl(data.context, context)) {
           throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'PDF Worker returned a stale result.')
@@ -572,8 +613,8 @@ function requestNativePdf(
           result = data.signatures
         } else if (request.type === 'inspectImage') {
           const { width, height } = data
-          if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1
-            || typeof height !== 'number' || !Number.isSafeInteger(height) || height < 1 || width * height > 8_000_000) {
+          if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1 || width > PDF_IMAGE_MAX_SIDE
+            || typeof height !== 'number' || !Number.isSafeInteger(height) || height < 1 || height > PDF_IMAGE_MAX_SIDE || width * height > 8_000_000) {
             throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF image dimensions.')
           }
           result = { width, height }
@@ -582,7 +623,7 @@ function requestNativePdf(
             throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF search result.')
           }
           result = data.search
-        } else if (request.type === 'contentLayout') {
+        } else if (request.type === 'contentLayout' || request.type === 'contentAutoFitLayout') {
           const body = request.input.object.body
           const sourceRecords = body?.kind === 'table' ? body.cells
             : body?.kind === 'paragraph' ? body.blocks : body?.kind === 'list' ? body.items : []
@@ -593,7 +634,7 @@ function requestNativePdf(
             && value[0] < value[2] && value[1] < value[3]
           const color = (value: unknown) => Array.isArray(value) && value.length === 3
             && value.every(entry => typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1)
-          let fragments = 0, glyphs = 0, carets = 0, payloadBytes = 0
+          let fragments = 0, glyphs = 0, carets = 0, markers = 0, payloadBytes = 0
           const encoder = new TextEncoder()
           // Logical DTO payload only; native allocation and browser object overhead are measured separately.
           const retain = (bytes: number) => (payloadBytes += bytes) <= 16 * 1024 * 1024
@@ -610,6 +651,31 @@ function requestNativePdf(
               || !rectangle(record.bounds) || !retain(128 + encoder.encode(record.id).length)) return true
             const source = sources.get(record.id)!
             let recordGlyphs = 0
+            if (record.editorBounds !== undefined && (!rectangle(record.editorBounds)
+              || record.editorBounds[0] > record.bounds[0] + 1e-8 || record.editorBounds[1] > record.bounds[1] + 1e-8
+              || record.editorBounds[2] < record.bounds[2] - 1e-8 || record.editorBounds[3] < record.bounds[3] - 1e-8)) return true
+            if (record.markers !== undefined) {
+              if (!Array.isArray(record.markers) || record.markers.length > 128 || (markers += record.markers.length) > 65_536) return true
+              for (const marker of record.markers) {
+                if (!isWasmRecord(marker)) return true
+                if (marker.kind === 'text') {
+                  if (typeof marker.text !== 'string' || !marker.text || marker.text.length > 8192 || !finiteTuple(marker.origin, 2)
+                    || typeof marker.fontName !== 'string' || !marker.fontName.trim() || marker.fontName.length > 1024
+                    || encoder.encode(marker.fontName).length > 1024
+                    || typeof marker.fontSize !== 'number' || !Number.isFinite(marker.fontSize) || marker.fontSize <= 0 || marker.fontSize > 4096
+                    || marker.horizontalScale !== undefined && (typeof marker.horizontalScale !== 'number' || !Number.isFinite(marker.horizontalScale))
+                    || typeof marker.bold !== 'boolean' || typeof marker.italic !== 'boolean' || !color(marker.color)
+                    || !retain(128 + encoder.encode(marker.text).length + encoder.encode(marker.fontName).length)) return true
+                } else if (marker.kind === 'polygon') {
+                  if (!Array.isArray(marker.points) || marker.points.length < 2 || marker.points.length > 64
+                    || !marker.points.every(point => finiteTuple(point, 2)) || typeof marker.closed !== 'boolean'
+                    || marker.fill !== null && !color(marker.fill) || marker.stroke !== null && !color(marker.stroke)
+                    || marker.fill === null && marker.stroke === null
+                    || typeof marker.lineWidth !== 'number' || !Number.isFinite(marker.lineWidth) || marker.lineWidth <= 0 || marker.lineWidth > 4096
+                    || !retain(64 + marker.points.length * 16)) return true
+                } else return true
+              }
+            }
             if (record.textBounds !== undefined && (!rectangle(record.textBounds)
               || record.textBounds[0] < record.bounds[0] - 1e-8 || record.textBounds[1] < record.bounds[1] - 1e-8
               || record.textBounds[2] > record.bounds[2] + 1e-8 || record.textBounds[3] > record.bounds[3] + 1e-8)) return true
@@ -628,8 +694,12 @@ function requestNativePdf(
                   || typeof run.fontName !== 'string' || !run.fontName.trim() || run.fontName.length > 1024
                   || encoder.encode(run.fontName).length > 1024
                   || typeof run.fontSize !== 'number' || !Number.isFinite(run.fontSize) || run.fontSize <= 0 || run.fontSize > 4096
+                  || run.horizontalScale !== undefined && (typeof run.horizontalScale !== 'number' || !Number.isFinite(run.horizontalScale))
+                  || run.charSpacing !== undefined && (typeof run.charSpacing !== 'number' || !Number.isFinite(run.charSpacing))
                   || !['bold', 'italic', 'underline', 'strikeout'].every(key => typeof run[key] === 'boolean')
-                  || !color(run.textColor) || !retain(160 + encoder.encode(run.text as string).length + encoder.encode(run.fontName).length)) return true
+                  || run.baseline !== undefined && (typeof run.baseline !== 'string' || !['normal', 'subscript', 'superscript'].includes(run.baseline))
+                  || run.textBackgroundColor !== undefined && !color(run.textBackgroundColor)
+                  || !color(run.textColor) || !retain(176 + encoder.encode(run.text as string).length + encoder.encode(run.fontName).length)) return true
                 if (run.glyphs !== undefined) {
                   if (!Array.isArray(run.glyphs) || (recordGlyphs += run.glyphs.length) > 65_536
                     || (glyphs += run.glyphs.length) > 65_536) return true
@@ -668,7 +738,24 @@ function requestNativePdf(
             return record.textColor !== undefined && !color(record.textColor)
               || record.fill !== undefined && record.fill !== null && !color(record.fill)
           })) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF content record layout.')
-          result = data.records as unknown as readonly PdfContentRecordLayout[]
+          const records = data.records as unknown as readonly PdfContentRecordLayout[]
+          if (request.type === 'contentAutoFitLayout') {
+            const fit = data.autoFit
+            if (!isWasmRecord(fit) || typeof fit.requiredHeight !== 'number' || !Number.isFinite(fit.requiredHeight) || fit.requiredHeight < 0
+              || typeof fit.appliedHeight !== 'number' || !Number.isFinite(fit.appliedHeight) || fit.appliedHeight <= 0
+              || fit.appliedHeight > request.input.autoFit.maximumHeight + 1e-8 || typeof fit.overflow !== 'boolean') {
+              throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF paragraph auto-fit layout. Rebuild the native PDF module.')
+            }
+            const targetHeight = Math.max(request.input.object.autoFitMinHeight ?? request.input.height, fit.requiredHeight)
+            const expectedHeight = Math.min(targetHeight, request.input.autoFit.maximumHeight)
+            const zoom = Number.isFinite(request.input.autoFit.zoom) && request.input.autoFit.zoom > 0 ? request.input.autoFit.zoom : 1
+            const tolerance = Math.round(.375 / zoom * 12_700) / 12_700
+            if (Math.abs(fit.appliedHeight - expectedHeight) > 1e-8
+              || fit.overflow !== (targetHeight - request.input.autoFit.maximumHeight > tolerance)) {
+              throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Inconsistent PDF paragraph auto-fit geometry.')
+            }
+            result = { records, requiredHeight: fit.requiredHeight, appliedHeight: fit.appliedHeight, overflow: fit.overflow }
+          } else result = records
         } else if (request.type === 'text') {
           if (!textSpans(data.spans)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text layer.')
           result = data.spans
@@ -751,9 +838,9 @@ function requestNativePdf(
             if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46 || bytes[4] !== 0x2d) {
               throw new WasmProtocolError('PDF_INVALID', 'Invalid native PDF output.')
             }
-            if (request.type === 'merge') {
+            if (request.type === 'merge' || request.type === 'copyPage') {
               if (!Array.isArray(data.warnings) || data.warnings.length > 256 || !data.warnings.every(warning =>
-                typeof warning === 'string' && warning.length <= 256)) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF merge diagnostics.')
+                typeof warning === 'string' && warning.length <= 256)) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF page-operation diagnostics.')
               result = { bytes: pixels, warnings: data.warnings }
             } else result = pixels
           }

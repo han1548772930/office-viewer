@@ -136,6 +136,23 @@ test('viewport headings use real paragraph bounds through wrapping, cells, colum
   assert.deepEqual(lines, before)
 })
 
+test('horizontal viewport outline resolves distinct physical pages with identical text Y positions', () => {
+  const source = model([block('first', 'First'), block('body', 'Continued', 'paragraph'), block('second', 'Second')])
+  const lines = [
+    { target: { blockId: 'first' }, x: 30, y: 60, width: 100, height: 20, page: 0 },
+    { target: { blockId: 'body' }, x: 30, y: 100, width: 120, height: 20, page: 0 },
+    { target: { blockId: 'body' }, x: 350, y: 100, width: 120, height: 20, page: 1 },
+    { target: { blockId: 'second' }, x: 350, y: 60, width: 100, height: 20, page: 1 },
+  ]
+  const before = structuredClone(lines), bounds = documentOutlineParagraphBounds(source, lines, true), items = buildDocumentOutline(source)
+  assert.equal(activeOutlineIdInViewport(items, bounds, 0, 130, { left: 20, right: 250 }), 'first')
+  assert.equal(activeOutlineIdInViewport(items, bounds, 0, 130, { left: 340, right: 570 }), 'second')
+  assert.equal(activeOutlineIdInViewport(items, bounds, 0, 130, { left: 250, right: 320 }), undefined)
+  assert.equal(activeOutlineIdInViewport(items, bounds, 0, 130, { left: 20, right: 20 }), undefined)
+  assert.equal(bounds.find(value => value.blockId === 'body').regions.length, 2)
+  assert.deepEqual(lines, before)
+})
+
 test('normalizes malformed levels locally, skips invalid/repeated IDs and avoids a title ID collision', () => {
   const source = model([
     block('__document_outline_title__', '真实段落', 'heading', 99),

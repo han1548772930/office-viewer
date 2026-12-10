@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, ConfigProvider, Spin, Tooltip, theme } from 'antdv-next'
 import { ArrowLeftRight, ArrowUpDown } from 'lucide-vue-next'
+import { ListOrdered, Subscript, Superscript } from 'lucide-vue-next'
 import { AlignCenter, Bold, Italic, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, BookmarkPlus, Brush, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, ClipboardPaste, Copy, Crop, Download, Eraser, Eye, FileMinus, FileOutput, Files, FileText, FileUp, Highlighter, ImagePlus, ImageUp, Info, Keyboard, Link2, List, ListChecks, ListTree, LockKeyhole, Maximize2, MessageSquare, Minus, Palette, PanelLeft, Pencil, Plus, Printer, Redo2, RemoveFormatting, ReplaceAll, RotateCcw, RotateCw, Save, ScanText, Scissors, Search, ShieldOff, Signature, Square, SquareCheck, SquarePen, Stamp, StickyNote, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Waves } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -17,8 +18,12 @@ import { pdfWheelPercent, pdfWheelPage, PDF_MIN_VIEW_PERCENT, PDF_ZOOM_PRESETS }
 import { PDF_PAGE_PADDING, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, PDF_LIST_PRESETS, PDF_TABLE_THEMES, type PdfListPreset, pdfStructuredKind, pdfStructuredRgb, pdfTableSize, type PdfStructuredContent, type PdfTableCellStyle, type PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
-import { formatPdfStructuredText, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
+import { formatPdfStructuredText, formatPdfTextList, pdfTextRecordListStyle, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
+import { PDF_FONT_SIZE_PRESETS, pdfFontFamilyOptions } from '../../features/pdf/pdf-font-controls.ts'
+import { pdfTextBoxContent } from '../../features/pdf/pdf-text-box-content.ts'
+import type { PdfTextListStyle } from '../../features/pdf/pdf-structured-content.ts'
 import { pdfImageTransformPatch } from '../../features/pdf/pdf-image-transform.ts'
+import { assertPdfControlData } from '../../features/pdf/pdf-control-data.ts'
 import { formatPdfTableCell } from '../../features/pdf/pdf-table-formatting.ts'
 import { navigatePdfTableCell, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf/pdf-form-submission.ts'
@@ -32,14 +37,16 @@ import WorkbenchUIPart from '../../platform/ribbon/WorkbenchUIPart.vue'
 import WorkbenchExtensionHost from '../../platform/ribbon/WorkbenchExtensionHost.vue'
 import { INVOKE_WORKBENCH_MENU, WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
 import type { RibbonGroup, RibbonItem, RibbonTab, RibbonVariant } from '../../platform/ribbon/ribbon-schema.ts'
-import { WorkbenchThemeKey } from '../../platform/workbench-theme-colors.ts'
+import { WorkbenchThemeKey, workbenchThemeColorTokens } from '../../platform/workbench-theme-colors.ts'
 import { RibbonEditorFocusScopeKey } from '../../platform/ribbon/ribbon-popup-scope.ts'
+import { OfficeFontListKey } from '../../platform/ribbon/ribbon-fonts.ts'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL } from '../../platform/ribbon/workbench-operations'
 import PdfInformationDialog from './PdfInformationDialog.vue'
 import PdfCertificateDialog from './PdfCertificateDialog.vue'
 import PdfChartDialog from './PdfChartDialog.vue'
 import PdfHistoryDialog from './PdfHistoryDialog.vue'
 import PdfInlineTextEditor from './PdfInlineTextEditor.vue'
+import PdfInlineContentCanvas from './PdfInlineContentCanvas.vue'
 import PdfImageDialog from './PdfImageDialog.vue'
 import PdfAnnotationDialog from './PdfAnnotationDialog.vue'
 import PdfAnnotationPanel from './PdfAnnotationPanel.vue'
@@ -72,7 +79,7 @@ import PdfSignatureDialog from './PdfSignatureDialog.vue'
 import PdfStatusBar from './PdfStatusBar.vue'
 import PdfTablePicker from './PdfTablePicker.vue'
 import PdfTableThemeGallery from './PdfTableThemeGallery.vue'
-import { isPdfTableThemePreset } from '../../features/pdf/pdf-table-theme.ts'
+import { buildDefaultPdfTableThemes, isPdfTableThemePreset, resolvePdfTableThemePalette } from '../../features/pdf/pdf-table-theme.ts'
 import PdfRibbonColorPicker from './PdfRibbonColorPicker.vue'
 import PdfInkOptions from './PdfInkOptions.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
@@ -98,6 +105,7 @@ import { usePdfLinkEditor } from './use-pdf-link-editor.ts'
 import { usePdfOcr } from './use-pdf-ocr.ts'
 import { usePdfPageText } from './use-pdf-page-text.ts'
 import { usePdfPageFiles, type PdfPageFileMode } from './use-pdf-page-files.ts'
+import { usePdfPageCopy } from './use-pdf-page-copy.ts'
 import { usePdfPageFrame } from './use-pdf-page-frame.ts'
 import { usePdfPrint } from './use-pdf-print.ts'
 import { usePdfProtection } from './use-pdf-protection.ts'
@@ -128,6 +136,8 @@ const pendingSaves = shallowRef<ReadonlySet<object>>(new Set())
 const savingToServer = computed(() => !!remotePdf.value?.session && pendingSaves.value.has(remotePdf.value.session))
 const uiHost = computed(() => props.studio.isDisposed ? undefined : props.studio.workbenchUiHost(unitId.value))
 const extensions = computed(() => uiHost.value?.extensions)
+const officeFonts = inject(OfficeFontListKey, undefined)
+const pdfFontList = computed(() => extensions.value?.fonts(officeFonts?.value) ?? officeFonts?.value)
 provide(WorkbenchMenuRegistryKey, extensions)
 const token = computed(() => theme.getDesignToken(componentTheme.value))
 
@@ -323,7 +333,7 @@ const downloadRequest = computed(() => pageFileDialog.value?.mode === 'download'
 const outlineEditable = computed(() => canOrganizePages.value && canView.value && (['global', 'unit', 'left-sidebar'] as const).every(part => extensions.value?.isUIVisible(part) !== false))
 const outlineEditEnabled = computed(() => outlineEditable.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.editOutline, unitId.value).length)
 const outlineEdit = usePdfOutlineEdit({
-  pdf: () => props.pdf, studio: () => props.studio, revision, queue, enabled: outlineEditEnabled, entries: () => outline.value,
+  pdf: () => props.pdf, studio: () => props.studio, revision, queue, enabled: outlineEditable, entries: () => outline.value,
   pageId: currentId, captureFocus: captureWorkbenchFocus, report,
 })
 const { request: outlineDialog, selected: selectedBookmark, busy: outlineBusy, error: outlineError } = outlineEdit
@@ -380,7 +390,6 @@ const signature = usePdfSignature({
   select: id => { if (!content.select(id, false)) focus() },
 })
 const { request: signatureDialog, enabled: signatureEnabled, busy: signatureBusy, error: signatureError } = signature
-const signatureFonts = computed(() => extensions.value?.fonts().families)
 const otherModalOpen = computed(() => !!(versionsOpen.value || signatureReportOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
   || pageFileDialog.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || pageNumberDialog.value || designOpen.value
   || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value || chartRequest.value))
@@ -389,9 +398,17 @@ const inlineText = usePdfInlineText({ pdf: () => props.pdf, studio: () => props.
   selectedId: () => selectedObject.value?.id,
   allowed: () => canEditContent.value && canView.value && objectMode.value === 'select-object'
     && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
-  focus, report,
+  focus, report, zoom: () => pageSize.value.percentage / 100,
 })
 const inlineDraft = inlineText.draft
+const inlineContentReady = shallowRef(false)
+watch(() => inlineDraft.value?.object.id, () => { inlineContentReady.value = false }, { flush: 'sync' })
+function inlineContentMounted(objectId: string): void { if (inlineDraft.value?.object.id === objectId) inlineContentReady.value = true }
+function inlineContentFailed(objectId: string, reason: unknown): void {
+  if (inlineDraft.value?.object.id !== objectId) return
+  inlineContentReady.value = false
+  report(reason)
+}
 const canFormatSelection = computed(() => {
   const object = selectedObject.value
   return canEditContent.value && !inlineText.busy.value && !inlineDraft.value?.composing && !!object && canFormatPdfObject(object)
@@ -408,6 +425,9 @@ const selectedTextFormatting = computed(() => {
   return pending ? { ...value, fontName: pending.fontFamily ?? object.fontName, fontSize: pending.fontSize ?? object.fontSize,
     bold: pending.bold ?? object.bold, italic: pending.italic ?? object.italic,
     underline: pending.underline ?? object.underline ?? false, strikeout: pending.strikeout ?? object.strikeout ?? false,
+    baseline: pending.baseline ?? object.baseline ?? 'normal',
+    textBackgroundColor: pending.textBackgroundColor === undefined ? value.textBackgroundColor
+      : pending.textBackgroundColor === null ? null : annotationHex(pdfStructuredRgb(pending.textBackgroundColor)),
     textColor: annotationHex(pending.fill ? pdfStructuredRgb(pending.fill) : object.textColor) } : value
 })
 const annotationScope = ref<'current' | 'all'>('all')
@@ -643,6 +663,7 @@ const tableFormatting = computed(() => {
 })
 const ribbonColorOwner = computed(() => ({ owner: canvasInteractionOwner.value, page: currentId.value, revision: revision.value,
   object: selectedObject.value?.id, record: inlineDraft.value?.recordId ?? selectedTextRecordId(), selection: inlineText.selection.value }))
+const ribbonPrimaryColor = computed(() => workbenchThemeColorTokens(props.studio.workbenchTheme.currentTheme.value)['primary.600'])
 const clearInkAvailable = computed(() => {
   void revision.value
   try { return canEditAnnotations.value && props.pdf.canClearInk(currentId.value) } catch { return false }
@@ -674,7 +695,8 @@ const activeCanvasTools = computed(() => ({
   activeFieldId: fillMode.value ? activeField.value?.id : designSelection.value?.id, fieldFrames: designFrames.value,
   transformLocked: !canEditContent.value || actionLocked(PDF_COMMANDS.updateContentObject),
   placementSpec: placementSpec.value, verticalText: textWritingMode.value === 'vertical-rl', objectTool: imageBusy.value ? undefined : objectMode.value, paintingFormat: !!formatPainter.value,
-  objects: contentObjects.value, selectedObject: inlineDraft.value?.body
+  objects: inlineDraft.value?.body ? contentObjects.value.map(object => object.id === inlineDraft.value!.object.id
+    ? { ...inlineDraft.value!.object, body: inlineDraft.value!.body } : object) : contentObjects.value, selectedObject: inlineDraft.value?.body
     ? { ...inlineDraft.value.object, body: inlineDraft.value.body } : selectedObject.value,
   selectedCell: inlineTableCell.value ?? content.selectedCell.value,
   objectContextItems: visibleObjectMenu, pasteObject: canPasteIntoPage(),
@@ -811,13 +833,13 @@ function beginThumbnailZoom(pageId: string): PdfThumbnailZoomSession | undefined
     } }
 }
 
-function selectThumbnailPage(id: string): boolean {
+function selectThumbnailPage(id: string, fit = true): boolean {
   const page = pages.value.find(candidate => candidate.id === id)
   if (!page) return false
-  if (!viewport.value || actionLocked(actions.setZoom)) return execute(actions.goToPage, { pageId: id })
+  if (!fit || !viewport.value || actionLocked(actions.setZoom)) return execute(actions.goToPage, { pageId: id })
   const sideways = page.rotation % 180 !== 0
-  const fit = pdfThumbnailFitPercent({ width: (sideways ? page.height : page.width) / .75, height: (sideways ? page.width : page.height) / .75 }, viewportSize.value)
-  return navigateThumbnailRegion(id, 0, 0, fit / 100)
+  const percentage = pdfThumbnailFitPercent({ width: (sideways ? page.height : page.width) / .75, height: (sideways ? page.width : page.height) / .75 }, viewportSize.value)
+  return navigateThumbnailRegion(id, 0, 0, percentage / 100)
 }
 function navigateThumbnailRegion(id: string, x: number, y: number, scale: number | null = null): boolean {
   const page = pages.value.find(candidate => candidate.id === id)
@@ -1253,7 +1275,8 @@ function clearSelectedFormatting(): boolean {
     if (!defaults) return false
     formatPainter.value = undefined
     return inlineText.formatText({ fontFamily: defaults.fontName, fontSize: defaults.fontSize,
-      bold: defaults.bold, italic: defaults.italic, fill: defaults.textColor, underline: false, strikeout: false })
+      bold: defaults.bold, italic: defaults.italic, fill: defaults.textColor, underline: false, strikeout: false,
+      baseline: 'normal', textBackgroundColor: null })
   }
   const owner = canvasInteractionOwner.value, page = currentId.value, id = selectedObject.value?.id, record = selectedTextRecordId()
   if (!prepareCurrentInput() || canvasInteractionOwner.value !== owner || page !== currentId.value || selectedObject.value?.id !== id
@@ -1265,7 +1288,7 @@ function clearSelectedFormatting(): boolean {
   return content.patch(object.id, patch, revision.value, true)
 }
 
-// N_ remembers each palette preset independently for the lifetime of its page.
+// Fixed pdfs-ui 1.6.3 Ry remembers each palette preset independently for its page.
 let paletteListPreset: PdfListPreset = 'unorderedDisc'
 let paletteTableSize = { rows: 3, columns: 4 }
 watch([canvasInteractionOwner, currentId], () => {
@@ -1276,6 +1299,14 @@ watch([canvasInteractionOwner, currentId], () => {
 function startStructuredTool(body: PdfStructuredContent): boolean {
   formatPainter.value = undefined
   if (objectMode.value === body.kind) content.stop()
+  if (body.kind === 'table' && body.theme?.styleId && !body.theme.snapshot) {
+    const theme = props.studio.workbenchTheme.currentTheme.value
+    if (theme) {
+      const colors = workbenchThemeColorTokens(theme)
+      const snapshot = buildDefaultPdfTableThemes(resolvePdfTableThemePalette(path => colors[path]))[body.theme.styleId]
+      if (snapshot) body = { ...body, theme: { ...body.theme, snapshot } }
+    }
+  }
   stagedStructuredContent.value = body
   if (!content.activate(body.kind)) return false
   if (body.kind === 'list') paletteListPreset = body.preset
@@ -1777,6 +1808,7 @@ function onNativePaste(event: ClipboardEvent): void {
 
 function execute(command: string, input?: unknown, gesture?: PdfHostInput): boolean {
   try {
+    if (isPdfWorkbenchAction(command)) assertPdfControlData(input)
     const params = { ...(input && typeof input === 'object' ? input : {}), unitId: unitId.value }
     if (command === INVOKE_WORKBENCH_MENU) {
       void extensions.value?.execute(input, unitId.value).catch(report)
@@ -2044,6 +2076,9 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       return openPageTool(command, id, () => frameEnabled.value, () => pageFrame.open(command === actions.cropPage ? 'crop' : 'resize', id))
     }
     case actions.pageNumbers: return openPageNumbers(params.pageIds)
+    case actions.copyPage:
+      return params.pageIds === undefined || params.pageIds.length === 1
+        ? pageCopy.copy(params.pageIds?.[0] ?? params.pageId ?? currentId.value) : false
     case actions.insertBefore: case actions.insertAfter: case actions.rotateLeft: case actions.rotateRight:
     case actions.moveEarlier: case actions.moveLater: case actions.remove: case actions.reorderPages:
       return editPage(command, params.pageId ?? currentId.value, params.pageIds)
@@ -2101,8 +2136,16 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.textItalic: return patchSelectedText(command, { italic: !selectedTextFormatting.value?.italic })
     case actions.textUnderline: return patchSelectedText(command, { underline: !selectedTextFormatting.value?.underline })
     case actions.textStrikeout: return patchSelectedText(command, { strikeout: !selectedTextFormatting.value?.strikeout })
+    case actions.textSubscript:
+      return patchSelectedText(command, { baseline: selectedTextFormatting.value?.baseline === 'subscript' ? 'normal' : 'subscript' })
+    case actions.textSuperscript:
+      return patchSelectedText(command, { baseline: selectedTextFormatting.value?.baseline === 'superscript' ? 'normal' : 'superscript' })
     case actions.textColor:
       return typeof params.value === 'string' && patchSelectedText(command, { textColor: pdfStructuredRgb(params.value) })
+    case actions.textBackgroundColor:
+      return typeof params.value === 'string' && patchSelectedText(command, { textBackgroundColor: params.value === 'none' ? null : pdfStructuredRgb(params.value) })
+    case actions.textOrderList:
+    case actions.textBulletList: return patchSelectedTextList(command, params.value)
     case actions.textAlign:
       return (params.value === 'left' || params.value === 'center' || params.value === 'right' || params.value === 'justify')
         && patchSelectedText(command, { alignment: params.value })
@@ -2207,6 +2250,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
 
 const organizerActions = new Set<PdfWorkbenchAction>([
   actions.closeOrganizer, actions.goToPage, actions.setZoom, actions.pageNumbers, actions.insertBefore, actions.insertAfter,
+  actions.copyPage,
   actions.rotateLeft, actions.rotateRight, actions.moveEarlier, actions.moveLater, actions.movePage, actions.remove, actions.reorderPages,
 ])
 
@@ -2295,14 +2339,16 @@ function selectedTextRecordId(): string | undefined {
   return body.cells[range.top * body.columnCount + range.left]?.id
 }
 
-function patchSelectedText(command: PdfWorkbenchAction, patch: Pick<Partial<PdfContentObjectInput>, 'fontName' | 'fontSize' | 'bold' | 'italic' | 'underline' | 'strikeout' | 'textColor' | 'alignment'>): boolean {
+function patchSelectedText(command: PdfWorkbenchAction, patch: Pick<Partial<PdfContentObjectInput>, 'fontName' | 'fontSize' | 'bold' | 'italic' | 'underline' | 'strikeout' | 'baseline' | 'textBackgroundColor' | 'textColor' | 'alignment'>): boolean {
   const object = selectedObject.value
   if (!canEditContent.value || !object || object.kind !== 'text' && !pdfStructuredKind(object.kind)
     || inlineText.busy.value || inlineDraft.value?.composing || actionLocked(PDF_COMMANDS.updateContentObject)) return false
   const style = { ...(patch.fontName !== undefined ? { fontFamily: patch.fontName } : {}),
     ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}), ...(patch.bold !== undefined ? { bold: patch.bold } : {}),
     ...(patch.italic !== undefined ? { italic: patch.italic } : {}), ...(patch.underline !== undefined ? { underline: patch.underline } : {}),
-    ...(patch.strikeout !== undefined ? { strikeout: patch.strikeout } : {}), ...(patch.textColor !== undefined ? { fill: patch.textColor } : {}) }
+    ...(patch.strikeout !== undefined ? { strikeout: patch.strikeout } : {}), ...(patch.textColor !== undefined ? { fill: patch.textColor } : {}),
+    ...(patch.baseline === undefined ? {} : { baseline: patch.baseline }),
+    ...(patch.textBackgroundColor === undefined ? {} : { textBackgroundColor: patch.textBackgroundColor }) }
   const paragraph = patch.alignment !== undefined ? { align: patch.alignment } : undefined
   if (inlineDraft.value?.body && inlineDraft.value.object.id === object.id) {
     return paragraph ? inlineText.formatParagraph(paragraph) : inlineText.formatText(style)
@@ -2314,6 +2360,29 @@ function patchSelectedText(command: PdfWorkbenchAction, patch: Pick<Partial<PdfC
   const current = selectedObject.value
   return content.patch(current.id, current.body ? { ...(recordId === undefined ? patch : {}),
     body: formatPdfStructuredText(current.body, style, paragraph, recordId) } : patch, revision.value, true)
+}
+
+function patchSelectedTextList(command: PdfWorkbenchAction, setting: string | number | undefined): boolean {
+  const object = selectedObject.value, owner = canvasInteractionOwner.value, page = currentId.value
+  if (!object || object.wordArt || object.kind !== 'text' && !pdfStructuredKind(object.kind)) return false
+  const editing = inlineDraft.value, recordId = editing?.object.id === object.id ? editing.recordId : selectedTextRecordId()
+  const current = () => selectedObject.value?.id === object.id && owner === canvasInteractionOwner.value && currentId.value === page
+    && canEditContent.value && !modalOpen.value && !inlineText.busy.value && !inlineDraft.value?.composing && !actionLocked(command)
+  if (!current()) return false
+  const kind = command === actions.textOrderList ? 'ordered' : 'unordered'
+  const body = editing?.object.id === object.id && editing.body ? editing.body : object.body ?? pdfTextBoxContent(object.text)
+  const preset = setting === undefined ? kind === 'ordered' ? 'orderedDecimalDot' : 'unorderedDisc'
+    : PDF_LIST_PRESETS.find(preset => preset === setting && preset.startsWith('ordered') === (kind === 'ordered'))
+  if (!preset) return false
+  const existing = recordId ? pdfTextRecordListStyle(body, recordId) : undefined
+  const style: PdfTextListStyle | null = setting === undefined && selectedTextFormatting.value?.listKind === kind ? null
+    : { kind, preset, ...(existing?.level === undefined ? {} : { level: existing.level }),
+      ...(existing?.kind === kind && existing.startNumber !== undefined ? { startNumber: existing.startNumber } : {}) }
+  if (editing?.object.id === object.id && editing.body) return inlineText.formatList(style)
+  if (!prepareCurrentInput() || !current() || selectedTextRecordId() !== recordId) return false
+  const target = selectedObject.value!
+  const targetBody = target.body ?? pdfTextBoxContent(target.text)
+  return content.patch(target.id, { body: formatPdfTextList(targetBody, style, recordId) }, revision.value, true)
 }
 
 function patchSelectedTable(command: PdfWorkbenchAction, style?: PdfTableCellStyle, theme?: PdfTableTheme): boolean {
@@ -2407,9 +2476,17 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.formatPainterContinuous]: PDF_COMMANDS.updateContentObject,
   [actions.splitTextRecord]: PDF_COMMANDS.updateContentObject, [actions.navigateTextRecord]: PDF_COMMANDS.updateContentObject,
   [actions.deleteTextRecordBoundary]: PDF_COMMANDS.updateContentObject,
+  [actions.textFont]: PDF_COMMANDS.updateContentObject, [actions.textSize]: PDF_COMMANDS.updateContentObject,
+  [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject,
+  [actions.textUnderline]: PDF_COMMANDS.updateContentObject, [actions.textStrikeout]: PDF_COMMANDS.updateContentObject,
+  [actions.textSubscript]: PDF_COMMANDS.updateContentObject, [actions.textSuperscript]: PDF_COMMANDS.updateContentObject,
+  [actions.textColor]: PDF_COMMANDS.updateContentObject, [actions.textBackgroundColor]: PDF_COMMANDS.updateContentObject,
+  [actions.textAlign]: PDF_COMMANDS.updateContentObject, [actions.textOrderList]: PDF_COMMANDS.updateContentObject,
+  [actions.textBulletList]: PDF_COMMANDS.updateContentObject,
   [actions.moveStamp]: PDF_COMMANDS.updateAnnotation, [actions.editAnnotation]: PDF_COMMANDS.updateAnnotation, [actions.removeAnnotation]: PDF_COMMANDS.removeAnnotation,
   [actions.replyAnnotation]: PDF_COMMANDS.addAnnotation, [actions.resolveAnnotation]: PDF_COMMANDS.addAnnotation,
   [actions.insertBefore]: PDF_COMMANDS.changePages, [actions.insertAfter]: PDF_COMMANDS.changePages,
+  [actions.copyPage]: PDF_COMMANDS.copyPage,
   [actions.rotateLeft]: PDF_COMMANDS.changePages, [actions.rotateRight]: PDF_COMMANDS.changePages, [actions.remove]: PDF_COMMANDS.changePages,
   [actions.moveEarlier]: PDF_COMMANDS.changePages, [actions.moveLater]: PDF_COMMANDS.changePages, [actions.movePage]: PDF_COMMANDS.changePages,
   [actions.reorderPages]: PDF_COMMANDS.changePages,
@@ -2454,6 +2531,18 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.removeFormField]: PDF_COMMANDS.designFormFields, [actions.redactApply]: PDF_COMMANDS.applyRedactions,
 }
 
+const pageCopy = usePdfPageCopy({
+  context: () => ({ pdf: props.pdf, studio: props.studio, user: props.studio.currentUserId, revision: revision.value,
+    pageId: currentId.value, root: root.value, organizer: organizerOpen.value, scrollRequest: scrollRequest.value, zoom: zoom.value, layout: layout.value }),
+  captureView: () => commandHost.capture(), current: () => commandHost.current(), prepare: prepareCurrentInput,
+  enabled: () => canOrganizePages.value && canCopy.value && props.pdf.can('copy') && props.pdf.can('assemble')
+    && pages.value.length < 4000 && !actionLocked(actions.copyPage) && !otherModalOpen.value,
+  clearError: () => { error.value = '' }, report,
+})
+const { busy: pageCopyBusy, warnings: pageCopyWarnings } = pageCopy
+const nativeCopyEnabled = computed(() => canOrganizePages.value && canCopy.value && pages.value.length < 4000 && !pageCopyBusy.value
+  && !actionLocked(actions.copyPage))
+
 function actionLocked(id: string): boolean {
   const dependency = id === actions.save && remotePdf.value?.session ? undefined : isPdfWorkbenchAction(id) ? actionDependencies[id] : undefined
   return props.studio.getCommandDisabledReasons(id, unitId.value).length > 0
@@ -2461,7 +2550,7 @@ function actionLocked(id: string): boolean {
 }
 
 function placed(control: RibbonItem, row: number, column: number, rowSpan = 1): RibbonItem {
-  return { ...control, gridLayout: { row, column, rowSpan, showLabel: control.showLabel } }
+  return { ...control, gridLayout: { ...control.gridLayout, row, column, rowSpan, showLabel: control.showLabel } }
 }
 
 function numberItem(id: PdfWorkbenchAction, title: string, value: number | undefined, min: number, max: number, disabled = false, presets: number[] = []): RibbonItem {
@@ -2476,29 +2565,55 @@ function colorItem(id: PdfWorkbenchAction, title: string, value: string | undefi
 
 function textFormatting(): RibbonGroup[] {
   const value = selectedTextFormatting.value
-  const catalog = extensions.value?.fonts().families.map(font => typeof font === 'string' ? font : font.value) ?? []
-  const fonts = [...new Set(['Helvetica', 'Times-Roman', 'Courier', 'SimSun', 'Noto Sans CJK SC', ...catalog, ...(value?.fontName ? [value.fontName] : [])])]
+  const fonts = pdfFontFamilyOptions(value?.fontName, pdfFontList.value)
   const disabled = !canEditContent.value || !value || inlineText.busy.value || !!inlineDraft.value?.composing
   const alignments = [['left', '居左'], ['center', '居中'], ['right', '居右'], ['justify', '两端对齐']] as const
+  const listItem = (id: PdfWorkbenchAction, title: string, kind: 'ordered' | 'unordered', icon: Component): RibbonItem => ({
+    ...item(id, title, icon, disabled), type: 'split', activated: value?.listKind === kind,
+    children: PDF_LIST_PRESETS.filter(preset => preset.startsWith('ordered') === (kind === 'ordered')).map(preset => ({
+      ...item(`${id}.${preset}`, pdfListPresetTitle(preset), icon, disabled || actionLocked(id)),
+      commandId: id, activated: value?.listKind === kind && value.listPreset === preset, params: { unitId: unitId.value, value: preset },
+    })),
+  })
+  const textColor = colorItem(actions.textColor, '文字颜色', value?.textColor, disabled)
+  const background = colorItem(actions.textBackgroundColor, '文字背景颜色', value?.textBackgroundColor ?? undefined, disabled)
   return [
     { id: 'pdf-text-font', title: '字体', items: [
-      placed({ id: actions.textFont, title: '字体名称', type: 'select', commandId: actions.textFont, width: 116, edit: { kind: 'font' },
-        value: value?.fontName, options: fonts.map(value => ({ value, label: value })),
-        disabled: disabled || actionLocked(actions.textFont), valueParams: value => ({ unitId: unitId.value, value }) }, 1, 1),
-      placed(numberItem(actions.textSize, '字号', value?.fontSize, 1, 288, disabled, [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 36, 48, 72]), 1, 2),
-      placed({ ...item(actions.textBold, '粗体', Bold, disabled), activated: value?.bold }, 2, 1),
-      placed({ ...item(actions.textItalic, '斜体', Italic, disabled), activated: value?.italic }, 2, 2),
-      placed({ ...item(actions.textUnderline, '下划线', Underline, disabled), activated: value?.underline }, 2, 3),
-      placed({ ...item(actions.textStrikeout, '删除线', Strikethrough, disabled), activated: value?.strikeout }, 2, 4),
-      placed(colorItem(actions.textColor, '文字颜色', value?.textColor, disabled), 1, 3),
+      placed({ id: actions.textFont, title: '字体名称', type: 'select', commandId: actions.textFont, order: 7, width: 140, edit: { kind: 'font' },
+        gridLayout: { row: 1, column: 3, columnSpan: 4, width: 140, minWidth: 124 },
+        value: value?.fontName, options: fonts,
+        disabled: disabled || actionLocked(actions.textFont), valueParams: value => ({ unitId: unitId.value, value }) }, 1, 3),
+      placed({ ...numberItem(actions.textSize, '字号', value?.fontSize, 1, 288, disabled, [...PDF_FONT_SIZE_PRESETS]),
+        order: 6, width: 84, gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 } }, 1, 7),
+      placed({ ...item(actions.textBold, '粗体', Bold, disabled), order: 0, activated: value?.bold, gridLayout: { row: 2, column: 1, width: 32, minWidth: 28 } }, 2, 1),
+      placed({ ...item(actions.textItalic, '斜体', Italic, disabled), order: 1, activated: value?.italic, gridLayout: { row: 2, column: 2, width: 32, minWidth: 28 } }, 2, 2),
+      placed({ ...item(actions.textUnderline, '下划线', Underline, disabled), order: 2, activated: value?.underline, gridLayout: { row: 2, column: 3, width: 32, minWidth: 28 } }, 2, 3),
+      placed({ ...item(actions.textStrikeout, '删除线', Strikethrough, disabled), order: 3, activated: value?.strikeout, gridLayout: { row: 2, column: 4, width: 32, minWidth: 28 } }, 2, 4),
+      placed({ ...item(actions.textSubscript, '下标', Subscript, disabled), order: 4, activated: value?.baseline === 'subscript', gridLayout: { row: 2, column: 6, width: 32, minWidth: 28 } }, 2, 6),
+      placed({ ...item(actions.textSuperscript, '上标', Superscript, disabled), order: 5, activated: value?.baseline === 'superscript', gridLayout: { row: 2, column: 5, width: 32, minWidth: 28 } }, 2, 5),
+      placed({ ...textColor, type: 'split', order: 8, params: { unitId: unitId.value, value: value?.textColor ?? '#000000' },
+        popupProps: { ...textColor.popupProps, resetValue: '#000000', resetLabel: '自动颜色' }, gridLayout: { row: 2, column: 8, width: 40, minWidth: 38 } }, 2, 8),
+      placed({ ...background, type: 'split', order: 9, params: { unitId: unitId.value, value: value?.textBackgroundColor ?? ribbonPrimaryColor.value },
+        popupProps: { ...background.popupProps, resetValue: 'none', resetLabel: '无背景颜色' }, gridLayout: { row: 2, column: 7, width: 40, minWidth: 38 } }, 2, 7),
     ] },
     { id: 'pdf-text-paragraph', title: '段落', items: [
-      { ...item(actions.textAlign, '水平对齐', AlignCenter, disabled, true), type: 'menu',
+      placed({ ...item(actions.textAlign, '水平对齐', AlignCenter, disabled, true), type: 'menu', order: 2,
         children: alignments.map(([alignment, title]) => ({ id: `${actions.textAlign}.${alignment}`, title, type: 'button',
           disabled: disabled || actionLocked(actions.textAlign), activated: value?.alignment === alignment,
-          commandId: actions.textAlign, params: { unitId: unitId.value, value: alignment } })) },
+          commandId: actions.textAlign, params: { unitId: unitId.value, value: alignment } })) }, 1, 1),
+      placed({ ...listItem(actions.textOrderList, '编号', 'ordered', ListOrdered), order: 7 }, 2, 1),
+      placed({ ...listItem(actions.textBulletList, '项目符号', 'unordered', List), order: 8 }, 1, 2),
     ] },
   ]
+}
+
+function pdfListPresetTitle(preset: PdfListPreset): string {
+  const labels: Readonly<Record<PdfListPreset, string>> = {
+    unorderedDisc: '实心圆', unorderedCircle: '空心圆', unorderedSquare: '方块', unorderedDiamond: '菱形', unorderedCheck: '勾选', unorderedArrow: '箭头',
+    orderedDecimalDot: '1. 2. 3.', orderedDecimalParen: '1) 2) 3)', orderedMultilevel: '1. 1.1. 1.1.1.',
+    orderedAlpha: 'a. b. c.', orderedNumberAlpha: '1. a. i.', orderedDecimalZero: '01. 02. 03.',
+  }
+  return labels[preset]
 }
 
 function annotationItem(id: string, title: string, icon: Component, kind: PdfAnnotationKind, disabled: boolean): RibbonItem {
@@ -2934,6 +3049,8 @@ defineExpose({ save, saveCopy, focus })
         @close="execute(actions.closeFind)" @cancel-replacement="execute(actions.cancelReplacement)"
         @replace="scope => execute(scope === 'page' ? actions.replacePage : actions.replaceDocument)" />
       <Alert v-if="error" type="error" :title="error" :closable="true" show-icon @close="error = ''" />
+      <Alert v-if="pageCopyWarnings.length" type="warning" :title="'页面已复制：' + pageCopyWarnings.map(warning => warning === 'COPY_TAG_STRUCTURE_REQUIRES_REVIEW'
+        ? '结构标签需要复核' : warning === 'COPY_XFA_REQUIRES_REVIEW' ? 'XFA 表单需要复核' : warning).join('；')" :closable="true" show-icon @close="pageCopyWarnings = []" />
       <div v-if="imageBusy && !imageRequest" class="pdf-image-progress" role="status" aria-live="polite">
         <Spin size="small" />正在读取图片<Button size="small" @click="content.cancelImage(); focus()">取消</Button>
       </div>
@@ -2946,7 +3063,7 @@ defineExpose({ save, saveCopy, focus })
         <template v-if="extensions?.isUIVisible('left-sidebar') !== false">
           <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
             :viewport-regions="visiblePageRegions"
-            :queue="queue" :editable="canOrganizePages" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
+            :queue="queue" :editable="canOrganizePages" :copyable="nativeCopyEnabled" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
             :begin-zoom="beginThumbnailZoom" :navigate-region="navigateThumbnailRegion" :navigate-page="selectThumbnailPage"
             :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
             @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
@@ -2969,7 +3086,9 @@ defineExpose({ save, saveCopy, focus })
             <PdfPageCanvas v-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
               :width="frame.width" :height="frame.height" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
               :palette-point="frame.id === currentId ? palettePoint : undefined" :zoom-preview="!!thumbnailZoomPreview || wheelPreview" :activate-page="activateCanvasPage" v-slot="{ textBackdropId }"
-              :editing-text-box-id="frame.id === currentId && inlineDraft?.object.kind === 'text' && !inlineDraft.object.wordArt && inlineDraft.object.text && !inlineText.locked.value ? inlineDraft.object.id : undefined"
+              :editing-content-object-id="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.object.id : undefined"
+              :editing-content-object-body="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.body : undefined"
+              :editing-content-object-bounds="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.object.bounds : undefined"
               :interaction-owner="canvasInteractionOwner" :viewport-region="visiblePageRegions.get(frame.id)"
               :interaction-current="canvasInteractionCurrent"
               :pick-object="selectCanvasObject" :pick-annotation="selectCanvasAnnotation"
@@ -2986,8 +3105,13 @@ defineExpose({ save, saveCopy, focus })
               @select-object="selectCanvasObject" @edit-object="requestObjectEditor" @create-object="createContentObject" @placement-hover="onPlacementHover"
               @object-action="objectMenu"
               @context-command="execute">
+              <PdfInlineContentCanvas v-if="frame.id === currentId && inlineDraft?.body && selected" :key="inlineDraft.object.id"
+                :object="inlineDraft.object" :records="inlineDraft.records" :record-id="inlineDraft.recordId" :width="frame.width" :height="frame.height"
+                :scale="frame.width / (selected.rotation % 180 === 0 ? selected.width : selected.height)" :page-rotation="selected.rotation"
+                :visible="textBackdropId === inlineDraft.object.id && inlineContentReady" :layout-current="inlineText.layoutCurrent.value"
+                @ready="inlineContentMounted" @failed="inlineContentFailed" />
               <PdfInlineTextEditor v-if="frame.id === currentId && inlineDraft && selected"
-                :key="inlineDraft.object.id" :transparent-backing="inlineDraft.object.kind === 'text' && !inlineDraft.object.wordArt && (!inlineDraft.object.text || textBackdropId === inlineDraft.object.id)" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
+                :key="inlineDraft.object.id" :transparent-backing="!inlineDraft.object.wordArt && (!inlineDraft.object.text && !inlineDraft.object.body || textBackdropId === inlineDraft.object.id)" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
                 :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :text-bounds="inlineText.textBounds.value" :busy="inlineText.busy.value" :locked="inlineText.locked.value"
                 :layout="inlineText.layout.value" :layout-current="inlineText.layoutCurrent.value"
                 :editor-owner="ribbonEditorOwner" @selection="inlineText.select"
@@ -3035,6 +3159,7 @@ defineExpose({ save, saveCopy, focus })
           :close-disabled="actionLocked(actions.formProperties)" :select-disabled="actionLocked(actions.selectFormField)" :reachable="form.reachable"
           @select="value => execute(actions.selectFormField, { value })" @close="execute(actions.formProperties)" />
         <PdfContentObjectPanel v-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" :key="contentPropertyGeneration" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
+          :font-list="pdfFontList"
           :interaction-owner="canvasInteractionOwner" :interaction-current="canvasInteractionCurrent"
           :index="selectedObjectIndex" :count="contentObjects.length" :focus-text="contentFocusText" :table-cell="content.selectedCell.value"
           :editable="canEditContent" :page-geometry-disabled="!frameEnabled" :apply-patch="content.patch" :is-action-disabled="actionLocked" @select-table-cell="content.selectCell"
@@ -3054,7 +3179,7 @@ defineExpose({ save, saveCopy, focus })
         @zoom="zoom => execute(actions.setZoom, { zoom })" @zoom-step="delta => execute(delta < 0 ? actions.zoomOut : actions.zoomIn)" />
       <WorkbenchUIPart part="custom-footer" :unit-id="unitId" />
       <PdfPageOrganizer :page-labels="sourceInformation?.pageLabels" :interaction-owner="canvasInteractionOwner" :interaction-current="organizerInteractionCurrent" :open="organizerOpen && canView" :pdf="pdf" :pages="pages" :active-id="currentId" :revision="revision" :queue="queue"
-        :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :numberable="canEditContent" :is-action-disabled="actionLocked"
+        :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :copyable="nativeCopyEnabled" :copy-busy="pageCopyBusy" :numberable="canEditContent" :is-action-disabled="actionLocked"
         @close="execute(actions.closeOrganizer)" @closed="pageOrganizerClosed" @open-page="id => execute(actions.goToPage, { pageId: id })"
         @action="execute" />
       <PdfHistoryDialog v-if="remotePdf?.session" :open="versionsOpen && canView" :owner="historyOwner" :locale="studio.regionalSettings.locale.value"
@@ -3087,7 +3212,7 @@ defineExpose({ save, saveCopy, focus })
       <PdfSanitizeDialog :open="!!sanitizeDialog" :busy="sanitizing" :error="sanitizeError" @submit="sanitize" @close="closeSanitize()" @closed="restoreSanitizeFocus" />
       <PdfProtectionDialog :mode="protectionDialog?.mode" :encrypted="sourceEncrypted" :reader-permissions="sourceInformation?.readerPermissions"
         :busy="protectionBusy" :error="protectionError" @submit="protection.submit" @close="protection.close()" @closed="protection.closed" />
-      <PdfSignatureDialog :open="!!signatureDialog" :busy="signatureBusy" :error="signatureError" :fonts="signatureFonts"
+      <PdfSignatureDialog :open="!!signatureDialog" :busy="signatureBusy" :error="signatureError" :font-list="pdfFontList" :inspect-image="signature.inspectImage"
         @submit="signature.submit" @close="signature.close()" @closed="signature.closed" />
       <PdfOcrDialog :request="ocrDialog" :languages="ocrLanguages" :modes="ocr.modes.value" :busy="recognizing" :progress="ocrProgress" :error="ocrError"
         @recognize="ocr.recognize" @close="ocr.close()" @closed="ocr.closed" />
@@ -3097,7 +3222,7 @@ defineExpose({ save, saveCopy, focus })
         @close="closePageNumbers" @closed="pageNumbersClosed" />
       <PdfFormDesignDialog :draft="designDraft" :open="designOpen" :busy="designBusy" :error="designError"
         @submit="formDesign.submit" @add-placement="formDesign.addPlacement" @close="formDesign.close" @closed="formDesign.closed" />
-      <PdfOutlineEditDialog :page-labels="sourceInformation?.pageLabels" :request="outlineDialog" :entries="outline" :pages="pages" :busy="outlineBusy" :error="outlineError"
+      <PdfOutlineEditDialog :page-labels="sourceInformation?.pageLabels" :request="outlineDialog" :entries="outline" :pages="pages" :busy="outlineBusy" :disabled="!outlineEditEnabled" :error="outlineError"
         @submit="outlineEdit.apply" @close="outlineEdit.close()" @closed="outlineEdit.closed" />
       <PdfRedactionDialog :mode="redactionDialogMode" :pages="pages" :page-id="currentId" :marks="redactionMarks.length"
         :busy="redactionBusy" :error="redactionError" @range="pageIds => execute(actions.redactPageRange, { pageIds })" @apply="redactions.apply" @close="closeRedactionDialog" @closed="redactionDialogClosed" />

@@ -49,12 +49,12 @@ for (const ownership of owners) for (const position of positions) for (const ind
     if (position === 'row') {
       const labels = ['Region', 'Product', 'Item']; labels.splice(index, 0, 'Values')
       assert.deepEqual(output.values[output.headerRows - 1].slice(0, 4), labels)
-      assert.equal(output.headerRows, 3)
-    } else {
-      assert.equal(output.values[index][3], 'Amount')
-      const dimensions = [2024, 'Q1', 'Retail']; dimensions.splice(index, 0, 'Amount')
-      assert.deepEqual(output.values.slice(0, 4).map(row => row[3]), dimensions)
       assert.equal(output.headerRows, 4)
+    } else {
+      assert.equal(output.values[index + 1][3], 'Amount')
+      const dimensions = [2024, 'Q1', 'Retail']; dimensions.splice(index, 0, 'Amount')
+      assert.deepEqual(output.values.slice(1, 5).map(row => row[3]), dimensions)
+      assert.equal(output.headerRows, 5)
     }
     assertActualAggregates(f, output); assert.deepEqual(source(f), before)
     if (ownership === 'linked') assert.deepEqual(pivotOutputValues(f.workbook, f.report()), output.values)
@@ -83,8 +83,10 @@ for (const position of positions) test(`single measure ${position} retains the e
   const f = setup('owned', { multipleValues: false }); f.edit({ type: 'updateValuePosition', position, index: 1 })
   assert.equal(f.report().fields.filter(field => field.area === 'value').length, 1)
   assert.deepEqual(getPivotValuesPosition(f.report()), { position, index: 1 }); assertActualAggregates(f)
-  // Compatibility: the current local row renderer still exposes its Values column for one measure.
-  if (position === 'row') assert.equal(f.output().values[f.output().headerRows - 1][1], 'Values')
+  const output = f.output()
+  assert.equal(output.headerRows, 4)
+  assert.deepEqual(output.values[output.headerRows - 1].slice(0, 3), ['Region', 'Product', 'Item'])
+  assert.equal(output.values.flat().includes('Values'), false)
 })
 
 for (const position of positions) test(`${position} field moves retain the special gap and unchanged moves remain no-ops`, () => {

@@ -18,6 +18,18 @@ pub struct DocumentCompatibility {
     pub mode: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_xml: Option<String>,
+    /// Native hanging-indent tab policy. Omission preserves retained source;
+    /// an explicit false writes the native off value.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_flag"
+    )]
+    pub no_tab_hang_ind: Option<bool>,
+}
+
+fn optional_flag<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(value).map(Some)
 }
 
 fn normalize_word_namespace(node: &mut Element) {
@@ -70,6 +82,37 @@ fn mode(root: &Element) -> Result<Option<u32>, String> {
         .ok_or_else(|| "DOCX_COMPATIBILITY_INVALID: mode must be an unsigned integer".into())
 }
 
+fn no_tab_hang_indent(root: &Element) -> Result<Option<bool>, String> {
+    let mut matches = root
+        .children
+        .iter()
+        .filter(|node| node.is(WORD, "noTabHangInd"));
+    let Some(node) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err("DOCX_COMPATIBILITY_INVALID: duplicate noTabHangInd setting".into());
+    }
+    match node.attribute_ns(WORD, "val") {
+        None | Some("1" | "true" | "on") => Ok(Some(true)),
+        Some("0" | "false" | "off") => Ok(Some(false)),
+        _ => Err("DOCX_COMPATIBILITY_INVALID: noTabHangInd must be an on/off value".into()),
+    }
+}
+
+fn set_word_attribute(node: &mut Element, local: &str, value: impl Into<String>) {
+    let name = node
+        .attrs
+        .keys()
+        .find(|key| {
+            key.rsplit(':').next() == Some(local)
+                && node.attribute_namespaces.get(*key).map(String::as_str) == Some(WORD)
+        })
+        .cloned()
+        .unwrap_or_else(|| format!("w:{local}"));
+    node.set_attr_ns(WORD, &name, value);
+}
+
 /// Capture the compatibility subtree from the same package used by the reader.
 /// This retains unrelated settings and namespace context; no package is reopened.
 pub fn from_settings(xml: Option<&str>) -> Result<DocumentCompatibility, String> {
@@ -77,6 +120,7 @@ pub fn from_settings(xml: Option<&str>) -> Result<DocumentCompatibility, String>
         version: 1,
         mode: None,
         source_xml: None,
+        no_tab_hang_ind: None,
     };
     let Some(xml) = xml else {
         return Ok(result);
@@ -90,14 +134,16 @@ pub fn from_settings(xml: Option<&str>) -> Result<DocumentCompatibility, String>
         return Err("DOCX_COMPATIBILITY_INVALID: duplicate compatibility container".into());
     }
     result.mode = mode(compat)?;
+    result.no_tab_hang_ind = no_tab_hang_indent(compat)?;
     let detached = root.detached_child(compat);
     detached.validate_fragment()?;
     result.source_xml = Some(detached.render());
     Ok(result)
 }
 
-/// Overlay the authored mode while retaining other compatibility properties.
-/// An explicitly absent mode removes only that setting; malformed source fails.
+/// Overlay authored compatibility controls while retaining unrelated properties.
+/// An absent mode removes only that setting. An omitted noTabHangInd preserves
+/// older snapshots' retained native value; malformed recognized source fails.
 pub fn to_xml(value: &DocumentCompatibility) -> Result<String, String> {
     if value.version != 1 {
         return Err("DOCX_COMPATIBILITY_INVALID: unsupported contract version".into());
@@ -107,6 +153,22 @@ pub fn to_xml(value: &DocumentCompatibility) -> Result<String, String> {
         None => Element::prefixed(WORD, "w", "compat"),
     };
     mode(&root)?;
+    no_tab_hang_indent(&root)?;
+    if let Some(value) = value.no_tab_hang_ind {
+        let original = root
+            .children
+            .iter()
+            .find(|node| node.is(WORD, "noTabHangInd"));
+        let mut setting = original
+            .cloned()
+            .unwrap_or_else(|| Element::prefixed(WORD, "w", "noTabHangInd"));
+        set_word_attribute(&mut setting, "val", if value { "1" } else { "0" });
+        if original.is_some() {
+            root.replace_children(|node| node.is(WORD, "noTabHangInd"), vec![setting]);
+        } else {
+            root.insert_before(|node| node.is(WORD, "compatSetting"), setting);
+        }
+    }
     let mut replacement = Vec::new();
     if let Some(value) = value.mode {
         let mut setting = root
@@ -121,16 +183,7 @@ pub fn to_xml(value: &DocumentCompatibility) -> Result<String, String> {
             ("uri", OFFICE_WORD.into()),
             ("val", value.to_string()),
         ] {
-            let name = setting
-                .attrs
-                .keys()
-                .find(|key| {
-                    key.rsplit(':').next() == Some(local)
-                        && setting.attribute_namespaces.get(*key).map(String::as_str) == Some(WORD)
-                })
-                .cloned()
-                .unwrap_or_else(|| format!("w:{local}"));
-            setting.set_attr_ns(WORD, &name, value);
+            set_word_attribute(&mut setting, local, value);
         }
         replacement.push(setting);
     }

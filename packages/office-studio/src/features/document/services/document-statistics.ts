@@ -2,6 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import { getLatexFormula } from '../latex/latex-formula'
 import type { DocumentLayout } from '../layout/document-layout-types'
 import { runsForTarget, targetKey, type DocumentSelection } from '../model/document-model'
+import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentSearchTextScopes } from './document-search'
 
 export interface DocumentTextStatistics {
@@ -24,10 +25,21 @@ const control = /^[\r\n\uFFFC\x00-\x08\x0b\x0c\x0e-\x1f]+$/u
 const whitespace = /^\s+$/u
 const yieldUnits = 20_000
 
+function documentStatisticsScopes(model: DocumentModel, selection?: DocumentSelection, permission?: DocumentPermissionContext) {
+  const rules = model.permissionRules ?? []
+  if (permission && !resolveDocumentPermission(rules, permission, 'view').allowed) return []
+  const scopes = documentSearchTextScopes(model, { selection })
+  if (!permission || !rules.some(rule => rule.action === 'view' && rule.scope !== 'document')) return scopes
+  return scopes.filter(scope => resolveDocumentPermission(rules, permission, 'view', permissionTargetsForSelection(model, {
+    anchor: { ...scope.target, offset: scope.from }, focus: { ...scope.target, offset: scope.to },
+  })).allowed)
+}
+
 /** Logical paragraphs and table cells retain their normal selection ordering.
  * Drawing and note atoms remain word separators even though they are not text. */
-export function* documentStatisticsFragments(model: DocumentModel, selection?: DocumentSelection): Generator<string> {
-  for (const scope of documentSearchTextScopes(model, { selection })) {
+export function* documentStatisticsFragments(model: DocumentModel, selection?: DocumentSelection,
+  permission?: DocumentPermissionContext): Generator<string> {
+  for (const scope of documentStatisticsScopes(model, selection, permission)) {
     const parts: string[] = []
     let offset = 0
     for (const run of runsForTarget(model, scope.target)) {
@@ -88,16 +100,20 @@ export async function calculateDocumentTextStatistics(fragments: Iterable<string
 }
 
 export function documentPhysicalStatistics(layout: DocumentLayout, model: DocumentModel,
-  selection?: DocumentSelection): DocumentPhysicalStatistics {
-  if (!selection) return { pages: layout.pages.length, lines: layout.lines.length }
-  const scopes = new Map(documentSearchTextScopes(model, { selection }).map(scope => [targetKey(scope.target), scope]))
+  selection?: DocumentSelection, permission?: DocumentPermissionContext): DocumentPhysicalStatistics {
+  const rules = model.permissionRules ?? []
+  if (permission && !resolveDocumentPermission(rules, permission, 'view').allowed) return { pages: 0, lines: 0 }
+  if (!selection && (!permission || !rules.some(rule => rule.action === 'view' && rule.scope !== 'document'))) {
+    return { pages: layout.pages.length, lines: layout.lines.length }
+  }
+  const scopes = new Map(documentStatisticsScopes(model, selection, permission).map(scope => [targetKey(scope.target), scope]))
   const pages = new Set<number>()
   let lines = 0
   for (const line of layout.lines) {
     const scope = scopes.get(targetKey(line.target))
-    if (!scope || line.start >= scope.to || line.end <= scope.from) continue
+    if (!scope || selection && (line.start >= scope.to || line.end <= scope.from)) continue
     lines++
     pages.add(line.page)
   }
-  return { pages: pages.size, lines }
+  return { pages: selection ? pages.size : layout.pages.length, lines }
 }

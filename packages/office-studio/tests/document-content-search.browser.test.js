@@ -340,7 +340,7 @@ test('the footer shows actual formula worker counts only after the layout delay'
   await page.evaluate(() => window.documentContentSearchFixture.holdFormulaLayout())
   await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.formulaLayoutHeld())).toBe(true)
   await expect(progress).toBeHidden()
-  await expect(progress).toContainText('正在排版公式', { timeout: 5_000 })
+  await expect(progress).toContainText('正在排版文档…', { timeout: 5_000 })
   await expect(progress).toContainText('0 / 1')
   await page.evaluate(() => window.documentContentSearchFixture.releaseFormulaLayout())
   await expect(progress).toBeHidden({ timeout: 10_000 })
@@ -348,15 +348,15 @@ test('the footer shows actual formula worker counts only after the layout delay'
 }, 20_000)
 
 test('the statistics popover reads the current body and selection without editing content', async () => {
-  const trigger = page.getByRole('button', { name: '文档统计', exact: true })
-  await expect(trigger).toContainText('2 个字词')
+  const trigger = page.getByRole('button', { name: '查看文档统计', exact: true })
+  await expect(trigger).toContainText('字数 2')
   const before = await page.evaluate(() => window.documentContentSearchFixture.history())
   await page.evaluate(() => window.documentContentSearchFixture.select(0, 5))
-  await expect(trigger).toContainText('已选 1 / 2')
+  await expect(trigger).toContainText('字数 1 / 2')
   await trigger.click()
   const panel = page.locator('.document-statistics-rows')
   await expect(panel).toBeVisible()
-  await expect(panel.locator('div').filter({ hasText: '字词数' }).locator('dd')).toHaveText('1')
+  await expect(panel.locator('.document-statistics-row').filter({ has: page.getByText('字数', { exact: true }) }).locator('dd')).toHaveText('1')
   expect(await page.evaluate(() => window.documentContentSearchFixture.history())).toEqual(before)
 })
 

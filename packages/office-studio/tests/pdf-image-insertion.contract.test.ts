@@ -1,0 +1,186 @@
+// Deferred drafts: run with the final unified validation, alongside real native-file/browser cases.
+import { expect, test, vi } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { PDF_COMMANDS, pdfUnitsFor, type PdfImageInsertOptions } from '../src/api/pdf-facade.ts'
+import { pdfDefaultImageInsertionBounds } from '../src/features/pdf/pdf-image-insertion.ts'
+import type { NativePdfRequest } from '../src/features/pdf/pdf-native-client.ts'
+import type { WasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
+
+const geometry = { width: 200, height: 300, rotation: 0 as const }
+const png = () => new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' })
+
+test.each([0, 90, 180, 270] as const)('intrinsic image pixels retain their physical size on a page rotated %s degrees', rotation => {
+  const page = { ...geometry, rotation }, bounds = pdfDefaultImageInsertionBounds(page, { width: 12, height: 8 })
+  const [width, height] = rotation % 180 === 0 ? [page.width, page.height] : [page.height, page.width]
+  expect((bounds[2] - bounds[0]) * width).toBeCloseTo(9)
+  expect((bounds[3] - bounds[1]) * height).toBeCloseTo(6)
+  expect(bounds[0] + bounds[2]).toBeCloseTo(1)
+  expect(bounds[1] + bounds[3]).toBeCloseTo(1)
+})
+
+test.each([{ width: 2000, height: 400 }, { width: 400, height: 2000 }])('large images fit both axes without changing their aspect ratio: %j', image => {
+  const bounds = pdfDefaultImageInsertionBounds(geometry, image)
+  const width = (bounds[2] - bounds[0]) * geometry.width, height = (bounds[3] - bounds[1]) * geometry.height
+  expect(width).toBeLessThanOrEqual(geometry.width * .6 + 1e-8)
+  expect(height).toBeLessThanOrEqual(geometry.height * .6 + 1e-8)
+  expect(width / height).toBeCloseTo(image.width / image.height)
+  expect(Math.max(width / geometry.width, height / geometry.height)).toBeCloseTo(.6)
+})
+
+test('a smaller configured fraction preserves intrinsic-size and page limits', () => {
+  const bounds = pdfDefaultImageInsertionBounds(geometry, { width: 800, height: 400 }, .3)
+  expect((bounds[2] - bounds[0]) * geometry.width).toBeCloseTo(60)
+  expect((bounds[3] - bounds[1]) * geometry.height).toBeCloseTo(30)
+})
+
+test.each([0, -1, .600001, Infinity, NaN])('reject an unproven image page fraction %s', ratio => {
+  expect(() => pdfDefaultImageInsertionBounds(geometry, { width: 12, height: 8 }, ratio)).toThrow(RangeError)
+})
+test.each([0, -1, Infinity, NaN])('reject invalid intrinsic/page dimensions %s', value => {
+  expect(() => pdfDefaultImageInsertionBounds(geometry, { width: value, height: 8 })).toThrow(RangeError)
+  expect(() => pdfDefaultImageInsertionBounds({ ...geometry, height: value }, { width: 12, height: 8 })).toThrow(RangeError)
+})
+
+type Request = NativePdfRequest & { context: WasmTaskControl }
+interface WorkerEntry { worker: WorkerStub; request: Request }
+interface WorkerStub {
+  onmessage: ((event: MessageEvent) => void) | null
+  onerror: null
+  onmessageerror: null
+  terminated: number
+  postMessage(request: Request): void
+  terminate(): void
+}
+const metrics = { elapsedMs: 1, boundary: { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0,
+  rustBufferClones: 0, controlDtoConversions: 3, jsonConversions: 0 }, transport: { inputTransfers: 0, inputBytes: 0,
+  outputTransfers: 0, outputBytes: 0, structuredResultMessages: 1 } }
+
+function fixture(cleanup: (callback: () => void) => void) {
+  const studio = new OfficeStudio({ currentUserId: 'image-author' }), units = pdfUnitsFor(studio), pdf = units.create(geometry)
+  const waiting: ((entry: WorkerEntry) => void)[] = [], pending: WorkerEntry[] = [], workers: WorkerStub[] = []
+  const spy = vi.spyOn(studio, 'createAuxiliaryWorker').mockImplementation(() => {
+    const worker: WorkerStub = { onmessage: null, onerror: null, onmessageerror: null, terminated: 0,
+      postMessage(request) { const entry = { worker, request }, next = waiting.shift(); if (next) next(entry); else pending.push(entry) },
+      terminate() { worker.terminated++ },
+    }
+    workers.push(worker)
+    return worker as unknown as Worker
+  })
+  cleanup(() => { studio.dispose(); spy.mockRestore() })
+  return { studio, units, pdf, workers, pageId: pdf.getPages()[0]!.id,
+    next: () => new Promise<WorkerEntry>(resolve => { const entry = pending.shift(); if (entry) resolve(entry); else waiting.push(resolve) }),
+    reply: (entry: WorkerEntry, width = 12, height = 8) => entry.worker.onmessage?.({ data: {
+      context: entry.request.context, metrics, width, height,
+    } } as MessageEvent),
+  }
+}
+
+test('page Facade defaults, explicit bounds and replacement share native inspection and one history per edit', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!, initial = f.pdf.getRevision()
+  const insert = page.addImage(png()), firstRequest = await f.next()
+  expect(firstRequest.request).toMatchObject({ type: 'inspectImage', format: 'png', context: { baseRevision: initial } })
+  f.reply(firstRequest)
+  const id = await insert, first = page.getContentObjects()[0]!
+  expect(first.id).toBe(id)
+  expect(first.bounds).toEqual(pdfDefaultImageInsertionBounds(geometry, { width: 12, height: 8 }))
+  expect(f.pdf.getRevision()).toBe(initial + 1)
+  expect(f.pdf.save().imageAssets).toHaveLength(1)
+  expect(f.pdf.undo()).toBe(true)
+  expect(page.getContentObjects()).toHaveLength(0)
+  expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
+  expect(f.pdf.canUndo()).toBe(false)
+  expect(f.pdf.redo()).toBe(true)
+  expect(page.getContentObjects()[0]!.id).toBe(id)
+  const crop = [.25, 0, 1, .875] as const
+  expect(page.updateContentObject(id!, { image: { ...first.image!, crop } })).toBe(true)
+  const replacing = page.replaceImage(id!, png()), replacement = await f.next()
+  f.reply(replacement, 8, 12)
+  expect(await replacing).toBe(true)
+  expect(page.getContentObjects()[0]).toMatchObject({ id, bounds: first.bounds, image: { crop, width: 8, height: 12 } })
+  const explicit = [.1, .2, .5, .6] as const, adding = f.pdf.addImage(f.pageId, png(), explicit), request = await f.next()
+  f.reply(request)
+  expect(await adding).toBe(page.getContentObjects()[1]!.id)
+  expect(page.getContentObjects()[1]!.bounds).toEqual(explicit)
+  expect(f.workers.every(worker => worker.terminated === 1 && worker.onmessage === null)).toBe(true)
+})
+
+test('the stable image command supports the configured default frame', async context => {
+  const f = fixture(context.onTestFinished), operation = f.studio.executeCommand(PDF_COMMANDS.addImage,
+    { unitId: f.pdf.getId(), pageId: f.pageId, file: png(), options: { maxPageRatio: .3 } }), request = await f.next()
+  f.reply(request, 800, 400)
+  expect(await operation).toBe(f.pdf.getContentObjects(f.pageId)[0]!.id)
+  expect(f.pdf.getContentObjects(f.pageId)[0]!.bounds).toEqual(pdfDefaultImageInsertionBounds(geometry, { width: 800, height: 400 }, .3))
+})
+
+test.each([
+  ['avif', new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 97, 118, 105, 102, 0, 0, 0, 0, 97, 118, 105, 102, 109, 105, 102, 49])],
+  ['bmp', new Uint8Array([66, 77])], ['gif', new Uint8Array([71, 73, 70, 56, 57, 97])],
+  ['webp', new Uint8Array([82, 73, 70, 70, 20, 0, 0, 0, 87, 69, 66, 80])],
+] as const)('the Facade retains original %s media and delegates decoding to the same Worker', async (format, bytes, context) => {
+  const f = fixture(context.onTestFinished), file = new Blob([bytes], { type: 'application/octet-stream' })
+  const operation = f.pdf.addImage(f.pageId, file), entry = await f.next()
+  expect(entry.request).toMatchObject({ type: 'inspectImage', format })
+  expect(entry.request.source).toBe(file)
+  f.reply(entry)
+  expect(await operation).toBe(f.pdf.getContentObjects(f.pageId)[0]!.id)
+  expect(f.pdf.save().imageAssets?.[0]).toMatchObject({ format, blob: file })
+  expect(f.pdf.save().imageAssets?.[0]?.blob).toBe(file)
+  expect(f.pdf.undo()).toBe(true)
+  expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
+  expect(f.pdf.redo()).toBe(true)
+  expect(f.pdf.save().imageAssets?.[0]?.blob).toBe(file)
+})
+
+test('a cancelled Before leaves the image and resource history empty and can be retried', async context => {
+  const f = fixture(context.onTestFinished), initial = f.pdf.getRevision()
+  const veto = f.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === PDF_COMMANDS.addImage) event.cancel = true })
+  context.onTestFinished(() => veto.dispose())
+  expect(await f.pdf.addImage(f.pageId, png())).toBeNull()
+  expect(f.workers).toHaveLength(0)
+  expect(f.pdf.getRevision()).toBe(initial)
+  expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
+})
+
+test.each(['page', 'file', 'bounds', 'options'] as const)('Before cannot rewrite the original image %s', async (change, context) => {
+  const f = fixture(context.onTestFinished), bounds = [.1, .2, .5, .6], options: PdfImageInsertOptions = { maxPageRatio: .5 }
+  const before = f.studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id !== PDF_COMMANDS.addImage) return
+    const params = event.params as Record<string, unknown>
+    if (change === 'page') params.pageId = 'another-page'
+    else if (change === 'file') params.file = png()
+    else if (change === 'bounds') bounds[0] = .2
+    else options.maxPageRatio = .4
+  })
+  context.onTestFinished(() => before.dispose())
+  await expect(f.pdf.addImage(f.pageId, png(), bounds as [number, number, number, number], options)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(f.workers).toHaveLength(0)
+  expect(f.pdf.getContentObjects(f.pageId)).toHaveLength(0)
+  expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
+})
+
+test.each(['cancel', 'revision', 'close', 'permission', 'user', 'lock', 'options'] as const)('a pending image rechecks %s before publishing', async (change, context) => {
+  const f = fixture(context.onTestFinished), initial = f.pdf.getRevision(), controller = new AbortController()
+  const options: PdfImageInsertOptions = { signal: controller.signal, maxPageRatio: .5 }
+  const operation = f.pdf.addImage(f.pageId, png(), undefined, options), rejected = expect(operation).rejects.toThrow()
+  const request = await f.next(), late = request.worker.onmessage!
+  if (change === 'cancel') controller.abort()
+  else if (change === 'revision') f.pdf.insertPage(1)
+  else if (change === 'close') f.units.close(f.pdf.getId())
+  else if (change === 'permission') {
+    const permission = f.units.providePermission(f.pdf.getId(), ({ action }) => action !== 'edit')
+    context.onTestFinished(() => permission.dispose())
+  }
+  else if (change === 'user') Object.defineProperty(f.studio, 'currentUserId', { configurable: true, value: 'another-author' })
+  else if (change === 'lock') {
+    const lock = f.studio.acquireCommandLock([PDF_COMMANDS.addImage], { id: 'image-lock', message: 'Image locked' }, { unitId: f.pdf.getId() })
+    context.onTestFinished(() => lock.dispose())
+  } else options.maxPageRatio = .4
+  late({ data: { context: request.request.context, metrics, width: 12, height: 8 } } as MessageEvent)
+  await rejected
+  expect(request.worker.terminated).toBe(1)
+  if (change !== 'close') {
+    expect(f.pdf.getRevision()).toBe(initial + (change === 'revision' ? 1 : 0))
+    expect(f.pdf.getContentObjects(f.pageId)).toHaveLength(0)
+    expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
+  }
+})

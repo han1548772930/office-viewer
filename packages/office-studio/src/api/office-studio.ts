@@ -1,8 +1,18 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { captureOfficeHistoryCommandTarget, registerOfficeHistoryCommands } from './office-history-commands.ts'
 import { captureSheetActivationTarget, registerSheetActivationCommands } from './sheet-activation-commands.ts'
+import { captureSheetTabUiCommandTarget, clearSheetTabUiHosts, isSheetTabUiCommand, registerSheetTabUiCommands } from './sheet-tab-ui-commands.ts'
+import { captureSheetPivotChartUiCommandTarget, clearSheetPivotChartUiHosts, isSheetPivotChartUiCommand,
+  registerSheetPivotChartUiCommands } from './sheet-pivot-chart-ui-commands.ts'
+import { captureSheetPivotTableUiCommandTarget, clearSheetPivotTableUiHosts, isSheetPivotTableUiCommand,
+  registerSheetPivotTableUiCommands } from './sheet-pivot-table-ui-commands.ts'
 import { captureDocumentContentControlRibbonCommandTarget, clearDocumentContentControlEditors, registerDocumentContentControlRibbonCommands } from './document-content-control-ribbon-commands.ts'
-import { captureDocumentTableUiCommandTarget, clearDocumentTableEditors, registerDocumentTableUiCommands } from './document-table-ui-commands.ts'
+import { captureDocumentTableUiCommandTarget, clearDocumentTableEditors, isDocumentTableUiCommand,
+  registerDocumentTableUiCommands } from './document-table-ui-commands.ts'
+import { captureDocumentWorkbenchUiCommandTarget, clearDocumentWorkbenchUiEditors, isDocumentWorkbenchUiCommand,
+  registerDocumentWorkbenchUiCommands } from './document-workbench-ui-commands.ts'
+import { captureDocumentChartUiCommandTarget, clearDocumentChartUiEditors, isDocumentChartUiCommand,
+  registerDocumentChartUiCommands } from './document-chart-ui-commands.ts'
 import { OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
 import { disposeDocumentSpelling, registerDocumentSpellingCommands } from './document-spelling-commands'
 import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands, sheetCellNoteRange } from './sheet-cell-note-commands'
@@ -206,7 +216,7 @@ import type { PivotRecordSelection, PivotShowDataAsInfo, PivotTableModel } from 
 import { assertPivotReportEditPermission } from '../features/pivot/services/pivot-report-permissions.ts'
 import { synchronizeLinkedPivotChartReports } from '../features/pivot/services/pivot-chart-report-lifecycle.ts'
 import { registerSheetFillCommands } from './sheet-fill-commands.ts'
-import { registerSheetLifecycleCommands } from './sheet-lifecycle-commands.ts'
+import { captureSheetLifecycleCommandTarget, registerSheetLifecycleCommands } from './sheet-lifecycle-commands.ts'
 import { registerSheetGridlineCommands } from './sheet-gridline-commands.ts'
 import { captureSheetZoomTarget, registerSheetViewOperations } from './sheet-view-operations.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
@@ -3142,6 +3152,9 @@ export class OfficeStudio {
     disposeStudioAuxiliaryWorkers(this, id)
     disposeOfficeSignatureTasks(this, id); disposeStudioSignatureClients(this, id)
     if (this.workbooks.has(id)) {
+      clearSheetTabUiHosts(this, id)
+      clearSheetPivotChartUiHosts(this, id)
+      clearSheetPivotTableUiHosts(this, id)
       disposeSheetFilterPanelEditors(this, id)
       disposeSheetFunctionEditors(this, id)
       clearSheetWatermarkEditors(this, id)
@@ -3180,6 +3193,8 @@ export class OfficeStudio {
       clearDocumentShapeEditors(this, id)
       clearDocumentContentControlEditors(this, id)
       clearDocumentTableEditors(this, id)
+      clearDocumentWorkbenchUiEditors(this, id)
+      clearDocumentChartUiEditors(this, id)
       this.releaseDocumentWatermarkEditors(id)
       this.releaseDocumentPrintEditors(id)
       disposeDocumentImageEditors(this, id)
@@ -3217,6 +3232,11 @@ export class OfficeStudio {
     this.editor.parser.cancel()
     disposeSheetFilterPanelEditors(this); disposeSheetFunctionEditors(this)
     clearSheetShapeEditors(this); clearDocumentShapeEditors(this); clearDocumentContentControlEditors(this); clearDocumentTableEditors(this)
+    clearDocumentWorkbenchUiEditors(this)
+    clearDocumentChartUiEditors(this)
+    clearSheetTabUiHosts(this)
+    clearSheetPivotChartUiHosts(this)
+    clearSheetPivotTableUiHosts(this)
     disposeDocumentImageEditors(this); disposeDocumentHeaderFooterEditors(this); disposeDocumentHyperlinkEditors(this)
     cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this); disposeDocumentTocDialogEditors(this)
     disposeDocumentLatexTemplateEditors(this); disposeDocumentLatexPopupEditors(this)
@@ -3238,8 +3258,8 @@ export class OfficeStudio {
     const documentIds = [...this.documents.keys()]
     const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
     for (const cleanup of [disposePdfUnitsFor, disposeStudioParserClients, disposeStudioWriterClients, disposeStudioComputeClients, disposeStudioSignatureClients, disposeOfficeSignatureTasks, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
-      disposeSheetCellThreadEditor, disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
-      clearDocumentContentControlEditors, clearDocumentTableEditors,
+      disposeSheetCellThreadEditor, disposeSheetFunctionEditors, clearSheetTabUiHosts, clearSheetPivotChartUiHosts, clearSheetPivotTableUiHosts, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
+      clearDocumentContentControlEditors, clearDocumentTableEditors, clearDocumentWorkbenchUiEditors, clearDocumentChartUiEditors,
       disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
       cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors, disposeDocumentSpelling]) release(() => cleanup(this))
     this.releaseDocumentWatermarkEditors()
@@ -4043,6 +4063,9 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetViewOperations(this).dispose)
     this.stopModelSync.push(registerChartSheetCommands(this).dispose)
     this.stopModelSync.push(registerSheetLifecycleCommands(this).dispose, registerSheetGridlineCommands(this).dispose, registerSheetFreezeCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTabUiCommands(this).dispose)
+    this.stopModelSync.push(registerSheetPivotChartUiCommands(this).dispose)
+    this.stopModelSync.push(registerSheetPivotTableUiCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisDimensionCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisVisibilityCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisStructureCommands(this).dispose)
@@ -4538,10 +4561,13 @@ export class OfficeStudio {
         refreshPivotTable(model, requirePivot(model, input.pivotTableId))
       }, input, input.hostSheetId)
     })
-    this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string | number; area: PivotFieldArea; index?: number; separateInstance?: boolean } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-field', raw => {
+    this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string | number; area: PivotFieldArea; index?: number; instanceId?: string; separateInstance?: boolean } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-field', raw => {
       const input = clonePivotCommandInput(raw)
+      if (input.separateInstance !== undefined && typeof input.separateInstance !== 'boolean') throw new TypeError('透视字段新建独立实例标记必须为布尔值。')
+      if (input.instanceId !== undefined && (typeof input.instanceId !== 'string' || !input.instanceId.trim())) throw new TypeError('透视字段实例 ID 必须为非空字符串。')
+      if (input.instanceId !== undefined && input.separateInstance === true) throw new TypeError('透视字段实例 ID 与新建独立实例不能同时指定。')
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-field', 'Set pivot field', model => {
-        setPivotField(model, requirePivot(model, input.pivotTableId), input.fieldId, input.area, input.index, 'worksheet', input.separateInstance === true ? null : undefined)
+        setPivotField(model, requirePivot(model, input.pivotTableId), input.fieldId, input.area, input.index, 'worksheet', input.instanceId ?? (input.separateInstance === true ? null : undefined))
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldIds: string[] } & PivotReportCommandContext, boolean>('sheet.command.remove-pivot-field', raw => {
@@ -4817,6 +4843,8 @@ export class OfficeStudio {
     registerDocumentContentControlCommands(this)
     this.stopModelSync.push(registerDocumentContentControlRibbonCommands(this).dispose)
     this.stopModelSync.push(registerDocumentTableUiCommands(this).dispose)
+    this.stopModelSync.push(registerDocumentWorkbenchUiCommands(this).dispose)
+    this.stopModelSync.push(registerDocumentChartUiCommands(this).dispose)
     registerDocumentCustomXmlCommands(this)
     registerDocumentLatexCommands(this)
     registerDocumentImageCommands(this)
@@ -4840,6 +4868,7 @@ export class OfficeStudio {
     const currentPivot = current.pivotTables?.find((pivot) => pivot.id === pivotTableId)
     const revision = this.getWorkbookRevision(unitId), savepoint = this.editor.history.captureSavepoint(unitId),
       userId = this.currentUserId, navigation = this.workbenchNavigationGeneration
+    const guard = workbookCommandGuard(context)
     if (context) {
       if (context.expectedRevision !== undefined && (!Number.isSafeInteger(context.expectedRevision) || context.expectedRevision < 0)
         || context.expectedHistoryGeneration !== undefined && (!Number.isSafeInteger(context.expectedHistoryGeneration) || context.expectedHistoryGeneration <= 0)
@@ -4853,6 +4882,7 @@ export class OfficeStudio {
     }
     const assertCurrent = () => {
       this.assertAlive()
+      guard?.()
       if (context?.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '透视报告准备已取消')
       if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision
         || this.editor.history.captureSavepoint(unitId).generation !== savepoint.generation || this.currentUserId !== userId
@@ -5027,6 +5057,10 @@ export class OfficeStudio {
   }
 
   private commandKind(commandId: string, params: unknown): OfficeKind | undefined {
+    if (isSheetTabUiCommand(commandId)) return 'workbook'
+    if (isSheetPivotChartUiCommand(commandId)) return 'workbook'
+    if (isSheetPivotTableUiCommand(commandId)) return 'workbook'
+    if (isDocumentTableUiCommand(commandId) || isDocumentWorkbenchUiCommand(commandId) || isDocumentChartUiCommand(commandId)) return 'document'
     if (commandId === OFFICE_HISTORY_COMMANDS.docs) return 'document'
     if (commandId === OFFICE_HISTORY_COMMANDS.sheets) return 'workbook'
     if (Object.values(SHEET_INSTANCE_WATERMARK_COMMANDS).some(id => id === commandId)) return undefined
@@ -5043,6 +5077,10 @@ export class OfficeStudio {
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
     const tableUiTarget = captureDocumentTableUiCommandTarget(this, commandId, params)
     if (tableUiTarget) return tableUiTarget
+    const workbenchUiTarget = captureDocumentWorkbenchUiCommandTarget(this, commandId, params)
+    if (workbenchUiTarget) return workbenchUiTarget
+    const chartUiTarget = captureDocumentChartUiCommandTarget(this, commandId, params)
+    if (chartUiTarget) return chartUiTarget
     const contentControlRibbonTarget = captureDocumentContentControlRibbonCommandTarget(this, commandId, params)
     if (contentControlRibbonTarget) return contentControlRibbonTarget
     if (commandId === INVOKE_WORKBENCH_MENU) return workbenchMenuRegistryFor(this).captureInvocation(params)
@@ -5226,10 +5264,18 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    const pivotTableUiTarget = captureSheetPivotTableUiCommandTarget(this, commandId, params)
+    if (pivotTableUiTarget) return pivotTableUiTarget
+    const pivotChartUiTarget = captureSheetPivotChartUiCommandTarget(this, commandId, params)
+    if (pivotChartUiTarget) return pivotChartUiTarget
+    const tabUiTarget = captureSheetTabUiCommandTarget(this, commandId, params)
+    if (tabUiTarget) return tabUiTarget
     const activationTarget = captureSheetActivationTarget(this, commandId, params)
     if (activationTarget) return activationTarget
     const zoomTarget = captureSheetZoomTarget(this, commandId, params)
     if (zoomTarget) return zoomTarget
+    const lifecycleTarget = captureSheetLifecycleCommandTarget(this, commandId, params)
+    if (lifecycleTarget) return lifecycleTarget
     if (commandId === WORKBOOK_WINDOW_COMMANDS.set) {
       const input = workbookWindowsCommandInput(params), unitId = input.unitId, model = this.getWorkbookModel(unitId)
       if (!model) throw new Error(`Workbook not found: ${unitId}`)
@@ -5251,9 +5297,11 @@ export class OfficeStudio {
         revision = this.getWorkbookRevision(unitId), history = this.editor.history.units[unitId],
         generation = source ? this.editor.history.captureSavepoint(unitId).generation : undefined,
         navigation = this.workbenchNavigationGeneration, userId = this.currentUserId
+      const guard = workbookCommandGuard(params)
       const host = initial.dto && typeof initial.dto === 'object' && 'host' in initial.dto ? initial.dto.host : undefined
       return { unitId, assertCurrent: () => {
         this.assertAlive()
+        guard?.()
         const current = pivotCommandParts(params)
         if (current.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '透视命令已取消')
         if (current.signal !== initial.signal || workbookCommandParamsSignature(current.dto) !== signature

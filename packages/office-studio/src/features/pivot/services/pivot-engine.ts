@@ -49,8 +49,11 @@ import { clearPivotFieldFilterState, clearPivotReportFilterState, compilePivotDa
   normalizePivotLabelConditionFilter, normalizePivotRecordSelection, normalizePivotValueFilter, pivotFilterSourceKey,
   replacePivotFilterCategory, testPivotNumericFilter } from './pivot-filter-predicate.ts'
 export { getPivotFieldFilterCategories, hasPivotMultipleFilters } from './pivot-filter-predicate.ts'
-import { adjustPivotValuesIndexForFieldEdit, expandPivotValuesAxisSteps, getPivotValuesLayout, normalizePivotValuesPosition,
+import { adjustPivotValuesIndexForFieldEdit, expandPivotValuesAxisSteps, normalizePivotValuesPosition,
   retainPivotValuesIndexAfterRemoval } from './pivot-values-position.ts'
+import { assertPivotTableLayoutOptions } from './pivot-table-layout-options.ts'
+import { preparePivotTableCellPresentation } from './pivot-table-cell-style.ts'
+import { pivotTableCellCollapseTarget, pivotTableFilterCells, pivotTableReportLayout } from './pivot-table-report-layout.ts'
 export { getPivotValuesPosition } from './pivot-values-position.ts'
 
 export interface PivotSourceFieldInfo {
@@ -325,6 +328,9 @@ export function setPivotField(
   instanceId?: string | null,
 ): void {
   if (!['row', 'column', 'filter', 'value', 'hidden'].includes(area)) throw new TypeError('Invalid pivot field area')
+  if (instanceId !== undefined && instanceId !== null && (typeof instanceId !== 'string' || !instanceId.trim())) {
+    throw new TypeError('Pivot field instance ID must be a nonempty string')
+  }
   const info = resolveField(workbook, pivot, fieldIdOrIndex)
   const matchingSource = (field: PivotFieldModel) => field.sourceFieldId === info.fieldId || field.sourceColumn === info.sourceColumn
   const existing = typeof instanceId === 'string' ? requirePivotField(pivot, instanceId)
@@ -406,6 +412,7 @@ export function resetPivotFields(workbook: WorkbookModel, pivot: PivotTableModel
 }
 
 export function setPivotOptions(workbook: WorkbookModel, pivot: PivotTableModel, options: Partial<PivotTableOptions>, mode: PivotRefreshMode = 'worksheet'): void {
+  assertPivotTableLayoutOptions(options)
   if (options.valuePosition !== undefined || options.valueIndex !== undefined) {
     normalizePivotValuesPosition(options.valuePosition === undefined ? pivot.options.valuePosition : options.valuePosition,
       options.valueIndex === undefined ? pivot.options.valueIndex === undefined ? -1 : pivot.options.valueIndex : options.valueIndex)
@@ -415,7 +422,7 @@ export function setPivotOptions(workbook: WorkbookModel, pivot: PivotTableModel,
   }
   if (options.layout !== undefined && !['compact', 'outline', 'tabular'].includes(options.layout)) throw new TypeError('Invalid pivot table layout')
   const next = { ...pivot.options }
-  for (const key of ['repeatRowLabels', 'showRowGrandTotal', 'showColGrandTotal', 'showRowSubtotals', 'showColSubtotals', 'valuePosition', 'valueIndex', 'allowMultipleFilters', 'layout'] as const) {
+  for (const key of ['repeatRowLabels', 'repeatColLabels', 'rowSubtotalPosition', 'pageWrap', 'pageOverThenDown', 'showRowGrandTotal', 'showColGrandTotal', 'showRowSubtotals', 'showColSubtotals', 'valuePosition', 'valueIndex', 'allowMultipleFilters', 'layout'] as const) {
     if (key === 'allowMultipleFilters' && options[key] === false && next[key] === undefined) continue
     if (key === 'valueIndex' && options[key] === -1) { delete next.valueIndex; continue }
     if (options[key] !== undefined) Object.assign(next, { [key]: options[key] })
@@ -519,25 +526,13 @@ export function setPivotCollapse(workbook: WorkbookModel, pivot: PivotTableModel
 export function setPivotCellCollapse(workbook: WorkbookModel, pivot: PivotTableModel, row: number, col: number, collapse: boolean): void {
   validateIndex(row, 'pivot worksheet row')
   validateIndex(col, 'pivot worksheet column')
+  if (typeof collapse !== 'boolean') throw new TypeError('Pivot collapse state must be boolean')
   if (!pivot.outputRange || !contains(pivot.outputRange, row, col)) throw new RangeError('Cell is outside the pivot report')
-  const rowOffset = row - pivot.outputRange.startRow, colOffset = col - pivot.outputRange.startCol
-  const axes = pivot.axisOutput ?? calculatePivotReport(workbook, pivot)
-  const valueLayout = getPivotValuesLayout(pivot)
-  const rowItem = axes.rowAxis.find(item => item.index === rowOffset)
-  const columnItem = axes.columnAxis.find(item => item.index === colOffset)
-  const fieldAt = (index: number, area: PivotAxisArea) => {
-    if (area !== valueLayout.area) return index
-    return index === valueLayout.index ? -1 : index - Number(index > valueLayout.index)
-  }
-  const area = rowItem && !columnItem ? 'row' : columnItem && !rowItem ? 'column' : undefined
-  const item = area === 'row' ? rowItem : columnItem
-  const compactLabels = pivot.options.layout === 'compact' && area === 'row'
-  const compactLabelColumn = Number(valueLayout.area === 'row' && valueLayout.index === 0)
-  const field = compactLabels
-    ? (colOffset === compactLabelColumn ? pivot.fields.find(candidate => candidate.id === item?.fieldId) : undefined)
-    : area && sortedFields(pivot, area)[fieldAt(area === 'row' ? colOffset : rowOffset, area)]
-  if (!item || !field || !Object.hasOwn(item.fieldFilters, field.id)) throw new RangeError('Cell does not contain a collapsible pivot member')
-  setPivotCollapse(workbook, pivot, field.id, collapse, String(item.fieldFilters[field.id] ?? ''))
+  const retained = pivot.axisOutput
+  const axes = retained && (retained.rowAxis.length || retained.columnAxis.length) ? retained : calculatePivotReport(workbook, pivot)
+  const target = pivotTableCellCollapseTarget(pivot, row, col, axes)
+  if (!target) throw new RangeError('Cell does not contain a collapsible pivot member')
+  setPivotCollapse(workbook, pivot, target.field.id, collapse, String(target.item.fieldFilters[target.field.id] ?? ''))
 }
 
 /** Full configuration can atomically reset or remap the hierarchy alongside new fields/grouping. */
@@ -870,6 +865,22 @@ export function setPivotNumberGroup(workbook: WorkbookModel, pivot: PivotTableMo
 export function setPivotDateGroupingMode(workbook: WorkbookModel, pivot: PivotTableModel, groupingMode: PivotDateGroupingMode, mode: PivotRefreshMode = 'worksheet'): void {
   if (groupingMode !== 'derived' && groupingMode !== 'excelLike') throw new TypeError(`Invalid pivot date grouping mode: ${groupingMode}`)
   if ((pivot.dateGroupingMode ?? 'derived') === groupingMode) return
+  const grouped = new Set(pivot.fields.filter(field => field.dateGroupType !== undefined).map(field => field.id))
+  pivot.fields = pivot.fields.map(field => {
+    if (!grouped.has(field.id)) return field
+    const next = { ...field }
+    delete next.dateGroupType
+    delete next.groupedItems
+    delete next.partialItems
+    delete next.selectedItems
+    delete next.labelFilter
+    return next
+  })
+  if (pivot.collapseInfo && grouped.size) {
+    const retained = { ...pivot.collapseInfo }
+    for (const id of grouped) delete retained[id]
+    pivot.collapseInfo = retained
+  }
   pivot.dateGroupingMode = groupingMode
   refreshPivotTable(workbook, pivot, mode)
 }
@@ -939,7 +950,7 @@ export function applyPivotCalculation(workbook: WorkbookModel, pivot: PivotTable
     pivot.outputRange = undefined
     pivot.generatedCellKeys = []
     pivot.drillDownMap = {}
-    pivot.axisOutput = { rowAxis: [], columnAxis: [] }
+    pivot.axisOutput = { rowAxis: [], columnAxis: [], headerRows: 0 }
     return { generatedCellKeys: [], drillDownMap: {} }
   }
   const output = {
@@ -951,6 +962,10 @@ export function applyPivotCalculation(workbook: WorkbookModel, pivot: PivotTable
   ensureNoOutputConflict(workbook, pivot, output, target)
   removeGeneratedCells(target, pivot)
   const generatedCellKeys: string[] = []
+  const presentation = preparePivotTableCellPresentation(pivot, result)
+  const filterFields = new Map(pivotTableFilterCells({ ...pivot, outputRange: output,
+    axisOutput: { rowAxis: result.rowAxis, columnAxis: result.columnAxis, headerRows: result.headerRows } })
+    .map(cell => [`${cell.row}:${cell.col}`, cell.field.id]))
   for (let row = 0; row < result.values.length; row++) {
     for (let col = 0; col < result.values[row]!.length; col++) {
       const targetRow = output.startRow + row
@@ -959,12 +974,15 @@ export function applyPivotCalculation(workbook: WorkbookModel, pivot: PivotTable
       const cell = createCell(targetRow, targetCol, result.values[row]![col] ?? null)
       const numberFormat = result.numberFormats[`${row}:${col}`]
       const indent = result.indentLevels[`${row}:${col}`]
-      cell.authoredStyle = { ...(row < result.headerRows ? { font: { bold: true } } : {}),
+      cell.authoredStyle = { ...presentation.style(row, col),
         ...(numberFormat ? { numberFormat } : {}), ...(indent ? { indent } : {}) }
       cell.style = resolveSheetCellStyle(target, targetRow, targetCol, cell, workbook)
       cell.styleMaterialized = true
       cell.display = formatSheetValue(cell.value, cell.style.numberFormat, workbook.date1904) ?? cell.display
-      cell.metadata = { pivotTableId: pivot.id, pivotGenerated: true }
+      const pageFieldId = presentation.pageField(row, col)
+      const filterFieldId = filterFields.get(key)
+      cell.metadata = { pivotTableId: pivot.id, pivotGenerated: true, ...(pageFieldId ? { pivotPageFieldId: pageFieldId } : {}),
+        ...(filterFieldId ? { pivotFilter: true, pivotFieldId: filterFieldId } : {}) }
       target.cells[key] = cell
       generatedCellKeys.push(key)
     }
@@ -972,7 +990,7 @@ export function applyPivotCalculation(workbook: WorkbookModel, pivot: PivotTable
   pivot.outputRange = output
   pivot.generatedCellKeys = generatedCellKeys
   pivot.drillDownMap = result.drillDownMap
-  pivot.axisOutput = { rowAxis: result.rowAxis, columnAxis: result.columnAxis }
+  pivot.axisOutput = { rowAxis: result.rowAxis, columnAxis: result.columnAxis, headerRows: result.headerRows }
   return { outputRange: output, generatedCellKeys, drillDownMap: result.drillDownMap }
 }
 
@@ -1021,6 +1039,7 @@ function cachedPivotCalculation(workbook: WorkbookModel, pivot: PivotTableModel)
 }
 
 function validatePivotCalculationConfig(workbook: WorkbookModel, pivot: PivotTableModel) {
+  assertPivotTableLayoutOptions(pivot.options)
   getPivotSourceFields(workbook, pivot)
   const collapseInfo = normalizePivotCollapseInfo(pivot, pivot.collapseInfo ?? {})
   for (const field of pivot.fields) if (field.showDataAs !== undefined) {
@@ -1126,9 +1145,8 @@ function* buildPivotOutputSteps(workbook: WorkbookModel, pivot: PivotTableModel,
       !Object.hasOwn(filters, field.id) || Object.is(group.values[level], filters[field.id])))
     return [...new Set(peers.map(group => group.values[index] ?? null))]
   }
-  const valuesLayout = getPivotValuesLayout(pivot), valueRows = valuesLayout.area === 'row', valueIndex = valuesLayout.index
-  const compact = pivot.options.layout === 'compact' && rows.length > 0
-  const subtotalAtTop = compact || pivot.options.layout === 'outline'
+  const layout = pivotTableReportLayout(pivot), { valueRows, valueColumns, valueIndex, compact } = layout
+  const subtotalAtTop = compact || pivot.options.layout === 'outline' && pivot.options.rowSubtotalPosition !== 'bottom'
   const emptyGroup = (): Group => ({ values: [], key: '[]', memberValues: {} })
   const rowAxis = rows.length ? (yield* projectPivotAxisSteps(rowGroups, rows, collapseInfo, pivot.options.showRowSubtotals, subtotalAtTop, compact)) : [{ group: emptyGroup() }]
   const colAxis = columns.length ? (yield* projectPivotAxisSteps(colGroups, columns, collapseInfo, pivot.options.showColSubtotals)) : [{ group: emptyGroup() }]
@@ -1141,9 +1159,8 @@ function* buildPivotOutputSteps(workbook: WorkbookModel, pivot: PivotTableModel,
   const outputRows: OutputRow[] = valueRows ? (yield* expandPivotValuesAxisSteps(rowScopes, values, valueIndex)) : rowScopes
   const outputColumns: OutputColumn[] = valueRows ? colScopes : (yield* expandPivotValuesAxisSteps(colScopes, values, valueIndex))
 
-  const headerRows = Math.max(1, columns.length + (valueRows ? 0 : 1))
-  const rowHeaderCount = (compact ? 1 : rows.length) + Number(valueRows)
-  const width = rowHeaderCount + outputColumns.length
+  const { page, pageOffset, headerRows, rowHeaderCount } = layout
+  const width = Math.max(page.columns, rowHeaderCount + Math.max(outputColumns.length, columns.length + Number(valueColumns)))
   // Allocate both the header and detail rows before populating the sparse output.
   // Pivot output is a rectangular range even when a field has no matching records.
   const outputCells = (headerRows + outputRows.length) * width
@@ -1157,10 +1174,23 @@ function* buildPivotOutputSteps(workbook: WorkbookModel, pivot: PivotTableModel,
   const drillDownMap: Record<string, PivotDrillDownEntry> = {}
   const numberFormats: Record<string, string> = {}
   const indentLevels: Record<string, number> = {}
-  const compactLabelColumn = Number(valueRows && valueIndex === 0)
-  const valueColumn = compact ? 1 - compactLabelColumn : valueIndex
-  const rowLabelColumn = (index: number): number => index + (valueRows && index >= valueIndex ? 1 : 0)
-  const columnLabelRow = (level: number): number => level + (!valueRows && level >= valueIndex ? 1 : 0)
+  for (const item of page.fields) {
+    matrix[item.row]![item.column] = item.field.displayName ?? item.field.name
+    const selected = item.field.groupedItems ?? item.field.selectedItems
+    // The fixed page view stores a value only for a single manual member.
+    // Record/condition filters remain a status instead of an invented caption.
+    if (selected?.length === 1 && !item.field.recordSelection) matrix[item.row]![item.column + 1] = selected[0]!
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
+  }
+  const { compactLabelColumn, valueColumn, rowLabelColumn, columnMemberRow: columnLabelRow } = layout
+  if (columns.length) {
+    if (compact) matrix[pageOffset]![rowHeaderCount] = 'Column Labels'
+    else {
+      columns.forEach((field, index) => { matrix[pageOffset]![layout.columnTitleColumn(index)] = field.displayName ?? field.name })
+      if (valueColumns) matrix[pageOffset]![rowHeaderCount + valueIndex] = 'Values'
+    }
+    if (values.length === 1 && rowHeaderCount > 0) matrix[pageOffset]![0] = values[0]!.displayName ?? values[0]!.name
+  }
   if (compact) matrix[headerRows - 1]![compactLabelColumn] = 'Row Labels'
   else rows.forEach((field, index) => { matrix[headerRows - 1]![rowLabelColumn(index)] = field.displayName ?? field.name })
   if (valueRows) matrix[headerRows - 1]![valueColumn] = 'Values'
@@ -1173,18 +1203,26 @@ function* buildPivotOutputSteps(workbook: WorkbookModel, pivot: PivotTableModel,
       const targetHeaderRow = columnLabelRow(level)
       if (outputColumn.total) matrix[targetHeaderRow]![targetColumn] = level === 0 ? 'Grand total' : null
       else if (outputColumn.subtotalLevel === level) matrix[targetHeaderRow]![targetColumn] = `${value ?? ''} Total`
-      else matrix[targetHeaderRow]![targetColumn] = value
+      else {
+        const previous = outputColumns[colIndex - 1]
+        const repeats = previous?.group && outputColumn.group && previous.subtotalLevel !== level
+          && (!valueRows && valueIndex <= level ? previous.valueFieldId === outputColumn.valueFieldId : true)
+          && outputColumn.group.values.slice(0, level + 1).length === level + 1
+          && outputColumn.group.values.slice(0, level + 1).every((label, depth) => Object.is(label, previous.group!.values[depth]))
+        const branch = level < columns.length - 1 && outputColumn.collapsedLevel !== level
+        matrix[targetHeaderRow]![targetColumn] = repeats && (!pivot.options.repeatColLabels || !branch) ? null : value
+      }
     })
-    if (!valueRows) matrix[valueIndex]![targetColumn] = outputColumn.total
+    if (valueColumns || !columns.length && !valueRows) matrix[columns.length ? layout.columnValueRow : pageOffset]![targetColumn] = outputColumn.total
       ? (outputColumn.valueFieldId ? displayValueField(byId.get(outputColumn.valueFieldId)!, values.length) : 'Grand total')
       : outputColumn.valueFieldId ? displayValueField(byId.get(outputColumn.valueFieldId)!, values.length) : 'Value'
-    else if (headerRows === 1) matrix[0]![targetColumn] = columns.length ? outputColumn.group?.values[0] ?? null : 'Value'
+    else if (!columns.length) matrix[pageOffset]![targetColumn] = 'Value'
   }
-  if (columns.length && !valueRows && values.length > 1) {
+  if (columns.length && valueColumns) {
     for (let i = 0; i < outputColumns.length; i++) {
       if (++work % PIVOT_PLAN_CHUNK === 0) yield
       const outputColumn = outputColumns[i]!
-      if (outputColumn.total) matrix[valueIndex]![rowHeaderCount + i] = `Grand total ${displayValueField(byId.get(outputColumn.valueFieldId!)!, values.length)}`
+      if (outputColumn.total) matrix[layout.columnValueRow]![rowHeaderCount + i] = `Grand total ${displayValueField(byId.get(outputColumn.valueFieldId!)!, values.length)}`
     }
   }
 

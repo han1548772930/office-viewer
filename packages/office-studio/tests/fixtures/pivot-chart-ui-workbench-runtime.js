@@ -8,6 +8,7 @@ import { toExcelWorkbookView } from '../../src/services/excelViewAdapter.ts'
 import { getSheetDrawingSelection, setSheetDrawingSelection } from '../../src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '../../src/platform/workbench-display.ts'
 import ExcelWorkbench from '../../src/components/ExcelWorkbench.vue'
+import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
 import { pivotChartUIIds as ids, pivotChartUIRange as sourceRange, pivotChartUIWorkbook } from './pivot-chart-ui-fixture.js'
 
 // Real Ant/Canvas/Facade/history fixture. Command delays release into the actual host dispatch.
@@ -25,6 +26,8 @@ async function settled() { await nextTick(); await new Promise(resolve => reques
 function state() {
   const value = model(), history = studio().editor.history.units[value.id]
   return { model: json(value), revision: studio().getWorkbookRevision(value.id), userId: studio().currentUserId,
+    navigationGeneration: studio().workbenchNavigationGeneration,
+    cellSelections: Object.fromEntries(value.sheets.map(sheet => [sheet.id, json(studio().getSelectionState(value.id, sheet.id))])),
     generation: studio().editor.history.captureSavepoint(value.id).generation,
     selection: json(getSheetDrawingSelection(studio(), value.id, value.activeSheetId)),
     history: { undo: history?.undo.length ?? 0, redo: history?.redo.length ?? 0, dirty: studio().editor.history.isDirty(value.id) },
@@ -38,6 +41,9 @@ async function release() {
 async function mount(options = {}) {
   await release(); commands.length = notices.length = 0; dark.value = options.dark ?? false; variant.value = options.variant ?? 'classic'
   slot.value = new OfficeStudio({ workbook: options.model ?? pivotChartUIWorkbook(options), currentUserId: options.currentUserId })
+  for (const [sheetId, ratio] of Object.entries(options.zoomRatios ?? {})) {
+    if (!studio().setWorksheetZoomRatio(unitId(), sheetId, ratio)) throw new Error('Fixture worksheet zoom was rejected')
+  }
   view.value = toExcelWorkbookView(model())
   stopView = watch(() => slot.value?.editor.workbook.model, value => { if (value) view.value = toExcelWorkbookView(value) }, { flush: 'sync' })
   studio().events.addEvent('CommandExecuted', event => commands.push({ id: event.id, params: json(event.params ?? {}) }))
@@ -51,6 +57,16 @@ async function mount(options = {}) {
   app.mount('#app'); await settled(); return state()
 }
 window.pivotChartUIFixture = { ids, sourceRange, mount, state,
+  cellPoint(row, column, zoomRatio) {
+    const root = document.querySelector('.spreadsheet-canvas'), selected = document.querySelector('.sheet-tabs [role="tab"][aria-selected="true"]'),
+      sheetId = selected?.getAttribute('data-sheet-id'), sheet = toExcelWorkbookView(model()).sheets.find(item => item.id === sheetId),
+      scroll = root?.querySelector('.canvas-scroll')
+    if (!root || !sheet || !scroll) throw new Error('Fixture has no displayed Canvas sheet')
+    const zoom = zoomRatio ?? studio().getWorksheetZoomRatio(unitId(), sheet.id)
+    const box = root.getBoundingClientRect(), rect = new SpreadsheetGeometry(sheet).cellRect(row, column, {
+      width: box.width, height: box.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom })
+    return { x: box.left + rect.x + rect.width / 2, y: box.top + rect.y + rect.height / 2 }
+  },
   async open(chartId = ids.owned, extra = {}) {
     if (chartId) {
       const chart = model().charts.find(chart => chart.id === chartId)
@@ -75,6 +91,24 @@ window.pivotChartUIFixture = { ids, sourceRange, mount, state,
   async selectSourceRange() {
     book().setActiveSheet(ids.source); book().getSheetBySheetId(ids.source).getRange('D3:H7').activate()
     view.value = toExcelWorkbookView(model()); await settled(); return state()
+  },
+  async selectPivotTableCell(id = ids.primary) {
+    const pivot = model().pivotTables.find(item => item.id === id)
+    if (!pivot?.outputRange) throw new Error('Fixture pivot report has no output')
+    book().setActiveSheet(pivot.anchor.subUnitId)
+    book().getActiveSheet().getRange({ startRow: pivot.outputRange.startRow, endRow: pivot.outputRange.startRow,
+      startColumn: pivot.outputRange.startCol, endColumn: pivot.outputRange.startCol }).activate()
+    setSheetDrawingSelection(studio(), unitId(), pivot.anchor.subUnitId, [])
+    view.value = toExcelWorkbookView(model()); await settled(); return state()
+  },
+  async executePivotChartUi(id, input = {}) {
+    const result = await book().executePivotChartUiCommand(id, input); await settled(); return { result, ...state() }
+  },
+  cancelPivotChartUiOnce(id) {
+    const registration = studio().events.addEvent('BeforeCommandExecute', event => {
+      if (event.id !== id) return
+      registration.dispose(); event.cancel = true
+    })
   },
   async selectChart(id = ids.owned) {
     const chart = book().getPivotChartById(id).getInfo(); book().setActiveSheet(chart.sheetId)

@@ -9,7 +9,7 @@ import { createPivotChartDraft, createPivotChartPanelDraft, pivotChartCreateInfo
   readPivotChartPanelSource, readPivotChartDraftFieldItems, pivotChartFieldsFromReport, pivotChartPanelInputFromDraft,
   resetPivotChartDraftMapping, canConfigurePivotChartPanel, canViewPivotChartPanelSource,
   PIVOT_CHART_CREATION_MODES, pivotChartCreateOptions, pivotChartCreateOptionsError, setPivotChartDraftControls,
-  type PivotChartCreationDraft, type PivotChartDraft, type PivotChartPanelOpenInput, type PivotChartPanelSource } from '../../features/pivot/services/pivot-chart-panel-state'
+  type PivotChartCreationDraft, type PivotChartCreationMode, type PivotChartDraft, type PivotChartPanelOpenInput, type PivotChartPanelSource } from '../../features/pivot/services/pivot-chart-panel-state'
 import { capturePivotTablePanelOwner, readPivotTablePanelWorkbook, type PivotTablePanelHostContext,
   type PivotTablePanelOwner, type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
 import { PIVOT_CHART_COMMANDS } from '../../features/pivot/services/pivot-chart-api-types.ts'
@@ -32,7 +32,8 @@ import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
 const props = withDefaults(defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; active?: boolean;
   standalone?: PivotTablePanelStandaloneContext; pivotTableId?: string; chartId?: string;
-  sourceKind?: 'range' | 'pivotTable'; sourceSheetId?: string; sourceRange?: CellRange; initialFieldId?: string }>(), { active: true })
+  sourceKind?: 'range' | 'pivotTable'; sourceSheetId?: string; sourceRange?: CellRange; initialFieldId?: string;
+  createMode?: PivotChartCreationMode; pivotTableSheetId?: string; pivotTableAddress?: string; sidebar?: boolean }>(), { active: true })
 const emit = defineEmits<{ 'update:open': [value: boolean]; 'busy-change': [value: boolean]; 'owner-change': [owner: PivotTablePanelOwner]; applied: [chartId: string]; closed: [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
@@ -70,6 +71,10 @@ const inputDisabled = computed(() => busy.value || !composing.value && (!canConf
 const showAsReport = computed(() => sourceReady.value && source.value ? pivotChartDraftShowDataAsReport(source.value.report, draft.value.fieldsConfig) : undefined)
 const showAsInvalid = computed(() => draft.value.fieldsConfig.fields.some(field => field.area === 'value' && showAsValidity.value[field.id] === false))
 const panelStyle = computed(() => ({ color: token.value.colorText, backgroundColor: token.value.colorBgElevated, '--panel-border': token.value.colorBorderSecondary }))
+const surfaceProps = computed(() => props.sidebar ? { role: 'complementary', 'aria-label': t('sheet.pivot-chart.insert', '数据透视图'),
+  class: 'pivot-chart-sidebar', style: panelStyle.value } : { open: props.open, title: t('sheet.pivot-chart.title', '透视图'),
+  width: 860, footer: null, rootStyle: panelStyle.value, mask: { closable: !composing.value && !filterOpen.value },
+  keyboard: !composing.value && !filterOpen.value, closable: !composing.value, focusTriggerAfterClose: false, afterOpenChange: opened })
 const sourceRevision = computed(() => JSON.stringify([modelRevision.value, owner.value?.revision, owner.value?.historyGeneration,
   panelUserId.value, sourceKeyRead.value, draft.value.fieldsConfig, draft.value.createMode, draft.value.pivotTableSheetId, draft.value.pivotTableAddress]))
 const pivotOptions = computed(() => pivotTables.value.map((pivot, index) => ({ value: pivot.id,
@@ -121,7 +126,8 @@ const { projection: preview, loading: sourceLoading, assertReady, reload } = use
 
 function openInput(): PivotChartPanelOpenInput {
   return { chartId: props.chartId, pivotTableId: props.pivotTableId, sourceKind: props.sourceKind,
-    sourceSheetId: props.sourceSheetId, sourceRange: props.sourceRange }
+    sourceSheetId: props.sourceSheetId, sourceRange: props.sourceRange, createMode: props.createMode,
+    pivotTableSheetId: props.pivotTableSheetId, pivotTableAddress: props.pivotTableAddress }
 }
 function invalidate(): void {
   mutation?.abort(); mutation = undefined; owner.value?.revoke()
@@ -352,9 +358,11 @@ function opened(value: boolean): void { if (value) locateInitialField(); else if
 function message(reason: unknown): string { return reason instanceof Error ? reason.message : String(reason) }
 
 watch([() => props.open, () => props.chartId, () => props.pivotTableId, () => props.sourceKind, () => props.sourceSheetId,
-  () => props.sourceRange, () => props.workbookId, () => props.sheetId, () => props.studio, () => props.standalone, () => props.active], ([open]) => {
+  () => props.sourceRange, () => props.createMode, () => props.pivotTableSheetId, () => props.pivotTableAddress,
+  () => props.workbookId, () => props.sheetId, () => props.studio, () => props.standalone, () => props.active], ([open]) => {
   if (open) load()
   else if (!composing.value) invalidate()
+  if (props.sidebar) void nextTick(() => opened(Boolean(open)))
 }, { immediate: true })
 watch(busy, value => emit('busy-change', value), { immediate: true, flush: 'sync' })
 watch(() => props.initialFieldId, () => { if (props.open) locateInitialField() })
@@ -382,9 +390,9 @@ onScopeDispose(() => { disposed = true; invalidate() })
 </script>
 
 <template>
-  <Modal :open="open" :title="t('sheet.pivot-chart.title', '透视图')" :width="860" :footer="null" :root-style="panelStyle"
-    :mask="{ closable: !composing && !filterOpen }" :keyboard="!composing && !filterOpen" :closable="!composing"
-    :focus-trigger-after-close="false" @cancel="close" :after-open-change="opened">
+  <component :is="sidebar ? 'aside' : Modal" v-show="!sidebar || open" v-bind="surfaceProps" @cancel="close">
+    <header v-if="sidebar" class="pivot-chart-sidebar-header"><strong>{{ t('sheet.pivot-chart.insert', '数据透视图') }}</strong>
+      <Button type="text" :aria-label="t('common.close', '关闭')" :disabled="composing" @click="close">×</Button></header>
     <div ref="panelElement">
     <Form layout="vertical" class="pivot-chart-panel" :style="panelStyle" data-testid="pivot-chart-panel" @submit.prevent="mutate('apply')"
       @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
@@ -426,7 +434,7 @@ onScopeDispose(() => { disposed = true; invalidate() })
       </footer>
     </Form>
     </div>
-  </Modal>
+  </component>
   <Modal :open="open && filterOpen" title="标签筛选" :width="480" :footer="null" :root-style="panelStyle" :mask="{ closable: false }"
     :keyboard="!composing" :focus-trigger-after-close="true" @cancel="closeFilter">
     <Form layout="vertical" class="pivot-chart-filter" :style="panelStyle" @submit.prevent="saveFilter" @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
@@ -449,4 +457,8 @@ onScopeDispose(() => { disposed = true; invalidate() })
 .pivot-chart-filter { display: grid; gap: 12px; min-width: 0; }
 .pivot-chart-appearance, .pivot-chart-controls { display: grid; gap: 14px; min-width: 0; }
 .pivot-chart-controls { padding-top: 12px; border-top: 1px solid var(--panel-border); }
+.pivot-chart-sidebar { display: flex; flex-direction: column; width: 100%; min-width: 0; height: 100%; }
+.pivot-chart-sidebar-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--panel-border); }
+.pivot-chart-sidebar > div { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
+.pivot-chart-sidebar .pivot-chart-panel { max-height: none; overflow-y: visible; padding-right: 0; }
 </style>
