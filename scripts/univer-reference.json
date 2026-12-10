@@ -1,0 +1,17 @@
+{
+  "version": "1.6.3",
+  "tag": "v1.6.3",
+  "commit": "fbd23961232b6704a14c4ff91ab567f20d89023e",
+  "repository": "https://github.com/dream-num/univer.git",
+  "referenceDirectory": "../univer-reference",
+  "cacheDirectory": ".codex-artifacts/univer-1.6.3",
+  "productFamilies": ["sheets", "docs", "pdfs"],
+  "excludedProductFamilies": ["bases", "boards", "slides"],
+  "sharedRoots": {
+    "@univerjs-pro/chart-embed": "Sheets / Docs embedded charts",
+    "@univerjs-pro/embed-ui": "Sheets / Docs embedded units and shared UI",
+    "@univerjs-pro/embed-unit-ui": "Sheets / Docs embedded unit controls",
+    "@univerjs-pro/ink-ui": "Sheets / Docs freehand drawing",
+    "@univerjs-pro/resources-ui": "Sheets / Docs shared resource controls"
+  }
+}

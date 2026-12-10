@@ -18,10 +18,11 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = ROOT / ".research.local" / "univer"
-VERSION = "1.5.2"
-COMMIT = "6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68"
-REFERENCE = Path("E:/rust_test/univer")
+CONFIG = json.loads((ROOT / "scripts/univer-reference.json").read_text(encoding="utf-8"))
+CACHE = ROOT / ".research.local" / ("univer-" + CONFIG["version"])
+VERSION = CONFIG["version"]
+COMMIT = CONFIG["commit"]
+REFERENCE = (ROOT / CONFIG["referenceDirectory"]).resolve()
 
 
 def fetch(url, destination):

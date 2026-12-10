@@ -8,9 +8,9 @@
 
 ## 当前批次：固定版本入口复核（实现中，未验收）
 
-- **清点基线**：OSS 工作台审计和 grid 排位脚本现从参考库按固定提交 `git show` 取源，不再读取浮动 HEAD 或其他版本缓存。见本机 `.codex-artifacts/univer-1.5.2/{oss-ribbon.json,ribbon-source-inventory.md}`。本次识别 Sheets 常规根 63、Docs 常规根 38 / 上下文根 7；1.5.2 PDF UI 制品识别到常规根声明 23 / 上下文根 5，另有 2 个 schema 表达式未解析。注册声明不等于实际可见按钮或已交付功能；响应式条件和各宿主启用的插件仍需逐入口追踪。
-- **PDF 插入**：对照同版 `pdfs-ui` 的 `N_/es/Ku/ju` 和 `pdfs` 的 `Xg/Yg`。段落、列表、表格与文本框共用点按、拖绘、键盘和从功能区拖入当前页的放置流程；先按未旋转页的物理尺寸算框，再投影到 Canvas。表格尺寸选择为 8 行 × 10 列，默认 3 行 4 列，手动输入每轴 1–50；不改 Facade 表格数据上限。列表 12 项预设实际传入对象模型。落点、旋转页、触控滚动、编辑焦点、撤销和原生重开仍待最后验证。
-- **PDF 状态栏与视口**：按 `pdfs-ui Jl/Kl/Ml/Nl/jl` 复核，页码停输 500 ms 或 Enter/失焦提交；PDF 状态栏 35–400%，预设 50/80/100/130/150/200/250%。Ctrl/⌘ 滚轮使用 PDF 的指数倍率与指针锚点；单页模式只在垂直边界翻页。此处取代借用 Docs 滚轮规则的旧依据；公开命令已有倍率范围未收窄。三端滑轨的 100% 中点、拖动提交时序另行核对；这些变更未跑浏览器或性能验证。
+- **清点基线**：参考基线已切换到 Univer **1.6.3** / `fbd23961232b6704a14c4ff91ab567f20d89023e`，OSS 工作台审计和 grid 排位脚本按该固定提交 `git show` 取源。发行包位于 `.codex-artifacts/univer-1.6.3`，原始归档、版本、来源、SHA-256、registry SHA-512、依赖链及排除项见 `retained-packages.json` 和 `registry-inventory.json`；只保留 Excel、Docs、PDF 相关产品及共享包。原 `univer-1.5.2` 缓存已退役删除。此前的 Sheets 常规根 63、Docs 常规根 38 / 上下文根 7，以及 PDF 常规根声明 23 / 上下文根 5、2 个未解析 schema 表达式均为 **1.5.2 历史记录**，不作为新版清点结果。1.6.3 的 Pro REA、逐入口行为、响应式条件及实际宿主装配仍待重新核对，未验收。
+- **PDF 插入（历史实现，待 1.6.3 复核）**：此前对照 1.5.2 版 `pdfs-ui` 的 `N_/es/Ku/ju` 和 `pdfs` 的 `Xg/Yg`。段落、列表、表格与文本框共用点按、拖绘、键盘和从功能区拖入当前页的放置流程；先按未旋转页的物理尺寸算框，再投影到 Canvas。表格尺寸选择为 8 行 × 10 列，默认 3 行 4 列，手动输入每轴 1–50；不改 Facade 表格数据上限。列表 12 项预设实际传入对象模型。落点、旋转页、触控滚动、编辑焦点、撤销和原生重开仍待最后验证。
+- **PDF 状态栏与视口（历史实现，待 1.6.3 复核）**：此前按 1.5.2 版 `pdfs-ui Jl/Kl/Ml/Nl/jl` 复核，页码停输 500 ms 或 Enter/失焦提交；PDF 状态栏 35–400%，预设 50/80/100/130/150/200/250%。Ctrl/⌘ 滚轮使用 PDF 的指数倍率与指针锚点；单页模式只在垂直边界翻页。此处取代借用 Docs 滚轮规则的旧依据；公开命令已有倍率范围未收窄。三端滑轨的 100% 中点、拖动提交时序另行核对；这些变更未跑浏览器或性能验证。
 
 ## 已有验证记录
 
@@ -248,7 +248,7 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 
 ### Univer PDF 工作台入口
 
-中文公开演示在 1500 × 1000 的 grid 布局显示四个主标签。经典布局、窄屏 More 和菜单覆盖复用固定 Univer 的共享 Ribbon 契约。下表记录演示可见位置和本项目链路。未公开的 Pro、插件动态位置及其他宿主模式待核实。 [Univer PDF 演示](https://univer.ai/zh-CN/demo/pdf) [固定 Ribbon 源码](https://github.com/dream-num/univer/blob/6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68/packages/ui/src/views/components/ribbon/Ribbon.tsx)
+中文公开演示在 1500 × 1000 的 grid 布局显示四个主标签。经典布局、窄屏 More 和菜单覆盖复用固定 Univer 的共享 Ribbon 契约。下表记录演示可见位置和本项目链路，演示与 1.6.3 的一致性仍待核对。未公开的 Pro、插件动态位置及其他宿主模式待核实。 [Univer PDF 演示](https://univer.ai/zh-CN/demo/pdf) [固定 Ribbon 源码](https://github.com/dream-num/univer/blob/fbd23961232b6704a14c4ff91ab567f20d89023e/packages/ui/src/views/components/ribbon/Ribbon.tsx)
 
 | 区域 | 演示位置与顺序 | 项目命令及后续核对 |
 | --- | --- | --- |
@@ -274,7 +274,7 @@ PDF 查找／替换：固定 Univer `find-replace/src/views/dialog/FindReplaceDi
 - Docs 插入评论、视图页面设置：按固定提交的 `docs-thread-comment-ui` 菜单/面板及 `docs-ui/src/views/PageSettings.tsx`，页眉页脚选区不能新建评论但仍可打开面板，面板初始宽 320；页边距保留两位小数，清空按 0。页眉页脚导航的 Tab 顺序按转到页眉、链接到前一节、转到页脚；独立面板首节隐藏链接，首页不同和奇偶页不同用复选框，页码按钮使用当前语言。依据同提交 DocHeaderFooterFields / DocHeaderFooterRibbonControl / DocHeaderFooterOptions。草稿未运行。另按同提交 section-setting/Setting.tsx 和 paragraph-setting/line-spacing.ts 修正分节数字框空值与 0 的区分、节起始选项和表单行布局；切换行距规则取 Canvas 实际行高/字形高度，缺布局才用回退值。用例未运行。
 - PDF 文本框：按发行包 N_ 的 palette 分支，由本工作台的主按钮拖到当前页时以松手点放置，沿用上次文字方向、命令和内联编辑；不足 4 CSS px 的普通点击和菜单箭头不走拖放，落在页外取消。旋转页和跨页交互待核实。另按固定提交 `engine-render/src/engine.ts` 的分辨率监听，当前页原生栅格和选框背板响应屏幕 DPR 切换，手柄命中仍使用 CSS 像素。已补草稿，不作为手柄和字体已验收的证据。
 
-PDF 插入→文本框：固定提交没有 PDF 文本框实现，公开的 Docs `docs-drawing-ui/src/commands/commands/insert-shape.command.ts` 插入的是 inline SVG 图形，不作为 PDF 插字依据。[PDF 文本与列表](https://docs.univer.ai/guides/pdfs/features/core/text-and-lists)说明文本框是可编辑元素，[页面与元素](https://docs.univer.ai/guides/pdfs/features/core/pages-and-elements)说明 Facade 用 PDF 点。现保留拖绘指定大小，补单击落框直接输入（按 1.5.2 发行包修正为常规页 132×33 点，小页受页内边距限制），键盘 Enter 建框也进入编辑。公开发行包 N_ / es 区分单击和累计达 4 CSS px 的拖绘，最小框 12×15 点；拖回起点仍保持拖绘。静态证据见本地 .codex-artifacts/univer-1.5.2/README.md；水平文本框补上画布悬停预览（透明内区、5/3 虚线、I 形标记）；Enter 采用悬停点或当前可视区域中心，再经同一落框函数。同包 Eu/es/N_ 显示横排与竖排两项，竖排单击交换预设宽高，拖绘不交换，预览标记换到右上角；现已接入方向菜单、Canvas 和现有原生 vertical 写出。工具栏直接拖入、旋转页面上的放置和真实焦点仍未验收。黑块已调整原生文字绘制与字体写出，真实中西文保存重开、缩放手柄及缩略图拖动均未验收。浏览器草稿未运行。 对照 [FPdfPage](https://docs.univer.ai/reference/facade/pdf-page) 与 [FPdfTextBox](https://docs.univer.ai/reference/facade/pdf-text-box) 已接点坐标 insertTextBox/getTextBoxes、读写整框文本、整框样式及层序；和 Canvas 共用同一对象、权限、历史及原生写出。局部 UTF-16 样式与文字锚点未完成，不降级为整框修改。契约草稿未运行。 原生写出续核：源页只有同名字体和编码但未嵌字形时，新建文本框改为嵌入字体子集，不改已有页内容。补充重开栅格后检查字母 O 内孔的回归草稿，和混合中西文的字形映射、文字提取分开核对，未运行。 新建空文本框输入桥透明；重编已有文字时通过 Worker 原生写出／栅格路径暂隐该对象的旧字形，保留源页图像、填充和描边，背景帧就绪后切换透明输入，不靠白底遮盖页面。草稿取消不写历史，缩略图与原生导出不使用该编辑帧。浏览器用例未运行。
+PDF 插入→文本框：固定提交没有 PDF 文本框实现，公开的 Docs `docs-drawing-ui/src/commands/commands/insert-shape.command.ts` 插入的是 inline SVG 图形，不作为 PDF 插字依据。[PDF 文本与列表](https://docs.univer.ai/guides/pdfs/features/core/text-and-lists)说明文本框是可编辑元素，[页面与元素](https://docs.univer.ai/guides/pdfs/features/core/pages-and-elements)说明 Facade 用 PDF 点。现保留拖绘指定大小，补单击落框直接输入（按 1.5.2 发行包修正为常规页 132×33 点，小页受页内边距限制），键盘 Enter 建框也进入编辑。公开发行包 N_ / es 区分单击和累计达 4 CSS px 的拖绘，最小框 12×15 点；拖回起点仍保持拖绘。以上为已删除的 1.5.2 缓存所得历史静态记录，1.6.3 待重新核对，现有参考包见本地 `.codex-artifacts/univer-1.6.3/README.md`；水平文本框补上画布悬停预览（透明内区、5/3 虚线、I 形标记）；Enter 采用悬停点或当前可视区域中心，再经同一落框函数。同包 Eu/es/N_ 显示横排与竖排两项，竖排单击交换预设宽高，拖绘不交换，预览标记换到右上角；现已接入方向菜单、Canvas 和现有原生 vertical 写出。工具栏直接拖入、旋转页面上的放置和真实焦点仍未验收。黑块已调整原生文字绘制与字体写出，真实中西文保存重开、缩放手柄及缩略图拖动均未验收。浏览器草稿未运行。 对照 [FPdfPage](https://docs.univer.ai/reference/facade/pdf-page) 与 [FPdfTextBox](https://docs.univer.ai/reference/facade/pdf-text-box) 已接点坐标 insertTextBox/getTextBoxes、读写整框文本、整框样式及层序；和 Canvas 共用同一对象、权限、历史及原生写出。局部 UTF-16 样式与文字锚点未完成，不降级为整框修改。契约草稿未运行。 原生写出续核：源页只有同名字体和编码但未嵌字形时，新建文本框改为嵌入字体子集，不改已有页内容。补充重开栅格后检查字母 O 内孔的回归草稿，和混合中西文的字形映射、文字提取分开核对，未运行。 新建空文本框输入桥透明；重编已有文字时通过 Worker 原生写出／栅格路径暂隐该对象的旧字形，保留源页图像、填充和描边，背景帧就绪后切换透明输入，不靠白底遮盖页面。草稿取消不写历史，缩略图与原生导出不使用该编辑帧。浏览器用例未运行。
 
 PDF 搜索功能读取当前 Canvas 的绘图／主区域插件入口；对象内置菜单共用同一命令清单，右键按命中对象判层序，搜索按已选对象取参数。已锁定、已隐藏、首尾层不可用的操作不会从菜单命令旁路提交草稿。依据固定 Univer `ui/src/views/components/feature-search/FeatureSearch.tsx` 的上下文索引模式；浏览器草稿未运行。
 

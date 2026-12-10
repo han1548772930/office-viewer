@@ -3,9 +3,10 @@ import path from 'node:path'
 import ts from 'typescript'
 import { execFileSync } from 'node:child_process'
 
-const root = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? '../univer-reference')
+const reference = JSON.parse(fs.readFileSync(new URL('./univer-reference.json', import.meta.url), 'utf8'))
+const root = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? reference.referenceDirectory)
 
-const commit = '6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68'
+const commit = reference.commit
 function pinned(file) {
   return execFileSync('git', ['-C', root, 'show', commit + ':' + file], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
 }

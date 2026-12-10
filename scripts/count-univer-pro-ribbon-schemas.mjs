@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 
-const packagesRoot = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? '.codex-artifacts/univer-1.5.2')
+const referenceConfig = JSON.parse(fs.readFileSync(new URL('./univer-reference.json', import.meta.url), 'utf8'))
+const packagesRoot = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? referenceConfig.cacheDirectory)
 const bundleOnly = process.argv.includes('--bundle-only')
 const inventory = process.argv.includes('--inventory')
 function packageDir(name) {
