@@ -8,6 +8,7 @@ import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-clien
 import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, pdfListItemLevelRange, pdfTextRecordStyleAt,
   setPdfListItemLevel, setPdfTextRecordRangeStyle, splitPdfTextRecord, validatePdfTextRecordSelection } from '../../features/pdf/pdf-structured-records.ts'
 import { navigatePdfTableCell, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { isPlainPdfTextBoxContent, pdfTextBoxContent, pdfTextBoxText } from '../../features/pdf/pdf-text-box-content.ts'
 import { changePdfInlineRecord, pdfInlineAppearance, pdfInlineRecordAtPoint, pdfInlineRecords } from './pdf-inline-record.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import { hitPdfInlineCanvas, pdfInlineCanvasGeometry, pdfInlineLocalPoint } from './pdf-inline-canvas.ts'
@@ -61,9 +62,14 @@ export function usePdfInlineText(host: {
     if (editing.composing || locked.value) return false
     publishing = true
     try {
-      const patch = editing.body ? editing.body !== editing.initialBody
-        && JSON.stringify(normalizePdfStructuredContent(editing.body)) !== JSON.stringify(normalizePdfStructuredContent(editing.initialBody!)) ? { body: editing.body } : undefined
-        : editing.value !== editing.object.text ? { text: editing.value } : undefined
+      let patch: { body: PdfStructuredContent } | { text: string } | undefined
+      if (editing.body) {
+        if (editing.body !== editing.initialBody
+          && JSON.stringify(normalizePdfStructuredContent(editing.body)) !== JSON.stringify(normalizePdfStructuredContent(editing.initialBody!))) {
+          patch = editing.object.kind === 'text' && !editing.object.body && editing.body.kind === 'paragraph'
+            && isPlainPdfTextBoxContent(editing.body) ? { text: pdfTextBoxText(editing.body) } : { body: editing.body }
+        }
+      } else if (editing.value !== editing.object.text) patch = { text: editing.value }
       if (patch && !owner.pdf.updateContentObject(owner.pageId, editing.object.id, patch)) return false
       // A successful update advances revision; compare session identity and
       // view ownership, not the pre-commit model revision.
@@ -83,11 +89,13 @@ export function usePdfInlineText(host: {
     const owner = { pdf, studio, revision: pdf.getRevision(), pageId: host.pageId(), userId: studio.currentUserId, objectId: object.id }
     origin = owner
     if (!current()) { clear(); return false }
-    if (!object.body) { draft.value = { object, value: object.text, composing: false, records: [], focusVersion: 0, selection: emptySelection }; return true }
+    if (!object.body && object.wordArt) { draft.value = { object, value: object.text, composing: false, records: [], focusVersion: 0, selection: emptySelection }; return true }
     const controller = new AbortController()
     task = controller; busy.value = true
     try {
-      let body = object.body
+      // Simple text boxes use the same native glyph/caret layout as paragraph
+      // stories. The temporary body becomes durable only after a real change.
+      let body = object.kind === 'text' && !object.wordArt ? pdfTextBoxContent(object.text, object.body) : object.body!
       if (body.kind === 'paragraph' && !body.blocks.length) body = { ...body, blocks: [{ id: nextPdfRecordId('paragraph', []), text: '' }] }
       else if (body.kind === 'list' && !body.items.length) body = { ...body, items: [{ id: nextPdfRecordId('item', []), text: '', level: 0 }] }
       const records = await pdf.getContentLayout(owner.pageId, object.id, { body, signal: controller.signal })

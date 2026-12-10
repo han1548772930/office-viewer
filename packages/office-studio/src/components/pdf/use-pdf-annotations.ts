@@ -5,7 +5,7 @@ import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAnnotat
 import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { PDF_BUILTIN_STAMPS, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
-import { isPdfMarker, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
+import { annotationRgb, isPdfMarker, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import { pdfStampBounds, pdfStampDate } from './pdf-stamp-tools.ts'
 
 interface Context { pdf: FPdf; studio: OfficeStudio; userId: string; page: PdfPage; revision: number }
@@ -180,6 +180,15 @@ export function usePdfAnnotations(options: {
     return !!owner && open(owner, { kind: lastKind.value, style: style.value })
   }
 
+  function setInkColor(value: string): boolean {
+    const owner = capture(), color = annotationRgb(value)
+    if (!color || !owner || !owns(owner) || mode.value !== 'ink'
+      || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
+    const appearance = { ...(styles.value.ink ?? pdfAnnotationStyle('ink')), color }
+    styles.value = { ...styles.value, ink: appearance }
+    return sameView(owner) && mode.value === 'ink' && styles.value.ink === appearance
+  }
+
   function edit(annotation: PdfAnnotation): boolean {
     const owner = capture()
     if (owner && owns(owner) && annotations.value.some(item => item.id === annotation.id)) {
@@ -257,5 +266,5 @@ export function usePdfAnnotations(options: {
   watch(() => options.pdf(), () => { panelOpen.value = false; show.value = true; styles.value = {}; lastStamp.value = 'D_Approved' })
 
   return { mode, lastKind, lastStamp, style, show, panelOpen, annotations, selected, dialog, error, activate, applyMarker, stop, finishInk, placeNote, placeStamp, moveStamp,
-    select, clearSelection, edit, remove, reply, resolve, canResolve, settings, submitLocked, submit, close, closed }
+    select, clearSelection, edit, remove, reply, resolve, canResolve, settings, setInkColor, submitLocked, submit, close, closed }
 }

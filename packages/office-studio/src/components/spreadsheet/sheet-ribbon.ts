@@ -18,7 +18,7 @@ import {
   BadgeDollarSign, Baseline, Bold, BookLock, Brush, Calculator, CalendarDays,
   ChartColumnIncreasing, ChartLine, ChartNoAxesColumnIncreasing, ChartNoAxesCombined,
   ClipboardCheck, ClipboardPaste, Clock, Columns3, CopyMinus, Crosshair, DecimalsArrowLeft, DecimalsArrowRight, Expand,
-  Database, DatabaseZap, Eraser, FileCode2, FileInput, FileLock2, Filter, FilterX, FunctionSquare, Goal, Grid2X2, Group, Image, ImagePlus, Info, Italic, KeyRound, Link, ListFilter, LockKeyhole, Minimize, PaintBucket, Palette,
+  Database, DatabaseZap, Eraser, FileCode2, FileInput, FileLock2, Filter, FilterX, FunctionSquare, Goal, Grid2X2, Group, History, Image, ImagePlus, Info, Italic, KeyRound, Link, ListFilter, LockKeyhole, Minimize, PaintBucket, Palette,
   MessageSquare, NotebookPen, PanelLeft, PanelTop, Pin, PinOff, Printer, Redo2, RefreshCw, RemoveFormatting, RotateCcw,
   RotateCw, Rows3, Search, SearchCode, Settings2, ShieldCheck, Shrink, Sigma, SquareCheck, SquarePen, Strikethrough,
   Superscript, Table2, TableCellsMerge, TableCellsSplit, TableProperties, TextCursor, Underline, Undo2, Ungroup, Workflow,
@@ -57,6 +57,7 @@ import { sheetOutlineErrorMessage } from '../../features/sheet-outline/sheet-out
 import { OPEN_SHEET_OUTLINE_SETTINGS_OPERATION } from './use-sheet-outline-workbench.ts'
 import { QUICK_CONDITIONAL_FORMAT_COMMANDS, QUICK_CONDITIONAL_ICON_SETS, type QuickConditionalFormatSelection } from '../../features/conditional-formatting/quick-conditional-formatting.ts'
 import { featureSearchRibbonItem, shortcutPanelRibbonItem } from '../../platform/ribbon/feature-search'
+import { OFFICE_HISTORY_COMMANDS } from '../../features/history/office-history-ui.ts'
 import { createSheetShapeRibbon, sheetShapeInsertRibbonItem, sheetShapeObjectRibbonItem, type SheetShapeRibbonState } from './sheet-shape-ribbon.ts'
 
 export interface SlicerRibbonControlState {
@@ -104,6 +105,7 @@ export interface SheetRibbonState {
   painterUnavailable?: boolean
   canUndo: boolean
   canRedo: boolean
+  persistentHistory?: { available: boolean; disabled: boolean; unitId?: string }
   hasSheet: boolean
   canMerge: boolean
   canUnmerge: boolean
@@ -116,6 +118,8 @@ export interface SheetRibbonState {
   chartSheet?: boolean
   chartTypeTarget?: { unitId: string; chartId: string; type: ChartType; revision: number; disabled: boolean }
   pivotChartAvailable?: boolean
+  slicerAvailable?: boolean
+  timelineAvailable?: boolean
   tableAvailable?: boolean
   tableEditable?: boolean
   dataValidationAvailable: boolean
@@ -441,14 +445,18 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_PRINT_COMMANDS.openGrid, '打印布局', { icon: Settings2, order: 1, disabled: printDisabled, activated: state.printGridVisible }),
             ] },
           { ...button('sheet.command.clear-content', '清除', { icon: Eraser, order: 3, showLabel: true, disabled: contentDisabled && clearStyleDisabled,
-            gridLayout: { row: 1, column: 5, rowSpan: 2, showLabel: true } }), type: contentDisabled ? 'menu' : 'split', children: [
+            gridLayout: { row: 1, column: state.persistentHistory?.available ? 7 : 5, rowSpan: 2, showLabel: true } }), type: contentDisabled ? 'menu' : 'split', children: [
             button('sheet.menu.clear-content', '清除内容', { commandId: 'sheet.command.clear-content', disabled: contentDisabled }),
             button('sheet.menu.clear-format', '清除格式', { commandId: 'sheet.command.clear-format', disabled: clearStyleDisabled }),
             button('sheet.menu.clear-comments', '清除批注和评论', { commandId: 'sheet.command.clear-comments', disabled: contentDisabled }),
             button('sheet.menu.clear-all', '清除全部', { commandId: 'sheet.command.clear-all', disabled: contentDisabled || clearStyleDisabled }),
           ] },
           button(OPEN_SHEET_RANGE_THEME_OPERATION, '范围主题', { icon: Palette, order: 4, showLabel: true, disabled: state.rangeThemeEditable === false || !state.hasSheet,
-            gridLayout: { row: 1, column: 6, rowSpan: 2, showLabel: true } }),
+            gridLayout: { row: 1, column: state.persistentHistory?.available ? 8 : 6, rowSpan: 2, showLabel: true } }),
+          button(OFFICE_HISTORY_COMMANDS.sheets, '历史记录', { icon: History, titleKey: 'sheets-history-ui.loader.panel.title', order: 100, hidden: !state.persistentHistory?.available,
+            disabled: !state.hasSheet || state.persistentHistory?.disabled !== false, showLabel: true,
+            params: state.persistentHistory?.unitId ? { unitId: state.persistentHistory.unitId } : undefined,
+            gridLayout: { row: 1, column: 5, rowSpan: 2, columnSpan: 2, showLabel: true } }),
         ] },
       ],
     },
@@ -467,7 +475,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             gridLayout: { row: 2, column: 3, showLabel: true } }),
           sheetShapeInsertRibbonItem(state.hasSheet && (state.shapeControl?.editable ?? state.imageEditable !== false)),
           { ...button('sheet.operation.insert-chart', '图表', { icon: ChartNoAxesCombined, order: 4, hidden: state.chartSheet,
-            disabled: !state.hasSheet || !(state.chartInsertAvailable ?? state.chartAvailable) }), type: 'split', children: chartTypeSelectOptions().map(({ label, value }) =>
+            disabled: !state.hasSheet || !(state.chartInsertAvailable ?? state.chartAvailable) }), type: 'menu', children: chartTypeSelectOptions().map(({ label, value }) =>
               button(`sheet.menu.insert-chart.${value}`, label, { commandId: 'sheet.operation.insert-chart', params: value, disabled: !state.hasSheet || !(state.chartInsertAvailable ?? state.chartAvailable) })) },
           { id: 'sheet.menu.change-chart-type', commandId: 'sheet.command.update-chart', type: 'select', title: '更改图表类型',
             icon: ChartNoAxesCombined, order: 4, hidden: !state.chartSheet,
@@ -581,8 +589,8 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
         { id: 'pivot', title: '分析', order: 30, items: [
           button('sheet.operation.open-pivot', '数据透视表', { icon: Table2, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 1, column: 1, showLabel: true } }),
           button('sheet.operation.open-pivot-chart', '透视图', { icon: ChartNoAxesCombined, showLabel: true, disabled: !state.pivotChartAvailable, disabledReason: '请打开可用的工作簿和工作表', gridLayout: { row: 2, column: 1, showLabel: true } }),
-          button('sheet.operation.open-slicer', '切片器', { icon: ListFilter, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 1, column: 2, showLabel: true } }),
-          button('sheet.operation.open-timeline', '时间线', { icon: Clock, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 2, column: 2, showLabel: true } }),
+          button('sheet.operation.open-slicer', '切片器', { icon: ListFilter, showLabel: true, disabled: !state.hasSheet || !(state.slicerAvailable ?? state.chartAvailable), gridLayout: { row: 1, column: 2, showLabel: true } }),
+          button('sheet.operation.open-timeline', '时间线', { icon: CalendarDays, showLabel: true, disabled: !state.hasSheet || !(state.timelineAvailable ?? state.chartAvailable), gridLayout: { row: 2, column: 2, showLabel: true } }),
         ] },
         { id: 'data-tools', title: '工具', order: 50, items: [
           button('sheet.operation.find', '查找', { icon: Search, showLabel: true, shortcut: 'Ctrl+F', gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true } }),

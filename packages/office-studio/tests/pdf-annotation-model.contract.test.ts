@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan'
-import { annotationThread, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, visibleAnnotations } from '../src/features/pdf/pdf-annotation-model'
+import { annotationThread, authoredPdfInkIds, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, visibleAnnotations } from '../src/features/pdf/pdf-annotation-model'
 import type { NativePdfAnnotation, PdfAuthoredAnnotation } from '../src/features/pdf/pdf-annotation-model'
 
 const page: PdfPage = { id: 'p1', sourceIndex: 0, width: 200, height: 300, rotation: 0 }
@@ -9,6 +9,18 @@ const note = (id: string, parentId?: string): PdfAuthoredAnnotation => ({
 })
 
 describe('native PDF annotation model', () => {
+  it('clears only new ink identities, retaining imported ink replacements and other annotation kinds', () => {
+    const ink = (id: string): PdfAuthoredAnnotation => ({ ...normalizeAnnotation({ kind: 'ink', bounds: [.1, .1, .8, .8],
+      strokes: [[[.1, .1], [.8, .8]]] }), id, rotation: 0 })
+    const imported: NativePdfAnnotation = { ...ink('original'), sourceIndex: 0, ordinal: 2 }
+    const edited = { ...page, annotations: [ink('original'), ink('new-1'), note('reply', 'new-1'), ink('new-2'), note('kept')],
+      removedAnnotations: ['original'] }
+    expect(authoredPdfInkIds(edited, [imported])).toEqual(['new-1', 'new-2'])
+    const removed = annotationThread(edited.annotations, authoredPdfInkIds(edited, [imported]))
+    expect(edited.annotations.filter(annotation => !removed.has(annotation.id)).map(annotation => annotation.id)).toEqual(['original', 'kept'])
+    expect(authoredPdfInkIds({ ...page, annotations: [note('note')] }, [imported])).toEqual([])
+    expect(edited.removedAnnotations).toEqual(['original'])
+  })
   it('rotates a markup quad along its writing axis, with the same displayed bounds', () => {
     const annotation: PdfAuthoredAnnotation = { ...normalizeAnnotation({ kind: 'underline', bounds: [0.125, 0.25, 0.5, 0.375] }),
       id: 'underline', rotation: 0 }

@@ -129,10 +129,18 @@ const lineSpacingMenuLabels: Record<OfficeLocale, readonly [options: string, add
   'zh-TW': ['行距選項', '段前新增間距', '移除段落前間距', '段後新增間距', '移除段落後間距'],
 }
 
+const historyLabels: Record<OfficeLocale, string> = {
+  'ar-SA': 'محفوظات التحرير', 'ca-ES': 'Historial d’edició', 'de-DE': 'Bearbeitungsverlauf', 'en-US': 'Edit history',
+  'es-ES': 'Historial de edición', 'fa-IR': 'تاریخچهٔ ویرایش', 'fr-FR': 'Historique des modifications', 'id-ID': 'Riwayat pengeditan',
+  'it-IT': 'Cronologia delle modifiche', 'ja-JP': '編集履歴', 'ko-KR': '편집 기록', 'pl-PL': 'Historia edycji',
+  'pt-BR': 'Histórico de edição', 'ru-RU': 'История изменений', 'sk-SK': 'História úprav', 'vi-VN': 'Lịch sử chỉnh sửa',
+  'zh-CN': '编辑历史', 'zh-HK': '編輯歷史', 'zh-TW': '編輯歷史',
+}
 export const documentSettingsLocaleMessages: Partial<Record<OfficeLocale, Record<string, string>>> = Object.fromEntries(
   (Object.keys(toolbarGroups) as OfficeLocale[]).map(locale => {
     const [options, addBefore, removeBefore, addAfter, removeAfter] = lineSpacingMenuLabels[locale]
     return [locale, { ...(locale.startsWith('zh-') ? zh : en), ...toolbarGroups[locale],
+      'docs-history-ui.menu.history': historyLabels[locale],
       'items.doc-line-spacing-options': options, 'items.doc-add-space-before': addBefore, 'items.doc-remove-space-before': removeBefore,
       'items.doc-add-space-after': addAfter, 'items.doc-remove-space-after': removeAfter,
     }]

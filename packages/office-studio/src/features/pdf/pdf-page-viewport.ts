@@ -1,5 +1,6 @@
 import type { PdfPage } from './pdf-page-plan.ts'
 import type { PdfZoom } from './pdf-workbench-actions.ts'
+import { PDF_MIN_VIEW_PERCENT } from './pdf-view-input.ts'
 
 export const PDF_PAGE_PADDING = 20
 const PAGE_GAP = 16
@@ -9,7 +10,7 @@ export interface PdfPageSize extends ViewportSize { percentage: number }
 export interface PositionedPdfPage extends PdfPageSize { id: string; top: number; index: number }
 export interface PdfVisiblePageRegion { x: number; y: number; width: number; height: number }
 
-/** pdfs-ui 1.5.2 jv / D_ / O_ / T_. Sizes are displayed CSS pixels;
+/** pdfs-ui 1.6.3 thumbnail viewport geometry. Sizes are displayed CSS pixels;
  * zoom is a percentage in the workbench (a ratio in the reference). */
 export interface PdfThumbnailZoomGeometry {
   page: ViewportSize
@@ -18,7 +19,7 @@ export interface PdfThumbnailZoomGeometry {
 }
 
 export function pdfThumbnailFitPercent(pageAt100: ViewportSize, viewport: ViewportSize) {
-  return Math.min(400, Math.max(35, 100 * Math.min(Math.max(0, viewport.width - 48) / Math.max(1, pageAt100.width),
+  return Math.min(400, Math.max(PDF_MIN_VIEW_PERCENT, 100 * Math.min(Math.max(0, viewport.width - 48) / Math.max(1, pageAt100.width),
     Math.max(0, viewport.height - 48) / Math.max(1, pageAt100.height))))
 }
 
@@ -28,7 +29,7 @@ export function pdfThumbnailZoomDrag(geometry: PdfThumbnailZoomGeometry, region:
   const x = (selection.width + dx) / Math.max(1, selection.width)
   const y = (selection.height + dy) / Math.max(1, selection.height)
   const ratio = Math.max(.05, Math.abs(x - 1) >= Math.abs(y - 1) ? x : y)
-  const basis = Math.max(35, start)
+  const basis = Math.max(PDF_MIN_VIEW_PERCENT, start)
   const min = pdfThumbnailFitPercent({ width: page.width * 100 / basis, height: page.height * 100 / basis }, viewport)
   const zoom = Math.min(400, Math.max(min, start / ratio))
   const scale = zoom / start

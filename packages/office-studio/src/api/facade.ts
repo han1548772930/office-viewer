@@ -45,6 +45,7 @@ import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-
 export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
 import { officeConversionFor } from './office-conversion'
 import { activePdfUnitId, hasPdfUnitId, pdfUnitsFor } from './pdf-facade.ts'
+import { canOpenOfficeHistory, OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
 import { pdfServerUnitsFor, type PdfConfirmedExportOptions, type PdfServerOpenOptions, type PdfServerOptions } from './pdf-server-facade.ts'
 import type { FPdf, PdfCreateOptions, PdfExportOptions, PdfOpenOptions, PdfPermissionProvider, PdfSnapshot } from './pdf-facade.ts'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
@@ -820,6 +821,17 @@ export class FOffice {
 }
 
 export class FWorkbook {
+  /** A persistent history service is connected and permits reading this unit. */
+  hasHistory(): boolean { return !this.released && canOpenOfficeHistory(this.studio, this.id) }
+  /** Availability of this workbook's persistent edit-history panel. */
+  canOpenHistory(): boolean {
+    return this.hasHistory()
+      && this.studio.getCommandDisabledReasons(OFFICE_HISTORY_COMMANDS.sheets, this.id).length === 0
+  }
+  openHistory(): boolean {
+    this.model()
+    return this.api.executeCommandSync(OFFICE_HISTORY_COMMANDS.sheets, { unitId: this.id })
+  }
   openSignatures(): boolean { this.model(); return this.api.executeCommandSync('office.operation.open-signatures', { unitId: this.id }) }
   verifySignatures(options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
     this.model(); return this.api.verifyOfficeSignatures(this.id, options)
@@ -1056,8 +1068,9 @@ export class FWorkbook {
     const id = typeof sheet === 'string' ? sheet : sheet.getSheetId()
     if (!this.model().sheets.some((item) => item.id === id)) throw new Error(`Worksheet not found: ${id}`)
     this.api.assertCanViewWorksheet(this.id, id)
-    this.api.mutateWorkbook(this.id, 'sheet.operation.set-active-sheet', 'Set active worksheet', (model) => { model.activeSheetId = id })
-    this.api.activateWorkbook(this.id)
+    if (!this.api.executeCommandSync('sheet.operation.set-active-sheet', { unitId: this.id, subUnitId: id, activateUnit: true })) {
+      throw new Error(`Worksheet activation was canceled: ${id}`)
+    }
     return new FWorksheet(this.api, this.id, id)
   }
   navigateToSheetHyperlink(hyperlink: string): this {
@@ -4100,6 +4113,16 @@ export class FDocument {
 
   getId(): string { return this.id }
   getCurrentUserId(): string { return this.api.currentUserId }
+  /** A persistent history service is connected and permits reading this unit. */
+  hasHistory(): boolean { return canOpenOfficeHistory(this.api, this.id) }
+  /** Availability of this document's persistent edit-history panel. */
+  canOpenHistory(): boolean {
+    return this.hasHistory() && this.api.getCommandDisabledReasons(OFFICE_HISTORY_COMMANDS.docs, this.id).length === 0
+  }
+  openHistory(): boolean {
+    this.model()
+    return this.api.executeCommandSync(OFFICE_HISTORY_COMMANDS.docs, { unitId: this.id })
+  }
   getDocumentFormRoles(): readonly string[] | undefined { return this.api.getDocumentFormRoles(this.id) }
   getOutputPermissions(): DocumentOutputPermissions { return this.api.getDocumentOutputPermissions(this.id) }
   get outputPermissionGeneration(): number { return this.api.getDocumentOutputPermissionGeneration(this.id) }

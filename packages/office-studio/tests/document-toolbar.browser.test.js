@@ -302,7 +302,7 @@ test('the table Ribbon operation opens the size dialog and retains an undoable t
   await bridge.focus(); await bridge.press('Control+End')
   await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   await page.locator('[data-ribbon-item="doc-table"]:visible button').click()
-  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
+  await page.locator('[data-document-table-picker]:visible').getByRole('button', { name: '扩展插入选项', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   await expect(dialog.getByLabel('行数', { exact: true })).toHaveValue('3')
   await expect(dialog.getByLabel('列数', { exact: true })).toHaveValue('5')
@@ -339,7 +339,7 @@ test.each([['columns', false, 390], ['continuous', false, 320], ['continuous', t
   await bridge.focus(); await bridge.press('Control+End')
   await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   await page.locator('[data-ribbon-item="doc-table"]:visible button').click()
-  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
+  await page.locator('[data-document-table-picker]:visible').getByRole('button', { name: '扩展插入选项', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   if (specifyWidth) {
     await dialog.getByRole('switch', { name: '扩展插入选项' }).click()

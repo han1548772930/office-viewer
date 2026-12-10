@@ -2,6 +2,7 @@ import type { PdfAnnotationBounds, PdfAnnotationColor, PdfPoint } from './pdf-an
 import type { PdfPage } from './pdf-page-plan.ts'
 import { normalizePdfStructuredContent, pdfStructuredBytes, pdfStructuredKind, type PdfStructuredContent, type PdfStructuredKind } from './pdf-structured-content.ts'
 import { normalizePdfWordArt, type PdfWordArtStyle } from './pdf-word-art.ts'
+import { pdfTextBoxText } from './pdf-text-box-content.ts'
 
 export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image' | 'divider' | PdfStructuredKind
 export type PdfContentAlignment = 'left' | 'center' | 'right' | 'justify'
@@ -147,9 +148,10 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   if (!input) throw new TypeError('Invalid PDF object bounds or type.')
   const geometry = normalizedGeometry(input.kind, input.bounds, input.angle)
   const {
-    kind, angle = 0, lineWidth = 1, text = '', fontName = 'Helvetica', fontSize = 12,
+    kind, angle = 0, lineWidth = 1, text: inputText = '', fontName = 'Helvetica', fontSize = 12,
     bold = false, italic = false, underline = false, strikeout = false, alignment = 'left', wrap = true, direction = 'ltr', flipX = false, flipY = false,
   } = input
+  let text = inputText
   const fill = color(input.fill === undefined ? kind === 'rectangle' || kind === 'ellipse' ? [0.88, 0.92, 1] : null : input.fill, true)
   const stroke = kind === 'divider' && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
     : color(input.stroke === undefined ? kind === 'text' || kind === 'image' || pdfStructuredKind(kind) ? null : [0.2, 0.3, 0.5] : input.stroke, true)
@@ -163,10 +165,15 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     throw new TypeError('Invalid PDF object appearance or text.')
   }
   const image = input.image ?? null
-  if (pdfStructuredKind(kind) ? input.body?.kind !== kind || text.length > 0 : input.body !== undefined) {
+  if (pdfStructuredKind(kind) ? input.body?.kind !== kind || text.length > 0
+    : input.body !== undefined && (kind !== 'text' || input.wordArt !== undefined || input.body.kind !== 'paragraph')) {
     throw new TypeError('Structured PDF content must match the page object kind.')
   }
   const body = input.body === undefined ? undefined : normalizePdfStructuredContent(input.body)
+  if (kind === 'text' && body?.kind === 'paragraph') {
+    text = pdfTextBoxText(body)
+    if (text.length > 65_536 || encoder.encode(text).length > 65_536) throw new RangeError('PDF text-box story exceeds the text limit.')
+  }
   if (input.wordArt !== undefined && kind !== 'text') throw new TypeError('PDF WordArt requires a text object.')
   const wordArt = input.wordArt === undefined ? undefined : normalizePdfWordArt(input.wordArt)
   if (input.chart !== undefined && (kind !== 'rectangle' || text)) throw new TypeError('PDF chart data requires a rectangle object.')
@@ -233,7 +240,10 @@ export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
     count += objects.length
     if (objects.length > MAX_PAGE_CONTENT_OBJECTS || count > MAX_PDF_CONTENT_OBJECTS) throw new RangeError('PDF content object limit exceeded.')
     for (const object of objects) {
-      bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
+      // A text-box compatibility value mirrors its canonical story. Count the
+      // story once here; actual serialized/Worker/WASM copies remain metered.
+      bytes += encoder.encode(object.id).length + (object.kind === 'text' && object.body ? 0 : encoder.encode(object.text).length)
+        + encoder.encode(object.fontName).length
       if (object.body) bytes += pdfStructuredBytes(object.body)
       if (object.wordArt) bytes += encoder.encode(JSON.stringify(object.wordArt)).length
       if (object.chart) bytes += encoder.encode(JSON.stringify(object.chart)).length

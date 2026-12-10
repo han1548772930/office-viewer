@@ -26,18 +26,34 @@ for (const file of files(path.join(root, slug, 'package/lib/es')).filter(file =>
   const content = fs.readFileSync(file, 'utf8')
   const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
   const sha256 = createHash('sha256').update(content).digest('hex')
+  const selected = new Set(symbols)
+  for (const statement of source.statements) {
+    if (!ts.isExportDeclaration(statement) || !statement.exportClause || !ts.isNamedExports(statement.exportClause)) continue
+    for (const element of statement.exportClause.elements) {
+      if (symbols.has(element.name.text)) selected.add((element.propertyName ?? element.name).text)
+    }
+  }
   const print = (name, node) => {
     const offset = node.getStart(source)
     const location = source.getLineAndCharacterOfPosition(offset)
     const identity = { file: path.relative(root, file).replaceAll('\\', '/'), sha256, name,
       offset, end: node.getEnd(), line: location.line + 1, column: location.character + 1 }
-    if (symbols.has(name) || imports && ts.isImportDeclaration(node)) {
+    if (selected.has(name) || imports && ts.isImportDeclaration(node)) {
       console.log(JSON.stringify(identity))
       console.log(printer.printNode(ts.EmitHint.Unspecified, node, source))
     } else if (search && node.getText(source).includes(search)) console.log(JSON.stringify(identity))
   }
   for (const statement of source.statements) {
-    if (ts.isImportDeclaration(statement)) print('import', statement)
+    if (ts.isImportDeclaration(statement)) {
+      print('import', statement)
+      const bindings = statement.importClause?.namedBindings
+      if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) {
+        if (!selected.has(element.name.text)) continue
+        console.log(JSON.stringify({ file: path.relative(root, file).replaceAll('\\', '/'), sha256,
+          name: element.name.text, imported: (element.propertyName ?? element.name).text,
+          module: statement.moduleSpecifier.text, offset: element.getStart(source), end: element.getEnd() }))
+      }
+    }
     else if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) print(declaration.name.getText(source), declaration)
     } else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) print(statement.name?.text ?? '', statement)

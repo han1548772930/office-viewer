@@ -71,6 +71,16 @@ const readyFixture = { ids, mount, state, history: historyState,
     setSheetDrawingSelection(studio(), unitId(), control.hostSheetId, [{ kind: control.type, id }]); await settled(); return state()
   },
   async clearSelection() { setSheetDrawingSelection(studio(), unitId(), model().activeSheetId, []); await settled(); return state() },
+  async selectRange(address, sheetId = ids.host) {
+    book().setActiveSheet(sheetId)
+    setSheetDrawingSelection(studio(), unitId(), sheetId, [])
+    book().getSheetBySheetId(sheetId).getRange(address).activate()
+    await settled(); return state()
+  },
+  async selectChart(id) {
+    setSheetDrawingSelection(studio(), unitId(), model().activeSheetId, [{ kind: 'chart', id }])
+    await settled(); return state()
+  },
   async setConnections(id, connections) { const result = await book().getSlicerControl(id).setConnections(connections); await settled(); return { result, ...state() } },
   async setItems(id, items) { await book().getSlicerControl(id).setItems(items); await settled(); return state() },
   async changeCaption(id = ids.slicer) { await book().getSlicerControl(id).updatePresentation({ caption: 'Changed externally' }); await settled(); return state() },

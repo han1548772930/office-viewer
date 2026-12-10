@@ -8,7 +8,7 @@ import {
   ClipboardPaste, CodeXml, Columns3, Copy, Expand, FileCog, FilePenLine, Grid2X2, ImagePlus,
   IndentDecrease, IndentIncrease, Italic, Layers2, Link, List, ListCollapse, ListOrdered, ListPlus, ListTodo, ListTree, LockKeyhole, MessageSquarePlus,
   Mail, Minimize, Omega, Palette, PanelTop, Printer, Redo2, RemoveFormatting, Scissors, Search, FileText,
-  PaintBucket, SeparatorHorizontal, ShieldCheck, Sigma, Smile, SpellCheck, SquareCheckBig, Strikethrough, Subscript, Superscript,
+  PaintBucket, SeparatorHorizontal, ShieldCheck, Sigma, Smile, SpellCheck, SquareCheckBig, Strikethrough, Subscript, Superscript, History,
   TextCursorInput, Trash2, Type, Underline, Undo2, X, Quote, MessageSquareText,
 } from 'lucide-vue-next'
 import { isDocumentListNestingLevel, type DocumentCommand, type DocumentListNestingMenuState } from '../../features/document/commands/document-commands'
@@ -27,6 +27,7 @@ import { localizeRibbon, type OfficeTranslator } from '../../i18n/office-i18n.ts
 import DocumentCharacterPicker from './DocumentCharacterPicker.vue'
 import type { DocumentCharacterPreferencesStore } from '../../features/document/stores/document-character-preferences-store'
 import DocumentListPicker from './DocumentListPicker.vue'
+import DocumentTablePicker from './DocumentTablePicker.vue'
 import DocumentColorControl from './DocumentColorControl.vue'
 import { DOCUMENT_DEFAULT_TEXT_COLOR, DOCUMENT_STANDARD_COLORS, documentColorIsAutomatic, documentColorPreview, isDocumentColorField } from '../../features/document/services/document-colors'
 import { isListPreset, listKind, type ListKind } from '../../features/document/model/document-lists'
@@ -47,6 +48,7 @@ import type { DocumentHyperlinkSelectionState } from '../../features/document/se
 import { DOCUMENT_MAX_FONT_SIZE } from '../../features/document/model/document-font-size'
 import { documentZoomOptions } from '../../features/document/services/document-zoom'
 import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/controllers/document-header-footer-editor'
+import { OFFICE_HISTORY_COMMANDS } from '../../features/history/office-history-ui.ts'
 import { assertDocumentTextCaseRequest, isDocumentTextCaseMode } from '../../features/document/services/document-text-case'
 
 export interface DocumentTocContextActionStates { update: DocumentTocActionState; delete: DocumentTocActionState }
@@ -114,6 +116,10 @@ export interface DocumentRibbonContext {
   chartInsertionDisabled?: boolean
   flowBreakTargetDisabled?: boolean
   tableInsertionDisabled?: boolean
+  tableInsertionDialogDisabled?: boolean
+  tableInsertionRequestScope?: string
+  tableInsertionOwner?: DocumentModel
+  persistentHistory?: { available: boolean; disabled: boolean; reason?: string }
   editingDisabled?: boolean
   selectionHasCode?: boolean
   characterPreferences?: DocumentCharacterPreferencesStore
@@ -129,6 +135,7 @@ export interface DocumentRibbonContext {
   headerFooter?: HeaderFooterRibbonState
   selectedContentControl?: {
     id: string
+    disabledCommands?: readonly string[]
     type: string
     signature?: boolean
     lock?: string
@@ -336,7 +343,12 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         action('doc-print', '打印文档', Printer, 'doc.command.print', undefined, { order: 0.1, disabled: context.printDisabled, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
         shortcutPanelRibbonItem(tocLabel('shortcut-panel.title', '快捷键面板'), context.shortcutPanelOpen),
         featureSearchRibbonItem(tocLabel('feature-search.title', '搜索功能')),
-        action('doc-find', '查找', Search, 'ui.operation.open-find-dialog', undefined, { order: 3, disabled: context.findDisabled, shortcut: 'Ctrl+F', gridLayout: { row: 1, column: 3 } }),
+        action('doc-find', '查找', Search, 'ui.operation.open-find-dialog', undefined, { order: 3, disabled: context.findDisabled, shortcut: 'Ctrl+F', gridLayout: { row: 1, column: context.persistentHistory?.available ? 5 : 3 } }),
+        action(OFFICE_HISTORY_COMMANDS.docs, '编辑历史', History, OFFICE_HISTORY_COMMANDS.docs, undefined, {
+          titleKey: 'docs-history-ui.menu.history', order: 100, hidden: !context.persistentHistory?.available,
+          disabled: context.persistentHistory?.disabled, disabledReason: context.persistentHistory?.reason,
+          showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, columnSpan: 2, showLabel: true },
+        }),
       ] },
       { id: 'doc-layout-extensions', title: '段落工具', order: 4, items: [
         { id: 'doc-extra-styles', type: 'menu', title: '更多段落样式', icon: FileText, order: 10, disabled: context.editingDisabled, gridLayout: { row: 1, column: 3 }, children: [
@@ -396,9 +408,9 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ] },
         action('doc-page-break', '分页符', undefined, 'doc.command.insert-page-break', undefined, { disabled: breaksDisabled || !!state.table }),
       ] },
-      { ...action('doc-table', '表格', Grid2X2, 'doc.operation.create-table', undefined, { order: 2, disabled: tableInsertDisabled, gridLayout: { row: 1, column: 2 } }), type: 'menu', children: [
-        action('doc-table-insert', '插入表格', Grid2X2, 'doc.operation.create-table', undefined, { disabled: tableInsertDisabled }),
-      ] },
+      { ...action('doc-table', '表格', Grid2X2, 'doc.command.create-table', { rowCount: 3, colCount: 5 }, { order: 2, disabled: tableInsertDisabled, gridLayout: { row: 1, column: 2 } }),
+        type: 'menu', popupComponent: DocumentTablePicker, popupCommandId: 'doc.command.create-table',
+        popupProps: { advancedDisabled: context.tableInsertionDialogDisabled, requestScope: context.tableInsertionRequestScope, owner: context.tableInsertionOwner } },
       { ...action('doc-emoji', '表情', Smile, 'doc.operation.open-characters', 'emoji', { order: 5, disabled: insertTextToolDisabled, gridLayout: { row: 1, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'emoji', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       { ...action('doc-symbol', '符号', Omega, 'doc.operation.open-characters', 'symbol', { order: 6, disabled: insertTextToolDisabled, gridLayout: { row: 2, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'symbol', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       action('doc-image', '图片', ImagePlus, 'doc.command.insert-float-image', undefined, { order: 0, disabled: context.editingDisabled || context.imageInsertionDisabled, gridLayout: { row: 1, column: 4 } }),
@@ -594,6 +606,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       values.push({
         ...action('doc-controls-checkbox-style', '复选框样式', SquareCheckBig, 'doc.command.set-selected-sdt-checkbox-style'),
         type: 'select', value: control.checkboxStyle ?? null, placeholder: '自定义',
+        disabled: context.editingDisabled,
         hidden: ['contentLocked', 'sdtContentLocked'].includes(control.lock ?? ''), gridLayout: { row: 1, column: 1, showLabel: true },
         options: [
           { value: 'Cross', label: '叉号' }, { value: 'Check', label: '勾选' },
@@ -662,7 +675,9 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         { id: 'content-control-values', title: '值', order: 0, items: values },
         { id: 'content-control-behavior', title: '行为', order: 1, items: behavior },
         { id: 'content-control-actions', title: '操作', order: 2, items: actions },
-      ],
+      ].map(group => ({ ...group, items: group.items.map(item => ({ ...item,
+        disabled: item.disabled || !!item.commandId && control.disabledCommands?.includes(item.commandId),
+      })) })),
     })
   }
   const tableTab = context.table && createDocumentTableRibbon(context.table)

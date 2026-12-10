@@ -184,6 +184,7 @@ let insertionLock
 window.contentControlFixture = {
   lockInsertion: command => { insertionLock?.dispose(); insertionLock = command ? studio.acquireCommandLock([command], { id: 'content-control-lock', message: 'Insertion locked' }, { unitId: api.value.id }) : undefined },
   invokeInsert: type => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.insert-content-control', type),
+  invokeRibbon: (id, params) => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', id, params),
   diagnose: () => {
     const state = workbench.value?.$.setupState
     return copy({ selection: state?.selection, host: state?.editingHost, activeControl: state?.activeContentControlId, input: api.value.getInputState(), notices, commands })

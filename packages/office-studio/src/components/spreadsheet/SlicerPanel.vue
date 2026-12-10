@@ -9,7 +9,7 @@ import type { SlicerCanvasDataState } from '../../features/slicer/slicer-canvas-
 import { slicerPalette } from '../../features/slicer/slicer-renderer'
 import {
   applyPanelSlicerPresentation, insertPanelSlicer, readPanelSlicerArrangement, readSlicerPanelState, slicerPanelSourceKey,
-  type SlicerPanelSnapshot,
+  type SlicerPanelSnapshot, type SlicerPanelPivot,
 } from '../../features/slicer/slicer-panel-state'
 import { cloneModel } from '../../domain/serialization.ts'
 import { captureSlicerPanelOwner, slicerPanelOwnerContext, slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../../features/slicer/slicer-panel-owner'
@@ -35,6 +35,7 @@ const props = withDefaults(defineProps<{
   workbookId: string
   sheetId: string
   sourceRange?: CellRange
+  initialSource?: Pick<SlicerPanelPivot, 'kind' | 'id'>
   initialKind?: SlicerType
   selectedSlicerId?: string
   memberData?: SlicerCanvasDataState
@@ -101,6 +102,9 @@ const arrangement = computed(() => {
   return readPanelSlicerArrangement(host, target.value, settingsId.value)
 })
 const selectedRangeSource = computed(() => {
+  const initial = props.initialSource
+  if (initial) return snapshot.value?.pivots.find(source => source.kind === initial.kind && source.id === initial.id
+    && (props.initialKind !== 'timeline' || source.kind !== 'table'))
   const range = props.sourceRange
   if (!range) return undefined
   return snapshot.value?.pivots.find((source) => source.sheetId === props.sheetId
@@ -108,7 +112,8 @@ const selectedRangeSource = computed(() => {
     && range.startCol >= source.range.startCol && range.endCol <= source.range.endCol
     && (props.initialKind !== 'timeline' || source.kind !== 'table'))
 })
-const insertionSource = computed(() => snapshot.value?.pivots.find(source => slicerPanelSourceKey(source) === sourceId.value) ?? selectedRangeSource.value)
+const insertionSource = computed(() => sourceId.value
+  ? snapshot.value?.pivots.find(source => slicerPanelSourceKey(source) === sourceId.value) : selectedRangeSource.value)
 const sourceOptions = computed(() => snapshot.value?.pivots.filter(source => props.initialKind !== 'timeline' || source.kind !== 'table')
   .map(source => ({ label: source.label, value: slicerPanelSourceKey(source) })) ?? [])
 const fieldOptions = computed(() => insertionSource.value?.fields.flatMap(({ id, name, available, controls, reason }) => {
@@ -227,7 +232,7 @@ watch(() => props.studio, (studio) => {
   unsubscribe = () => { subscriptions.forEach((subscription) => subscription.dispose()); stop() }
   refresh()
 }, { immediate: true })
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => props.initialKind, () => props.initialSection, () => props.standalone, () => props.active], () => {
+watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => JSON.stringify(props.initialSource), () => props.initialKind, () => props.initialSection, () => props.standalone, () => props.active], () => {
   cancelPending()
   requestGeneration += 1
   connectionGeneration += 1
@@ -259,7 +264,8 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
     try { panelOwner.value = captureSlicerPanelOwner(host, target.value) }
     catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
   }
-  sourceId.value = selectedRangeSource.value ? slicerPanelSourceKey(selectedRangeSource.value) : sourceOptions.value[0]?.value ?? ''
+  sourceId.value = selectedRangeSource.value ? slicerPanelSourceKey(selectedRangeSource.value)
+    : props.initialSource ? '' : sourceOptions.value[0]?.value ?? ''
   if (connectionsOpen.value && settingsId.value) void loadConnections()
   styleGalleryOpen.value = props.open && props.initialSection === 'styles'
 }, { immediate: true })

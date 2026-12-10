@@ -13,7 +13,7 @@ import type {
 import { pdfPageLabel } from '../features/pdf/pdf-page-labels.ts'
 import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, rotatedLinkQuad, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
 import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
-import { annotationThread, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
+import { annotationThread, authoredPdfInkIds, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
 import { isPdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
 import { applyPdfFormOverrides, displayedPdfFormField, emptyPdfFormValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
@@ -49,6 +49,7 @@ import { getPdfCharts, insertPdfChart, type FPdfChart } from './pdf-chart.ts'
 import type { PdfPageElementPlacement } from './pdf-structured-content.ts'
 import type { PdfChartData } from '../features/pdf/pdf-chart.ts'
 import type { PdfStructuredContent } from '../features/pdf/pdf-structured-content.ts'
+import { replacePdfTextBoxText } from '../features/pdf/pdf-text-box-content.ts'
 import { outputNativePdfPrint, pdfPrintPages } from '../features/pdf/pdf-print.ts'
 import type { PdfPrintOptions } from '../features/pdf/pdf-print.ts'
 import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS, type PdfImageTransform, type PdfObjectNudgeDirection } from '../features/pdf/pdf-workbench-actions.ts'
@@ -87,6 +88,7 @@ export const PDF_COMMANDS = Object.freeze({
   addAnnotation: 'pdf.command.add-annotation',
   updateAnnotation: 'pdf.command.update-annotation',
   removeAnnotation: 'pdf.command.remove-annotation',
+  clearInk: 'pdf.command.clear-active-page-ink',
   setFormFieldValue: 'pdf.command.set-form-field-value',
   submitForm: 'pdf.operation.submit-form',
   resetFormFields: 'pdf.command.reset-form-fields',
@@ -420,6 +422,11 @@ export class FPdf {
     this.owner.assert(this.unit, 'annotate')
     return this.owner.commands.executeCommandSync(PDF_WORKBENCH_ACTIONS.moveStamp, { unitId: this.unit.id, at })
   }
+  /** Sets the mounted workbench ink color through its cancellable UI command. */
+  setInkColor(color: string): boolean {
+    this.owner.assert(this.unit, 'annotate')
+    return this.owner.commands.executeCommandSync(PDF_WORKBENCH_ACTIONS.inkColor, { unitId: this.unit.id, value: color })
+  }
   changePageNumbers(change: PdfPageNumberChange): boolean {
     this.owner.assert(this.unit, 'edit')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.pageNumbers, { unitId: this.unit.id, change })
@@ -515,6 +522,16 @@ export class FPdf {
   removeAnnotation(pageId: string, id: string): boolean {
     this.owner.assert(this.unit, 'annotate')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.removeAnnotation, { unitId: this.unit.id, pageId, id })
+  }
+  /** Whether the page contains newly authored ink that can be cleared. */
+  canClearInk(pageId: string): boolean {
+    return this.can('annotate') && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.clearInk, this.unit.id).length
+      && this.owner.hasAuthoredInk(this.unit, pageId)
+  }
+  /** Clears this page's newly authored ink and its replies in one history entry. */
+  clearInk(pageId: string): boolean {
+    this.owner.assert(this.unit, 'annotate')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.clearInk, { unitId: this.unit.id, pageId })
   }
   getFormFieldsInTabOrder(pageId?: string): readonly PdfFormField[] { return pdfFormTabOrder(this.getFormFields(pageId)) }
   getFormFields(pageId?: string): readonly PdfFormField[] { return this.owner.formFields(this.unit, pageId) }
@@ -757,6 +774,8 @@ export class PdfUnits {
       commands.registerCommand(PDF_COMMANDS.removeAnnotation, ({ unitId, pageId, id }:
         { unitId: string; pageId: string; id: string }) =>
         this.removeAnnotation(this.requireUnit(unitId), pageId, id)),
+      commands.registerCommand(PDF_COMMANDS.clearInk, ({ unitId, pageId }: { unitId: string; pageId: string }) =>
+        this.clearInk(this.requireUnit(unitId), pageId)),
       commands.registerCommand(PDF_COMMANDS.setFormFieldValue, ({ unitId, fieldId, value }:
         { unitId: string; fieldId: string; value: PdfFormValue }) =>
         this.changeFormValues(this.requireUnit(unitId), new Map([[fieldId, { fieldId, value }]]))),
@@ -1555,11 +1574,13 @@ export class PdfUnits {
       throw cancelPdfTask()
     }
     const unit = this.requireUnit(unitId), revision = unit.revision
+    const inkPageId = commandId === PDF_COMMANDS.clearInk && 'pageId' in params ? params.pageId : undefined
     const action = this.commandCapability(unit, commandId, 'options' in params ? params.options : undefined)
     this.assert(unit, action)
     return { unitId, assertCurrent: () => {
       this.assert(unit, action)
       if (params.unitId !== unitId || this.commands.currentUserId !== userId || unit.revision !== revision) throw cancelPdfTask()
+      if (commandId === PDF_COMMANDS.clearInk && (!('pageId' in params) || params.pageId !== inkPageId)) throw cancelPdfTask()
     } }
   }
 
@@ -1596,7 +1617,8 @@ export class PdfUnits {
       case PDF_COMMANDS.editOutline: return 'assemble'
       case PDF_COMMANDS.addAnnotation:
       case PDF_COMMANDS.updateAnnotation:
-      case PDF_COMMANDS.removeAnnotation: return 'annotate'
+      case PDF_COMMANDS.removeAnnotation:
+      case PDF_COMMANDS.clearInk: return 'annotate'
       case PDF_COMMANDS.setFormFieldValue:
       case PDF_COMMANDS.submitForm:
       case PDF_COMMANDS.resetFormFields:
@@ -1859,6 +1881,29 @@ export class PdfUnits {
     return true
   }
 
+  hasAuthoredInk(unit: PdfUnit, pageId: string): boolean {
+    this.assert(unit, 'view')
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    return !!page && authoredPdfInkIds(page, this.nativeAnnotations(unit, page)).length > 0
+  }
+
+  private clearInk(unit: PdfUnit, pageId: string): boolean {
+    this.assert(unit, 'annotate')
+    const revision = unit.revision, pages = unit.pages
+    const page = pages.find(candidate => candidate.id === pageId)
+    if (!page) return false
+    const ids = authoredPdfInkIds(page, this.nativeAnnotations(unit, page))
+    if (!ids.length) return false
+    const removed = annotationThread(page.annotations ?? [], ids)
+    const annotations = Object.freeze((page.annotations ?? []).filter(annotation => !removed.has(annotation.id)))
+    const next = pages.map(candidate => candidate === page ? { ...page, annotations } : candidate)
+    validateAnnotationEdits(next)
+    this.assert(unit, 'annotate')
+    if (revision !== unit.revision || pages !== unit.pages) throw cancelPdfTask()
+    this.commitPages(unit, next, 'annotate')
+    return true
+  }
+
   formFields(unit: PdfUnit, pageId?: string): readonly PdfFormField[] {
     this.assert(unit, 'view')
     const pages = new Map<number, PdfPage>()
@@ -2054,7 +2099,9 @@ export class PdfUnits {
       throw new TypeError('Use replaceImage to change the PDF image source.')
     }
     const currentBounds = rotateContentBounds(previous.bounds, previous.basisRotation, page.rotation)
-    const normalized = normalizeContentObject({ ...previous, bounds: currentBounds, ...patch })
+    const body = previous.kind === 'text' && previous.body?.kind === 'paragraph' && patch.body === undefined && patch.text !== undefined
+      ? replacePdfTextBoxText(previous.body, patch.text) : patch.body ?? previous.body
+    const normalized = normalizeContentObject({ ...previous, bounds: currentBounds, ...patch, ...(body ? { body } : {}) })
     const next: PdfContentObject = Object.freeze({ ...normalized, id, basisRotation: previous.basisRotation,
       bounds: patch.bounds !== undefined
         ? Object.freeze(rotateContentBounds(normalized.bounds, page.rotation, previous.basisRotation))
@@ -2180,7 +2227,7 @@ export class PdfUnits {
         const box = objects.find(object => object.id === editing && object.kind === 'text' && !object.wordArt)
         if (!box) throw new RangeError('PDF editing text box not found.')
         // Keep bounds, stacking, fill and stroke. The temporary page is never published or exported.
-        renderPage = { ...page, contentObjects: objects.map(object => object === box ? { ...box, text: '' } : object) }
+        renderPage = { ...page, contentObjects: objects.map(object => object === box ? { ...box, text: '', body: undefined } : object) }
       }
     }
     const controller = new AbortController()
@@ -2926,7 +2973,9 @@ export class PdfUnits {
     options.signal?.throwIfAborted()
     const page = unit.pages.find(page => page.id === pageId)
     const original = page && this.contentObjects(unit, pageId).find(object => object.id === objectId)
-    if (!page || !original?.body) throw new RangeError('PDF structured object not found.')
+    if (!page || !original || !original.body && !(original.kind === 'text' && !original.wordArt && options.body?.kind === 'paragraph')) {
+      throw new RangeError('PDF structured object not found.')
+    }
     const object = { ...original, ...normalizeContentObject({ ...original, body: options.body ?? original.body }) }
     const [left, top, right, bottom] = object.bounds
     const horizontal = (page.rotation - object.basisRotation) % 180 === 0
@@ -3002,6 +3051,8 @@ export class FPdfPage {
   addAnnotation(input: PdfAnnotationInput): string | null { return this.pdf.addAnnotation(this.id, input) }
   updateAnnotation(id: string, patch: Partial<PdfAnnotationInput>): boolean { return this.pdf.updateAnnotation(this.id, id, patch) }
   removeAnnotation(id: string): boolean { return this.pdf.removeAnnotation(this.id, id) }
+  canClearInk(): boolean { return this.pdf.canClearInk(this.id) }
+  clearInk(): boolean { return this.pdf.clearInk(this.id) }
   getFormFieldsInTabOrder(): readonly PdfFormField[] { return this.pdf.getFormFieldsInTabOrder(this.id) }
   getFormFields(): readonly PdfFormField[] { return this.pdf.getFormFields(this.id) }
   getFormActions(): readonly PdfFormAction[] { return this.pdf.getFormActions(this.id) }

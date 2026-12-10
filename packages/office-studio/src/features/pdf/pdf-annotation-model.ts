@@ -232,3 +232,12 @@ export function annotationThread(annotations: readonly PdfAnnotation[], ids: str
   }
   return result
 }
+
+/** Only newly authored ink belongs to the page's clear-ink operation.
+ * Replacements of imported annotations keep their native identity and remain.
+ * Source: pdfs-ui 1.6.3 clear-active-page-ink (ul), USER_CREATED predicate. */
+export function authoredPdfInkIds(page: PdfPage, native: readonly NativePdfAnnotation[]): readonly string[] {
+  const imported = new Set(native.map(annotation => annotation.id))
+  return (page.annotations ?? []).filter(annotation => annotation.kind === 'ink' && !imported.has(annotation.id))
+    .map(annotation => annotation.id)
+}

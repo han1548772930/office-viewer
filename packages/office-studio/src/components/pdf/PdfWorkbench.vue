@@ -72,6 +72,7 @@ import PdfSignatureDialog from './PdfSignatureDialog.vue'
 import PdfStatusBar from './PdfStatusBar.vue'
 import PdfTablePicker from './PdfTablePicker.vue'
 import PdfRibbonColorPicker from './PdfRibbonColorPicker.vue'
+import PdfInkOptions from './PdfInkOptions.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 import { annotationHex, isPdfMarker } from './pdf-annotation-tools.ts'
 import { bindPdfRibbonPlacementDrag } from './pdf-ribbon-text-drag.ts'
@@ -533,6 +534,7 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
     annotationScope.value = 'all'
   }
   refresh(pdf)
+  if ((!previous || pdf !== previous[0]) && canEditContent.value) objectMode.value = 'select-object'
   let release: ReturnType<FPdf['subscribe']> | undefined
   try { release = pdf.subscribe(() => refresh(pdf)) }
   catch (reason) { if (canView.value) report(reason) }
@@ -639,6 +641,10 @@ const tableFormatting = computed(() => {
 })
 const ribbonColorOwner = computed(() => ({ owner: canvasInteractionOwner.value, page: currentId.value, revision: revision.value,
   object: selectedObject.value?.id, record: inlineDraft.value?.recordId ?? selectedTextRecordId(), selection: inlineText.selection.value }))
+const clearInkAvailable = computed(() => {
+  void revision.value
+  try { return canEditAnnotations.value && props.pdf.canClearInk(currentId.value) } catch { return false }
+})
 watch(() => [selectedObject.value?.id, selectedObject.value?.kind, inlineDraft.value?.object.id] as const,
   ([id, kind, text], previous) => {
     // pdfs-ui 1.6.3 px._updateContext: text editing takes precedence over table
@@ -1969,10 +1975,17 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (!annotationPanelOpen.value) void nextTick(captureWorkbenchFocus())
       return true
     case actions.objectProperties:
-      if (!selectedObject.value && !contentPanelOpen.value || !prepareCurrentInput()) return false
+      if (!prepareTool(command, () => canView.value && !!selected.value && !fillMode.value
+        && (params.pageId === undefined || params.pageId === currentId.value))) return false
       contentPanelOpen.value = params.value === 'open' || !contentPanelOpen.value
       if (!contentPanelOpen.value) void nextTick(captureWorkbenchFocus())
       return true
+    case actions.inkColor:
+      return typeof params.value === 'string' && prepareTool(command, () => canEditAnnotations.value && annotationMode.value === 'ink'
+        && (params.pageId === undefined || params.pageId === currentId.value)) && annotation.setInkColor(params.value)
+    case actions.clearInk:
+      return prepareTool(command, () => clearInkAvailable.value && (params.pageId === undefined || params.pageId === currentId.value))
+        && props.pdf.clearInk(currentId.value)
     case actions.formProperties:
       if (!fillMode.value || !prepareCurrentInput()) return false
       formProperties.value = !formProperties.value
@@ -2408,6 +2421,7 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.annotationHighlight]: PDF_COMMANDS.addAnnotation, [actions.annotationUnderline]: PDF_COMMANDS.addAnnotation,
   [actions.annotationStrikeout]: PDF_COMMANDS.addAnnotation, [actions.annotationSquiggly]: PDF_COMMANDS.addAnnotation,
   [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
+  [actions.inkColor]: PDF_COMMANDS.addAnnotation, [actions.clearInk]: PDF_COMMANDS.clearInk,
   [actions.annotationStamp]: PDF_COMMANDS.addAnnotation, [actions.visualSignature]: PDF_COMMANDS.addVisualSignature,
   [actions.insertTextBox]: PDF_COMMANDS.addContentObject, [actions.insertParagraph]: PDF_COMMANDS.addContentObject,
   [actions.insertWordArt]: PDF_COMMANDS.addContentObject,
@@ -2514,7 +2528,7 @@ const tabs = computed<RibbonTab[]>(() => {
   const afterPage = item(actions.insertAfter, '在后面插入空白页', Plus, !organizing || pages.value.length >= 4000, true)
   const appendPage = item(actions.appendAfter, '从 PDF 插入页面', FileUp, !nativeAppendEnabled.value, true)
   const pageItems = [beforePage, afterPage, appendPage, item(actions.pageNumbers, '页码', FileText, !editing, true)]
-  const textBox: RibbonItem = { ...item(actions.insertTextBox, '插入文本框', Type, !editing, true), type: 'split', activated: objectMode.value === 'text', tooltip: '单击页面开始输入，或拖动指定文本框大小',
+  const textBox: RibbonItem = { ...item(actions.insertTextBox, '插入文本框', Type, !editing, true), type: 'menu', activated: objectMode.value === 'text', tooltip: '选择文字方向后，单击页面输入或拖动指定文本框大小',
     children: (['horizontal-tb', 'vertical-rl'] as const).map(value => ({
       ...item(actions.insertTextBox, value === 'horizontal-tb' ? '横排文本框' : '竖排文本框', Type, !editing),
       id: 'pdf-text-box-' + value, params: { unitId: unitId.value, value }, activated: objectMode.value === 'text' && value === textWritingMode.value,
@@ -2558,18 +2572,16 @@ const tabs = computed<RibbonTab[]>(() => {
         placed({ ...item(actions.formatPainter, '格式刷', Brush, !canFormatSelection.value && !formatPainter.value),
           subId: actions.formatPainterContinuous, tooltip: formatPainter.value?.task ? '正在读取表格格式…' : '格式刷（双击连续使用，Esc 退出）', activated: !!formatPainter.value }, 1, 2),
         placed(item(actions.clearFormatting, '清除格式', RemoveFormatting, !canFormatSelection.value), 2, 2),
-      ] },
-      { id: 'pdf-clipboard', title: '剪贴板', items: [
-        placed(item(actions.paste, '粘贴', ClipboardPaste, !canPasteIntoPage(), true), 1, 1, 2),
-        placed(item(actions.copy, '复制', Copy, !canCopySelection()), 1, 2),
-        placed(item(actions.cut, '剪切', Scissors, !canCutObject()), 2, 2),
+        placed(item(actions.paste, '粘贴', ClipboardPaste, !canPasteIntoPage(), true), 1, 3, 2),
+        placed(item(actions.copy, '复制', Copy, !canCopySelection()), 1, 4),
+        placed(item(actions.cut, '剪切', Scissors, !canCutObject()), 2, 4),
       ] },
       { id: 'pdf-reading', title: '选择模式', items: [
         placed({ id: 'pdf-selection-mode', title: '选择模式', type: 'select', width: 112,
           value: selectionMode.value,
           options: [
-            { value: 'select', label: '选择文字', commandId: actions.selectText, params: { unitId: unitId.value }, disabled: !selectionModeAvailable(actions.selectText) },
             { value: 'object', label: '选择对象', commandId: actions.selectObject, params: { unitId: unitId.value }, disabled: !selectionModeAvailable(actions.selectObject) },
+            { value: 'select', label: '选择文字', commandId: actions.selectText, params: { unitId: unitId.value }, disabled: !selectionModeAvailable(actions.selectText) },
             { value: 'hand', label: '手形工具', commandId: actions.hand, params: { unitId: unitId.value }, disabled: !selectionModeAvailable(actions.hand) },
           ] }, 1, 1, 2),
       ] },
@@ -2602,7 +2614,7 @@ const tabs = computed<RibbonTab[]>(() => {
         placed({ ...item(actions.insertTable, '表格', Table2, !editing, true), type: 'menu',
           popupComponent: PdfTablePicker, activated: objectMode.value === 'table' }, 1, 4),
         placed(item(actions.insertDivider, '分割线', Minus, !editing), 2, 3),
-        placed({ ...item(actions.insertContentList, '列表', List, !editing, true), type: 'split', activated: objectMode.value === 'list',
+        placed({ ...item(actions.insertContentList, '列表', List, !editing, true), type: 'menu', activated: objectMode.value === 'list',
           children: PDF_LIST_PRESETS.map((value, index) => ({
             ...item(actions.insertContentList, ['项目符号', '空心圆点', '方块', '菱形', '对勾', '箭头',
               '1. 2. 3.', '1) 2) 3)', '1.1. 1.2.', 'A. B. C.', '1. a. 2. b.', '01. 02. 03.'][index]!, List),
@@ -2626,10 +2638,15 @@ const tabs = computed<RibbonTab[]>(() => {
         placed(annotationItem(actions.annotationStrikeout, '删除线', Strikethrough, 'strikeout', !annotating || !canCopy.value), 2, 2),
       ] },
       { id: 'pdf-draw', items: [placed(annotationItem(actions.annotationInk, '自由画笔', Pencil, 'ink', !annotating), 1, 1, 2),
-        item(actions.annotationSettings, '批注样式', Palette, !annotating, true)] },
+        placed({ ...item(actions.inkColor, '画笔选项', Palette, !annotating, true), id: 'pdf-ink-options', type: 'menu',
+          hidden: annotationMode.value !== 'ink', swatch: annotationHex(annotationStyle.value.color), popupComponent: PdfInkOptions,
+          popupCommandId: actions.inkColor, popupProps: { unitId: unitId.value, value: annotationHex(annotationStyle.value.color),
+            owner: ribbonColorOwner.value, getOwner: () => ribbonColorOwner.value,
+            clearDisabled: !clearInkAvailable.value || actionLocked(actions.clearInk), exitDisabled: !selectionModeAvailable(actions.selectObject) } }, 1, 2, 2)] },
       { id: 'pdf-comments', items: [annotationItem(actions.annotationText, '添加便签', StickyNote, 'text', !annotating),
         { ...item(actions.annotationPanel, '批注列表', MessageSquare, !canView.value, true), activated: annotationPanelOpen.value },
-        annotationItem(actions.annotationSquiggly, '波浪线', Waves, 'squiggly', !annotating || !canCopy.value)] },
+        annotationItem(actions.annotationSquiggly, '波浪线', Waves, 'squiggly', !annotating || !canCopy.value),
+        item(actions.annotationSettings, '批注样式', Palette, !annotating, true)] },
       { id: 'pdf-stamps', items: [item(actions.visualSignature, '插入签名', Signature, !signatureEnabled.value, true), stampItem(!annotating)] },
       { id: 'pdf-redaction-entry', hidden: !redactEnabled.value, items: [item(actions.redactionTools, '脱敏工具', Eraser, false, true)] },
     ] },
@@ -2710,12 +2727,10 @@ const tabs = computed<RibbonTab[]>(() => {
     ] },
     { id: 'view', title: '视图', order: 4, groups: [
       { id: 'pdf-view-zoom', title: '缩放', items: [
-        placed({ ...item(actions.setZoom, '缩放', Maximize2, !canView.value, true), id: 'pdf-view-zoom-menu', type: 'menu',
-          children: [
-            ...fitItems,
-            ...PDF_ZOOM_PRESETS.map(value => ({ ...item(actions.setZoom, `${value}%`, Maximize2),
-              id: `${actions.setZoom}.${value}`, activated: zoom.value === value, params: { unitId: unitId.value, zoom: value } })),
-          ] }, 1, 1, 2),
+        placed({ ...item(actions.setZoom, '缩放', Maximize2, !canView.value, true), id: 'pdf-view-zoom-menu', type: 'select', width: 88,
+          value: Math.round(pageSize.value.percentage),
+          options: PDF_ZOOM_PRESETS.map(value => ({ value, label: `${value}%` })),
+          valueParams: value => ({ unitId: unitId.value, zoom: value }) }, 1, 1, 2),
         placed({ ...item(actions.fullscreen, fullscreen.value ? '退出全屏' : '全屏', Maximize2,
           !fullscreenAvailable(), true), activated: fullscreen.value }, 1, 2, 2),
       ] },
@@ -2724,8 +2739,11 @@ const tabs = computed<RibbonTab[]>(() => {
         placed({ ...item(actions.setPageLayout, '连续滚动', Files, !canView.value, true), id: 'pdf-page-layout-continuous',
           activated: layout.value === 'continuous', params: { unitId: unitId.value, layout: layout.value === 'continuous' ? 'single' : 'continuous' } }, 2, 1),
       ] },
-      { id: 'pdf-file-attributes', items: [placed(item(actions.information, '属性', Info, !canView.value, true), 1, 1, 2)] },
+      { id: 'pdf-file-attributes', items: [placed({ ...item(actions.objectProperties, '属性', Info, !canView.value, true),
+        activated: contentPanelOpen.value }, 1, 1, 2)] },
       { id: 'pdf-view', title: '导航', items: [
+        { id: 'pdf-fit-page-menu', title: '适合页面', icon: FileText, type: 'menu', disabled: !canView.value,
+          children: fitItems },
         { ...item(actions.thumbnails, '页面缩略图', PanelLeft, !canView.value, true), activated: sidebar.value === 'thumbnails' },
         { ...item(actions.outline, '目录导航', ListTree, !canView.value, true), activated: sidebar.value === 'outline' },
         item(actions.addBookmark, '添加当前页书签', BookmarkPlus, !outlineEditable.value, true),
@@ -3015,7 +3033,8 @@ defineExpose({ save, saveCopy, focus })
         <PdfContentObjectPanel v-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" :key="contentPropertyGeneration" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
           :interaction-owner="canvasInteractionOwner" :interaction-current="canvasInteractionCurrent"
           :index="selectedObjectIndex" :count="contentObjects.length" :focus-text="contentFocusText" :table-cell="content.selectedCell.value"
-          :editable="canEditContent" :apply-patch="content.patch" :is-action-disabled="actionLocked" @select-table-cell="content.selectCell"
+          :editable="canEditContent" :page-geometry-disabled="!frameEnabled" :apply-patch="content.patch" :is-action-disabled="actionLocked" @select-table-cell="content.selectCell"
+          @insert-text="execute(actions.insertTextBox, { value: 'horizontal-tb' })" @page-geometry="execute(actions.pageSize)"
           @layer="direction => execute(({ front: actions.objectFront, forward: actions.objectForward, backward: actions.objectBackward, back: actions.objectBack })[direction])"
           @remove="execute(actions.removeObject)" @replace-image="execute(actions.replaceImage)" @close="execute(actions.objectProperties)" />
         <WorkbenchUIPart part="custom-right" :unit-id="unitId" />

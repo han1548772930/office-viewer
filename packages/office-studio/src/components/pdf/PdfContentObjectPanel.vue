@@ -17,6 +17,7 @@ import { pdfContentObjectDraftUpdate, type PdfContentObjectDraftContext } from '
 
 const props = defineProps<{
   object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number; editable: boolean
+  pageGeometryDisabled?: boolean
   tableCell?: PdfTableCellPosition
   interactionOwner?: unknown
   interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
@@ -25,6 +26,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
+  insertText: []
+  pageGeometry: []
   remove: []
   layer: [direction: 'front' | 'back' | 'forward' | 'backward']
   replaceImage: []
@@ -283,7 +286,7 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
 
 <template>
   <aside ref="host" class="pdf-content-properties" aria-label="PDF 对象属性">
-    <header><span>{{ object?.wordArt ? '艺术字' : object ? labels[object.kind] : '对象属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" :disabled="composing || blocked(actions.objectProperties)" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
+    <header><span>{{ object?.wordArt ? '艺术字' : object ? labels[object.kind] : '页面属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" :disabled="composing || blocked(actions.objectProperties)" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
     <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" :disabled="!editable" @submit.prevent="commitDraft"
       @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="draft.body">
@@ -352,6 +355,19 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
         <Tooltip title="下移一层"><Button type="text" aria-label="下移一层" :disabled="composing || index <= 0 || blocked(actions.objectBackward)" @click="emit('layer', 'backward')"><template #icon><ArrowDown :size="16" /></template></Button></Tooltip>
         <Tooltip title="置于底层"><Button type="text" aria-label="置于底层" :disabled="composing || index <= 0 || blocked(actions.objectBack)" @click="emit('layer', 'back')"><template #icon><ArrowDownToLine :size="16" /></template></Button></Tooltip>
         <Tooltip title="删除对象"><Button type="text" danger aria-label="删除对象" :disabled="composing || !editable || blocked(actions.removeObject)" @click="requestRemoveObject"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
+      </div>
+    </Form>
+    <Form v-else class="pdf-object-form" layout="vertical">
+      <FormItem label="页面 ID"><Input :value="page.id" readonly aria-label="页面 ID" size="small" /></FormItem>
+      <FormItem label="修订版本"><Input :value="String(revision)" readonly aria-label="页面修订版本" size="small" /></FormItem>
+      <div class="pdf-object-number-grid">
+        <FormItem label="宽度"><Input :value="String(page.width) + ' pt'" readonly aria-label="页面宽度" size="small" /></FormItem>
+        <FormItem label="高度"><Input :value="String(page.height) + ' pt'" readonly aria-label="页面高度" size="small" /></FormItem>
+      </div>
+      <FormItem label="旋转"><Input :value="String(page.rotation) + '°'" readonly aria-label="页面旋转" size="small" /></FormItem>
+      <div class="pdf-object-layer">
+        <Button size="small" :disabled="!editable || blocked(actions.insertTextBox)" @click="emit('insertText')">添加文字</Button>
+        <Button size="small" :disabled="pageGeometryDisabled || blocked(actions.pageSize)" @click="emit('pageGeometry')">页面尺寸</Button>
       </div>
     </Form>
   </aside>

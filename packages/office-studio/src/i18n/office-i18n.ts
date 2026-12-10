@@ -36,6 +36,7 @@ import { sheetQuickValidationLocales } from './sheets/locales/quick-validation.t
 import { sheetValidationInputLocales } from './sheets/locales/validation-input.ts'
 import { sheetTabContextLocales } from './sheets/locales/sheet-tab-context.ts'
 import { sheetFreezeLabels } from './sheets/locales/freeze.ts'
+import { sheetEditHistoryLocales } from './sheets/locales/edit-history.ts'
 import { sheetFilterMenuLocales } from './sheets/locales/filter-menu.ts'
 import { conditionalFormattingLocaleMessages } from './sheets/locales/conditional-formatting.ts'
 import { sheetCrosshairHighlightLocales } from './sheets/locales/crosshair-highlight.ts'
@@ -211,6 +212,7 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
       ...sheetTabContextLocales[locale],
       ...sheetFilterMenuLocales[locale],
       ...sheetFreezeLabels[locale],
+      ...sheetEditHistoryLocales[locale],
       'groups.rules': sheetRibbonRuleGroupLabels[locale],
       ...conditionalFormattingLocaleMessages[locale],
       ...sheetCrosshairHighlightLocales[locale],

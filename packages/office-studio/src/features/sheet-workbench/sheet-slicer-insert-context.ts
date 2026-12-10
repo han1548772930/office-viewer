@@ -1,0 +1,51 @@
+import type { CellRange, PivotTableModel, WorkbookModel } from '../../domain/model.ts'
+import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
+import type { SlicerPanelPivot } from '../slicer/slicer-panel-state.ts'
+import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+
+export type SheetSlicerInsertSource = Pick<SlicerPanelPivot, 'kind' | 'id' | 'sheetId'>
+
+function containsPoint(range: CellRange, row: number, column: number): boolean {
+  return row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol
+}
+
+function canReadPivot(model: WorkbookModel, pivot: PivotTableModel, userId: string): boolean {
+  const sheet = model.sheets.find(candidate => candidate.id === pivot.source.subUnitId)
+  const host = model.sheets.find(candidate => candidate.id === pivot.anchor.subUnitId)
+  return Boolean(sheet && host && canViewWorksheetProtection(sheet, userId) && canViewWorksheetProtection(host, userId)
+    && canViewProtectedRanges(sheet, [pivot.source.range], userId))
+}
+
+/** Mirrors sheets-slicer-ui rn: drawings take priority over the underlying cell selection. */
+export function resolveSheetSlicerInsertSource(model: WorkbookModel, sheetId: string,
+  ranges: readonly CellRange[], drawings: readonly SheetDrawingRef[], userId: string): SheetSlicerInsertSource | undefined {
+  const sheet = model.sheets.find(candidate => candidate.id === sheetId)
+  if (!sheet || !canViewWorksheetProtection(sheet, userId)) return undefined
+  if (drawings.length) {
+    const drawing = drawings.length === 1 ? drawings[0] : undefined
+    if (drawing?.kind !== 'chart') return undefined
+    const chart = model.charts?.find(candidate => candidate.id === drawing.id && candidate.sheetId === sheetId)
+    if (!chart) return undefined
+    const pivot = chart.pivotTableId ? model.pivotTables?.find(candidate => candidate.id === chart.pivotTableId) : chart.ownedPivot
+    if (!pivot || !canReadPivot(model, pivot, userId)) return undefined
+    return chart.pivotTableId ? { kind: 'pivot', id: pivot.id, sheetId: pivot.anchor.subUnitId }
+      : { kind: 'ownedPivotChart', id: chart.id, sheetId }
+  }
+  const range = ranges.length === 1 ? ranges[0] : undefined
+  if (!range || ![range.startRow, range.endRow, range.startCol, range.endCol].every(Number.isSafeInteger)
+    || range.startRow < 0 || range.startCol < 0 || range.endRow < range.startRow || range.endCol < range.startCol
+    || range.endRow >= (sheet.rowCount ?? 1_048_576) || range.endCol >= (sheet.columnCount ?? 16_384)
+    || !canViewProtectedRanges(sheet, [range], userId)) return undefined
+  const pivot = model.pivotTables?.find(candidate => candidate.anchor.subUnitId === sheetId
+    && containsPoint(candidate.outputRange ?? { startRow: candidate.anchor.row, endRow: candidate.anchor.row,
+      startCol: candidate.anchor.col, endCol: candidate.anchor.col }, range.startRow, range.startCol))
+  if (pivot) return canReadPivot(model, pivot, userId) ? { kind: 'pivot', id: pivot.id, sheetId } : undefined
+  const table = model.tables?.find(candidate => candidate.sheetId === sheetId
+    && containsPoint(candidate.range, range.startRow, range.startCol) && containsPoint(candidate.range, range.endRow, range.endCol))
+  return table ? { kind: 'table', id: table.id, sheetId } : undefined
+}
+
+export function sameSheetSlicerInsertSource(first: SheetSlicerInsertSource | undefined,
+  second: SheetSlicerInsertSource | undefined): boolean {
+  return first?.kind === second?.kind && first?.id === second?.id && first?.sheetId === second?.sheetId
+}

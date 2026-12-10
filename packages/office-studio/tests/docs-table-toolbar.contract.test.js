@@ -87,15 +87,16 @@ test('Docs brush and clear formatting resolve the fixed UI keys, not Sheets item
   assert.ok(!requested.includes('items.sheet.operation.format-painter'))
 })
 
-test('table dropdown opens the source-matched size dialog and inserts the confirmed dimensions', () => {
+test('table dropdown exposes the Univer size picker and inserts the confirmed dimensions through the canonical command', () => {
   const state = { marks: {}, mixedMarks: [], paragraph: { align: 'left', indent: 0 }, hasSelection: false }
   const items = ribbon.createDocumentRibbon({ state, canUndo: false, canRedo: false, outline: false, focus: false, paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: false })
     .flatMap((tab) => tab.groups.flatMap((group) => group.items))
   const table = items.find((item) => item.id === 'doc-table')
   assert.equal(table.type, 'menu')
-  assert.equal(table.commandId, 'doc.operation.create-table')
-  assert.equal(table.children[0].id, 'doc-table-insert')
-  assert.equal(table.children[0].commandId, 'doc.operation.create-table')
+  assert.equal(table.commandId, 'doc.command.create-table')
+  assert.equal(table.popupCommandId, 'doc.command.create-table')
+  assert.equal(typeof table.popupComponent, 'object')
+  assert.deepEqual(table.params, { rowCount: 3, colCount: 5 })
   assert.equal(ribbon.documentCommandFromRibbon('doc.command.insert-table', { rows: 0, cols: 3 }), undefined)
 
   const workbench = readFileSync(new URL('../src/components/DocumentWorkbench.vue', import.meta.url), 'utf8')
@@ -109,7 +110,8 @@ test('table dropdown opens the source-matched size dialog and inserts the confir
 
   const model = api.createBlankDocument()
   const point = models.collapsedSelection({ blockId: model.blocks[0].id, offset: 0 })
-  const result = commands.executeDocumentCommand(model, point, { id: 'doc.command.insert-table', rows: 4, cols: 7 })
+  const confirmed = ribbon.documentCommandFromRibbon(table.popupCommandId, { rowCount: 4, colCount: 7 })
+  const result = commands.executeDocumentCommand(model, point, confirmed)
   const inserted = model.blocks.find((block) => block.type === 'table')
   assert.equal(inserted.metadata.table.rows.length, 4)
   assert.equal(inserted.metadata.table.rows[0].cells.length, 7)

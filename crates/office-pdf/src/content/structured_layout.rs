@@ -8,7 +8,7 @@ use unicode_bidi::{BidiInfo, Level};
 
 use crate::content::content_objects::{
     self, FontStyle, ObjectPlacement, PdfContentAlignment, PdfContentDirection,
-    PdfContentObjectSpec, TextLine,
+    PdfContentObjectKind, PdfContentObjectSpec, TextLine,
 };
 use crate::content::structured_content::{
     PdfBlockTextStyle, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle, PdfStructuredContent,
@@ -368,9 +368,7 @@ impl<'spec> Layout<'spec> {
         if block.text.len() > MAX_RICH_GLYPHS {
             return Err(PdfError::Limit);
         }
-        let Some(runs) = &block.text_runs else {
-            return Ok(Vec::new());
-        };
+        let runs = block.text_runs.as_deref().unwrap_or(&[]);
         let mut glyphs = Vec::new();
         let mut characters = block.text.char_indices().peekable();
         let mut offset = 0;
@@ -411,7 +409,11 @@ impl<'spec> Layout<'spec> {
                 source,
                 character,
                 display,
-                style: self.font(runs.get(run_index).and_then(|run| run.text_style.as_ref())),
+                style: self.font(if block.text_runs.is_some() {
+                    runs.get(run_index).and_then(|run| run.text_style.as_ref())
+                } else {
+                    block.text_style.as_ref()
+                }),
             });
         }
         Ok(glyphs)
@@ -614,7 +616,7 @@ impl<'spec> Layout<'spec> {
                 .sum::<f64>();
             let available = (if vertical { frame.height } else { frame.width }) - indent;
             let remaining = available - measured;
-            let aligned_remaining = if vertical {
+            let aligned_remaining = if vertical || self.spec.kind == PdfContentObjectKind::Text {
                 remaining.max(0.0)
             } else {
                 remaining
@@ -1038,7 +1040,7 @@ impl<'spec> Layout<'spec> {
                 ..frame
             };
             if content.width > 0.0 && content.height > 0.0 {
-                if block.text_runs.is_some() {
+                if block.text_runs.is_some() || self.spec.kind == PdfContentObjectKind::Text {
                     bottom -= self.rich_block(
                         block,
                         content,
@@ -1157,7 +1159,7 @@ impl<'spec> Layout<'spec> {
                 alignment: paragraph.align.unwrap_or(self.spec.alignment),
             };
             let columns = vertical.columns(&block.text, self.spec.wrap, style.size);
-            if block.text_runs.is_some() {
+            if block.text_runs.is_some() || self.spec.kind == PdfContentObjectKind::Text {
                 width -= self.rich_block(
                     block,
                     vertical.rect,
@@ -1936,6 +1938,33 @@ pub(super) fn paint(
         plan.install(&key, &mut fonts);
     }
     Ok(fonts)
+}
+
+/// Adapt a legacy compact text box to the same layout used for run-backed boxes.
+/// The temporary owned story costs one text copy, charged before allocation.
+pub(super) fn paint_text_box(
+    document: &Document,
+    page: ObjectId,
+    spec: &PdfContentObjectSpec,
+    placement: &ObjectPlacement,
+    output: &mut String,
+    copy_budget: &mut usize,
+) -> Result<Dictionary, PdfError> {
+    *copy_budget = copy_budget
+        .checked_sub(spec.text.len() + "text".len())
+        .ok_or(PdfError::Limit)?;
+    let body = PdfStructuredContent::Paragraph {
+        blocks: vec![PdfParagraphBlock {
+            id: "text".into(),
+            text: spec.text.clone(),
+            style: None,
+            text_style: None,
+            text_runs: None,
+            level: None,
+            paragraph: false,
+        }],
+    };
+    paint(document, page, spec, placement, &body, output, copy_budget)
 }
 
 #[cfg(test)]

@@ -120,7 +120,11 @@ import { createSheetRibbon, type SlicerRibbonControlState } from './spreadsheet/
 import { defaultFreehandStyles, freehandRibbonCommands, freehandStyleFromInput, freehandToolFromInput } from '../platform/ribbon/freehand-ribbon.ts'
 import type { FreehandTool } from '../features/drawing-groups/freehand-stroke.ts'
 import type { useSheetFreehandCanvas } from './spreadsheet/use-sheet-freehand-canvas.ts'
-import { canConfigurePanelSlicer } from '../features/slicer/slicer-panel-state'
+import { canConfigurePanelSlicer, readSlicerPanelSourceFields } from '../features/slicer/slicer-panel-state'
+import { OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
+import { SHEET_ACTIVATION_OPERATION, SHEET_ACTIVATION_OPERATION_IDS } from '../api/sheet-activation-commands.ts'
+import { sameSheetTabOwner } from '../features/sheet-workbench/sheet-tab-navigation.ts'
+import { resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource, type SheetSlicerInsertSource } from '../features/sheet-workbench/sheet-slicer-insert-context.ts'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
 import { applySheetCrosshairOperation, DEFAULT_SHEET_CROSSHAIR_STATE, SHEET_CROSSHAIR_OPERATIONS, sheetCrosshairPalette,
   type SheetCrosshairOperation } from '../features/sheet-crosshair/crosshair-highlight.ts'
@@ -562,6 +566,7 @@ const pivotPanelOpen = ref(false)
 const pivotSource = ref('')
 const slicerPanelOpen = ref(false)
 const slicerKind = ref<'slicer' | 'timeline'>('slicer')
+const slicerInsertionTarget = shallowRef<SheetSlicerInsertSource>()
 const slicerPanelSection = ref<'settings' | 'styles' | 'connections'>('settings')
 const selectedSlicerId = ref('')
 const dataPanelOpen = ref(false)
@@ -735,7 +740,13 @@ watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previou
   const guard = studio.registerWorksheetZoomGuard(unitId, () => props.studio === studio && workbook.value.id === unitId && workbenchActive.value && Boolean(editingKey.value))
   onCleanup(() => guard.dispose())
 }, { immediate: true })
-const sheetZoomOwner = computed(() => [props.studio, workbook.value.id, activeSheetId.value, userId.value])
+function getSheetZoomOwner(): unknown {
+  const studio = props.studio, unitId = workbook.value.id
+  const live = studio && !studio.isDisposed && unitId ? studio.getWorkbookModel(unitId) : undefined
+  return [studio, unitId, activeSheetId.value, userId.value, workbenchActive.value, studio?.isDisposed,
+    studio?.currentUserId, studio?.activeWorkbookId, studio?.editor.state.activeKind, live, live?.activeSheetId,
+    studio?.workbenchNavigationGeneration, unitId ? studio?.editor.history.units[unitId] : undefined]
+}
 const sheetZoomBlocked = computed(() => {
   const studio = props.studio, unitId = workbook.value.id
   return !!editingKey.value || !activeSheet.value || !workbenchActive.value || !!studio && (studio.isDisposed ||
@@ -2290,6 +2301,44 @@ watch(activeTab, id => { if (id !== 'slicer-format') previousSlicerRibbonTab = i
 const canInsertMediaChart = computed(() => !!props.studio && !!workbook.value.id && canQuickFormatSelection.value
   && !chartInsertBusy.value && !chartEditorBusy.value && !imageUiOpen.value && !printPending.value
   && !nativeSheetRestriction(activeSheet.value?.nativeProtection ?? undefined, 'objects'))
+const slicerInsertionSource = computed<SheetSlicerInsertSource | undefined>(previous => {
+  findWorkbookRevision.value
+  sparklineSourceEpoch.value
+  const model = readWorkbookModel()
+  const source = model && workbenchActive.value
+    ? resolveSheetSlicerInsertSource(toRaw(model), activeSheetId.value, selectedModelRanges(), selectedDrawingRefs.value, userId.value)
+    : undefined
+  return sameSheetSlicerInsertSource(previous, source) ? previous : source
+})
+const slicerInsertionFields = computed(() => {
+  findWorkbookRevision.value
+  sparklineSourceEpoch.value
+  const model = readWorkbookModel(), source = slicerInsertionSource.value
+  if (!model || !source) return []
+  try { return readSlicerPanelSourceFields(toRaw(model), source) } catch { return [] }
+})
+function canOpenSlicerInsertion(kind: 'slicer' | 'timeline'): boolean {
+  const studio = props.studio, unitId = workbook.value.id, sheet = activeSheet.value
+  if (!sheet || !workbenchActive.value || contextReadOnly.value || !slicerInsertionSource.value || watermarkHostBlocked.value
+    || watermarkUi.pending.value || printPending.value || shapeUiOpen.value || dataToolDialogs.blocked()
+    || !canEditWorksheetProtection(sheet, userId.value) || nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'objects')) return false
+  if (studio && (studio.isDisposed || !unitId || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
+    || studio.getWorkbookModel(unitId)?.activeSheetId !== sheet.id
+    || [`sheet.operation.open-${kind}`, kind === 'slicer' ? SLICER_PUBLIC_COMMANDS.insert : SLICER_PUBLIC_COMMANDS.insertTimeline]
+      .some(command => studio.getCommandDisabledReasons(command, unitId).length))) return false
+  return (kind !== 'timeline' || slicerInsertionSource.value.kind !== 'table')
+    && slicerInsertionFields.value.some(field => field.available && field.controls.includes(kind))
+}
+const slicerInsertionAvailable = computed(() => canOpenSlicerInsertion('slicer'))
+const timelineInsertionAvailable = computed(() => canOpenSlicerInsertion('timeline'))
+const persistentHistoryState = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id, sheet = activeSheet.value
+  const api = studio && !studio.isDisposed && unitId ? FOffice.newAPI(studio).getWorkbook(unitId) : undefined
+  const available = api?.hasHistory() === true
+  const disabled = !available || !api?.canOpenHistory() || !workbenchActive.value || !sheet || !canViewWorksheetProtection(sheet, userId.value)
+    || editComposing.value || watermarkHostBlocked.value || !!watermarkUi.pending.value || printPending.value || shapeUiOpen.value || dataToolDialogs.blocked()
+  return { available, disabled, unitId }
+})
 const shortcutPanelOpen = ref(false)
 const threadPanelOpen = ref(false)
 const canOpenThreadPanel = computed(() => !!activeSheet.value && workbenchActive.value && !editComposing.value
@@ -2415,13 +2464,14 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   borderOptions: borderOptions.value, borderPreset: borderPreset.value, onBorderOptions: changeBorderOptions,
   lastTextColor: activeColorMemory.value.color, lastBackgroundColor: activeColorMemory.value.background,
   defaultTextColor: sheetOpaqueColorHex(sheetThemeToken.value.colorText), defaultBackgroundColor: sheetOpaqueColorHex(sheetThemeToken.value.colorPrimary),
-  ...selectionFormat.value, canUndo: canUndo.value, canRedo: canRedo.value, hasSheet: Boolean(activeSheet.value),
+  ...selectionFormat.value, canUndo: canUndo.value, canRedo: canRedo.value, persistentHistory: persistentHistoryState.value, hasSheet: Boolean(activeSheet.value),
   canMerge: canMerge.value, canUnmerge: canUnmerge.value, mergeActive: mergeActive.value,
   drawingFocused: selectedDrawingRefs.value.length > 0,
   canDeleteRow: totalRows.value > 1, canDeleteColumn: (activeSheet.value?.columnCount ?? 0) > 1,
   chartInsertAvailable: canInsertMediaChart.value, chartAvailable: Boolean(props.studio && workbook.value.id), gridlines: activeSheet.value?.showGridlines !== false,
   canEditView: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value)),
   pivotChartAvailable: Boolean(props.studio && workbook.value.id && activeSheet.value),
+  slicerAvailable: slicerInsertionAvailable.value, timelineAvailable: timelineInsertionAvailable.value,
   tableAvailable: Boolean(props.studio && workbook.value.id), tableEditable: canCreateTable.value,
   dataValidationAvailable: Boolean(props.studio && workbook.value.id),
   validationPanelOpen: validationPanelOpen.value,
@@ -2701,7 +2751,12 @@ function sheetSelectionViewState(selection: ApiSheetSelection): Pick<SheetViewSt
 watch(() => props.studio, (studio, _previous, onCleanup) => {
   if (!studio) return
   const apply = (unitId: string, sheetId: string, selection: ApiSheetSelection) => {
-    if (!workbenchActive.value || unitId !== workbook.value.id) return
+    if (props.studio !== studio || !workbenchActive.value || unitId !== workbook.value.id) return
+    const model = studio.getWorkbookModel(unitId)
+    // Window projections share observer events with their authority. Consume
+    // only the active sheet and selection belonging to this host's view.
+    if (!model || model.activeSheetId !== sheetId
+      || JSON.stringify(studio.getSelectionState(unitId, sheetId)) !== JSON.stringify(selection)) return
     const { key, ranges, activeRangeIndex } = sheetSelectionViewState(selection)
     const sameCoordinates = ranges.length === selectedRanges.value.length && ranges.every((range, index) => {
       const current = selectedRanges.value[index]!
@@ -2715,8 +2770,6 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
     }
     if (sheetId === activeSheetId.value && activeSelectionIndex.value === activeRangeIndex && selectedKey.value === key
       && JSON.stringify(ranges) === JSON.stringify(selectedRanges.value)) return
-    const model = studio.getWorkbookModel(unitId)
-    if (!model) return
     applyingApiSelection = true
     try {
       if (workbookViewSource.isDisplayed(workbook.value, model, studio)) applyStudioWorkbookViewState(model)
@@ -3045,13 +3098,24 @@ async function setSlicerTimelineRange(payload: { slicerId: string; range: import
     input: { ...slicerCanvasCommandInput(owner, payload.slicerId), range: payload.range } }), payload.expectedRevision)
 }
 
-function openSlicerSettings(id: string) { selectSlicer(id); slicerPanelSection.value = 'settings'; slicerPanelOpen.value = true }
+function openSlicerSettings(id: string) { selectSlicer(id); slicerInsertionTarget.value = undefined; slicerPanelSection.value = 'settings'; slicerPanelOpen.value = true }
 function openSlicerConnections(id: string) {
   const control = getSlicer(id)
   if (!control || control.tableId) return
-  selectSlicer(id); slicerPanelSection.value = 'connections'; slicerPanelOpen.value = true
+  selectSlicer(id); slicerInsertionTarget.value = undefined; slicerPanelSection.value = 'connections'; slicerPanelOpen.value = true
 }
-function openSlicerPanel(kind: 'slicer' | 'timeline') { selectedSlicerId.value = ''; slicerPanelSection.value = 'settings'; slicerKind.value = kind; slicerPanelOpen.value = true }
+function openSlicerPanel(kind: 'slicer' | 'timeline'): boolean {
+  if (!canOpenSlicerInsertion(kind)) return false
+  const source = slicerInsertionSource.value, studio = props.studio, unitId = workbook.value.id, sheetId = activeSheetId.value, user = userId.value
+  if (!source || !finishEdit() || studio !== props.studio || unitId !== workbook.value.id || sheetId !== activeSheetId.value
+    || user !== userId.value || !canOpenSlicerInsertion(kind) || !sameSheetSlicerInsertSource(source, slicerInsertionSource.value)) return false
+  selectedSlicerId.value = ''
+  slicerInsertionTarget.value = { ...source }
+  slicerPanelSection.value = 'settings'
+  slicerKind.value = kind
+  slicerPanelOpen.value = true
+  return true
+}
 function slicerRibbonIntentId(params: unknown): string | undefined {
   if (typeof params !== 'object' || !params || !('slicerId' in params) || typeof params.slicerId !== 'string') return undefined
   return slicerRibbonControl.value?.id === params.slicerId ? params.slicerId : undefined
@@ -4119,45 +4183,81 @@ async function convertSelectedTextCells(): Promise<void> {
   }
 }
 
-function saveViewSession() {
-  if (activeSheetId.value) viewSessions.set(activeSheetId.value, { key: selectedKey.value, anchor: selectionAnchor.value,
+function captureViewSession(): SheetViewState {
+  return { key: selectedKey.value, anchor: selectionAnchor.value,
     ranges: selectedRanges.value.map(range => ({ ...range })), zoom: zoom.value,
-    ...(activeSelectionIndex.value < 0 && selectedRanges.value.length ? {} : { activeRangeIndex: activeSelectionIndex.value }) })
+    ...(activeSelectionIndex.value < 0 && selectedRanges.value.length ? {} : { activeRangeIndex: activeSelectionIndex.value }) }
+}
+function saveViewSession() {
+  if (activeSheetId.value) viewSessions.set(activeSheetId.value, captureViewSession())
 }
 
-function activateSheet(id: string) {
+function activateSheet(id: string): boolean {
+  const studio = props.studio, unitId = workbook.value.id, user = userId.value
   const sheet = workbook.value.sheets.find(candidate => candidate.id === id && candidate.visible !== false)
-  if (!sheet) return
+  if (!sheet || !workbenchActive.value) return false
   if (!canViewWorksheetProtection(sheet, userId.value)) {
     emit('notify', { type: 'warning', message: '此工作表受保护，当前用户没有查看权限。' })
-    return
+    return false
   }
-  if (id === activeSheetId.value) return
-  const retainEdit = keepFormulaEditOnSheet(id) && !editComposing.value && !!sheetFormulaReferenceSlot(editValue.value, editTextSelection.value)
-  if (editComposing.value || !retainEdit && !finishEdit()) return
-  if (retainEdit) editTextSelection.value = { ...editTextSelection.value, host: 'formula' }
-  switchDisplayedSheet(id)
-  if (retainEdit && editSession.value) restoreCellInputFocus(editSession.value)
+  if (studio) {
+    if (studio.isDisposed || !unitId || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
+      || SHEET_ACTIVATION_OPERATION_IDS.some(command => studio.getCommandDisabledReasons(command, unitId).length)) return false
+    const owner = getSheetZoomOwner()
+    try { studio.assertCanViewWorksheet(unitId, id) }
+    catch (error) { emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '工作表不可查看。' }); return false }
+    if (!sameSheetTabOwner(owner, getSheetZoomOwner())) return false
+  }
+  if (id === activeSheetId.value) return true
+  const session = editSession.value, textSelection = editTextSelection.value
+  const retainEdit = keepFormulaEditOnSheet(id) && !editComposing.value && !!sheetFormulaReferenceSlot(editValue.value, textSelection)
+  if (editComposing.value || !retainEdit && !finishEdit() || studio !== props.studio || unitId !== workbook.value.id
+    || user !== userId.value || !switchDisplayedSheet(id)) return false
+  if (retainEdit && session && editSession.value === session && editTextSelection.value === textSelection && activeSheetId.value === id) {
+    editTextSelection.value = { ...textSelection, host: 'formula' }
+    restoreCellInputFocus(session)
+  }
+  return true
 }
 
-function switchDisplayedSheet(id: string) {
+function switchDisplayedSheet(id: string): boolean {
+  const studio = props.studio, unitId = workbook.value.id, user = userId.value, previousId = activeSheetId.value
   const sheet = availableSheets.value.find(candidate => candidate.id === id && candidate.visible !== false)
-  if (!sheet || !canViewWorksheetProtection(sheet, userId.value) || id === activeSheetId.value) return
-  saveViewSession()
+  if (!sheet || !workbenchActive.value || !canViewWorksheetProtection(sheet, user)) return false
+  if (id === previousId) return true
+  const previous = captureViewSession()
+  if (studio) {
+    if (studio.isDisposed || !unitId || !studio.getWorkbookModel(unitId)) return false
+    let accepted = false
+    try {
+      accepted = studio.executeCommandSync(SHEET_ACTIVATION_OPERATION, { unitId, subUnitId: id, activateUnit: true, host: 'workbench',
+        expectedRevision: studio.getWorkbookRevision(unitId), expectedHistoryGeneration: studio.editor.history.captureSavepoint(unitId).generation,
+        expectedNavigationGeneration: studio.workbenchNavigationGeneration, expectedUserId: studio.currentUserId })
+    } catch (error) { emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '工作表激活未接受。' }); return false }
+    if (!accepted || props.studio !== studio || workbook.value.id !== unitId || userId.value !== user || !workbenchActive.value
+      || studio.isDisposed || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
+      || studio.getWorkbookModel(unitId)?.activeSheetId !== id) return false
+    // Selection publication already restored this sheet, including any newer
+    // selection accepted by observers. Do not replay the older local snapshot.
+    if (activeSheetId.value === id) return true
+  }
+  const currentSheet = availableSheets.value.find(candidate => candidate.id === id && candidate.visible !== false)
+  if (!currentSheet || !canViewWorksheetProtection(currentSheet, user)) return false
+  if (previousId) viewSessions.set(previousId, previous)
   activeSheetId.value = id
   workbook.value.activeSheetId = id
   nameError.value = ''
   const session = viewSessions.get(id)
-  const next = restoreNativeSheetViewState(sheet, session)
+  const apiSelection = studio && unitId ? studio.getSelectionState(unitId, id) : undefined
+  const selection = apiSelection ? sheetSelectionViewState(apiSelection) : undefined
+  const next = restoreNativeSheetViewState(currentSheet, selection
+    ? { ...session, ...selection, anchor: session?.anchor ?? selection.key } : session)
   selectedKey.value = next.key
   selectionAnchor.value = next.anchor
   selectedRanges.value = next.ranges
   activeSelectionIndex.value = next.activeRangeIndex ?? -1
   standaloneZoom.value = session?.zoom ?? (activeSheet.value?.zoom === undefined ? undefined : activeSheet.value.zoom * 100) ?? displayPreference?.value.zoom ?? next.zoom
-  if (props.studio && workbook.value.id && props.studio.getWorkbookModel(workbook.value.id)?.sheets.some(candidate => candidate.id === id)) {
-    FOffice.newAPI(props.studio).getWorkbook(workbook.value.id)?.setActiveSheet(id)
-  }
-  syncApiSelection()
+  return true
 }
 
 function runWorksheetLifecycle(command: WorksheetLifecycleCommandId, input: WorksheetLifecycleCommandInput): boolean {
@@ -5094,6 +5194,13 @@ watch(() => [props.studio, workbook.value, activeSheetId.value, workbenchActive.
   if (!publishingCellThread && thread && (thread.studio !== props.studio || !cellNoteCurrent(thread.target) || !selectedThreadAccess(thread.key)?.open)) closeCellThread()
 }, { flush: 'sync' })
 async function executeRibbon(commandId: string, params?: unknown) {
+  if (commandId === OFFICE_HISTORY_COMMANDS.sheets) {
+    const state = persistentHistoryState.value, studio = props.studio
+    if (state.disabled || !studio || !state.unitId || params !== undefined && (!params || typeof params !== 'object'
+      || !('unitId' in params) || params.unitId !== state.unitId)) return false
+    try { return FOffice.newAPI(studio).getWorkbook(state.unitId)?.openHistory() ?? false }
+    catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法打开编辑历史。' }); return false }
+  }
   if (commandId === SHEET_CELL_NOTE_COMMANDS.open || commandId === SHEET_CELL_THREAD_COMMANDS.open) { showCellComment(commandId, params); return }
   if (commandId === SHEET_CELL_THREAD_COMMANDS.togglePanel) {
     const api = props.studio, unitId = workbook.value.id
@@ -5805,13 +5912,13 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <WorkbenchUIPart part="custom-footer" :unit-id="workbook.id" />
     <SheetFooter v-if="chrome.footer" :structure-editable="workbookStructureEditable" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat"
       :gridlines="{ visible: activeSheet?.showGridlines !== false, disabled: !activeSheet || !canEditWorksheetProtection(activeSheet, userId) }"
-      :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="sheetZoomBlocked" :get-zoom-owner="() => sheetZoomOwner"
+      :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="sheetZoomBlocked" :get-zoom-owner="getSheetZoomOwner"
       @view-command="executeRibbon" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
     <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" />
     <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"
       :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId" :active="workbenchActive" :standalone="pivotChartContext.standalone"
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
-    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" :member-data="slicerControls.find(({ model }) => model.id === selectedSlicerId)?.dataStatus" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
+    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-source="slicerInsertionTarget" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" :member-data="slicerControls.find(({ model }) => model.id === selectedSlicerId)?.dataStatus" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
     <SheetLegacyQueryDialog :open="!!legacyQueryRequest" :options="legacyQueryCandidates" :busy="legacyQueryBusy"
       :status="legacyQueryStatus" :error="legacyQueryError" @refresh="legacyQueryUi.run" @close="legacyQueryUi.close"

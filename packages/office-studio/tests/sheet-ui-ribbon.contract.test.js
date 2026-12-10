@@ -8,6 +8,7 @@ import { QUICK_CONDITIONAL_FORMAT_COMMANDS as conditional } from '../src/feature
 import { frozenPaneCountsForSelection } from '../src/features/sheet-workbench/sheet-workbench.ts'
 import { createSheetOutlineState } from '../src/features/sheet-outline/sheet-outline.ts'
 import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../src/api/sheet-function-commands.ts'
+import { OFFICE_HISTORY_COMMANDS } from '../src/features/history/office-history-ui.ts'
 
 const state = {
   canUndo: false, canRedo: true, hasSheet: true, canMerge: false, canUnmerge: false, mergeActive: false,
@@ -107,6 +108,25 @@ test('Home tools place fixed entries before native extensions in classic and ret
     [1, 3, 'sheet.menu.print'], [1, 5, 'sheet.command.clear-content'], [1, 6, 'sheet.operation.open-range-theme'],
     [2, 2, 'ui.operation.open-feature-search'],
   ])
+})
+
+test('persistent edit-history keeps its 1.6.3 grid position and separates service availability from command locks', () => {
+  for (const disabled of [false, true]) {
+    const tools = visibleRibbonTabs(createSheetRibbon({ ...state, persistentHistory: { available: true, disabled, unitId: 'sheet-one' } }))
+      .find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
+    const history = tools.items.find(item => item.id === OFFICE_HISTORY_COMMANDS.sheets)
+    assert.ok(history)
+    assert.equal(history.disabled, disabled)
+    assert.equal(history.order, 100)
+    assert.deepEqual(history.gridLayout, { row: 1, column: 5, rowSpan: 2, columnSpan: 2, showLabel: true })
+    assert.deepEqual(ribbonInvocation(history), disabled ? undefined : { commandId: OFFICE_HISTORY_COMMANDS.sheets, params: { unitId: 'sheet-one' } })
+    assert.equal(tools.items.find(item => item.id === 'sheet.command.clear-content').gridLayout.column, 7)
+    assert.equal(tools.items.find(item => item.id === 'sheet.operation.open-range-theme').gridLayout.column, 8)
+  }
+  const offline = visibleRibbonTabs(createSheetRibbon({ ...state, persistentHistory: { available: false, disabled: true } }))
+    .find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
+  assert.equal(offline.items.some(item => item.id === OFFICE_HISTORY_COMMANDS.sheets), false)
+  assert.equal(offline.items.find(item => item.id === 'sheet.command.clear-content').gridLayout.column, 5)
 })
 
 test('protection, print and clear subcommands respect their own capabilities', () => {
@@ -548,6 +568,8 @@ test('Insert media separates comment navigation from writes and keeps chart-shee
     ['sheet.operation.toggle-comment-panel', 'sheet.operation.show-comment-modal'])
   assert.ok(media.find(item => item.id === 'sheet.operation.open-sparkline-selector').disabled)
   const insert = flatten(createSheetRibbon(state)).find(item => item.id === 'sheet.operation.insert-chart')
+  assert.equal(insert.type, 'menu')
+  assert.equal(ribbonInvocation(insert), undefined)
   assert.deepEqual(ribbonInvocation(insert.children.find(child => child.params === 'line')), { commandId: insert.commandId, params: 'line' })
 })
 
@@ -717,4 +739,14 @@ test('pivot chart is reachable from data analysis only when pivot tables are ava
   const pivotChart = items.find(item => item.id === 'sheet.operation.open-pivot-chart')
   assert.equal(pivotChart.disabled, false)
   assert.deepEqual(ribbonInvocation(pivotChart), { commandId: 'sheet.operation.open-pivot-chart', params: undefined })
+})
+
+test('slicer and timeline roots use their current source capabilities independently of chart insertion', () => {
+  for (const [slicerAvailable, timelineAvailable, chartAvailable] of [[false, false, true], [true, false, true], [true, true, false]]) {
+    const items = flatten(createSheetRibbon({ ...state, slicerAvailable, timelineAvailable, chartAvailable }))
+    assert.equal(items.find(item => item.id === 'sheet.operation.open-slicer').disabled, !slicerAvailable)
+    const timeline = items.find(item => item.id === 'sheet.operation.open-timeline')
+    assert.equal(timeline.disabled, !timelineAvailable)
+    assert.equal(timeline.icon, CalendarDays)
+  }
 })

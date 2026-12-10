@@ -25,6 +25,8 @@ import WorkbenchExtensionHost from '../platform/ribbon/WorkbenchExtensionHost.vu
 import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../platform/ribbon/ribbon-command-menu'
 import { CONTENT_HISTORY_COMMANDS, type ContentHistoryDirection } from '../api/content-history-commands'
+import { OFFICE_HISTORY_COMMANDS, canOpenOfficeHistory } from '../features/history/office-history-ui.ts'
+import { DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS, documentContentControlRibbonMutationCommand, isDocumentContentControlRibbonCommand, type DocumentContentControlRibbonCommandId } from '../api/document-content-control-ribbon-commands.ts'
 import { prepareCollapsedDocumentInputFormat, prepareDocumentClearFormattingInput } from '../api/document-input-commands'
 import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
@@ -838,6 +840,14 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
 const contentControlInsertionLocked = computed(() => documentCommandLocked('doc.operation.insert-content-control')
   || documentCommandLocked('doc.command.add-content-control'))
 const openTableInsertionDisabled = computed(() => tableInsertionDisabled.value || documentCommandLocked('doc.operation.create-table'))
+const persistentHistoryState = computed(() => {
+  const api = liveDocumentApi.value, studio = props.studio, unitId = model.value.id
+  const available = !!unitId && (api?.id === unitId ? api.hasHistory() : !!studio && !studio.isDisposed && canOpenOfficeHistory(studio, unitId))
+  const canOpen = available && (api?.id === unitId ? api.canOpenHistory() : !documentCommandLocked(OFFICE_HISTORY_COMMANDS.docs))
+  const disabled = !canOpen || !inputStateActive.value || documentInputComposing.value || !canViewDocument.value
+  const reason = (api?.getCommandDisabledReasons(OFFICE_HISTORY_COMMANDS.docs) ?? studio?.getCommandDisabledReasons(OFFICE_HISTORY_COMMANDS.docs, unitId))?.[0]?.message
+  return { available, disabled, reason }
+})
 const flowBreakTargetDisabled = computed(() => !documentFlowBreakTarget(editingModel.value, selection.value).allowed)
 const openEmbeddingTarget = ref<{ blockId: string; host?: DocumentAuxiliaryBlockHost }>()
 function embeddingAtTarget(blockId: string, host?: DocumentAuxiliaryBlockHost) {
@@ -1249,7 +1259,11 @@ const ribbonTabs = computed(() => {
     editingDisabled: editingDisabled.value,
     selectionHasCode: selectionHasCode.value,
     flowBreakTargetDisabled: flowBreakTargetDisabled.value,
-    tableInsertionDisabled: openTableInsertionDisabled.value,
+    tableInsertionDisabled: tableInsertionDisabled.value,
+    tableInsertionDialogDisabled: openTableInsertionDisabled.value,
+    tableInsertionRequestScope: `${paragraphSettingsSelectionKey.value}:${permissionContext.value.userId}:${fieldOpenHistoryGeneration.value}`,
+    tableInsertionOwner: model.value,
+    persistentHistory: persistentHistoryState.value,
     structureInsertion: structureInsertion.value, chartInsertionDisabled: !chartEditor.canInsert.value,
     controlInsertionDisabled: contentControlInsertionLocked.value || !nativeDocumentProtectionAllows(model.value, 'edit'), textControlInsertion: textControlInsertion.value, tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
     imageInsertionDisabled: imageInsertionDisabled.value,
@@ -1299,6 +1313,8 @@ const ribbonTabs = computed(() => {
     contentControlsAvailable: !!liveDocumentApi.value,
     selectedContentControl: control ? {
       id: control.id,
+      disabledCommands: Object.values(DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS).filter(id => documentCommandLocked(id)
+        || documentCommandLocked(documentContentControlRibbonMutationCommand(id, control))),
       type: control.type,
       signature: isDocumentNativeSignatureField(control),
       lock: control.lock,
@@ -3363,7 +3379,7 @@ function openSelectedPictureReplacement() {
   hyperlinkDialog.value = undefined; pendingHyperlinkFocus = undefined
   modalKind.value = 'image'; modalValue.value = ''; modalError.value = ''; modalOpen.value = true
 }
-function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCommand['id']) {
+function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCommand['id'], ribbonCommandId?: DocumentContentControlRibbonCommandId) {
   const control = selectedContentControl.value, source = model.value, api = liveDocumentApi.value
   if (control?.type !== 'repeatingSectionItem' || !api) return
   const inputSession = captureInputSession(source), host = editingHost.value && { ...editingHost.value }
@@ -3374,7 +3390,7 @@ function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCom
   const state = contentControlRepeatingItemCommandState(source, command, { host, permission: permissionContext.value })
   if (!state.available) { notify(state.reason ?? '无法修改此重复项目。'); return }
   try {
-    const changed = api.executeContentControlCommand(id, { ...command.params, host,
+    const changed = api.executeContentControlCommand(ribbonCommandId ?? id, { ...command.params, host,
       expectedRevision: inputSession.modelRevision, inputGeneration: inputSession.generation })
     const latest = api.getInputState()
     if (!changed || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value
@@ -4441,7 +4457,51 @@ function openDocumentSpelling(point = selection.value.focus): void {
   try { api.openSpelling(point, editingHost.value) }
   catch (error) { notify(error instanceof Error ? error.message : '无法打开拼写检查。') }
 }
+function executeSelectedContentControlRibbonCommand(id: DocumentContentControlRibbonCommandId, params?: unknown): boolean {
+  const api = liveDocumentApi.value, control = selectedContentControl.value, source = model.value, userId = permissionContext.value.userId
+  if (!api || !control || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value) return false
+  const inputSession = captureInputSession(source), host = editingHost.value && { ...editingHost.value }
+  if (!inputSession?.valid) return false
+  const request: DocumentContentControlSelectionRequest = { source, controlId: control.id, selection: cloneDocumentSelection(selection.value), host, inputSession }
+  if (!contentControlRequestCurrent(request, true)) return false
+  if (params !== undefined && (!params || typeof params !== 'object' || Array.isArray(params))) return false
+  const value = params && typeof params === 'object' && 'value' in params ? params.value : undefined
+  if (value !== undefined && typeof value !== 'string') return false
+  try {
+    const changed = api.executeContentControlCommand(id, { controlId: control.id, host, ...(typeof value === 'string' ? { value } : {}),
+      expectedRevision: inputSession.modelRevision, inputGeneration: inputSession.generation,
+      expectedHistoryGeneration: api.getHistoryGeneration(), expectedUserId: api.getCurrentUserId() })
+    if (!changed || !inputStateActive.value || documentInputComposing.value || api !== liveDocumentApi.value || source.id !== model.value.id
+      || permissionContext.value.userId !== userId || !sameDocumentBlockHost(host, editingHost.value)) return changed
+    const latest = api.getInputState()
+    if (api.getModelRevision() !== inputSession.modelRevision + 1 || latest?.generation !== inputSession.generation
+      || latest.location.kind !== 'body' || !sameDocumentBlockHost(latest.location.host, host)) return changed
+    const current = api.getModel(), scoped = host ? documentModelForBlockHost(current, host) : current
+    const textChanged = [DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.resetPlaceholder, DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.checkboxStyle,
+      DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.dateFormat].some(command => command === id)
+    const nextSelection = (textChanged && documentContentControlSelectionAfterValueEdit(request, current))
+      || sanitizeDocumentInputSelection(scoped, request.selection)
+    model.value = current; onSelection(nextSelection)
+    if (api === liveDocumentApi.value && model.value === current && permissionContext.value.userId === userId) {
+      activeContentControlId.value = current.contentControls?.some(candidate => candidate.id === control.id) ? control.id : undefined
+    }
+    return changed
+  } catch (error) { notify(error instanceof Error ? error.message : String(error)); return false }
+}
 function onRibbonExecute(id: string, params?: unknown) {
+  if (isDocumentContentControlRibbonCommand(id) && id !== DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.duplicateItem
+    && id !== DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.deleteItem) {
+    executeSelectedContentControlRibbonCommand(id, params); return
+  }
+  if (id === OFFICE_HISTORY_COMMANDS.docs) {
+    if (persistentHistoryState.value.disabled) return
+    const api = liveDocumentApi.value, studio = props.studio, unitId = model.value.id
+    try {
+      if (api?.id === unitId) api.openHistory()
+      else if (studio && unitId) studio.executeCommandSync<{ unitId: string }, boolean>(id, { unitId })
+    } catch (error) { notify(error instanceof Error ? error.message : '无法打开编辑历史。') }
+    return
+  }
   if (id === freehandCommands.mode) {
     const tool = freehandToolFromInput(params)
     if (tool && (tool === 'select' || freehandEditable.value)) {
@@ -4635,76 +4695,17 @@ function onRibbonExecute(id: string, params?: unknown) {
       }
       break
     }
-    case 'doc.command.reset-selected-sdt-placeholder': {
-      const control = selectedContentControl.value, source = model.value
-      if (control && isDocumentNativeSignatureField(control)) {
-        openSelectedPictureReplacement()
-        if (signatureReplacement.value && replaceSelectedPicture(undefined)) { modalOpen.value = false; void nextTick(onInsertModalClosed) }
-        break
-      }
-      if (control && liveDocumentApi.value) {
-        const inputSession = captureInputSession(source)
-        if (inputSession?.valid) canvasRef.value?.executeContentControlCommand({ source, controlId: control.id,
-          selection: cloneDocumentSelection(selection.value), host: editingHost.value && { ...editingHost.value }, inputSession,
-          command: { id: 'doc.command.reset-content-control-placeholder', params: { controlId: control.id } } })
-      }
-      break
-    }
     case 'doc.command.change-selected-sdt-picture':
       openSelectedPictureReplacement()
       break
     case 'doc.command.duplicate-selected-repeating-sdt-item': {
-      executeSelectedRepeatingItem('doc.command.duplicate-repeating-section-item')
+      executeSelectedRepeatingItem('doc.command.duplicate-repeating-section-item', DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.duplicateItem)
       break
     }
     case 'doc.command.delete-selected-repeating-sdt-item': {
-      executeSelectedRepeatingItem('doc.command.delete-repeating-section-item')
+      executeSelectedRepeatingItem('doc.command.delete-repeating-section-item', DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS.deleteItem)
       break
     }
-    case 'doc.command.remove-selected-sdt':
-      if (selectedContentControlId.value && liveDocumentApi.value) {
-        try {
-          liveDocumentApi.value.getContentControl(selectedContentControlId.value)?.remove()
-        } catch (error) {
-          notify(error instanceof Error ? error.message : String(error))
-        }
-      }
-      break
-    case 'doc.command.set-selected-sdt-checkbox-style':
-      if (selectedContentControl.value && liveDocumentApi.value && params && typeof params === 'object' && 'value' in params) {
-        const styles = {
-          Cross: { checkedState: { value: '2612', font: 'Segoe UI Symbol' }, uncheckedState: { value: '2610', font: 'Segoe UI Symbol' } },
-          Check: { checkedState: { value: '2611', font: 'Segoe UI Symbol' }, uncheckedState: { value: '2610', font: 'Segoe UI Symbol' } },
-          Minimal: { checkedState: { value: '2713', font: 'Segoe UI Symbol' }, uncheckedState: { value: '25A1', font: 'Segoe UI Symbol' } },
-          Round: { checkedState: { value: '25CF', font: 'Segoe UI Symbol' }, uncheckedState: { value: '25CB', font: 'Segoe UI Symbol' } },
-        } as const
-        const name = params.value
-        if (typeof name === 'string' && name in styles && selectedContentControl.value.type === 'checkbox') {
-          const style = styles[name as keyof typeof styles]
-          liveDocumentApi.value.getContentControl(selectedContentControl.value.id)?.update({
-            checkbox: { checked: selectedContentControl.value.checkbox?.checked ?? false, ...style },
-            metadata: { ...selectedContentControl.value.metadata, checkboxStyle: name },
-          })
-        }
-      }
-      break
-    case 'doc.command.set-selected-sdt-appearance':
-    case 'doc.command.set-selected-sdt-lock':
-    case 'doc.command.set-selected-sdt-date-format':
-      if (selectedContentControl.value && liveDocumentApi.value && params && typeof params === 'object' && 'value' in params && typeof params.value === 'string') {
-        const value = params.value
-        const control = liveDocumentApi.value.getContentControl(selectedContentControl.value.id)
-        if (id === 'doc.command.set-selected-sdt-appearance' && ['boundingBox', 'tags', 'hidden'].includes(value)) control?.update({ appearance: value })
-        if (id === 'doc.command.set-selected-sdt-lock' && ['unlocked', 'sdtLocked', 'contentLocked', 'sdtContentLocked'].includes(value)) control?.update({ lock: value as DocumentContentControl['lock'] })
-        if (id === 'doc.command.set-selected-sdt-date-format' && selectedContentControl.value.type === 'date') control?.update({ dateFormat: value })
-      }
-      break
-    case 'doc.command.toggle-selected-sdt-multiline':
-      if (selectedContentControl.value?.type === 'text' && liveDocumentApi.value) liveDocumentApi.value.getContentControl(selectedContentControl.value.id)?.update({ multiLine: !selectedContentControl.value.multiLine })
-      break
-    case 'doc.command.toggle-selected-sdt-temporary':
-      if ((selectedContentControl.value?.type === 'text' || selectedContentControl.value?.type === 'richText') && liveDocumentApi.value) liveDocumentApi.value.getContentControl(selectedContentControl.value.id)?.update({ temporary: !selectedContentControl.value.temporary })
-      break
     case 'doc.operation.toggle-outline': if (!outlineToggleDisabled.value) showOutline.value = !showOutline.value; break
     case 'doc.operation.toggle-focus': isFocusMode.value = !isFocusMode.value; void nextTick(() => canvasRef.value?.focus()); break
     case 'doc.operation.toggle-fullscreen': void toggleFullscreen(); break

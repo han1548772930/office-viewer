@@ -14,7 +14,10 @@ export function isPdfMarker(kind: PdfAnnotationKind | null): kind is PdfMarkerKi
 }
 
 export function pdfAnnotationStyle(kind: PdfAnnotationKind): PdfAnnotationStyle {
-  return { color: kind === 'highlight' || kind === 'text' ? [1, .8, 0] : [.85, .13, .13], opacity: kind === 'highlight' ? .45 : 1, lineWidth: 1.5 }
+  // pdfs 1.6.3 PDF_EDITOR_DEFAULT_INK_COLOR; other annotation presets retain
+  // their existing authoring contract until their same-version audit is complete.
+  return { color: kind === 'ink' ? [37 / 255, 99 / 255, 235 / 255] : kind === 'highlight' || kind === 'text' ? [1, .8, 0] : [.85, .13, .13],
+    opacity: kind === 'highlight' ? .45 : 1, lineWidth: 1.5 }
 }
 
 export function annotationHex([r, g, b]: PdfAnnotationColor): string {

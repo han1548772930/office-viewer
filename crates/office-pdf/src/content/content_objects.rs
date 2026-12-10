@@ -242,6 +242,28 @@ pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Resul
         return Err(PdfError::Invalid("PDF line object requires a stroke"));
     }
     match (spec.kind, &spec.body) {
+        (PdfContentObjectKind::Text, Some(body @ PdfStructuredContent::Paragraph { blocks }))
+            if spec.word_art.is_none() =>
+        {
+            let mut offset = 0;
+            for (index, block) in blocks.iter().enumerate() {
+                if index > 0 {
+                    if spec.text.as_bytes().get(offset) != Some(&b'\n') {
+                        return Err(PdfError::Invalid("PDF text-box story differs from its text"));
+                    }
+                    offset += 1;
+                }
+                let end = offset.checked_add(block.text.len()).ok_or(PdfError::Limit)?;
+                if spec.text.as_bytes().get(offset..end) != Some(block.text.as_bytes()) {
+                    return Err(PdfError::Invalid("PDF text-box story differs from its text"));
+                }
+                offset = end;
+            }
+            if offset != spec.text.len() {
+                return Err(PdfError::Invalid("PDF text-box story differs from its text"));
+            }
+            body.validate(budget)?;
+        }
         (PdfContentObjectKind::Paragraph, Some(body @ PdfStructuredContent::Paragraph { .. }))
         | (PdfContentObjectKind::List, Some(body @ PdfStructuredContent::List { .. }))
         | (PdfContentObjectKind::Table, Some(body @ PdfStructuredContent::Table { .. }))
@@ -314,7 +336,11 @@ pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Resul
     charge(
         budget,
         spec.id.len()
-            + spec.text.len()
+            + if spec.kind == PdfContentObjectKind::Text && spec.body.is_some() {
+                0 // The canonical story was charged above; this text is its compatibility mirror.
+            } else {
+                spec.text.len()
+            }
             + spec.font_name.len()
             + spec.image.as_ref().map_or(0, |image| image.asset_id.len()),
     )
@@ -1353,74 +1379,6 @@ pub(super) fn decorate_text(
     output.push_str("Q\n");
 }
 
-fn horizontal_text(
-    document: &Document,
-    page: ObjectId,
-    spec: &PdfContentObjectSpec,
-    placement: &ObjectPlacement,
-    output: &mut String,
-    budget: &mut usize,
-) -> Result<Object, PdfError> {
-    let size = spec.font_size / placement.user_unit;
-    let padding = (size * 0.18).min(placement.width.min(placement.height) / 4.0);
-    let width = placement.width - 2.0 * padding;
-    let height = placement.height - 2.0 * padding;
-    let mut lines = text_lines(&spec.text, spec.wrap, width, size);
-    let max_lines = ((height / (size * 1.2)).ceil() as usize).saturating_add(1);
-    // The editor's box clips overflow, as a native text box does.
-    lines.truncate(max_lines.max(1));
-    let visual: Vec<_> = lines
-        .iter()
-        .map(|line| visual_line(&line.logical, spec.direction))
-        .collect();
-    let font = choose_font(document, page, spec.into(), &visual, budget)?;
-    paint_color(output, spec.text_color, false);
-    paint_color(output, spec.text_color, true);
-    for (index, (line, visual_line)) in lines.iter().zip(&visual).enumerate() {
-        let measured = form::approximate_width(visual_line) * size;
-        let x = match spec.alignment {
-            PdfContentAlignment::Center => padding + (width - measured) / 2.0,
-            PdfContentAlignment::Right => padding + width - measured,
-            _ => padding,
-        };
-        let y = placement.height - padding - size * (0.85 + index as f64 * 1.2);
-        let spaces = visual_line.chars().filter(|&ch| ch == ' ').count();
-        let spacing =
-            if spec.alignment == PdfContentAlignment::Justify && !line.final_line && spaces > 0 {
-                ((width - measured) / spaces as f64).max(0.0)
-            } else {
-                0.0
-            };
-        let needs_actual = line.logical != *visual_line;
-        if needs_actual {
-            actual_text(output, &line.logical);
-        }
-        show_text(
-            output,
-            &font.encoded[index],
-            x,
-            y,
-            size,
-            &font,
-            "OF0",
-            spacing,
-        );
-        if needs_actual {
-            output.push_str("EMC\n");
-        }
-        decorate_text(
-            output,
-            [x, y],
-            size,
-            measured + spaces as f64 * spacing,
-            spec.direction,
-            spec.underline,
-            spec.strikeout,
-        );
-    }
-    Ok(font.resources().into())
-}
-
 /// Lay out the visible characters of each upright text column.
 pub(super) fn vertical_columns(
     text: &str,
@@ -1471,49 +1429,6 @@ pub(super) fn vertical_columns(
         row += 1;
     }
     columns
-}
-
-fn vertical_text(
-    document: &Document,
-    page: ObjectId,
-    spec: &PdfContentObjectSpec,
-    placement: &ObjectPlacement,
-    output: &mut String,
-    budget: &mut usize,
-) -> Result<Object, PdfError> {
-    let size = spec.font_size / placement.user_unit;
-    let step = size * 1.2;
-    let padding = (size * 0.18).min(placement.width.min(placement.height) / 4.0);
-    let rows = (((placement.height - padding * 2.0) / step).floor() as usize).max(1);
-    let max_columns = (((placement.width - padding * 2.0) / step).ceil() as usize).max(1);
-    let mut glyphs = Vec::new();
-    let mut positions = Vec::new();
-    let columns = vertical_columns(&spec.text, spec.wrap, rows, rows, max_columns);
-    for (column, text) in columns.iter().enumerate() {
-        for (row, character) in text.logical.chars().enumerate() {
-            glyphs.push(character.to_string());
-            positions.push((column, row));
-        }
-    }
-    let font = choose_font(document, page, spec.into(), &glyphs, budget)?;
-    paint_color(output, spec.text_color, false);
-    paint_color(output, spec.text_color, true);
-    for (index, &(column, row)) in positions.iter().enumerate() {
-        let width = form::approximate_width(&glyphs[index]) * size;
-        let x = placement.width - padding - (column as f64 + 1.0) * step + (step - width) / 2.0;
-        let y = placement.height - padding - row as f64 * step - size;
-        show_text(output, &font.encoded[index], x, y, size, &font, "OF0", 0.0);
-        decorate_text(
-            output,
-            [x, y],
-            size,
-            width,
-            spec.direction,
-            spec.underline,
-            spec.strikeout,
-        );
-    }
-    Ok(font.resources().into())
 }
 
 /// Standard PDF path and text-show operators inside a Form XObject. The
@@ -1601,11 +1516,14 @@ fn object_form(
         output.push_str("Q\n");
     } else if spec.kind == PdfContentObjectKind::Text && !spec.text.is_empty() {
         writeln!(&mut output, "q 0 0 {w:.6} {h:.6} re W n").expect("writing a String cannot fail");
-        let font = if spec.direction == PdfContentDirection::Vertical {
-            vertical_text(document, page, spec, placement, &mut output, copy_budget)?
-        } else {
-            horizontal_text(document, page, spec, placement, &mut output, copy_budget)?
-        };
+        let font = structured_layout::paint_text_box(
+            document,
+            page,
+            spec,
+            placement,
+            &mut output,
+            copy_budget,
+        )?;
         resources.set("Font", font);
         output.push_str("Q\n");
     }

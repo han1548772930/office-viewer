@@ -622,7 +622,7 @@ test('document context menus group paragraph and table actions and preserve tabl
 
   await page.getByTestId('workbench-ribbon').getByRole('tab', { name: '插入', exact: true }).click()
   await page.getByTestId('workbench-ribbon').getByRole('button', { name: '表格', exact: true }).click()
-  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
+  await page.locator('[data-document-table-picker]:visible').getByRole('button', { name: '扩展插入选项', exact: true }).click()
   const dialog = page.locator('.ant-modal')
   await expect(dialog).toBeVisible()
   await dialog.getByRole('spinbutton').nth(0).fill('2')

@@ -46,6 +46,8 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   annotationStamp: 'pdf.ui.annotation-stamp',
   visualSignature: 'pdf.ui.visual-signature',
   annotationSettings: 'pdf.ui.annotation-settings',
+  inkColor: 'pdf.ui.set-ink-color',
+  clearInk: 'pdf.ui.clear-active-page-ink',
   toggleAnnotations: 'pdf.ui.toggle-annotations',
   annotationPanel: 'pdf.ui.annotation-panel',
   moveStamp: 'pdf.ui.move-stamp',

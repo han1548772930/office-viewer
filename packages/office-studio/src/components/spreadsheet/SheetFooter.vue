@@ -12,6 +12,7 @@ import type { calculateSelectionStatistics, SelectionStatisticType } from '../..
 import { createSheetTabMenu } from './sheet-tab-menu.ts'
 import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n.ts'
 import { sheetTabDropOrder } from '../../features/sheet-workbench/sheet-tab-drag-sort.ts'
+import { sheetTabNavigationIndex, snapshotSheetTabOwner, sameSheetTabOwner } from '../../features/sheet-workbench/sheet-tab-navigation.ts'
 import type { WorksheetLifecycleCommandInput } from '../../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import SheetTabColorDialog from './SheetTabColorDialog.vue'
 import { SHEET_CROSSHAIR_OPERATIONS, type SheetCrosshairState, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
@@ -159,19 +160,20 @@ function sheetMenu(id: string) {
 }
 
 function onTabKeydown(event: KeyboardEvent, index: number) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   const sheets = visibleSheets.value
-  let next = index
-  if (event.key === 'ArrowRight') next = (index + 1) % sheets.length
-  else if (event.key === 'ArrowLeft') next = (index - 1 + sheets.length) % sheets.length
-  else if (event.key === 'Home') next = 0
-  else if (event.key === 'End') next = sheets.length - 1
-  else return
+  const next = sheetTabNavigationIndex(sheets.length, index, event.key)
+  if (next === undefined) return
   event.preventDefault()
   event.stopPropagation()
   const sheet = sheets[next]
-  if (!sheet) return
-  emit('activate', sheet.id)
-  void nextTick(() => tabs.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus())
+  const root = tabs.value, owner = snapshotSheetTabOwner(props.getZoomOwner())
+  if (!sheet || !root?.isConnected) return
+  // The source focuses the candidate tab before requesting activation; avoid a
+  // delayed callback that could focus a replacement workbench or new input.
+  root.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+  if (root !== tabs.value || !root.isConnected || !sameSheetTabOwner(owner, props.getZoomOwner())) return
+  if (sheet.id !== props.activeSheetId) emit('activate', sheet.id)
 }
 
 const canScrollLeft = ref(false)
@@ -199,7 +201,7 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
 </script>
 
 <template>
-  <footer class="sheet-bar" :style="footerTheme" data-testid="sheet-footer" @keydown.stop>
+  <footer class="sheet-bar" :style="footerTheme" :data-ribbon-editor-owner="editorOwner" data-testid="sheet-footer" @keydown.stop>
     <div class="sheet-navigation">
       <Tooltip title="添加工作表"><Button type="text" size="small" aria-label="添加工作表" :disabled="structureEditable === false" @click="emit('add')"><Plus :size="17" /></Button></Tooltip>
       <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner"><List :size="16" /></Button></Dropdown>

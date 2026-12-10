@@ -16,7 +16,6 @@ import { createSheetDrawingScene, sheetDrawingRefAffectedRanges } from '../sheet
 import { planDrawingArrange } from '../drawing-groups/index.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { getPivotSourceFields } from '../pivot/services/pivot-engine'
-import { sourceFieldId } from './slicer-connections'
 import { normalizeSheetSlicerInfo, normalizeSheetTimelineInfo, resolveSheetSlicerSource,
   type ISheetSlicerInfo, type ISheetTimelineInfo, type SheetSlicerPlacement } from './slicer-public-info.ts'
 import { toTimelinePublicLevel } from './timeline-date-filter.ts'
@@ -71,17 +70,30 @@ function canReadReportSource(model: WorkbookModel, pivot: PivotTableModel, hostS
 
 function reportPanelFields(model: WorkbookModel, pivot: PivotTableModel, reference: { pivotTableId: string } | { ownedPivotChartId: string }): SlicerPanelField[] {
   const source = model.sheets.find(candidate => candidate.id === pivot.source.subUnitId), sourceRange = pivot.source.range
-  const labelFields = new Set(pivot.fields.filter(field => field.area !== 'value').map(field => sourceFieldId(pivot, field)))
   return getPivotSourceFields(model, pivot).map(field => {
-    const reason = !labelFields.has(field.fieldId) ? '请先将字段放到透视表的行、列或筛选区域。' : undefined
     const controls: SlicerType[] = ['slicer']
     if (source) {
       for (let row = sourceRange.startRow + 1; row <= sourceRange.endRow; row += 1) {
         if (sheetCellRecordValue(source.cells[`${row}:${field.sourceColumn}`], model.date1904).type === 'date') { controls.push('timeline'); break }
       }
     }
-    return { id: field.fieldId, name: field.fieldName, available: !reason, controls, reason, ...reference }
+    return { id: field.fieldId, name: field.fieldName, available: true, controls, ...reference }
   })
+}
+
+/** Normal source fields remain eligible when they are absent from the report layout. */
+export function readSlicerPanelSourceFields(model: WorkbookModel,
+  source: Pick<SlicerPanelPivot, 'kind' | 'id' | 'sheetId'>): SlicerPanelField[] {
+  if (source.kind === 'table') {
+    const table = model.tables?.find(candidate => candidate.id === source.id && candidate.sheetId === source.sheetId)
+    return table?.columns.map<SlicerPanelField>(column => ({ id: column.id, name: column.name, available: true,
+      controls: ['slicer'], tableId: table.id })) ?? []
+  }
+  const pivot = source.kind === 'pivot'
+    ? model.pivotTables?.find(candidate => candidate.id === source.id && candidate.anchor.subUnitId === source.sheetId)
+    : model.charts?.find(candidate => candidate.id === source.id && candidate.sheetId === source.sheetId)?.ownedPivot
+  return pivot ? reportPanelFields(model, pivot, source.kind === 'pivot'
+    ? { pivotTableId: source.id } : { ownedPivotChartId: source.id }) : []
 }
 
 /** Every list and selection is derived from the current workbook, including after undo. */
@@ -90,12 +102,12 @@ export function readSlicerPanelState(host: SlicerPanelHost, target: SlicerPanelT
   const owner = captureSlicerPanelOwner(host, target), model = owner.getWorkbook(), userId = owner.userId
   const pivots = (model.pivotTables ?? []).filter(pivot => canReadReportSource(model, pivot, pivot.anchor.subUnitId, userId)).map((pivot, index) => ({
     id: pivot.id, label: `${model.sheets.find(sheet => sheet.id === pivot.anchor.subUnitId)?.name ?? '工作表'} · 透视表 ${index + 1}`,
-    fields: reportPanelFields(model, pivot, { pivotTableId: pivot.id }), kind: 'pivot' as const, sheetId: pivot.anchor.subUnitId,
+    fields: readSlicerPanelSourceFields(model, { kind: 'pivot', id: pivot.id, sheetId: pivot.anchor.subUnitId }), kind: 'pivot' as const, sheetId: pivot.anchor.subUnitId,
     range: pivot.outputRange ?? { startRow: pivot.anchor.row, endRow: pivot.anchor.row, startCol: pivot.anchor.col, endCol: pivot.anchor.col },
   }))
   const ownedPivotCharts = (model.charts ?? []).filter(chart => chart.ownedPivot && canReadReportSource(model, chart.ownedPivot, chart.sheetId, userId)).map((chart, index): SlicerPanelPivot => ({
     id: chart.id, label: `${model.sheets.find(sheet => sheet.id === chart.sheetId)?.name ?? '工作表'} · ${chart.title || `透视图 ${index + 1}`}`,
-    kind: 'ownedPivotChart', sheetId: chart.sheetId, fields: reportPanelFields(model, chart.ownedPivot!, { ownedPivotChartId: chart.id }),
+    kind: 'ownedPivotChart', sheetId: chart.sheetId, fields: readSlicerPanelSourceFields(model, { kind: 'ownedPivotChart', id: chart.id, sheetId: chart.sheetId }),
     range: sheetDrawingRefAffectedRanges(model, chart.sheetId, [{ kind: 'chart', id: chart.id }])[0] ?? { startRow: 0, endRow: 0, startCol: 0, endCol: 0 },
   }))
   const tables = (model.tables ?? []).filter(table => {
@@ -104,7 +116,7 @@ export function readSlicerPanelState(host: SlicerPanelHost, target: SlicerPanelT
   }).map(table => ({
     id: table.id, label: `${model.sheets.find(sheet => sheet.id === table.sheetId)?.name ?? '工作表'} · ${table.name}`,
     kind: 'table' as const, sheetId: table.sheetId, range: { ...table.range },
-    fields: table.columns.map((column): SlicerPanelField => ({ id: column.id, name: column.name, available: true, controls: ['slicer'], tableId: table.id })),
+    fields: readSlicerPanelSourceFields(model, { kind: 'table', id: table.id, sheetId: table.sheetId }),
   }))
   const controls = (model.slicers ?? []).filter(control => control.hostSheetId === target.sheetId).flatMap((control): SlicerPanelControl[] => {
     try { assertSlicerViewPermission(model, control, userId, false) } catch { return [] }

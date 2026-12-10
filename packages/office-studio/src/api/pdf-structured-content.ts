@@ -6,10 +6,11 @@ import { newPdfTable, nextPdfRecordId, pdfStructuredRgb,
   type PdfParagraphBlock, type PdfParagraphBlockInput, type PdfParagraphContent, type PdfParagraphStyle,
   type PdfStructuredContent, type PdfTableCell, type PdfTableCellStyle, type PdfTableCellTextStyle, type PdfTableContent, type PdfTableRange,
   type PdfTableTheme, type PdfTextFill, type PdfTextRun } from '../features/pdf/pdf-structured-content.ts'
-import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, removePdfListItem, setPdfListItemLevel,
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, pdfTextRecordRuns, removePdfListItem, setPdfListItemLevel,
   setPdfListItemParagraph, setPdfTextRecordRangeStyle, setPdfTextRecordStyle, splitPdfTextRecord, updatePdfRecord, updatePdfTextRecord,
   type PdfTextDeleteDirection, type PdfTextRecordSelection } from '../features/pdf/pdf-structured-records.ts'
 import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableIndex, pdfTableRangeAtCell, resizePdfTable, setPdfTableAxisSize, splitPdfTableCell } from '../features/pdf/pdf-table-structure.ts'
+import { formatPdfTextBoxContent, pdfTextBoxContent, pdfTextBoxRecord, replacePdfTextBoxText } from '../features/pdf/pdf-text-box-content.ts'
 
 export interface PdfPageElementPlacement extends PdfContentObjectInsertion {
   readonly left?: number
@@ -126,6 +127,19 @@ abstract class FPdfStructuredElement<Body extends PdfStructuredContent> extends 
 
 export interface PdfTextBoxInsertOptions extends PdfPageElementPlacement, PdfBlockTextStyle {
   readonly text: string
+  readonly textAnchor?: PdfTextAnchor
+}
+
+export interface PdfTextBoxRun extends PdfBlockTextStyle { readonly text: string; readonly start: number; readonly end: number }
+
+export const PdfTextAnchor = Object.freeze({ START: 'start', MIDDLE: 'middle', END: 'end' } as const)
+export type PdfTextAnchor = typeof PdfTextAnchor[keyof typeof PdfTextAnchor]
+
+function textBoxAlignment(anchor: PdfTextAnchor): PdfContentObject['alignment'] {
+  if (anchor === PdfTextAnchor.START) return 'left'
+  if (anchor === PdfTextAnchor.MIDDLE) return 'center'
+  if (anchor === PdfTextAnchor.END) return 'right'
+  throw new TypeError('Invalid PDF text anchor.')
 }
 
 function textBoxStyle(style: PdfBlockTextStyle): Partial<PdfContentObjectInput> {
@@ -147,20 +161,37 @@ export class FPdfTextBox extends FPdfEditableElement<PdfContentObject> {
     return Object.freeze({ ...normalizeContentObject(box), id: box.id, basisRotation: box.basisRotation })
   }
   getText(): string { return this.getData().text }
-  setText(text: string): this { return this.change({ text }) }
+  /** The 1.6.3 renderer uses a horizontal fallback; paragraph alignment wins.
+   * Keep the project's existing alignment storage and native file contract. */
+  getTextAnchor(): PdfTextAnchor {
+    const { alignment } = this.getData()
+    return alignment === 'center' ? PdfTextAnchor.MIDDLE : alignment === 'right' ? PdfTextAnchor.END : PdfTextAnchor.START
+  }
+  setTextAnchor(anchor: PdfTextAnchor): this { return this.change({ alignment: textBoxAlignment(anchor) }) }
+  getTextRuns(): readonly PdfTextBoxRun[] {
+    const data = this.getData(), record = pdfTextBoxRecord(pdfTextBoxContent(data.text, data.body))
+    return Object.freeze(pdfTextRecordRuns(record).map(run => Object.freeze({ fontFamily: data.fontName, fontSize: data.fontSize,
+      fill: data.textColor, bold: data.bold, italic: data.italic, underline: data.underline, strikeout: data.strikeout,
+      ...run.textStyle, start: run.start, end: run.end, text: record.text.slice(run.start, run.end) })))
+  }
+  setText(text: string): this {
+    const data = this.getData()
+    return this.change(data.body?.kind === 'paragraph' ? { body: replacePdfTextBoxText(data.body, text) } : { text }, data)
+  }
   setTextStyle(style: PdfBlockTextStyle, range?: { start: number; end: number }): this {
     const before = this.getData()
-    if (range && (range.start !== 0 || range.end !== before.text.length)) {
-      throw new RangeError('Partial text-box styling requires a run-backed appearance.')
-    }
-    return this.change(textBoxStyle(style), before)
+    if (!range && !before.body) return this.change(textBoxStyle(style), before)
+    const body = pdfTextBoxContent(before.text, before.body)
+    const next = formatPdfTextBoxContent(body, style, range)
+    return next === body ? this : this.change({ ...(range ? {} : textBoxStyle(style)), body: next }, before)
   }
 }
 
 export function insertPdfTextBox(page: StructuredPage, options: PdfTextBoxInsertOptions): FPdfTextBox {
   if (typeof options.text !== 'string') throw new TypeError('PDF text box requires text.')
   const id = page.addContentObject({ kind: 'text', text: options.text, bounds: projectedPdfElementBounds(page, options, 48),
-    angle: options.rotation, ...textBoxStyle(options) }, { id: options.id, index: options.index })
+    angle: options.rotation, ...textBoxStyle(options),
+    ...(options.textAnchor === undefined ? {} : { alignment: textBoxAlignment(options.textAnchor) }) }, { id: options.id, index: options.index })
   if (!id) throw new Error('PDF text-box insertion was not accepted.')
   return new FPdfTextBox(page, id)
 }

@@ -43,7 +43,7 @@ export { DEFAULT_PDF_PAGE_NUMBER_SETTINGS, isPdfPageNumberObject, type PdfPageNu
 export type { PdfServerOptions, PdfServerOpenOptions, PdfConfirmedExportOptions } from './api/pdf-server-facade.ts'
 export { OfficeServerPdfTransport, type ConfirmedOfficePdf, type OfficePdfRevisionOptions } from './features/collaboration/pdf-server-document.ts'
 export { FPdfDivider, type PdfDividerInsertOptions, type PdfDividerStroke, type PdfDividerTransform } from './api/pdf-divider.ts'
-export { FPdfTextBox, type PdfTextBoxInsertOptions, FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
+export { FPdfTextBox, PdfTextAnchor, type PdfTextBoxInsertOptions, type PdfTextBoxRun, FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
   type PdfParagraphInsertOptions, type PdfListInsertOptions, type PdfTableInsertOptions } from './api/pdf-structured-content.ts'
 export { FPdfWordArt, type PdfWordArtInsertOptions } from './api/pdf-word-art.ts'
 export { FPdfChart } from './api/pdf-chart.ts'
@@ -136,6 +136,7 @@ export { OfficeHistorySession, type OfficeHistoryRequest, type OfficeHistoryPrev
   type OfficeHistorySessionOptions } from './features/history/office-history-session'
 export { prepareOfficeHistoryQuery, type OfficeHistoryQuery, type OfficeHistoryQueryItem } from './features/history/office-history-query'
 export type { OfficeHistoryChange, OfficeHistoryDifference, OfficeHistoryLocation } from './features/history/office-history-diff'
+export type { OfficeHistoryCommandInput } from './api/office-history-commands.ts'
 export { CHANGE_DOCUMENT_PASTE_MODE, type DocumentClipboardCommand } from './api/document-paste-command'
 export { IndexedDbSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './features/collaboration/sync-journal'
 export { SyncUnitSession, type SyncConnectionState, type SyncConnectionStatus } from './features/collaboration/sync-unit-session'

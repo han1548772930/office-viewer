@@ -6,7 +6,7 @@ import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
 import { pdfInputPageIndex, pdfWheelPercent, pdfWheelPage } from '../src/features/pdf/pdf-view-input.ts'
 
-describe('PDF-specific viewport input (Ml, Nl, Kl)', () => {
+describe('PDF-specific viewport input (pdfs-ui 1.6.3 zd / Ef / Ld)', () => {
   it('scales multiplicatively, ignores lateral deltas and honors wheel units and limits', () => {
     const wheel = (deltaY: number, deltaMode = 0, deltaX = 0) => ({ deltaX, deltaY, deltaMode })
     const up = pdfWheelPercent(100, wheel(-80))
@@ -14,7 +14,7 @@ describe('PDF-specific viewport input (Ml, Nl, Kl)', () => {
     expect(pdfWheelPercent(up, wheel(80))).toBeCloseTo(100)
     expect(pdfWheelPercent(137, wheel(0, 0, 80))).toBe(137)
     expect(pdfWheelPercent(100, wheel(-1, 1))).toBeCloseTo(pdfWheelPercent(100, wheel(-16)))
-    expect(pdfWheelPercent(100, wheel(1, 2))).toBe(35)
+    expect(pdfWheelPercent(100, wheel(1, 2))).toBe(10)
     expect(pdfWheelPercent(100, { ...wheel(0), wheelDelta: 900 })).toBe(400)
   })
   it('turns only at a vertical page edge and clamps entered page numbers', () => {
@@ -77,7 +77,8 @@ describe('PDF page viewport', () => {
     expect(expand.region).toEqual({ width: .75, height: .75, x: .25, y: .25 })
     expect(pdfThumbnailZoomDrag(geometry, marker, pixels, -40, 5).zoom).toBe(400)
     expect(pdfThumbnailZoomDrag(geometry, marker, pixels, 600, 0).zoom).toBeCloseTo(402 / 450 * 100)
-    expect(pdfThumbnailFitPercent({ width: 4000, height: 2000 }, geometry.viewport)).toBe(35)
+    expect(pdfThumbnailFitPercent({ width: 4000, height: 2000 }, geometry.viewport)).toBeCloseTo(10.05)
+    expect(pdfThumbnailFitPercent({ width: 8000, height: 8000 }, geometry.viewport)).toBe(10)
   })
 
   it('clips thumbnail reading rectangles to both viewport axes and excludes prefetched neighbors', () => {

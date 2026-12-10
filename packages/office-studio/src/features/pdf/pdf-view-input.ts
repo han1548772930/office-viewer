@@ -1,6 +1,6 @@
-// Univer @univerjs-pro/pdfs-ui 1.6.3: Cf / Ef / Wf / zd (static ESM Evidence).
+// Univer @univerjs-pro/pdfs-ui 1.6.3: Cf / Ef / Wf / Ld (static ESM Evidence).
 export const PDF_ZOOM_PRESETS = [50, 80, 100, 130, 150, 200, 250] as const
-export const PDF_MIN_VIEW_PERCENT = 35
+export const PDF_MIN_VIEW_PERCENT = 10
 
 export function pdfWheelPercent(current: number, event: Pick<WheelEvent, 'deltaY' | 'deltaX' | 'deltaMode'> & { wheelDelta?: number }) {
   let delta = Number.isFinite(event.deltaY) ? event.deltaY : 0

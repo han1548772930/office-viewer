@@ -1,5 +1,8 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
-import { registerOfficeHistoryCommands } from './office-history-commands.ts'
+import { captureOfficeHistoryCommandTarget, registerOfficeHistoryCommands } from './office-history-commands.ts'
+import { captureSheetActivationTarget, registerSheetActivationCommands } from './sheet-activation-commands.ts'
+import { captureDocumentContentControlRibbonCommandTarget, registerDocumentContentControlRibbonCommands } from './document-content-control-ribbon-commands.ts'
+import { OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
 import { disposeDocumentSpelling, registerDocumentSpellingCommands } from './document-spelling-commands'
 import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands, sheetCellNoteRange } from './sheet-cell-note-commands'
 import { disposeSheetCellThreadEditor, registerSheetCellThreadCommands } from './sheet-cell-thread-commands'
@@ -1905,7 +1908,7 @@ export class OfficeStudio {
       ?? workbook.sheets.find(available)?.id ?? workbook.activeSheetId
   }
 
-  private publishSheetSelection(unitId: string, sheetId: string): void {
+  private publishSheetSelection(unitId: string, sheetId: string, publishEvents = true): void {
     if (unitId !== this._activeWorkbookId || this.editor.state.activeKind !== 'workbook'
       || this.getWorkbookModel(unitId)?.activeSheetId !== sheetId) return
     if (this.editor.history.isApplying) { this.pendingSheetSelection = { unitId, sheetId }; return }
@@ -1921,7 +1924,7 @@ export class OfficeStudio {
       endRow: range?.endRow ?? 0,
       endCol: range?.endColumn ?? 0,
     })
-    if (!selection) return
+    if (!selection || !publishEvents) return
     const legacyRange = range ? { ...range } : undefined
     const current = () => publication === this.selectionPublication && unitId === this._activeWorkbookId
       && this.editor.state.activeKind === 'workbook' && this.getWorkbookModel(unitId)?.activeSheetId === sheetId
@@ -2710,6 +2713,7 @@ export class OfficeStudio {
     // Undo/Redo events, excluding these commands from generic command events.
     if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P, R>)(params)
     const commandTarget = this.captureWorkbenchUiCommandTarget(id, params) ?? capturePdfCommandTarget(this, id, params)
+      ?? captureOfficeHistoryCommandTarget(this, id, params)
       ?? this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
       ?? this.captureWorkbookCommandTarget(id, params)
     const event: ApiEventMap['BeforeCommandExecute'] = {
@@ -2743,6 +2747,7 @@ export class OfficeStudio {
         exportTarget = captureOfficeExportCommandTarget(this, id, params)
         signatureTarget = captureOfficeSignatureCommandTarget(this, id, params)
         const commandTarget = this.captureWorkbenchUiCommandTarget(id, params) ?? capturePdfCommandTarget(this, id, params)
+          ?? captureOfficeHistoryCommandTarget(this, id, params)
           ?? this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
           ?? this.captureWorkbookCommandTarget(id, params) ?? exportTarget ?? signatureTarget
         const event: ApiEventMap['BeforeCommandExecute'] = { id, params: isOfficeSignatureCommand(id) ? officeSignatureCommandData(params) : params, unitId: commandTarget?.unitId ?? commandUnitId(params), kind: this.commandKind(id, params) }
@@ -3326,7 +3331,40 @@ export class OfficeStudio {
     }
   }
 
-  private applyWorkbookOperation(id: string, update: (draft: WorkbookModel) => void): boolean {
+  /** Accept worksheet activation as view state, with the same publication and
+   * permission checks as existing workbook operations. */
+  applySheetActivationOperation(id: string, sheetId: string, assertCurrent: () => void, activateUnit = false): boolean {
+    this.assertAlive()
+    const current = this.getWorkbookModel(id), target = current?.sheets.find(sheet => sheet.id === sheetId)
+    if (!current || !target || target.visible === false) return false
+    const user = this.currentUserId, navigation = this.workbenchNavigationGeneration
+    const authority = this.authority
+    const authorityOwnsView = authority.activeWorkbookId === id && authority.editor.state.activeKind === 'workbook'
+    const scopedView = authority !== this && !this.workbookWindowSelection
+      && this.activeWorkbookId === id && this.editor.state.activeKind === 'workbook'
+    const activate = activateUnit && (this.activeWorkbookId !== id || this.editor.state.activeKind !== 'workbook')
+    this.assertCanViewWorksheet(id, sheetId)
+    assertCurrent()
+    this.applyWorkbookOperation(id, model => { model.activeSheetId = sheetId }, assertCurrent)
+    // Ordinary embedded workbenches publish content through the authority, but
+    // a tab operation has no content/history event to refresh their own store.
+    // Workbook windows already project through workbookWindowSelection.
+    const accepted = this.getWorkbookModel(id)
+    if (scopedView && !this.isDisposed && this.currentUserId === user && this.workbenchNavigationGeneration === navigation
+      && this.activeWorkbookId === id && this.editor.state.activeKind === 'workbook' && accepted?.activeSheetId === sheetId) {
+      if (this.editor.workbook.model !== accepted) this.editor.workbook.replace(accepted)
+      // The authority publishes the same shared event when it owns this view.
+      // Still synchronize the scoped selection without notifying twice.
+      this.publishSheetSelection(id, sheetId, !authorityOwnsView)
+    }
+    // The accepted view change can notify listeners. Preserve a newer global
+    // navigation instead of activating the old requested unit afterwards.
+    if (activate && this.currentUserId === user && this.workbenchNavigationGeneration === navigation
+      && this.getWorkbookModel(id)?.activeSheetId === sheetId) this.activateWorkbook(id)
+    return true
+  }
+
+  private applyWorkbookOperation(id: string, update: (draft: WorkbookModel) => void, assertCurrent?: () => void): boolean {
     this.assertAlive()
     this.assertContentUnitIdentity('workbook', id)
     const current = this.getWorkbookModel(id)
@@ -3346,6 +3384,7 @@ export class OfficeStudio {
     }
     next.id = id
     next.modified = current.modified
+    assertCurrent?.()
     if (JSON.stringify(current) === JSON.stringify(next)) return false
     if (next.activeSheetId !== current.activeSheetId && equivalentModelData(current, next, ['activeSheetId'])
       && this.workbookWindowSelection?.(id, next.activeSheetId)) {
@@ -3356,6 +3395,7 @@ export class OfficeStudio {
     const windowNavigation = this.authority !== this && this.workbookWindowSelection && id === this.activeWorkbookId
     // A window projection must not publish its active tab into the owner's model.
     if (windowNavigation) next.activeSheetId = this.authority.getWorkbookModel(id)!.activeSheetId
+    assertCurrent?.()
     this.replaceWorkbookModel(id, next)
     if (windowNavigation && windowSheetId !== current.activeSheetId && this.workbookWindowSelection?.(id, windowSheetId)) {
       this.publishSheetSelection(id, windowSheetId)
@@ -3869,6 +3909,7 @@ export class OfficeStudio {
   }
 
   private registerBuiltinCommands(): void {
+    this.stopModelSync.push(registerSheetActivationCommands(this).dispose)
     this.stopModelSync.push(registerOfficeHistoryCommands(this).dispose)
     this.stopModelSync.push(registerOfficeExportCommands(this).dispose)
     this.stopModelSync.push(registerOfficeSignatureCommands(this).dispose)
@@ -4770,6 +4811,7 @@ export class OfficeStudio {
     registerDocumentSearchCommands(this, (request, plan) => this.commitDocumentSearchReplacement(request, plan))
     this.registerCommand<{ unitId: string; startOffset: number; endOffset: number; text?: string; expectedRevision?: number }, boolean>('doc.command.replace-range', ({ unitId, startOffset, endOffset, text = '', expectedRevision }) => this.commitIndexedDocumentInput(unitId, startOffset, endOffset, text, expectedRevision))
     registerDocumentContentControlCommands(this)
+    this.stopModelSync.push(registerDocumentContentControlRibbonCommands(this).dispose)
     registerDocumentCustomXmlCommands(this)
     registerDocumentLatexCommands(this)
     registerDocumentImageCommands(this)
@@ -4980,6 +5022,8 @@ export class OfficeStudio {
   }
 
   private commandKind(commandId: string, params: unknown): OfficeKind | undefined {
+    if (commandId === OFFICE_HISTORY_COMMANDS.docs) return 'document'
+    if (commandId === OFFICE_HISTORY_COMMANDS.sheets) return 'workbook'
     if (Object.values(SHEET_INSTANCE_WATERMARK_COMMANDS).some(id => id === commandId)) return undefined
     const unitId = commandUnitId(params)
     if (unitId && this.documents.has(unitId)) return 'document'
@@ -4992,6 +5036,8 @@ export class OfficeStudio {
   /** A Before listener may reopen the same ID with revision zero. Capture the
    * model owner and history generation before dispatching view/page operations. */
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+    const contentControlRibbonTarget = captureDocumentContentControlRibbonCommandTarget(this, commandId, params)
+    if (contentControlRibbonTarget) return contentControlRibbonTarget
     if (commandId === INVOKE_WORKBENCH_MENU) return workbenchMenuRegistryFor(this).captureInvocation(params)
     if (DOCUMENT_HYPERLINK_OPERATIONS.some(id => id === commandId)) {
       const operation = DOCUMENT_HYPERLINK_OPERATIONS.find(id => id === commandId)!
@@ -5173,6 +5219,8 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    const activationTarget = captureSheetActivationTarget(this, commandId, params)
+    if (activationTarget) return activationTarget
     const zoomTarget = captureSheetZoomTarget(this, commandId, params)
     if (zoomTarget) return zoomTarget
     if (commandId === WORKBOOK_WINDOW_COMMANDS.set) {

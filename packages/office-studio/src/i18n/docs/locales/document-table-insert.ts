@@ -22,4 +22,19 @@ const labels: Record<OfficeLocale, Record<string, string>> = {
   'zh-TW': { 'doc.table-insert.title': '插入表格', 'doc.table-insert.rows': '行數', 'doc.table-insert.columns': '欄數', 'common.insert': '插入' },
 }
 
-export const documentTableInsertLocales: Record<OfficeLocale, Record<string, string>> = labels
+const pickerLabels: Record<OfficeLocale, readonly [customSize: string, extended: string]> = {
+  'ar-SA': ['حجم مخصص', 'خيارات إدراج إضافية'], 'ca-ES': ['Mida personalitzada', 'Opcions d’inserció addicionals'],
+  'de-DE': ['Benutzerdefinierte Größe', 'Erweiterte Einfügeoptionen'], 'en-US': ['Custom size', 'Extended insertion options'],
+  'es-ES': ['Tamaño personalizado', 'Opciones de inserción adicionales'], 'fa-IR': ['اندازهٔ سفارشی', 'گزینه‌های درج بیشتر'],
+  'fr-FR': ['Taille personnalisée', 'Options d’insertion avancées'], 'id-ID': ['Ukuran khusus', 'Opsi penyisipan lanjutan'],
+  'it-IT': ['Dimensioni personalizzate', 'Opzioni di inserimento avanzate'], 'ja-JP': ['サイズを指定', '詳細な挿入オプション'],
+  'ko-KR': ['사용자 지정 크기', '추가 삽입 옵션'], 'pl-PL': ['Rozmiar niestandardowy', 'Zaawansowane opcje wstawiania'],
+  'pt-BR': ['Tamanho personalizado', 'Opções avançadas de inserção'], 'ru-RU': ['Другой размер', 'Дополнительные параметры вставки'],
+  'sk-SK': ['Vlastná veľkosť', 'Rozšírené možnosti vkladania'], 'vi-VN': ['Kích thước tùy chỉnh', 'Tùy chọn chèn mở rộng'],
+  'zh-CN': ['自定义尺寸', '扩展插入选项'], 'zh-HK': ['自訂尺寸', '擴充插入選項'], 'zh-TW': ['自訂尺寸', '進階插入選項'],
+}
+export const documentTableInsertLocales: Record<OfficeLocale, Record<string, string>> = Object.fromEntries(
+  (Object.keys(labels) as OfficeLocale[]).map(locale => [locale, { ...labels[locale],
+    'doc.table-insert.custom-size': pickerLabels[locale][0], 'doc.table-insert.extended': pickerLabels[locale][1],
+  }]),
+) as Record<OfficeLocale, Record<string, string>>
