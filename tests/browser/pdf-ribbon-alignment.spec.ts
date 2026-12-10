@@ -435,6 +435,33 @@ test('PDF page organizer uses one native history item for multi-page rotation an
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.rotation))).toEqual([0, 0, 0])
 })
 
+test('vetoing a continuous-scroll page change restores the last reading position, not the page top', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.insertPage(1)
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 150 })
+  })
+  const viewport = workbench.locator('.pdf-viewport')
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+  await viewport.evaluate(async element => {
+    element.scrollTop = 165
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  })
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const listener = officeAPI.addEvent(officeAPI.Event.BeforeCommandExecute, event => {
+      if (event.id === 'pdf.ui.go-to-page') event.cancel = true
+    })
+    Object.assign(window, { releaseScrollVeto: () => listener.dispose() })
+  })
+  await viewport.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBe(165)
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+  await page.evaluate(() => (window as Window & { releaseScrollVeto: () => void }).releaseScrollVeto())
+  await viewport.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+})
+
 test('PDF visible neighboring pages accept the first ink gesture and keep the annotation tool', async ({ page }) => {
   const workbench = await openPdf(page)
   const ids = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
@@ -448,6 +475,22 @@ test('PDF visible neighboring pages accept the first ink gesture and keep the an
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   await expect(paper).toHaveAttribute('data-pdf-annotation-tool', 'ink')
   const bounds = (await paper.boundingBox())!
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const veto = officeAPI.addEvent(officeAPI.Event.BeforeCommandExecute, event => {
+      if (event.id === 'pdf.ui.go-to-page') event.cancel = true
+    })
+    Object.assign(window, { releaseNeighborVeto: () => veto.dispose() })
+  })
+  await page.mouse.move(bounds.x + bounds.width * .2, bounds.y + bounds.height * .2)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * .6, bounds.y + bounds.height * .35, { steps: 6 })
+  await page.mouse.up()
+  await expect(workbench.locator('[data-pdf-current-page=true]')).toHaveAttribute('data-pdf-page-id', ids[0]!)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return pdf.getPages().map(page => pdf.getAnnotations(page.id).length)
+  })).toEqual([0, 0])
+  await page.evaluate(() => (window as Window & { releaseNeighborVeto: () => void }).releaseNeighborVeto())
   await page.mouse.move(bounds.x + bounds.width * .2, bounds.y + bounds.height * .2)
   await page.mouse.down()
   await page.mouse.move(bounds.x + bounds.width * .7, bounds.y + bounds.height * .35, { steps: 8 })

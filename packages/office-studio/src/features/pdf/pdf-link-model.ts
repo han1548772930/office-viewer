@@ -5,9 +5,13 @@ export type PdfLinkTarget = { kind: 'page'; pageId: string; destination?: PdfDes
 export interface PdfRectangle { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export type PdfLinkBounds = readonly [left: number, bottom: number, right: number, top: number]
 
+/** Four consecutive perimeter vertices, in the coordinate system of the associated rectangle. */
+export type PdfLinkQuad = readonly [number, number, number, number, number, number, number, number]
+
 export interface PdfPageLink {
   readonly id: string
   readonly rectangle: PdfRectangle
+  readonly quads?: readonly PdfLinkQuad[]
   readonly target: PdfLinkTarget
 }
 
@@ -69,4 +73,49 @@ export function pdfLinkBounds(rectangle: PdfRectangle, rotation: PdfPage['rotati
         : [x, 1 - bottom, right, 1 - y]
   if (!isPdfLinkBounds(bounds)) throw new RangeError('Invalid PDF link rectangle.')
   return Object.freeze(bounds)
+}
+
+export function isPdfLinkQuad(value: unknown): value is PdfLinkQuad {
+  if (!Array.isArray(value) || value.length !== 8 || !value.every(Number.isFinite)) return false
+  let winding = 0
+  for (let i = 0; i < 8; i += 2) {
+    const j = (i + 2) % 8, k = (i + 4) % 8
+    const cross = (value[j] - value[i]) * (value[k + 1] - value[j + 1]) - (value[j + 1] - value[i + 1]) * (value[k] - value[j])
+    const sign = Math.sign(cross)
+    if (!Number.isFinite(cross) || !sign || winding && winding !== sign) return false
+    winding = sign
+  }
+  return true
+}
+
+export function rotatedLinkQuad(quad: PdfLinkQuad, rotation: PdfPage['rotation']): PdfLinkQuad {
+  const point = (x: number, y: number): [number, number] => rotation === 90 ? [y, x]
+    : rotation === 180 ? [1 - x, y] : rotation === 270 ? [1 - y, 1 - x] : [x, 1 - y]
+  return [...point(quad[0], quad[1]), ...point(quad[2], quad[3]), ...point(quad[4], quad[5]), ...point(quad[6], quad[7])]
+}
+
+export function hitPdfLink(link: PdfPageLink, point: { x: number; y: number }): boolean {
+  const { x, y, width, height } = link.rectangle
+  if (!(point.x >= x && point.x < x + width && point.y >= y && point.y < y + height)) return false
+  if (!link.quads?.length) return true
+  return link.quads.some(q => {
+    let positive = false, negative = false
+    for (let i = 0; i < 8; i += 2) {
+      const j = (i + 2) % 8
+      const cross = (q[j]! - q[i]!) * (point.y - q[i + 1]!) - (q[j + 1]! - q[i + 1]!) * (point.x - q[i]!)
+      if (cross > 0) positive = true
+      if (cross < 0) negative = true
+      if (positive && negative) return false
+    }
+    return true
+  })
+}
+
+/** PDF Annots order is back to front; gaps expose underlying annotations. */
+export function pdfLinkAt(links: readonly PdfPageLink[] | undefined, point: { x: number; y: number }): PdfPageLink | undefined {
+  if (!links) return
+  for (let i = links.length - 1; i >= 0; i--) {
+    const link = links[i]!
+    if (hitPdfLink(link, point)) return link
+  }
 }

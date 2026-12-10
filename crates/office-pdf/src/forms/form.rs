@@ -114,7 +114,14 @@ pub struct PdfNativeFormField {
     pub design_id: Option<String>,
     pub source_index: usize,
     pub ordinal: usize,
+    /// Order of this widget in the logical structure for pages with /Tabs /S.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structure_order: Option<usize>,
     pub rotation: i32,
+    /// Counterclockwise native widget rotation, independent of clockwise page rotation.
+    pub widget_rotation: i32,
+    /// Effective variable-text justification (/Q), including the AcroForm default.
+    pub quadding: u8,
     pub bounds: [f64; 4],
     pub kind: PdfFormWidgetKind,
     pub name: String,
@@ -653,11 +660,17 @@ pub(crate) fn inspect_forms(
     };
     let tree = FieldTree::new(document, form)?;
     let mut output = Vec::new();
+    let mut structured = BTreeMap::new();
     let mut remaining = MAX_READ_BYTES;
     let mut slots = MAX_PAGE_ANNOTATIONS;
     let mut fields = BTreeMap::<ObjectId, Option<FieldData>>::new();
     for (source_index, &page) in pages.iter().enumerate() {
-        let Some(annotations) = array(document, document.get_dictionary(page)?, b"Annots") else {
+        let dictionary = document.get_dictionary(page)?;
+        let use_structure = dictionary
+            .get_deref(b"Tabs", document)
+            .and_then(Object::as_name)
+            .is_ok_and(|tabs| tabs == b"S");
+        let Some(annotations) = array(document, dictionary, b"Annots") else {
             continue;
         };
         charge(&mut slots, annotations.len())?;
@@ -705,13 +718,19 @@ pub(crate) fn inspect_forms(
             if page_widgets > MAX_PAGE_WIDGETS || output.len() == MAX_WIDGETS {
                 return Err(PdfError::Limit);
             }
+            if use_structure {
+                structured.insert(widget_id, (page, output.len()));
+            }
             output.push(PdfNativeFormField {
                 id: widget_name(widget_id),
                 field_id: field_name(owner),
                 design_id: field.design_id.clone(),
                 source_index,
                 ordinal,
+                structure_order: None,
                 rotation,
+                widget_rotation: widget_rotation(document, dict(document, widget, b"MK")),
+                quadding: field_quadding(document, form, &tree, widget_id),
                 bounds,
                 kind: field.kind,
                 name: field.name.clone(),
@@ -733,6 +752,13 @@ pub(crate) fn inspect_forms(
                 on_value,
                 export_value,
             });
+        }
+    }
+    if !structured.is_empty()
+        && let Some(order) = super::structure_order::widget_order(document, &structured)
+    {
+        for (rank, slot) in order.into_iter().enumerate() {
+            output[slot].structure_order = Some(rank);
         }
     }
     Ok((
@@ -758,7 +784,7 @@ fn editing_value(field: &FieldData, value: &PdfFormValue, reset: bool) -> Result
             text.len() <= MAX_VALUE_BYTES
                 && field
                     .max_length
-                    .is_none_or(|max| text.encode_utf16().count() <= max)
+                    .is_none_or(|max| text.chars().count() <= max)
                 && !text
                     .chars()
                     .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
@@ -830,6 +856,34 @@ fn pdf_color(values: &[Object], document: &Document) -> Option<[f64; 3]> {
     }
 }
 
+fn widget_rotation(document: &Document, characteristics: Option<&Dictionary>) -> i32 {
+    let degrees = characteristics
+        .and_then(|mk| integer(document, mk.get(b"R").ok()?))
+        .unwrap_or(0)
+        .rem_euclid(360);
+    match degrees {
+        90 | 180 | 270 => degrees as i32,
+        _ => 0,
+    }
+}
+
+fn field_quadding(
+    document: &Document,
+    form: &Dictionary,
+    tree: &FieldTree,
+    widget: ObjectId,
+) -> u8 {
+    match tree
+        .inherited(document, widget, b"Q")
+        .or_else(|| form.get_deref(b"Q", document).ok())
+        .and_then(|value| value.as_i64().ok())
+    {
+        Some(1) => 1,
+        Some(2) => 2,
+        _ => 0,
+    }
+}
+
 impl WidgetBox {
     fn new(document: &Document, widget: &Dictionary) -> Result<Self, PdfError> {
         let [left, bottom, right, top] =
@@ -839,10 +893,7 @@ impl WidgetBox {
             return Err(PdfError::Invalid("Invalid PDF form appearance rectangle"));
         }
         let characteristics = dict(document, widget, b"MK");
-        let rotate = characteristics
-            .and_then(|mk| integer(document, mk.get(b"R").ok()?))
-            .unwrap_or(0)
-            .rem_euclid(360);
+        let rotate = widget_rotation(document, characteristics);
         let (width, height, matrix) = match rotate {
             90 => (h, w, [0.0, 1.0, -1.0, 0.0, w, 0.0]),
             180 => (w, h, [-1.0, 0.0, 0.0, -1.0, w, h]),
@@ -1223,10 +1274,13 @@ fn text_appearance(
         "{padding:.6} {padding:.6} {width:.6} {height:.6} re W n"
     )
     .expect("writing a String cannot fail");
-    let alignment = tree
-        .inherited(document, widget_id, b"Q")
-        .and_then(|value| value.as_i64().ok())
-        .unwrap_or(0);
+    let alignment = field_quadding(document, form, tree, widget_id);
+    let spare_cells = comb_cells.unwrap_or(0).saturating_sub(lines.len());
+    let first_cell = match alignment {
+        1 => spare_cells / 2,
+        2 => spare_cells,
+        _ => 0,
+    };
     let advance = size * 1.2;
     let top_index = tree
         .inherited(document, widget_id, b"TI")
@@ -1241,7 +1295,7 @@ fn text_appearance(
         let (x, y) = if let Some(cells) = comb_cells {
             let cell = width / cells as f64;
             (
-                padding + cell * index as f64 + (cell - measured) / 2.0,
+                padding + cell * (first_cell + index) as f64 + (cell - measured) / 2.0,
                 padding + (height - size) / 2.0 + size * 0.18,
             )
         } else {
@@ -2161,6 +2215,93 @@ mod tests {
             .expect("normal appearance")
             .as_stream()
             .expect("real Form XObject appearance")
+    }
+
+    #[test]
+    fn short_comb_text_uses_whole_cells_and_inherited_justification() {
+        let mut positions = Vec::new();
+        for q in [0, 1, 2] {
+            let Fixture {
+                mut doc,
+                pages,
+                text_owner,
+                text_widgets,
+                ..
+            } = fixture();
+            let form = doc
+                .catalog()
+                .unwrap()
+                .get(b"AcroForm")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            doc.get_dictionary_mut(form).unwrap().set("Q", 2);
+            let owner = doc.get_dictionary_mut(text_owner).unwrap();
+            owner.set("Ff", super::FLAG_COMB);
+            owner.set("MaxLen", 7);
+            if q != 2 {
+                owner.set("Q", q);
+            }
+            let mut first = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
+            first.form_values.push(edit(text_owner, text("AA")));
+            let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+            write_forms(&mut doc, &pages, &[first, second]).expect("write comb value");
+            let reopened = Document::load_mem(&bytes(&mut doc)).expect("reopen");
+            let field = read_form_fields(&reopened, &pages)
+                .unwrap()
+                .into_iter()
+                .find(|f| f.field_id == super::field_name(text_owner))
+                .unwrap();
+            assert_eq!(i32::from(field.quadding), q);
+            let stream = normal_stream(&reopened, text_widgets[0]);
+            let ops = super::Content::decode(&stream.content).unwrap();
+            let x: Vec<_> = ops
+                .operations
+                .iter()
+                .filter(|op| op.operator == "Tm")
+                .map(|op| op.operands[4].as_float_f64().unwrap())
+                .collect();
+            assert_eq!(x.len(), 2);
+            positions.push(x);
+        }
+        let step = positions[0][1] - positions[0][0];
+        assert!(step > 0.0);
+        for (q, offset) in [(1, 2.0), (2, 5.0)] {
+            for glyph in 0..2 {
+                assert!((positions[q][glyph] - positions[0][glyph] - offset * step).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn max_length_counts_a_supplementary_character_once_on_write_and_reopen() {
+        let Fixture {
+            mut doc,
+            pages,
+            text_owner,
+            ..
+        } = fixture();
+        let owner = doc.get_dictionary_mut(text_owner).expect("text field");
+        owner.set("MaxLen", 1);
+        // Use a password appearance so this checks /V independently of installed glyphs.
+        owner.set("Ff", super::FLAG_PASSWORD);
+        let mut first = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
+        first.form_values = vec![edit(text_owner, text("𠮷A"))];
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        assert!(write_forms(&mut doc, &pages, &[first.clone(), second.clone()]).is_err());
+        first.form_values[0].value = text("𠮷");
+        write_forms(&mut doc, &pages, &[first, second]).expect("write one character");
+        let reopened = Document::load_mem(&bytes(&mut doc)).expect("reopen");
+        let widgets = read_form_fields(&reopened, &pages).expect("inspect");
+        assert_eq!(
+            widgets
+                .iter()
+                .filter(|widget| widget.field_id == super::field_name(text_owner)
+                    && widget.value == text("𠮷")
+                    && widget.max_length == Some(1))
+                .count(),
+            2
+        );
     }
 
     #[test]

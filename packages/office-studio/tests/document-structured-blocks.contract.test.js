@@ -47,6 +47,24 @@ test('wrapping respects either selection direction and an exclusive next-paragra
   }
 })
 
+test('wrap preview and command reject cutting a block control without mutating its ownership', () => {
+  const model = documentWith(['a', 'b', 'c'].map(id => paragraph(id, id)))
+  model.contentControls = [{ id: 'group', type: 'group', blockId: 'a', startOffset: 0, endOffset: 1, placement: 'block', blockRange: { blockIds: ['a', 'b'] } }]
+  const before = copy(model)
+  for (const range of [selection(point('b'), point('c', 1)), selection(point('c', 1), point('b'))]) {
+    assert.equal(structure.documentWrapSelectionState(model, range).available, false)
+    for (const command of [{ id: 'doc.command.wrap-column-group', columnCount: 2 }, { id: 'doc.command.wrap-structured-block', blockType: 'quote' }]) {
+      assert.throws(() => execute(model, command, range), /完整块范围/)
+      assert.deepEqual(model, before)
+    }
+  }
+  const whole = selection(point('a'), point('b', 1))
+  assert.equal(structure.documentWrapSelectionState(model, whole).available, true)
+  assert.deepEqual(model, before)
+  execute(model, { id: 'doc.command.wrap-structured-block', blockType: 'quote', blockId: 'wrapper' }, whole)
+  assert.deepEqual(model.contentControls[0].blockRange.blockIds, ['wrapper'])
+})
+
 test('quote reads imported paragraph-rule color and applies text color to actual runs', () => {
   const child = paragraph('inside', 'text')
   child.metadata.univerBodyParagraphSource = { version: 1, paragraph: { paragraphStyle: { borderLeft: { color: { rgb: '#987654' } } } } }

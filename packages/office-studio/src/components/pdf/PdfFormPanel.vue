@@ -5,12 +5,12 @@ import { X } from 'lucide-vue-next'
 import type { PdfFormField } from '../../api/pdf-facade.ts'
 
 const props = defineProps<{ fields: readonly PdfFormField[]; selected?: PdfFormField; pageNumber: (id: string) => number | undefined
-  closeDisabled?: boolean; selectDisabled?: boolean }>()
+  reachable?: (field: PdfFormField) => boolean; closeDisabled?: boolean; selectDisabled?: boolean }>()
 const emit = defineEmits<{ select: [id: string]; close: [] }>()
 const { token } = theme.useToken()
 const fieldSelectId = useId()
 const kindLabels: Record<PdfFormField['kind'], string> = { text: '文本', checkbox: '复选框', radio: '单选按钮', dropdown: '下拉框', list: '列表框' }
-const choices = computed(() => props.fields.map(field => ({ value: field.id,
+const choices = computed(() => props.fields.map(field => ({ value: field.id, disabled: props.reachable?.(field) === false,
   label: `${field.label || field.name || kindLabels[field.kind]} · 第 ${props.pageNumber(field.pageId) ?? '?'} 页` })))
 </script>
 

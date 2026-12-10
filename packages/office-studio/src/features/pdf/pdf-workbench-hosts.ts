@@ -14,11 +14,12 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }
-  const { unitId, pageId, pageIds, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel } = value as PdfWorkbenchActionParams
+  const { unitId, pageId, pageIds, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel, preserveScroll } = value as PdfWorkbenchActionParams
   if (pageId !== undefined && (typeof pageId !== 'string' || !pageId)
     || pageIds !== undefined && (!Array.isArray(pageIds) || !pageIds.length || pageIds.length > 4000
       || pageIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(pageIds).size !== pageIds.length)
     || index !== undefined && !Number.isSafeInteger(index)
+    || preserveScroll !== undefined && typeof preserveScroll !== 'boolean'
     || openPanel !== undefined && typeof openPanel !== 'boolean'
     || direction !== undefined && !['left', 'right', 'up', 'down'].includes(direction)
     || step !== undefined && step !== 1 && step !== 10
@@ -35,6 +36,7 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
     throw new TypeError('Invalid PDF workbench parameters.')
   }
   return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns, selectionStart, selectionEnd,
+    ...(preserveScroll === undefined ? {} : { preserveScroll }),
     ...(openPanel === undefined ? {} : { openPanel }),
     ...(direction === undefined ? {} : { direction }), ...(step === undefined ? {} : { step }),
     ...(pageIds === undefined ? {} : { pageIds: Object.freeze([...pageIds]) }),

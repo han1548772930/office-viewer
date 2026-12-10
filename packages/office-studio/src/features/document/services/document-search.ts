@@ -1,6 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import { executeDocumentCommand } from '../commands/document-commands.ts'
 import type { DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertNativeDocumentProtectionAllows } from '../model/document-review-protection'
 import { orderedSelection, runText, runsForTarget, sameTarget, targetKey, textTargets, type DocumentPoint, type DocumentSelection, type TextTarget } from '../model/document-model.ts'
 import { documentTableSelectedTextTargets } from '../model/document-table-selection'
 import { cloneModel } from '../../../domain/serialization'
@@ -34,6 +35,10 @@ export function documentSearchTextScopes(model: DocumentModel, options: Document
     try { selectedTableTargets = new Set(documentTableSelectedTextTargets(model, options.selection.tableSelection).map(targetKey)) }
     catch (error) { if (error instanceof RangeError || error instanceof TypeError) return []; throw error }
   }
+  // Unlike caret recovery after undo, a missing endpoint is not permission to search a different paragraph.
+  if (options.selection && !options.selection.tableSelection && [options.selection.anchor, options.selection.focus].some(point =>
+    !targets.some(target => sameTarget(target, point) || !point.cellBlockId && point.row != null
+      && target.blockId === point.blockId && target.row === point.row && target.col === (point.col ?? 0)))) return []
   const selection = options.selection && !options.selection.tableSelection ? orderedSelection(model, options.selection) : undefined
   const firstTarget = selection ? targets.findIndex(target => sameTarget(target, selection.start)) : 0
   const lastTarget = selection ? targets.findIndex(target => sameTarget(target, selection.end)) : targets.length - 1
@@ -101,6 +106,7 @@ export function applyDocumentSearchMatchesInScope(
   const paragraphs = new Map(documentTextFieldParagraphs(scoped).map(paragraph => [paragraph.block.id, paragraph]))
   const originTextEdits: DocumentContentControlBindingOriginTextEdit[] = []
   const targetOrder = new Map(targets.map((target, index) => [targetKey(target), index]))
+  if (matches.length) assertNativeDocumentProtectionAllows(scoped, 'edit')
   const ordered = [...matches].sort((a, b) => {
     const targetDelta = (targetOrder.get(targetKey(b.target)) ?? -1) - (targetOrder.get(targetKey(a.target)) ?? -1)
     return targetDelta || b.start - a.start

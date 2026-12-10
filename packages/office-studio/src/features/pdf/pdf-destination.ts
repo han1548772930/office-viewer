@@ -50,13 +50,31 @@ export function pdfDestinationView(destination: PdfDestination, page: PdfPage, v
   if (destination.kind === 'xyz') return { ...displayedPoint(destination.left, destination.top, page.rotation),
     zoom: destination.zoom === null ? undefined : Math.max(10, Math.min(400, destination.zoom * 100)) }
   if (destination.kind === 'fit') return { x: 0, y: 0, zoom: clampZoom(Math.min(availableWidth / width, availableHeight / height)) }
-  if (destination.kind === 'fit-width') return { ...displayedPoint(null, destination.top, page.rotation),
-    zoom: clampZoom(rotated ? availableHeight / height : availableWidth / width) }
-  if (destination.kind === 'fit-height') return { ...displayedPoint(destination.left, null, page.rotation),
-    zoom: clampZoom(rotated ? availableWidth / width : availableHeight / height) }
+  if (destination.kind === 'fit-width') {
+    const point = displayedPoint(null, destination.top, page.rotation)
+    return { x: rotated ? point.x : 0, y: rotated ? 0 : point.y,
+      zoom: clampZoom(rotated ? availableHeight / height : availableWidth / width) }
+  }
+  if (destination.kind === 'fit-height') {
+    const point = displayedPoint(destination.left, null, page.rotation)
+    return { x: rotated ? 0 : point.x, y: rotated ? point.y : 0,
+      zoom: clampZoom(rotated ? availableWidth / width : availableHeight / height) }
+  }
   const [left, bottom, right, top] = destination.bounds
   const first = displayedPoint(left, top, page.rotation), last = displayedPoint(right, bottom, page.rotation)
   const x = Math.min(first.x!, last.x!), y = Math.min(first.y!, last.y!)
   return { x, y, zoom: clampZoom(Math.min(availableWidth / (Math.abs(first.x! - last.x!) * width),
     availableHeight / (Math.abs(first.y! - last.y!) * height))) }
+}
+
+/** After actual zoom/layout, center the fitted region in any surplus viewport space. */
+export function pdfFitSurplus(destination: PdfDestination, rotation: PdfPage['rotation'],
+  paper: { width: number; height: number }, viewport: { width: number; height: number }, padding: number) {
+  let width = paper.width, height = paper.height
+  if (destination.kind === 'fit-rectangle') {
+    const [left, bottom, right, top] = destination.bounds
+    width *= rotation % 180 ? top - bottom : right - left
+    height *= rotation % 180 ? right - left : top - bottom
+  } else if (destination.kind !== 'fit') return { x: 0, y: 0 }
+  return { x: Math.max(0, viewport.width - 2 * padding - width) / 2, y: Math.max(0, viewport.height - 2 * padding - height) / 2 }
 }

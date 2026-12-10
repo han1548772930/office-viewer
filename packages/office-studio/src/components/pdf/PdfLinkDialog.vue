@@ -2,12 +2,13 @@
 import { computed, ref, useId, watch } from 'vue'
 import { Alert, Form, FormItem, Input, InputNumber, Modal, Select } from 'antdv-next'
 import { normalizedPdfUri, type PdfLinkTarget, type PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
+import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfLinkDialogRequest } from './use-pdf-link-editor.ts'
 import { normalizePdfDestination, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import PdfDestinationFields from './PdfDestinationFields.vue'
 
-const props = defineProps<{ request?: PdfLinkDialogRequest; pages: readonly PdfPage[]; pageId: string; error: string; locked?: boolean }>()
+const props = defineProps<{ request?: PdfLinkDialogRequest; pages: readonly PdfPage[]; pageLabels?: readonly string[]; pageId: string; error: string; locked?: boolean }>()
 const emit = defineEmits<{ submit: [rectangle: PdfRectangle, target: PdfLinkTarget]; cancel: []; closed: [] }>()
 const fieldsId = useId()
 const targetKinds = [{ label: '网页链接', value: 'uri' }, { label: '本文档中的页面', value: 'page' }]
@@ -17,7 +18,7 @@ const draft = ref({ kind: 'uri' as PdfLinkTarget['kind'], url: '', pageId: '', x
 const fieldError = ref('')
 const composing = ref(false)
 const destination = ref<PdfDestination>()
-const pageOptions = computed(() => props.pages.map((page, index) => ({ value: page.id, label: `第 ${index + 1} 页` })))
+const pageOptions = computed(() => props.pages.map((page, index) => ({ value: page.id, label: pdfPageCaption(page, index, props.pageLabels).title })))
 const percentage = (value: number) => Math.round(value * 100_000) / 1000
 
 watch(() => props.request, request => {

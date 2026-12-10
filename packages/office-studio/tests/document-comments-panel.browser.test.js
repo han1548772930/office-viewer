@@ -82,6 +82,12 @@ beforeEach(async () => {
 test('create, reply and edit keep drafts after failed mutations and clear them after success', async () => {
   const create = page.getByRole('textbox', { name: 'Add a comment', exact: true })
   await create.fill('New comment')
+  // IME confirmation is not a submit, including the legacy 229 path.
+  const uncancelled = await create.evaluate(element => [
+    { ctrlKey: true, isComposing: true }, { metaKey: true, keyCode: 229 },
+  ].map(init => element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }))))
+  assert.deepEqual(uncancelled, [true, true])
+  assert.deepEqual(await page.evaluate(() => window.commentPanelFixture.calls), [])
   await create.press('Control+Enter')
   await expect(create).toHaveValue('New comment')
   await page.evaluate(() => { window.commentPanelFixture.createResult.value = true })
@@ -90,6 +96,7 @@ test('create, reply and edit keep drafts after failed mutations and clear them a
 
   await page.getByRole('button', { name: 'Reply', exact: true }).first().click()
   const reply = page.getByRole('textbox', { name: 'Reply', exact: true })
+  await expect(reply).toBeFocused()
   await reply.fill('Reply text')
   await reply.press('Control+Enter')
   await expect(reply).toHaveValue('Reply text')
@@ -100,6 +107,7 @@ test('create, reply and edit keep drafts after failed mutations and clear them a
   await page.getByRole('button', { name: 'More', exact: true }).first().click()
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
   const edit = page.getByRole('textbox', { name: 'Edit comment', exact: true })
+  await expect(edit).toBeFocused()
   await edit.fill('Edited comment')
   await edit.press('Control+Enter')
   await expect(edit).toHaveValue('Edited comment')

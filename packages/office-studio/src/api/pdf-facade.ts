@@ -9,13 +9,14 @@ import type {
   NativePdfPageFrameEdit, NativePdfRedactionPage, PdfFilePermissionSettings, PdfInspection, PdfMetadataPatch, PdfOutlineEntry,
   PdfRenderedPage, PdfSearchOutcome, PdfTextSpan, PdfContentRecordLayout,
 } from '../features/pdf/pdf-native-client.ts'
-import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
+import { pdfPageLabel } from '../features/pdf/pdf-page-labels.ts'
+import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, rotatedLinkQuad, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
 import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 import { annotationThread, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
 import { isPdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
 import { applyPdfFormOverrides, displayedPdfFormField, emptyPdfFormValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
-  pdfFormOverrides, samePdfFormValue, validPdfFieldId, validatePdfFieldValue } from '../features/pdf/pdf-form-model.ts'
+  pdfFormOverrides, pdfFormTabOrder, samePdfFormValue, validPdfFieldId, validatePdfFieldValue } from '../features/pdf/pdf-form-model.ts'
 import { displayedPdfFormActions, preparePdfFormSubmission, type NativePdfFormSubmission, type PdfFormAction,
   type PdfFormSubmissionResult } from '../features/pdf/pdf-form-submission.ts'
 import { createBrowserPdfFormSubmissionService } from '../features/pdf/pdf-browser-form-submission.ts'
@@ -153,7 +154,7 @@ export interface PdfAppendOutcome { readonly pageIds: readonly string[]; readonl
 export type PdfPageFrameChange =
   | { type: 'crop'; pageId: string; bounds: PdfAnnotationBounds }
   | { type: 'resize'; pageId: string; width: number; height: number }
-export type { PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
+export type { PdfLinkQuad, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
 export { PDF_BUILTIN_STAMPS } from '../features/pdf/pdf-stamps.ts'
 export type { PdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
@@ -261,6 +262,7 @@ function inspectedState(source: Blob | null, pages: readonly PdfPage[], inspecti
     ...information,
     permissions: information.permissions ? Object.freeze({ ...information.permissions }) : null,
     readerPermissions: information.readerPermissions ? Object.freeze({ ...information.readerPermissions }) : null,
+    ...(information.pageLabels ? { pageLabels: Object.freeze([...information.pageLabels]) } : {}),
     ocrPages: Object.freeze([...(information.ocrPages ?? [])]),
   }) : null,
     outline: inspection?.outline ?? [], links: indexSourcePages(inspection?.links),
@@ -375,6 +377,13 @@ export class FPdf {
   getName(): string { this.owner.assert(this.unit, 'view'); return this.unit.name }
   getPages(): readonly PdfPage[] { this.owner.assert(this.unit, 'view'); return this.unit.pages }
   getPageCount(): number { return this.getPages().length }
+  /** Native logical label; unlabeled pages use their current physical number. */
+  getPageLabel(pageId: string): string {
+    const pages = this.getPages(), index = pages.findIndex(page => page.id === pageId)
+    const page = pages[index]
+    if (!page) throw new RangeError('PDF page not found.')
+    return pdfPageLabel(page, index, this.unit.information?.pageLabels)
+  }
   /** Move the focused workbench selection. No mounted selection means no mutation. */
   nudgeSelectedObject(direction: PdfObjectNudgeDirection, step: 1 | 10 = 1): boolean {
     this.owner.assert(this.unit, 'edit')
@@ -479,6 +488,7 @@ export class FPdf {
     this.owner.assert(this.unit, 'annotate')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.removeAnnotation, { unitId: this.unit.id, pageId, id })
   }
+  getFormFieldsInTabOrder(pageId?: string): readonly PdfFormField[] { return pdfFormTabOrder(this.getFormFields(pageId)) }
   getFormFields(pageId?: string): readonly PdfFormField[] { return this.owner.formFields(this.unit, pageId) }
   getFormActions(pageId?: string): readonly PdfFormAction[] {
     this.owner.assert(this.unit, 'view')
@@ -973,7 +983,7 @@ export class PdfUnits {
       sourceAnnotations.set(annotation.sourceIndex, list)
     }
     const nativeFields = inspected?.fields ?? []
-    const fieldsById = nativeFormFieldsById(nativeFields)
+    const fieldsById = nativeFormFieldsById(nativeFields, new Set(pages.map(page => page.sourceIndex)))
     const nativeObjects = indexSourcePages(inspected?.contentObjects)
     for (const page of pages) {
       if (page.removedLinks?.some(id => nativeOwners.get(id) !== page.sourceIndex)) throw new TypeError('Removed link does not belong to its PDF source page.')
@@ -1624,23 +1634,35 @@ export class PdfUnits {
     const page = unit.pages[index]
     if (!page) return []
     const result: PdfPageLink[] = []
+    const edits = new Map(page.links?.map(link => [link.id, link] as const))
+    const removed = new Set(page.removedLinks)
     for (const link of page.sourceIndex === null ? [] : unit.links.get(page.sourceIndex) ?? []) {
-      if (page.removedLinks?.includes(link.id)) continue
+      const replacement = edits.get(link.id)
+      if (removed.has(link.id) && !replacement) continue
+      const geometry = { rectangle: rotatedLinkRectangle(link.bounds, page.rotation),
+        ...(link.quads?.length ? { quads: link.quads.map(q => rotatedLinkQuad(q, page.rotation)) } : {}) }
+      if (replacement) {
+        edits.delete(link.id)
+        const target = replacement.target
+        if (target.kind !== 'page' || unit.pages.some(page => page.id === target.pageId)) {
+          result.push({ id: link.id, ...geometry, target })
+        }
+        continue
+      }
       const target = link.target
-      const rectangle = rotatedLinkRectangle(link.bounds, page.rotation)
       if (target.kind === 'uri') {
         const url = normalizedPdfUri(target.url, target.baseUrl)
-        if (url) result.push({ id: link.id, rectangle, target: { kind: 'uri', url } })
+        if (url) result.push({ id: link.id, ...geometry, target: { kind: 'uri', url } })
         continue
       }
       const pageId = target.kind === 'page'
         ? unit.pages.find(page => page.sourceIndex === target.sourceIndex)?.id
         : unit.pages[target.name === 'first' ? 0 : target.name === 'last' ? unit.pages.length - 1
           : target.name === 'next' ? Math.min(index + 1, unit.pages.length - 1) : Math.max(index - 1, 0)]?.id
-      if (pageId) result.push({ id: link.id, rectangle, target: { kind: 'page', pageId,
+      if (pageId) result.push({ id: link.id, ...geometry, target: { kind: 'page', pageId,
         ...(target.kind === 'page' && target.destination !== undefined ? { destination: normalizePdfDestination(target.destination) } : {}) } })
     }
-    for (const link of page.links ?? []) {
+    for (const link of edits.values()) {
       const target = link.target
       if (target.kind === 'page' && !unit.pages.some(page => page.id === target.pageId)) continue
       result.push({ id: link.id, rectangle: rotatedLinkRectangle(link.bounds, page.rotation), target })
@@ -1852,14 +1874,14 @@ export class PdfUnits {
     this.assert(unit, 'fill')
     const pages = unit.pages, revision = unit.revision
     const retained = new Set(pages.map(page => page.sourceIndex))
-    const fields = nativeFormFieldsById(unit.fields)
+    const fields = nativeFormFieldsById(unit.fields, retained)
     const current = pdfFormOverrides(pages)
     const accepted = new Map<string, PdfFormValueSpec>()
     const allowed = this.formFieldPermission(unit)
     for (const [id, spec] of changes) {
       if (!validPdfFieldId(id)) throw new TypeError('Invalid PDF form field identifier.')
       const widgets = fields.get(id)
-      if (!widgets?.some(widget => retained.has(widget.sourceIndex))) throw new RangeError('PDF form field not found.')
+      if (!widgets?.length) throw new RangeError('PDF form field not found.')
       if (allowed && !allowed(id)) throw new Error('当前用户无权填写此 PDF 字段。')
       const value = validatePdfFieldValue(widgets, spec.value, spec.reset)
       const previous = current.get(id)?.value ?? widgets[0]!.value
@@ -1878,7 +1900,11 @@ export class PdfUnits {
     if (fieldIds !== undefined && (!Array.isArray(fieldIds) || fieldIds.length > 1024 || new Set(fieldIds).size !== fieldIds.length
       || !fieldIds.every(validPdfFieldId))) throw new TypeError('Invalid PDF form field selection.')
     const fields = this.formFields(unit)
-    const byId = new Map(fields.map(field => [field.fieldId, field]))
+    const byId = new Map<string, PdfFormField>()
+    for (const field of fields) {
+      // Annotation-level locks can differ across widgets of one AcroForm field.
+      if (!byId.has(field.fieldId) || !field.readOnly) byId.set(field.fieldId, field)
+    }
     if (fieldIds?.some(id => !byId.has(id))) throw new RangeError('PDF form field not found.')
     const requested = new Set(fieldIds ?? byId.keys())
     const changes = new Map<string, PdfFormValueSpec>()
@@ -2904,6 +2930,7 @@ export class FPdfPage {
   }
 
   getId(): string { return this.id }
+  getLabel(): string { return this.pdf.getPageLabel(this.id) }
   getIndex(): number { return this.pdf.getPages().findIndex(page => page.id === this.id) }
   getGeometry(): PdfPage {
     const page = this.pdf.getPages().find(candidate => candidate.id === this.id)
@@ -2923,6 +2950,7 @@ export class FPdfPage {
   addAnnotation(input: PdfAnnotationInput): string | null { return this.pdf.addAnnotation(this.id, input) }
   updateAnnotation(id: string, patch: Partial<PdfAnnotationInput>): boolean { return this.pdf.updateAnnotation(this.id, id, patch) }
   removeAnnotation(id: string): boolean { return this.pdf.removeAnnotation(this.id, id) }
+  getFormFieldsInTabOrder(): readonly PdfFormField[] { return this.pdf.getFormFieldsInTabOrder(this.id) }
   getFormFields(): readonly PdfFormField[] { return this.pdf.getFormFields(this.id) }
   getFormActions(): readonly PdfFormAction[] { return this.pdf.getFormActions(this.id) }
   getContentObjects(): readonly PdfContentObject[] { return this.pdf.getContentObjects(this.id) }

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
 import { Plus, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
+import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
@@ -13,6 +14,7 @@ import { usePdfThumbnailNavigation } from './use-pdf-thumbnail-navigation.ts'
 
 const props = defineProps<{
   pdf: FPdf
+  pageLabels?: readonly string[]
   pages: readonly PdfPage[]
   userId: string
   currentId: string
@@ -80,7 +82,7 @@ const visible = computed(() => {
     const width = sideways ? page.height : page.width
     const height = sideways ? page.width : page.height
     const scale = Math.min(previewWidth.value / width, PREVIEW_HEIGHT / height)
-    return { page, index, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
+    return { page, index, caption: pdfPageCaption(page, index, props.pageLabels), width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
   })
 })
 
@@ -184,12 +186,12 @@ onBeforeUnmount(() => observer?.disconnect())
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
               :disabled="isActionDisabled?.(actions.goToPage, item.page.id)"
               @keydown="pageKey($event, item.index)"
-              :aria-label="`第 ${item.index + 1} 页`" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
+              :aria-label="item.caption.title" :title="item.caption.title" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">
                 <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"
                   :interaction-owner="rasterOwner" :include-annotations="includeAnnotations" :viewport-region="viewportRegions?.get(item.page.id)" thumbnail />
               </span>
-              <span class="pdf-thumbnail-number">{{ item.index + 1 }}</span>
+              <span class="pdf-thumbnail-number">{{ item.caption.text }}</span>
             </Button>
           </Dropdown>
         </li>
@@ -211,6 +213,6 @@ onBeforeUnmount(() => observer?.disconnect())
 .pdf-thumbnail-current { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }
 .pdf-thumbnail-paper { width: 100%; height: 158px; display: grid; place-items: center; min-width: 0; }
 .pdf-thumbnail-paper :deep(.pdf-page-canvas) { max-width: 100%; box-shadow: v-bind('token.boxShadowTertiary'); }
-.pdf-thumbnail-number { border-radius: v-bind('`${token.borderRadiusSM}px`'); padding: 0 6px; font-size: 12px; line-height: 16px; }
+.pdf-thumbnail-number { overflow: hidden; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; border-radius: v-bind('`${token.borderRadiusSM}px`'); padding: 0 6px; font-size: 12px; line-height: 16px; }
 .pdf-thumbnail-current .pdf-thumbnail-number { background: v-bind('token.colorPrimary'); color: v-bind('token.colorTextLightSolid'); }
 </style>

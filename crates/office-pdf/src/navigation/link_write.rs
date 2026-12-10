@@ -452,7 +452,7 @@ mod tests {
             .expect("serialize original page graph");
         let mut source_page = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
         source_page.links.push(PdfLinkSpec::new(
-            "office-link-exact".into(),
+            "office-link-314".into(),
             [0.1, 0.2, 0.4, 0.6],
             PdfLinkTargetSpec::Page {
                 page_index: 0,
@@ -476,7 +476,7 @@ mod tests {
         let links = links::read_links(&opened, &pages).expect("read destinations");
         let link = links
             .iter()
-            .find(|link| link.id == "office-link-exact")
+            .find(|link| link.id == "office-link-314")
             .expect("authored link");
         assert_eq!(link.source_index, 1);
         assert!(
@@ -526,7 +526,7 @@ mod tests {
         let edited = document.add_object(dictionary! {
             "Type" => "Annot", "Subtype" => "Link", "P" => first,
             "Rect" => numbers(&[70, 80, 110, 100]),
-            "QuadPoints" => numbers(&[70, 100, 110, 100, 70, 80, 110, 80]),
+            "QuadPoints" => numbers(&[70, 100, 110, 100, 70, 96, 110, 96, 72, 80, 108, 80, 110, 88, 74, 88]),
             "Border" => numbers(&[1, 1, 2]), "AP" => dictionary! { "N" => appearance },
             "Dest" => vec![Object::Reference(first), Object::from("Fit")],
         });
@@ -572,6 +572,37 @@ mod tests {
             .expect("resolve page annotations")
             .as_array()
             .expect("annotations are an array")
+    }
+
+    #[test]
+    fn malformed_link_quads_fall_back_to_the_whole_rectangle() {
+        for points in [
+            vec![70, 100],
+            vec![70, 100, 110, 100, 110, 100, 70, 100],
+            vec![
+                70, 80, 110, 80, 110, 100, 70, 100, 69, 80, 110, 80, 110, 100, 69, 100,
+            ],
+        ] {
+            let Source {
+                mut document,
+                first,
+                second,
+                edited,
+                ..
+            } = source();
+            let array = document.add_object(numbers(&points));
+            document
+                .get_dictionary_mut(edited)
+                .unwrap()
+                .set("QuadPoints", array);
+            let links = links::read_links(&document, &[first, second]).unwrap();
+            let link = links
+                .iter()
+                .find(|l| l.source_index == 0 && l.ordinal == 2)
+                .unwrap();
+            assert!(link.quads.is_empty());
+            assert_eq!(link.bounds, [0.25, 50.0 / 300.0, 0.45, 70.0 / 300.0]);
+        }
     }
 
     #[test]
@@ -635,6 +666,37 @@ mod tests {
         assert_eq!(
             saved[0], original[0],
             "retain inline non-link annotations during copy on write"
+        );
+        let decoded =
+            links::read_links(&reopened, &[second, first]).expect("read retained geometry");
+        let updated = decoded
+            .iter()
+            .find(|link| link.id == "office-link-1")
+            .expect("replacement");
+        assert_eq!(
+            updated.quads,
+            [
+                [
+                    0.25,
+                    70.0 / 300.0,
+                    0.45,
+                    70.0 / 300.0,
+                    0.45,
+                    66.0 / 300.0,
+                    0.25,
+                    66.0 / 300.0
+                ],
+                [
+                    0.26,
+                    50.0 / 300.0,
+                    0.44,
+                    50.0 / 300.0,
+                    0.45,
+                    58.0 / 300.0,
+                    0.27,
+                    58.0 / 300.0
+                ],
+            ]
         );
         let previous = reopened
             .get_dictionary(edited)

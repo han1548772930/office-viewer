@@ -42,6 +42,9 @@ pub struct PdfNativeLink {
     pub ordinal: usize,
     /// Unrotated coordinates relative to the visible box, y increasing up.
     pub bounds: [f64; 4],
+    /// Perimeter vertices relative to the unrotated visible box (before clipping).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quads: Vec<[f64; 8]>,
     pub target: PdfLinkTarget,
 }
 
@@ -111,6 +114,75 @@ pub(crate) fn document_base_url(catalog: &Dictionary, document: &Document) -> Op
                 && !value.trim().is_empty()
                 && !value.chars().any(char::is_control)
         })
+}
+
+/// Read Link activation regions; also accept the common text-markup Z ordering.
+fn link_quads(
+    document: &Document,
+    annotation: &Dictionary,
+    rect: [f64; 4],
+    visible: [f64; 4],
+    bytes: &mut usize,
+) -> Result<Vec<[f64; 8]>, PdfError> {
+    let Ok(coords) = annotation
+        .get_deref(b"QuadPoints", document)
+        .and_then(Object::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    if coords.len() % 8 != 0 {
+        return Ok(Vec::new());
+    }
+    // Charge inspected coordinates even when a later vertex invalidates the whole array.
+    // Repeated annotations can share a single indirect QuadPoints array.
+    let cost = coords
+        .len()
+        .checked_mul(std::mem::size_of::<f64>())
+        .ok_or(PdfError::Limit)?;
+    *bytes = bytes
+        .checked_add(cost)
+        .filter(|total| *total <= MAX_LINK_BYTES)
+        .ok_or(PdfError::Limit)?;
+    let [left, bottom, right, top] = visible;
+    let mut quads = Vec::new();
+    for eight in coords.chunks_exact(8) {
+        let mut q = [0.0; 8];
+        for (i, object) in eight.iter().enumerate() {
+            let Ok(n) = document
+                .dereference(object)
+                .and_then(|(_, v)| v.as_float_f64())
+            else {
+                return Ok(Vec::new());
+            };
+            let axis = i % 2;
+            if !n.is_finite() || n < rect[axis] || n > rect[axis + 2] {
+                return Ok(Vec::new());
+            }
+            q[i] = if axis == 0 {
+                (n - left) / (right - left)
+            } else {
+                (n - bottom) / (top - bottom)
+            };
+        }
+        if !convex_perimeter(&q) {
+            q.swap(4, 6);
+            q.swap(5, 7);
+            if !convex_perimeter(&q) {
+                return Ok(Vec::new());
+            }
+        }
+        quads.push(q);
+    }
+    Ok(quads)
+}
+
+fn convex_perimeter(q: &[f64; 8]) -> bool {
+    let turns = [0, 2, 4, 6].map(|a| {
+        let b = (a + 2) % 8;
+        let c = (a + 4) % 8;
+        (q[b] - q[a]) * (q[c + 1] - q[b + 1]) - (q[b + 1] - q[a + 1]) * (q[c] - q[b])
+    });
+    turns.iter().all(|&t| t > 0.0) || turns.iter().all(|&t| t < 0.0)
 }
 
 /// Read native Link annotations with the same crop-box coordinate convention
@@ -191,6 +263,13 @@ pub(crate) fn read_links(
             if links.len() >= MAX_LINKS || bytes > MAX_LINK_BYTES {
                 return Err(PdfError::Limit);
             }
+            let quads = link_quads(
+                document,
+                annotation,
+                [x1, y1, x2, y2],
+                [left, bottom, right, top],
+                &mut bytes,
+            )?;
             let mut id = annotation
                 .get_deref(b"NM", document)
                 .ok()
@@ -212,6 +291,7 @@ pub(crate) fn read_links(
                 source_index,
                 ordinal,
                 bounds,
+                quads,
                 target,
             });
         }

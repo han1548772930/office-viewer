@@ -42,6 +42,35 @@ for (const mode of ['readOnly', 'comments', 'forms'] as const) test(`${mode} sur
     await expect(editor).toHaveCount(0)
   }
 
+  await page.setViewportSize({ width: 3000, height: 900 })
+  await page.getByRole('tab', { name: '协作', exact: true }).click()
+  await expect(page.locator('[data-ribbon-item="doc-review-toggle"] button:visible').first()).toBeDisabled()
+  await expect(page.locator('[data-ribbon-item="doc-review-open"] button:visible').first()).toBeEnabled()
+
+  if (mode === 'comments') {
+    await evaluateWorkbench(page, ({ officeAPI }) => {
+      const document = officeAPI.getActiveDocument()!, answer = document.getModel().contentControls![0]!
+      document.setInputSelection({ anchor: { blockId: answer.blockId, offset: 0 }, focus: { blockId: answer.blockId, offset: 2 } })
+    })
+    await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+    await page.locator('[data-ribbon-item="doc-comment-add"] button:visible').first().click()
+    const composer = page.locator('.document-comments__composer')
+    await expect(composer.getByRole('textbox')).toBeFocused()
+    await composer.getByRole('textbox').pressSequentially('Ribbon comment')
+    await composer.getByRole('button').click()
+    await expect(page.locator('.document-comments__thread')).toContainText('Ribbon comment')
+    const roundtrip = await evaluateWorkbench(page, ({ officeAPI }) => {
+      const doc = officeAPI.getActiveDocument()!
+      const threads = () => Object.values(doc.getModel().comments ?? {}).filter(thread => thread.messages[0]?.text === 'Ribbon comment')
+      const ref = threads()[0]?.referenceText
+      doc.undo()
+      const removed = !threads().length
+      doc.redo()
+      return { ref, removed, restored: threads().length, text: doc.getText().trim() }
+    })
+    expect(roundtrip).toEqual({ ref: 'Ed', removed: true, restored: 1, text: 'Editable value' })
+  }
+
   const result = await evaluateWorkbench(page, async ({ officeAPI }, mode) => {
     const document = officeAPI.getActiveDocument()!
     const model = document.getModel(), [answer] = model.contentControls ?? []

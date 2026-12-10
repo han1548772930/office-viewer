@@ -24,6 +24,13 @@ test('comment entries match the two fixed Docs Insert > Others operations and se
   assert.ok(add)
   assert.equal(toggle.activated, undefined)
   assert.equal(add.disabled, true)
+  for (const canView of [true, false]) {
+    const guarded = ribbon.createDocumentRibbon({ state, canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false,
+      paper: 'A4', orientation: 'portrait', zoom: 100, canCreateComment: false, commentPanelDisabled: !canView })
+      .find(tab => tab.id === 'insert').groups.flatMap(group => group.items)
+    assert.equal(guarded.find(item => item.id === toggle.id).disabled, !canView)
+    assert.equal(guarded.find(item => item.id === add.id).disabled, true)
+  }
   assert.deepEqual([toggle.id, add.id], ['doc-comment-toggle', 'doc-comment-add'])
   assert.deepEqual([toggle.gridLayout, add.gridLayout], [
     { row: 1, column: 1, showLabel: true },

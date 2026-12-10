@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizePdfDestination, pdfDestinationView } from '../src/features/pdf/pdf-destination.ts'
+import { normalizePdfDestination, pdfDestinationView, pdfFitSurplus } from '../src/features/pdf/pdf-destination.ts'
 import { normalizePdfLinkTarget } from '../src/features/pdf/pdf-link-model.ts'
 import { nativePdfOutlineEdits } from '../src/features/pdf/pdf-outline-model.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
@@ -22,9 +22,16 @@ describe('PDF precise page destinations', () => {
   it('preserves null components, rotates the unchanged axis and interprets zero zoom as unchanged', () => {
     const destination = normalizePdfDestination({ kind: 'xyz', left: null, top: .6, zoom: 0 })
     expect(pdfDestinationView(destination, { ...page, rotation: 90 }, viewport, 20)).toEqual({ x: .6, y: null, zoom: undefined })
-    expect(pdfDestinationView({ kind: 'fit-width', top: null }, page, viewport, 20)).toEqual({ x: null, y: null, zoom: 100 })
-    expect(pdfDestinationView({ kind: 'fit-height', left: null }, page, viewport, 20)).toEqual({ x: null, y: null, zoom: 56.25 })
-    expect(pdfDestinationView({ kind: 'fit-width', top: .5 }, { ...page, rotation: 90 }, viewport, 20)).toEqual({ x: .5, y: null, zoom: 75 })
+    expect(pdfDestinationView({ kind: 'fit-width', top: null }, page, viewport, 20)).toEqual({ x: 0, y: null, zoom: 100 })
+    expect(pdfDestinationView({ kind: 'fit-height', left: null }, page, viewport, 20)).toEqual({ x: null, y: 0, zoom: 56.25 })
+    expect(pdfDestinationView({ kind: 'fit-width', top: .5 }, { ...page, rotation: 90 }, viewport, 20)).toEqual({ x: .5, y: 0, zoom: 75 })
+  })
+  it('centers FitR in the surplus axis after rotation and never centers XYZ', () => {
+    const target = { kind: 'fit-rectangle' as const, bounds: [.1, .25, .6, .5] as const }
+    const paper = { width: 1600, height: 1200 }
+    expect(pdfFitSurplus(target, 90, paper, viewport, 20)).toEqual({ x: 200, y: 0 })
+    expect(pdfFitSurplus(target, 0, paper, viewport, 20)).toEqual({ x: 0, y: 150 })
+    expect(pdfFitSurplus({ kind: 'xyz', left: null, top: null, zoom: null }, 0, page, viewport, 20)).toEqual({ x: 0, y: 0 })
   })
   it('fits only the requested target page or rotated target rectangle', () => {
     expect(pdfDestinationView({ kind: 'fit' }, page, viewport, 20)).toEqual({ x: 0, y: 0, zoom: 56.25 })

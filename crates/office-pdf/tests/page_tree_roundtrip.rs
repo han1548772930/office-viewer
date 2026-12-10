@@ -423,6 +423,12 @@ fn native_file_inspection_reads_unicode_properties_and_local_link_geometry() {
 
 #[test]
 fn native_page_organization_preserves_destination_identity_and_releases_omitted_pages() {
+    for indirect in [false, true] {
+        check_organized_destinations(indirect);
+    }
+}
+
+fn check_organized_destinations(indirect: bool) {
     let mut document = Document::load_mem(&nested_source_pdf()).expect("read the source fixture");
     let pages = document.get_pages();
     let omitted = pages[&2];
@@ -430,25 +436,38 @@ fn native_page_organization_preserves_destination_identity_and_releases_omitted_
     let fit = |page: Object| vec![page, Object::from("Fit")];
     let fit_h = document.add_object(Object::from("FitH"));
     let local_action = document.add_object(Object::from("GoTo"));
+    let operand = |d: &mut Document, value: Object| {
+        if indirect {
+            let first = d.add_object(value);
+            Object::Reference(d.add_object(Object::Reference(first)))
+        } else {
+            value
+        }
+    };
+    let numeric_last = operand(&mut document, Object::Integer(2));
+    let numeric_first = operand(&mut document, Object::Integer(0));
+    let omitted_ref = operand(&mut document, Object::Reference(omitted));
+    let action_type = operand(&mut document, Object::Reference(local_action));
     let original_destination = vec![
-        Object::Integer(2),
+        numeric_last.clone(),
         Object::Reference(fit_h),
         Object::Integer(570),
     ];
     let shared_destination = document.add_object(original_destination.clone());
+    let local_use = operand(&mut document, Object::Reference(shared_destination));
     let remote_action = document.add_object(dictionary! {
         "S" => "GoToR", "D" => shared_destination, "F" => Object::string_literal("other.pdf")
     });
     let explicit = document.add_object(dictionary! {
         "Title" => Object::string_literal("Explicit"),
-        "A" => dictionary! { "S" => local_action, "D" => shared_destination },
+        "A" => dictionary! { "S" => action_type, "D" => local_use },
     });
     let named = document.add_object(dictionary! {
         "Title" => Object::string_literal("Named"), "Dest" => "chapter", "Next" => explicit,
     });
     let edge = document.add_object(dictionary! {
         "Type" => "Annot", "Subtype" => "Link", "Rect" => rectangle([40, 60, 80, 96]),
-        "Dest" => vec![Object::Reference(omitted), Object::from("Fit")], "A" => remote_action,
+        "Dest" => vec![omitted_ref, Object::from("Fit")], "A" => remote_action,
     });
     let first = document
         .get_dictionary_mut(pages[&1])
@@ -467,7 +486,7 @@ fn native_page_organization_preserves_destination_identity_and_releases_omitted_
     catalog.set(
         "Dests",
         dictionary! { "chapter" => dictionary! {
-            "D" => fit(2.into()), "Extension" => Object::string_literal("Retained value")
+            "D" => fit(numeric_last), "Extension" => Object::string_literal("Retained value")
         } },
     );
     catalog.set(
@@ -477,7 +496,7 @@ fn native_page_organization_preserves_destination_identity_and_releases_omitted_
             "EmbeddedFiles" => dictionary! { "Names" => Vec::<Object>::new() },
         },
     );
-    catalog.set("OpenAction", fit(0.into()));
+    catalog.set("OpenAction", fit(numeric_first));
     let mut source = Vec::new();
     document
         .save_to(&mut source)
@@ -676,6 +695,10 @@ fn searchable_page_number_preserves_the_extracted_pages_native_label() {
         .expect("save a numbered extract of the rotated native page");
 
     let inspected = inspect_pdf_document(&edited, WORKING_BYTES).expect("reopen authored objects");
+    assert_eq!(
+        inspected.information.page_labels.as_ref().unwrap(),
+        &["附录-BB"]
+    );
     let [number] = inspected.content_objects.as_slice() else {
         panic!("expected the native page number");
     };

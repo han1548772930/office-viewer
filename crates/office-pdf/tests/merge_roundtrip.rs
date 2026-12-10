@@ -12,6 +12,8 @@ fn source(title: &str, width: i64) -> Vec<u8> {
     });
     let first = document.add_object(dictionary! { "Type" => "Page", "Parent" => tree });
     let last = document.add_object(dictionary! { "Type" => "Page", "Parent" => tree });
+    let name = document.add_object(Object::string_literal("same"));
+    let indirect_name = document.add_object(Object::Reference(name));
     let and_next = document.add_object(dictionary! {
         "Subtype" => "Link", "Rect" => vec![20.into(), 40.into(), 55.into(), 90.into()],
         "Dest" => Object::string_literal("same"),
@@ -29,7 +31,7 @@ fn source(title: &str, width: i64) -> Vec<u8> {
     let outlines = document.add_object(dictionary! { "Type" => "Outlines" });
     let bookmark = document.add_object(dictionary! {
         "Title" => lopdf::text_string(title), "Parent" => outlines,
-        "A" => dictionary! { "S" => "GoTo", "D" => Object::string_literal("same") },
+        "A" => dictionary! { "S" => "GoTo", "D" => indirect_name },
     });
     let outline = document
         .get_dictionary_mut(outlines)
@@ -129,6 +131,12 @@ fn merge_keeps_label_ranges_from_each_document_at_the_written_positions() {
     let plain = source("Notes", 180);
     let merged = merge_pdf(&main, &[&addition, &plain], 1, WORKING, OUTPUT)
         .expect("merge two files between the base pages");
+    let labels = inspect_pdf_document(&merged.bytes, WORKING)
+        .expect("inspect merged labels")
+        .information
+        .page_labels
+        .unwrap();
+    assert_eq!(labels, ["Ch-I", "Ap-4", "Ap-5", "4", "5", "Ch-II"]);
     let reopened = Document::load_mem(&merged.bytes).expect("open merged native PDF");
     let ranges = reopened
         .catalog()

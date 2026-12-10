@@ -1,4 +1,6 @@
 //! Read the original page targets and hierarchy for the PDF navigation panel.
+mod local_targets;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use lopdf::{self, Dictionary, Document, Object, ObjectId};
@@ -144,11 +146,16 @@ fn rewrite_named_value(
         },
         None => declaration,
     };
+    if !matches!(array, Object::Array(_)) {
+        return Ok(None);
+    }
     let Some(index) = destinations.destination_index(array) else {
         return Ok(None);
     };
     let page = pages[index];
-    if !(retained.is_some_and(|ids| !ids.contains(&page)) || numeric_destination(array)) {
+    if !(retained.is_some_and(|ids| !ids.contains(&page))
+        || numeric_destination(destinations.document, array))
+    {
         return Ok(None);
     }
     let target = replace_destination(array, page, retained, budget)?;
@@ -161,10 +168,13 @@ fn rewrite_named_value(
     Ok(Some(target))
 }
 
-fn numeric_destination(value: &Object) -> bool {
+fn numeric_destination(document: &Document, value: &Object) -> bool {
     value
         .as_array()
-        .is_ok_and(|array| matches!(array.first(), Some(Object::Integer(_))))
+        .ok()
+        .and_then(|a| a.first())
+        .and_then(|p| document.dereference(p).ok())
+        .is_some_and(|(_, p)| matches!(p, Object::Integer(_)))
 }
 
 fn rewrite_local_targets(
@@ -174,58 +184,6 @@ fn rewrite_local_targets(
 ) -> Result<(), PdfError> {
     let destinations = Destinations::new(document, document.catalog()?, pages)?;
     let mut budget = MAX_DESTINATION_COPY_BYTES;
-    let mut names = BTreeMap::new();
-    let mut strings = BTreeMap::new();
-    if retained.is_none() {
-        let mut keys = BTreeSet::new();
-        if let Some(legacy) = destinations.legacy {
-            keys.extend(legacy.iter().map(|(key, _)| key.as_slice()));
-        }
-        keys.extend(destinations.names.keys().copied());
-        for key in keys {
-            for (form, table) in [
-                (Object::Name(key.to_vec()), &mut names),
-                (Object::string_literal(key.to_vec()), &mut strings),
-            ] {
-                if let Some(array) = destinations.named(&form)
-                    && let Some(index) = destinations.destination_index(array)
-                {
-                    budget = budget.checked_sub(key.len()).ok_or(PdfError::Limit)?;
-                    table.insert(
-                        key.to_vec(),
-                        replace_destination(array, pages[index], None, &mut budget)?,
-                    );
-                }
-            }
-        }
-    }
-    let mut references = BTreeMap::new();
-    let mut go_to_names = BTreeSet::new();
-    let mut fit_names = BTreeSet::new();
-    let omitted: BTreeSet<_> = pages
-        .iter()
-        .copied()
-        .filter(|page| retained.is_some_and(|ids| !ids.contains(page)))
-        .collect();
-    for (&id, value) in &document.objects {
-        if let Ok(name) = value.as_name() {
-            if name == b"GoTo" {
-                go_to_names.insert(id);
-            } else if fit_mode(name) {
-                fit_names.insert(id);
-            }
-        }
-        if matches!(value, Object::Array(_))
-            && let Some(index) = destinations.destination_index(value)
-            && (numeric_destination(value) || omitted.contains(&pages[index]))
-        {
-            references.insert(
-                id,
-                replace_destination(value, pages[index], retained, &mut budget)?,
-            );
-        }
-    }
-
     let mut legacy_replacements = BTreeMap::new();
     if let Some(legacy) = destinations.legacy {
         for (key, value) in legacy.iter() {
@@ -278,92 +236,6 @@ fn rewrite_local_targets(
         copy.set("Dests", lopdf::dictionary! { "Names" => pairs });
         Some(copy)
     };
-    struct Replacements<'a> {
-        pages: &'a [ObjectId],
-        omitted: &'a BTreeSet<ObjectId>,
-        names: &'a BTreeMap<Vec<u8>, Object>,
-        strings: &'a BTreeMap<Vec<u8>, Object>,
-        references: &'a BTreeMap<ObjectId, Object>,
-        go_to_names: &'a BTreeSet<ObjectId>,
-        fit_names: &'a BTreeSet<ObjectId>,
-    }
-    fn normalize(
-        value: &mut Object,
-        edits: &Replacements<'_>,
-        budget: &mut usize,
-        depth: usize,
-    ) -> Result<(), PdfError> {
-        if depth >= MAX_INLINE_DESTINATION_DEPTH {
-            return Err(PdfError::Limit);
-        }
-        let mut convert = |target: &mut Object| -> Result<(), PdfError> {
-            let resolved = match target {
-                Object::Name(key) => edits.names.get(key),
-                Object::String(key, _) => edits.strings.get(key),
-                Object::Reference(id) => edits.references.get(id),
-                Object::Array(items) => {
-                    let page = match items.first() {
-                        Some(Object::Integer(index)) => usize::try_from(*index)
-                            .ok()
-                            .and_then(|index| edits.pages.get(index))
-                            .copied(),
-                        Some(Object::Reference(page)) if edits.omitted.contains(page) => {
-                            Some(*page)
-                        }
-                        _ => None,
-                    };
-                    let fit = match items.get(1) {
-                        Some(Object::Name(mode)) => fit_mode(mode),
-                        Some(Object::Reference(id)) => edits.fit_names.contains(id),
-                        _ => false,
-                    };
-                    if fit && let Some(page) = page {
-                        if edits.omitted.contains(&page) {
-                            items.clear();
-                        } else {
-                            items[0] = Object::Reference(page);
-                        }
-                    }
-                    return Ok(());
-                }
-                _ => None,
-            };
-            if let Some(target_value) = resolved {
-                link_write::charge_inline(target_value, budget, 0)?;
-                *target = target_value.clone();
-            }
-            Ok(())
-        };
-        let dictionary = match value {
-            Object::Dictionary(dictionary) => dictionary,
-            Object::Stream(stream) => &mut stream.dict,
-            Object::Array(items) => {
-                for item in items {
-                    normalize(item, edits, budget, depth + 1)?;
-                }
-                return Ok(());
-            }
-            _ => return Ok(()),
-        };
-        if let Ok(target) = dictionary.get_mut(b"Dest") {
-            convert(target)?;
-        }
-        if let Ok(target) = dictionary.get_mut(b"OpenAction") {
-            convert(target)?;
-        }
-        let go_to = match dictionary.get(b"S") {
-            Ok(Object::Name(name)) => name == b"GoTo",
-            Ok(Object::Reference(id)) => edits.go_to_names.contains(id),
-            _ => false,
-        };
-        if go_to && let Ok(target) = dictionary.get_mut(b"D") {
-            convert(target)?;
-        }
-        for (_, value) in dictionary.iter_mut() {
-            normalize(value, edits, budget, depth + 1)?;
-        }
-        Ok(())
-    }
     let catalog = document.catalog_mut()?;
     if let Some(legacy) = legacy {
         catalog.set("Dests", legacy);
@@ -371,19 +243,7 @@ fn rewrite_local_targets(
     if let Some(tree) = tree {
         catalog.set("Names", tree);
     }
-    let edits = Replacements {
-        pages,
-        omitted: &omitted,
-        names: &names,
-        strings: &strings,
-        references: &references,
-        go_to_names: &go_to_names,
-        fit_names: &fit_names,
-    };
-    for object in document.objects.values_mut() {
-        normalize(object, &edits, &mut budget, 0)?;
-    }
-    Ok(())
+    local_targets::rewrite(document, pages, retained, &mut budget)
 }
 
 pub(crate) struct Destinations<'doc> {
@@ -490,8 +350,9 @@ impl<'doc> Destinations<'doc> {
         if !fit_mode(mode) {
             return None;
         }
+        let (terminal, page) = self.document.dereference(page).ok()?;
         match page {
-            Object::Reference(id) => self.pages.get(id).copied(),
+            Object::Dictionary(_) => self.pages.get(&terminal?).copied(),
             // The fixed viewer also accepts zero-based numeric page targets.
             Object::Integer(index) => usize::try_from(*index)
                 .ok()

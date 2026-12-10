@@ -180,28 +180,29 @@ export function usePdfAnnotations(options: {
     return !!owner && open(owner, { kind: lastKind.value, style: style.value })
   }
 
-  function edit(annotation: PdfAnnotation): void {
+  function edit(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    if (owner && annotations.value.some(item => item.id === annotation.id)) {
+    if (owner && owns(owner) && annotations.value.some(item => item.id === annotation.id)) {
       mode.value = null
       select(annotation.id)
-      open(owner, { kind: annotation.kind, style: annotation, annotation })
+      return open(owner, { kind: annotation.kind, style: annotation, annotation })
     }
+    return false
   }
 
-  function reply(annotation: PdfAnnotation): void {
+  function reply(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    if (!owner || annotation.kind !== 'text' || !annotations.value.some(item => item.id === annotation.id)) return
+    if (!owner || annotation.kind !== 'text' || !annotations.value.some(item => item.id === annotation.id)) return false
     const { bounds } = annotation
     mode.value = null
-    open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds, parentId: annotation.id, author: owner.userId } })
+    return open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds, parentId: annotation.id, author: owner.userId } })
   }
 
-  function resolve(annotation: PdfAnnotation): void {
+  function resolve(annotation: PdfAnnotation): boolean {
     const owner = capture()
     const current = annotations.value.find(item => item.id === annotation.id)
-    if (!owner || !current || current.parentId || !canResolve.value || !owns(owner)) return
-    create({ kind: 'text', bounds: current.bounds, parentId: current.id,
+    if (!owner || !current || current.parentId || !canResolve.value || !owns(owner)) return false
+    return create({ kind: 'text', bounds: current.bounds, parentId: current.id,
       reviewState: current.resolved ? 'none' : 'completed' })
   }
 
@@ -232,14 +233,15 @@ export function usePdfAnnotations(options: {
     } catch (reason) { if (request.value === before) error.value = reason instanceof Error ? reason.message : '无法保存批注。' }
   }
 
-  function remove(annotation: PdfAnnotation): void {
+  function remove(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    if (!owner || !owns(owner) || !annotations.value.some(item => item.id === annotation.id)) return
+    if (!owner || !owns(owner) || !annotations.value.some(item => item.id === annotation.id)) return false
     try {
-      if (!owner.pdf.removeAnnotation(owner.page.id, annotation.id)) return
+      if (!owner.pdf.removeAnnotation(owner.page.id, annotation.id)) return false
       if (sameView(owner) && selectedId.value === annotation.id) selectedId.value = ''
       if (sameView(owner)) restoreSoon()
-    } catch (reason) { options.report(reason) }
+      return true
+    } catch (reason) { options.report(reason); return false }
   }
 
   const stop = () => { mode.value = null }

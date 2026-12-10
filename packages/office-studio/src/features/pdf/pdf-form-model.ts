@@ -12,7 +12,12 @@ export interface PdfFormField {
   readonly fieldId: string
   readonly designId: string | null
   readonly pageId: string
+  readonly structureOrder?: number
   readonly rotation: PdfPage['rotation']
+  /** Native counterclockwise /MK/R, not the screen rotation of the page. */
+  readonly widgetRotation?: PdfPage['rotation']
+  /** Native /Q: left, center or right; defaults to left. */
+  readonly quadding?: 0 | 1 | 2
   readonly bounds: PdfAnnotationBounds
   readonly kind: PdfFormKind
   readonly name: string
@@ -86,7 +91,7 @@ const MAX_VALUE_BYTES = 65_536
 export const MAX_PDF_FORM_EDITS = 1024
 
 function validText(value: unknown, maxBytes: number): value is string {
-  return typeof value === 'string' && value.length <= maxBytes && encoder.encode(value).length <= maxBytes
+  return typeof value === 'string' && value.length <= maxBytes && !/[\uD800-\uDFFF]/u.test(value) && encoder.encode(value).length <= maxBytes
 }
 
 export function validPdfFieldId(value: unknown): value is string {
@@ -143,7 +148,14 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
-    if (comb && (kind !== 'text' || multiline || maxLength === undefined || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
+    if (maxLength !== undefined && (kind !== 'text' || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
+      throw new TypeError('Invalid PDF text field character limit.')
+    }
+    if (kind === 'text' && defaultValue) {
+      if (defaultValue.kind !== 'text') throw new TypeError('Invalid PDF text field default.')
+      validateTextInput(defaultValue.text, multiline, maxLength ?? null)
+    }
+    if (comb && (kind !== 'text' || multiline || maxLength === undefined)) {
       throw new TypeError('PDF comb fields require single-line text and a character limit.')
     }
     return { id, name, label, kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options,
@@ -182,14 +194,24 @@ export function emptyPdfFormValue(kind: PdfFormKind): PdfFormValue {
   return { kind: 'choice', values: [] }
 }
 
+/** PDF /MaxLen counts characters, independently of the UTF-8 transport budget. */
+function validateTextInput(text: string, multiline: boolean, max: number | null): void {
+  if (!multiline && /[\r\n]/.test(text)) throw new TypeError('单行 PDF 字段不能包含换行。')
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u.test(text)) throw new TypeError('PDF 字段包含不支持的控制字符。')
+  if (max !== null && text.length > max) {
+    let count = 0
+    for (const _ of text) if (++count > max) throw new RangeError(`此 PDF 字段最多允许 ${max} 个字符。`)
+  }
+}
+
 /** Validate against the native field and every visible widget belonging to it. */
 export function validatePdfFieldValue(fields: readonly NativePdfFormField[], value: PdfFormValue, reset = false): PdfFormValue {
   const field = fields[0]
-  if (!field || field.readOnly || !fields.some(widget => !widget.readOnly)) throw new Error('PDF form field is read-only or missing.')
+  if (!field || !fields.some(widget => !widget.readOnly)) throw new Error('PDF form field is read-only or missing.')
   const normalized = normalizePdfFormValue(value)
   if (field.kind === 'text') {
-    if (normalized.kind !== 'text' || !field.multiline && /[\r\n]/.test(normalized.text)
-      || field.maxLength !== null && Array.from(normalized.text).length > field.maxLength) throw new TypeError('Invalid PDF text field value.')
+    if (normalized.kind !== 'text') throw new TypeError('Invalid PDF text field value.')
+    validateTextInput(normalized.text, field.multiline, field.maxLength)
   } else if (field.kind === 'checkbox' || field.kind === 'radio') {
     if (normalized.kind !== 'button' || normalized.name !== null
       && !fields.some(widget => widget.onValue === normalized.name)) throw new TypeError('Invalid PDF button state.')
@@ -206,9 +228,10 @@ export function validatePdfFieldValue(fields: readonly NativePdfFormField[], val
   return normalized
 }
 
-export function nativeFormFieldsById(fields: readonly NativePdfFormField[]): ReadonlyMap<string, readonly NativePdfFormField[]> {
+export function nativeFormFieldsById(fields: readonly NativePdfFormField[], retained?: ReadonlySet<number | null>): ReadonlyMap<string, readonly NativePdfFormField[]> {
   const byId = new Map<string, NativePdfFormField[]>()
   for (const field of fields) {
+    if (retained && !retained.has(field.sourceIndex)) continue
     const list = byId.get(field.fieldId) ?? []
     list.push(field)
     byId.set(field.fieldId, list)
@@ -283,4 +306,20 @@ export function applyPdfFormOverrides(
   })
   pdfFormOverrides(next)
   return next
+}
+
+/** Input is in physical page and paint order. Preserve that order everywhere
+ * except the widget navigation sequence of an explicitly structured page. */
+export function pdfFormTabOrder(fields: readonly PdfFormField[]): readonly PdfFormField[] {
+  if (!fields.some(field => field.structureOrder !== undefined)) return fields
+  const result: PdfFormField[] = []
+  for (let start = 0; start < fields.length;) {
+    let end = start + 1
+    while (end < fields.length && fields[end]!.pageId === fields[start]!.pageId) end++
+    const page = fields.slice(start, end)
+    page.sort((a, b) => (a.structureOrder ?? Number.MAX_SAFE_INTEGER) - (b.structureOrder ?? Number.MAX_SAFE_INTEGER))
+    result.push(...page)
+    start = end
+  }
+  return result
 }

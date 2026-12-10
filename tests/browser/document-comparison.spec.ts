@@ -1,6 +1,53 @@
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 
+// A source file and any existing-changes confirmation belong to one revision of the original.
+for (const mode of ['compare', 'combine'] as const) test(`an open ${mode} draft cannot follow edits to its original`, async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('tab', { name: '文档', exact: true }).click()
+  await page.setViewportSize({ width: 2400, height: 960 })
+  const bytes = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const doc = officeAPI.getActiveDocument()!
+    const file = await officeAPI.exportDocBySnapshotAsync(doc.getModel())
+    if (!file) throw new Error('Cannot prepare revised DOCX')
+    return [...new Uint8Array(await file.arrayBuffer())]
+  })
+  const revised = { name: 'revised.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from(bytes) }
+  const title = mode === 'compare' ? '比较文档' : '合并文档修订'
+  await page.getByRole('tab', { name: '协作' }).click()
+  const entry = page.getByTestId('workbench-ribbon').locator(`[data-ribbon-item="doc-review-${mode}"] button:visible`).first()
+  await entry.click()
+  const dialog = page.getByRole('dialog', { name: title, exact: true })
+  const submit = dialog.getByRole('button', { name: mode === 'compare' ? /^比\s*较$/ : /^合\s*并$/ })
+  const author = dialog.getByLabel('新增修订的作者（可选）')
+  await dialog.locator('input[type=file]').setInputFiles(revised)
+  await author.fill('Old draft')
+  await expect(submit).toBeEnabled()
+
+  const edited = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const doc = officeAPI.getActiveDocument()!
+    if (!doc.getTextRange(0, 0).setText('Changed original')) throw new Error('Cannot edit original')
+    return { revision: doc.getModelRevision(), history: doc.getHistoryGeneration(), text: doc.getText() }
+  })
+  await expect(dialog.getByText('原稿已更改，请关闭后重新打开。', { exact: true })).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await expect(author).toBeDisabled()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(dialog).toBeHidden()
+
+  await entry.click()
+  await expect(author).toBeEnabled()
+  await expect(author).toHaveValue('')
+  await expect(submit).toBeDisabled()
+  await dialog.locator('input[type=file]').setInputFiles(revised)
+  await expect(submit).toBeEnabled()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const doc = officeAPI.getActiveDocument()!
+    return { revision: doc.getModelRevision(), history: doc.getHistoryGeneration(), text: doc.getText() }
+  })).toEqual(edited)
+})
+
 // Draft: real parser and writer Workers, Review menu, content history and reimport.
 for (const originalSource of ['facade', 'workbench'] as const) {
 test(`compare two files from ${originalSource}, undo and reopen native Word changes`, async ({ page }) => {

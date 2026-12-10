@@ -59,3 +59,28 @@ Xpdf's official licensing page (https://www.xpdfreader.com/opensource.html,
 checked 2026-12-09) offers GPL v2 or GPL v3 for derivatives. This adaptation
 uses the GPL v3 option; see LICENSE-XPDF in this directory. The checkout's
 Link.cc header and the original project notices remain the source provenance.
+
+Native PDF link activation geometry
+Reference: the fixed onlyoffice-x2t-wasm revision above,
+core/PdfFile/SrcReader/PdfAnnot.cpp, CAnnotLink /QuadPoints reader.
+Target: crates/office-pdf/src/navigation/links.rs. The Rust reader checks
+complete groups of four points against the annotation Rect, normalizes the
+unrotated visible-box coordinates, and emits bounded convex perimeters.
+Target-only writes preserve the original dictionary field. No C++ UI,
+browser hit-testing code, or extra runtime dependency is imported.
+
+Native PDF logical page labels
+Reference: core/PdfFile/lib/xpdf/Catalog.cc at the fixed revision above,
+Catalog::getPageLabel, makeRomanNumeral and makeLetterLabel. The same Xpdf
+provenance and GPL v3 option described for Link.cc above apply. Rust
+document/page_labels.rs expands decoded prefixes and numbered ranges under
+per-label and per-document display budgets. Native writing preserves label
+dictionaries separately; no UI code or new runtime dependency was imported.
+
+Native PDF comb justification
+Reference: core/PdfFile/lib/xpdf/AcroForm.cc at the fixed revision above,
+comb formatting / quadding branch (lines 2227-2263), Copyright 2012
+Glyph & Cog, LLC. The same Xpdf GPL v3 option applies. The Rust appearance
+writer places complete Unicode characters in cells, offsets a short run by
+the inherited justification, and retains its existing padding/font metrics.
+No C++ or browser UI dependency is introduced.

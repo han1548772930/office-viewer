@@ -10,6 +10,52 @@ import type { ContentControlInput } from '../services/content-controls'
 import { CONTENT_CONTROL_CHECKBOX_STYLES, CONTENT_CONTROL_DATE_FORMATS } from '../services/content-control-presentation'
 import { documentContentControlSelectionForId } from './content-control-interaction'
 
+function contentControlTextTargets(model: DocumentModel, selection: DocumentSelection) {
+  const targets = textTargets(model), anchor = targets.find(target => sameTarget(target, selection.anchor)), focus = targets.find(target => sameTarget(target, selection.focus))
+  if (!anchor || !focus || !isDocumentTextBoundary(runText(runsForTarget(model, anchor)), selection.anchor.offset)
+    || !isDocumentTextBoundary(runText(runsForTarget(model, focus)), selection.focus.offset)) throw new RangeError('内容控件插入范围已失效。')
+  return { targets, anchor, focus }
+}
+
+function contentControlBlockRange(model: DocumentModel, selection: DocumentSelection) {
+  const { anchor, focus } = selection
+  const container = findDocumentBlockContainer(model, anchor.cellBlockId ?? anchor.blockId)
+  if (!container || container !== findDocumentBlockContainer(model, focus.cellBlockId ?? focus.blockId)) {
+    throw new RangeError('完整块控件不能跨越单元格、续格或内容区容器。')
+  }
+  const first = container.findIndex(block => block.id === (anchor.cellBlockId ?? anchor.blockId))
+  const last = container.findIndex(block => block.id === (focus.cellBlockId ?? focus.blockId))
+  const blockRange = { blockIds: container.slice(Math.min(first, last), Math.max(first, last) + 1).map(block => block.id) }
+  const full = documentContentControlBlocksSelection(model, blockRange)
+  const collapsed = sameTarget(anchor, focus) && selection.anchor.offset === selection.focus.offset
+  const forward = sameTarget(full.anchor, selection.anchor) && full.anchor.offset === selection.anchor.offset
+    && sameTarget(full.focus, selection.focus) && full.focus.offset === selection.focus.offset
+  const reverse = sameTarget(full.focus, selection.anchor) && full.focus.offset === selection.anchor.offset
+    && sameTarget(full.anchor, selection.focus) && full.anchor.offset === selection.focus.offset
+  if (!collapsed && !forward && !reverse) throw new RangeError('完整块控件必须选中首尾段落的完整内容。')
+  return { full, blockRange }
+}
+
+/** Text selections have independent inline and whole-block insertion choices. */
+export function documentContentControlTextInsertionState(model: DocumentModel, selection: DocumentSelection) {
+  let inline = false
+  if (selection.tableSelection) return { inline, block: false }
+  try {
+    const { anchor, focus } = contentControlTextTargets(model, selection)
+    inline = sameTarget(anchor, focus)
+    if (inline) {
+      const start = Math.min(selection.anchor.offset, selection.focus.offset), end = Math.max(selection.anchor.offset, selection.focus.offset)
+      // A valid caret wraps its paragraph; a partial inline range never wraps it.
+      return { inline, block: start === end || start === 0 && end === runText(runsForTarget(model, anchor)).length }
+    }
+    contentControlBlockRange(model, selection)
+    return { inline, block: true }
+  } catch (error) {
+    if (!(error instanceof RangeError || error instanceof TypeError)) throw error
+    return { inline, block: false }
+  }
+}
+
 /** Turn the live selection into the same persisted range used by the public add command. */
 export function documentContentControlInputForSelection(model: DocumentModel, requested: DocumentContentControlType | 'signature',
   selection: DocumentSelection, id = documentId('content-control')): ContentControlInput & { id: string } {
@@ -65,25 +111,11 @@ export function documentContentControlInputForSelection(model: DocumentModel, re
     repeatingSection: { repeatingSection: { doNotAllowInsertDelete: false } },
     docPartObj: { docPart: { gallery: 'Quick Parts', category: 'General', unique: false } },
   }
-  const targets = textTargets(model), anchor = targets.find(target => sameTarget(target, selection.anchor)), focus = targets.find(target => sameTarget(target, selection.focus))
-  if (!anchor || !focus || !isDocumentTextBoundary(runText(runsForTarget(model, anchor)), selection.anchor.offset)
-    || !isDocumentTextBoundary(runText(runsForTarget(model, focus)), selection.focus.offset)) throw new RangeError('内容控件插入范围已失效。')
+  const { targets, anchor, focus } = contentControlTextTargets(model, selection)
   if (!sameTarget(anchor, focus) || type === 'repeatingSection' || type === 'group') {
     if (!['text', 'richText', 'group', 'repeatingSection', 'docPartObj'].includes(type)) throw new RangeError('此控件类型需要单段文字范围。')
-    const container = findDocumentBlockContainer(model, anchor.cellBlockId ?? anchor.blockId)
-    if (!container || container !== findDocumentBlockContainer(model, focus.cellBlockId ?? focus.blockId)) {
-      throw new RangeError('完整块控件不能跨越单元格、续格或内容区容器。')
-    }
-    const first = container.findIndex(block => block.id === (anchor.cellBlockId ?? anchor.blockId))
-    const last = container.findIndex(block => block.id === (focus.cellBlockId ?? focus.blockId))
-    const blockRange = { blockIds: container.slice(Math.min(first, last), Math.max(first, last) + 1).map(block => block.id) }
-    const resolved = resolveDocumentContentControlBlocks(model, blockRange), full = documentContentControlBlocksSelection(model, blockRange)
-    const collapsed = sameTarget(anchor, focus) && selection.anchor.offset === selection.focus.offset
-    const forward = sameTarget(full.anchor, selection.anchor) && full.anchor.offset === selection.anchor.offset
-      && sameTarget(full.focus, selection.focus) && full.focus.offset === selection.focus.offset
-    const reverse = sameTarget(full.focus, selection.anchor) && full.focus.offset === selection.anchor.offset
-      && sameTarget(full.anchor, selection.focus) && full.anchor.offset === selection.focus.offset
-    if (!collapsed && !forward && !reverse) throw new RangeError('完整块控件必须选中首尾段落的完整内容。')
+    const { full, blockRange } = contentControlBlockRange(model, selection)
+    const resolved = resolveDocumentContentControlBlocks(model, blockRange)
     const owned = documentContentControlOwnedBlockIds(resolved)
     const value = targets.filter(target => owned.has(target.cellBlockId ?? target.blockId))
       .map(target => runText(runsForTarget(model, target))).join('\n')

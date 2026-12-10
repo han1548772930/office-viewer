@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyPdfFormOverrides, displayedPdfFormField, nativePdfFormDesign, pdfFormOverrides, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
+import { applyPdfFormOverrides, displayedPdfFormField, nativeFormFieldsById, nativePdfFormDesign, pdfFormOverrides, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
 import type { NativePdfFormField, PdfFormValue } from '../src/features/pdf/pdf-form-model'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan'
 
@@ -26,6 +26,26 @@ describe('native PDF form model', () => {
       bounds: [0.5, 0.125, 0.75, 0.5], rotation: 90, value })
     const reset = applyPdfFormOverrides(changed, [text, second], new Map([[text.fieldId, { fieldId: text.fieldId, value: text.value }]]))
     expect(pdfFormOverrides(reset).size).toBe(0)
+  })
+
+  it('validates Unicode characters instead of UTF-16 units in limits and authored defaults', () => {
+    const field = { ...text, maxLength: 1 }, value = { kind: 'text', text: '𠮷' } as const
+    expect(validatePdfFieldValue([field], value)).toEqual(value)
+    for (const invalid of ['𠮷A', '\uD800', '\u0085']) {
+      expect(() => validatePdfFieldValue([field], { kind: 'text', text: invalid })).toThrow()
+    }
+    const spec = { id: 'name', name: 'Name', kind: 'text', maxLength: 1, defaultValue: value,
+      widgets: [{ pageId: 'first', bounds: [.1, .1, .5, .2] }] } as const
+    expect(nativePdfFormDesign({ fields: [spec] }, pages).fields[0]?.defaultValue).toEqual(value)
+    expect(() => nativePdfFormDesign({ fields: [{ ...spec, defaultValue: { kind: 'text', text: '𠮷A' } }] }, pages)).toThrow()
+  })
+
+  it('requires an editable retained widget rather than the first widget in paint order', () => {
+    const value = { kind: 'text', text: 'edited' } as const
+    const widgets = [{ ...text, readOnly: true }, second]
+    expect(validatePdfFieldValue(widgets, value)).toEqual(value)
+    const retained = nativeFormFieldsById(widgets, new Set([0]))
+    expect(() => validatePdfFieldValue(retained.get(text.fieldId)!, value)).toThrow()
   })
 
   it('checks native text constraints and preserves radio selection semantics', () => {

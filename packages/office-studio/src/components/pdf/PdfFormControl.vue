@@ -32,12 +32,14 @@ const position = computed(() => {
   const [left, top, right, bottom] = props.field.bounds
   return { left: `${left * 100}%`, top: `${top * 100}%`, width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%` }
 })
+const textAlignment = computed(() => props.field.quadding === 2 ? 'right' : props.field.quadding === 1 ? 'center' : 'left')
 const controlStyle = computed(() => {
   const [left, top, right, bottom] = props.field.bounds
   const width = (right - left) * props.width, height = (bottom - top) * props.height
-  const sideways = props.field.rotation % 180 !== 0
+  const rotation = (props.field.rotation - (props.field.widgetRotation ?? 0) + 360) % 360
+  const sideways = rotation % 180 !== 0
   return { width: `${Math.max(1, sideways ? height : width)}px`, height: `${Math.max(1, sideways ? width : height)}px`,
-    transform: `translate(-50%, -50%) rotate(${props.field.rotation}deg)` }
+    transform: `translate(-50%, -50%) rotate(${rotation}deg)` }
 })
 
 function updateText(value: unknown): void { if (control.current()) emit('change', { kind: 'text', text: String(value ?? '') }) }
@@ -84,6 +86,7 @@ function commit(): void { if (control.current()) emit('commit') }
 .pdf-form-choice-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .pdf-form-control :deep(.ant-form-item-row), .pdf-form-control :deep(.ant-form-item-control), .pdf-form-control :deep(.ant-form-item-control-input), .pdf-form-control :deep(.ant-form-item-control-input-content) { height: 100%; min-height: 0; }
 .pdf-form-control :deep(.ant-input), .pdf-form-control :deep(.ant-select) { width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.pdf-form-control :deep(input.ant-input), .pdf-form-control :deep(textarea) { text-align: v-bind('textAlignment'); }
 .pdf-form-control :deep(textarea) { resize: none; }
 .pdf-form-control :deep(.ant-form-item-control-input-content:has(input[type='checkbox'],input[type='radio'])) { display: flex; align-items: center; justify-content: center; }
 .pdf-form-control :deep(.ant-radio-wrapper), .pdf-form-control :deep(.ant-checkbox-wrapper) { margin: 0; }

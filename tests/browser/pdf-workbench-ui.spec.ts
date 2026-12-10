@@ -37,7 +37,7 @@ function encodedPdf(objects: readonly string[], infoObject?: number): Buffer {
   return Buffer.from(pdf, 'latin1')
 }
 
-function nativePdfFixture(): Buffer {
+function nativePdfFixture(quadLink = false): Buffer {
   const stream = (text: string) => {
     const content = `BT /F1 18 Tf 36 240 Td (${text}) Tj ET`
     return `<< /Length ${content.length} >>\nstream\n${content}\nendstream`
@@ -55,7 +55,7 @@ function nativePdfFixture(): Buffer {
     '<< /Title (Chapters) /Parent 9 0 R /First 11 0 R /Last 12 0 R /Count 2 >>',
     '<< /Title (First chapter) /Parent 10 0 R /Next 12 0 R /Dest [3 0 R /Fit] >>',
     '<< /Title (Second chapter) /Parent 10 0 R /Prev 11 0 R /Dest [4 0 R /Fit] >>',
-    '<< /Type /Annot /Subtype /Link /Rect [36 218 118 246] /Border [0 0 0] /Dest [4 0 R /Fit] >>',
+    `<< /Type /Annot /Subtype /Link /Rect [36 218 118 246] ${quadLink ? '/QuadPoints [36 246 118 246 36 236 118 236 36 218 118 218 118 224 36 224]' : ''} /Border [0 0 0] /Dest [4 0 R /Fit] >>`,
     '<< /Type /Annot /Subtype /Link /Rect [145 218 195 246] /Border [0 0 0] /A << /S /URI /URI (https://office.test/) >> >>',
   ]
   return encodedPdf(objects, 8)
@@ -75,7 +75,7 @@ function preciseDestinationFixture(): Buffer {
   ])
 }
 
-function formPdfFixture(): Buffer {
+function formPdfFixture(nameAppearance = ''): Buffer {
   const appearance = (content: string) => `<< /Type /XObject /Subtype /Form /BBox [0 0 24 24] /Resources << >> /Length ${content.length} >>\nstream\n${content}\nendstream`
   const body = (text: string) => {
     const content = `BT /F1 12 Tf 24 248 Td (${text}) Tj ET`
@@ -89,7 +89,7 @@ function formPdfFixture(): Buffer {
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>', // 5
     body('Personal details'), body('Location and read-only values'), // 6, 7
     '<< /Fields [9 0 R 10 0 R 11 0 R 14 0 R 15 0 R] /DR << /Font << /F1 5 0 R >> >> /DA (/F1 10 Tf 0 g) /NeedAppearances true >>', // 8
-    '<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /TU (Name) /V (Initial) /DV (Default) /MaxLen 20 /Rect [24 190 210 216] /P 3 0 R /DA (/F1 10 Tf 0 g) >>', // 9
+    `<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /TU (Name) /V (Initial) /DV (Default) /MaxLen 20 /Rect [24 190 210 216] /P 3 0 R /DA (/F1 10 Tf 0 g) ${nameAppearance} >>`, // 9
     '<< /Type /Annot /Subtype /Widget /FT /Btn /T (Agree) /TU (Agree) /V /Off /DV /Off /AS /Off /Rect [24 150 48 174] /P 3 0 R /AP << /N << /Off 16 0 R /Yes 17 0 R >> >> >>', // 10
     '<< /FT /Btn /Ff 32768 /T (Option) /TU (Option) /V /A /DV /A /Kids [12 0 R 13 0 R] >>', // 11
     '<< /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [60 150 84 174] /P 3 0 R /AS /A /AP << /N << /Off 16 0 R /A 17 0 R >> >> >>', // 12
@@ -842,6 +842,116 @@ test('PDF print cancel restores focus and revoked permission closes the dialog b
   expect(await printCaptures(page)).toEqual([])
 })
 
+test('PDF multiline link ignores the gap for pointer and context menu while retaining both active bands', async ({ page }) => {
+  await openSource(page, nativePdfFixture(true))
+  const viewport = page.locator('.pdf-workbench').getByRole('region', { name: /^PDF 第/ })
+  const paper = viewport.locator(activePaperSelector)
+  for (const line of [241, 221]) {
+    await expect(paper).toHaveAttribute('aria-busy', 'false')
+    const bounds = await paper.boundingBox()
+    if (!bounds) throw new Error('Missing PDF canvas')
+    const position = (userY: number) => ({ x: bounds.width * .32, y: bounds.height * (1 - userY / 320) })
+    await paper.click({ position: position(230), button: 'right' })
+    await expect(page.getByRole('menuitem', { name: '编辑链接' })).toBeHidden()
+    await page.keyboard.press('Escape')
+    await paper.click({ position: position(230) })
+    await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+    await paper.click({ position: position(line) })
+    await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+    await viewport.press('ControlOrMeta+Home')
+  }
+})
+
+test('tagged PDF form Tab follows structure children without changing annotation paint order', async ({ page }) => {
+  const widget = (name: string, y: number, flags = 0) =>
+    `<< /Type /Annot /Subtype /Widget /P 3 0 R /FT /Tx /F 4 /Ff ${flags} /T (${name}) /V () /Rect [20 ${y} 160 ${y + 20}] >>`
+  await openSource(page, encodedPdf([
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 240 320] /Resources << >> >>',
+    '<< /Type /Page /Parent 2 0 R /Tabs /S /Annots [4 0 R 5 0 R 6 0 R] >>',
+    widget('First', 220), widget('Second', 160), widget('Locked', 100, 1),
+    '<< /Type /StructTreeRoot /K [8 0 R] >>',
+    '<< /Type /StructElem /S /Form /P 7 0 R /Pg 3 0 R /K [<< /Type /OBJR /Obj 5 0 R >> << /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 4 0 R >>] >>',
+  ]))
+  const result = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    return { paint: first.getFormFields().map(field => field.name), tab: first.getFormFieldsInTabOrder().map(field => field.name),
+      started: studio.executeCommandSync('pdf.ui.fill-forms', { unitId: pdf.getId() }) }
+  })
+  expect(result).toEqual({ paint: ['First', 'Second', 'Locked'], tab: ['Second', 'Locked', 'First'], started: true })
+  const second = page.locator('.pdf-viewport').getByRole('textbox', { name: 'Second' })
+  await expect(second).toBeFocused()
+  await second.fill('edited')
+  await second.press('Tab')
+  const first = page.locator('.pdf-viewport').getByRole('textbox', { name: 'First' })
+  await expect(first).toBeFocused()
+  await first.press('Shift+Tab')
+  await expect(second).toBeFocused()
+  expect(await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, reopened = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    try { return reopened.getFormFieldsInTabOrder().map(field => field.name) }
+    finally { officeAPI.closePdf(reopened.getId()) }
+  })).toEqual(result.tab)
+})
+
+test('native logical labels follow page identities through duplicate-label navigation, reorder and reopen', async ({ page }) => {
+  await openSource(page, encodedPdf([
+    '<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r /St 4 >> 1 << /P (Appendix) >>] >> >>',
+    '<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] /Resources << >> /MediaBox [0 0 240 320] >>',
+    '<< /Type /Page /Parent 2 0 R >>', '<< /Type /Page /Parent 2 0 R >>', '<< /Type /Page /Parent 2 0 R >>',
+  ]))
+  const viewport = page.locator('.pdf-viewport'), choice = page.getByRole('combobox', { name: '按页面标签跳转' })
+  await choice.click()
+  await page.getByRole('option', { name: '第 3 页 · Appendix', exact: true }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 3 页，共 3 页')
+  const labels = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const before = first.getLabel()
+    first.move(2)
+    const moved = pdf.getPages().map(page => pdf.getPageLabel(page.id))
+    const reopened = await officeAPI.openPdf(await pdf.exportPdf())
+    return { before, moved, reopened: reopened.getPages().map(page => reopened.getPageLabel(page.id)) }
+  })
+  expect(labels).toEqual({ before: 'iv', moved: ['Appendix', 'Appendix', 'iv'], reopened: ['Appendix', 'Appendix', 'iv'] })
+})
+
+test('an open page link context menu is retired when its canvas becomes a background page', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-viewport')
+  const paper = viewport.locator(activePaperSelector)
+  const bounds = (await paper.boundingBox())!
+  await paper.click({ button: 'right', position: { x: bounds.width * .32, y: bounds.height * .27 } })
+  const edit = page.getByRole('menuitem', { name: '编辑链接' })
+  await expect(edit).toBeVisible()
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.go-to-page', { unitId: officeAPI.getActivePdf()!.getId(), index: 1 }))
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+  await expect(edit).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '编辑链接' })).toBeHidden()
+})
+
+test('target-only PDF link edits retain native layer order and activation geometry before and after export', async ({ page }) => {
+  await openSource(page, nativePdfFixture(true))
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, page = pdf.getPageByIndex(0)!
+    const original = page.getLinks(), id = original[0]!.id
+    const changed = page.updateLink(id, { kind: 'uri', url: 'https://office.test/new' })
+    const edited = page.getLinks()
+    pdf.undo()
+    const undone = page.getLinks()
+    pdf.redo()
+    page.rotate(90)
+    const rotated = page.getLinks()
+    const reopened = (await officeAPI.openPdf(await pdf.exportPdf())).getPageByIndex(0)!.getLinks()
+    return { original, changed, edited, undone, rotated, reopened }
+  })
+  expect(result.original[0]!.quads).toHaveLength(2)
+  expect(result.changed).toBe(true)
+  expect(result.edited).toEqual([{ ...result.original[0], target: { kind: 'uri', url: 'https://office.test/new' } }, result.original[1]])
+  expect(result.undone).toEqual(result.original)
+  expect(result.rotated[0]!.quads).not.toEqual(result.original[0]!.quads)
+  expect(result.reopened).toEqual(result.rotated)
+})
+
 test('native PDF link hit-testing and keyboard activation respect the cancellable link command', async ({ page }) => {
   await openSource(page)
   const viewport = page.locator('.pdf-workbench').getByRole('region', { name: /^PDF 第/ })
@@ -869,11 +979,52 @@ test('native PDF link hit-testing and keyboard activation respect the cancellabl
     window.open = url => { host.openedPdfLinks?.push(String(url)); return null }
   })
   const firstLink = paper.getByRole('link', { name: '跳转到第 2 页' })
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const lock = studio.acquireCommandLock(['pdf.ui.go-to-page'], { id: 'link-target-lock', message: 'Locked' }, { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { unlockLinkTarget: () => lock.dispose() })
+  })
+  await expect(firstLink).toHaveAttribute('aria-disabled', 'true')
   await firstLink.press('ArrowRight')
   const external = paper.getByRole('link', { name: 'https://office.test/' })
+  await expect(external).toHaveAttribute('aria-disabled', 'false')
+  await page.evaluate(() => (window as Window & { unlockLinkTarget: () => void }).unlockLinkTarget())
+  await expect(external).toBeFocused()
+  await external.press('Home')
+  await expect(firstLink).toBeFocused()
+  await firstLink.press('End')
   await expect(external).toBeFocused()
   await external.press('Enter')
   await expect.poll(() => page.evaluate(() => (window as Window & { openedPdfLinks?: string[] }).openedPdfLinks)).toEqual(['https://office.test/'])
+  // Command observers may switch pages without editing the source PDF. A trusted
+  // keyboard click from the previous page must not open its URL afterwards.
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const listener = studio.events.addEvent('CommandExecuted', event => {
+      if (event.id === 'pdf.operation.follow-link') studio.executeCommandSync('pdf.ui.go-to-page', { unitId: pdf.getId(), index: 1 })
+    })
+    Object.assign(window, { releaseFollowObserver: () => listener.dispose() })
+  })
+  await external.press('Enter')
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+  expect(await page.evaluate(() => (window as Window & { openedPdfLinks?: string[] }).openedPdfLinks)).toEqual(['https://office.test/'])
+  await page.evaluate(() => (window as Window & { releaseFollowObserver: () => void }).releaseFollowObserver())
+})
+
+test('a zoom observer navigating elsewhere supersedes the pending precise PDF destination', async ({ page }) => {
+  await openSource(page, preciseDestinationFixture())
+  const viewport = page.locator('.pdf-viewport')
+  const accepted = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId(), pages = pdf.getPages()
+    const listener = studio.events.addEvent('CommandExecuted', event => {
+      if (event.id === 'pdf.ui.set-zoom') studio.executeCommandSync('pdf.ui.go-to-page', { unitId, pageId: pages[2]!.id })
+    })
+    try {
+      return studio.executeCommandSync('pdf.ui.go-to-page', { unitId, pageId: pages[1]!.id,
+        destination: { kind: 'xyz', left: .25, top: .75, zoom: 2 } })
+    } finally { listener.dispose() }
+  })
+  expect(accepted).toBe(false)
+  await expect(viewport).toHaveAccessibleName('PDF 第 3 页，共 3 页')
 })
 
 function firstPagePdfLinks(page: Page) {
@@ -1447,6 +1598,23 @@ function fieldValues(page: Page) {
     return Object.fromEntries(pdf.getFormFields().map(field => [field.name, field.value]))
   })
 }
+
+test('native field rotation and justification reach the active PDF input independently of page rotation', async ({ page }) => {
+  await openSource(page, formPdfFixture('/MK << /R 90 >> /Q 2'))
+  const workbench = page.locator('.pdf-workbench')
+  await openPdfToolTab(workbench, '表单')
+  await workbench.getByRole('button', { name: '开始填写' }).click()
+  const editor = workbench.locator('.pdf-form-editor')
+  const name = editor.getByRole('textbox', { name: 'Name' })
+  await expect(name).toBeFocused()
+  await expect(name).toHaveCSS('text-align', 'right')
+  expect(await editor.locator('.pdf-form-control').evaluate(element => {
+    const matrix = new DOMMatrix(getComputedStyle(element).transform)
+    return [matrix.a, matrix.b, matrix.c, matrix.d].map(Math.round)
+  })).toEqual([0, -1, 1, 0])
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getFormFields().find(f => f.name === 'Name')))
+    .toMatchObject({ rotation: 0, widgetRotation: 90, quadding: 2 })
+})
 
 test('PDF AcroForm fill mode commits text, checkboxes, cross-page radio groups and choice values', async ({ page }) => {
   await openSource(page, formPdfFixture())
@@ -2395,6 +2563,46 @@ test('PDF panel close does not restore stale Canvas focus after its command open
   await page.evaluate(() => (window as Window & { releasePanelFocusListener: () => void }).releasePanelFocusListener())
 })
 
+test('annotation panel disables only other-page actions when page changes are locked', async ({ page }) => {
+  await openSource(page)
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId()
+    for (const [i, p] of pdf.getPages().entries()) pdf.addAnnotation(p.id, { kind: 'text', bounds: [.2, .2, .4, .4], content: 'page-note-' + i })
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId, value: 'open' })
+    const lock = studio.acquireCommandLock(['pdf.ui.go-to-page'], { id: 'stay-here', message: 'Locked' }, { unitId })
+    Object.assign(window, { unlockAnnotationNavigation: () => lock.dispose() })
+  })
+  const panel = page.locator('.pdf-annotation-panel')
+  for (const name of ['编辑批注', '回复便签', '删除批注']) {
+    await expect(panel.locator('article').filter({ hasText: 'page-note-0' }).getByRole('button', { name, exact: true })).toBeEnabled()
+    await expect(panel.locator('article').filter({ hasText: 'page-note-1' }).getByRole('button', { name, exact: true })).toBeDisabled()
+  }
+  await page.evaluate(() => (window as Window & { unlockAnnotationNavigation: () => void }).unlockAnnotationNavigation())
+  await expect(panel.locator('article').filter({ hasText: 'page-note-1' }).getByRole('button', { name: '编辑批注' })).toBeEnabled()
+})
+
+test('same-page annotation actions return the native result without a redundant page jump', async ({ page }) => {
+  await openSource(page)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const id = target.addAnnotation({ kind: 'text', bounds: [.25, .25, .5, .5], content: 'vetoed' })!
+    const request = { unitId: pdf.getId(), pageId: target.id, value: id }
+    let jumps = 0, reject = true
+    const listener = officeAPI.addEvent(officeAPI.Event.BeforeCommandExecute, event => {
+      if (event.id === 'pdf.ui.go-to-page') { jumps++; event.cancel = true }
+      if (reject && event.id === 'pdf.command.remove-annotation') event.cancel = true
+    })
+    try {
+      const revision = pdf.getRevision()
+      const denied = studio.executeCommandSync('pdf.ui.remove-annotation', request)
+      const unchanged = revision === pdf.getRevision() && target.getAnnotations().some(note => note.id === id)
+      reject = false
+      const removed = studio.executeCommandSync('pdf.ui.remove-annotation', request)
+      return { denied, unchanged, removed, gone: !target.getAnnotations().some(note => note.id === id), jumps }
+    } finally { listener.dispose() }
+  })).toEqual({ denied: false, unchanged: true, removed: true, gone: true, jumps: 0 })
+})
+
 test('inactive PDF panel targets are rejected without navigating or committing content', async ({ page }) => {
   await openSource(page)
   const pageNumber = page.getByRole('spinbutton', { name: '跳转页码' })
@@ -2440,7 +2648,18 @@ test('PDF redaction panel selection and removal share cancellation and UI locks 
   await panel.getByRole('button', { name: '移除标记' }).first().click()
   await panel.getByRole('button', { name: '关闭脱敏标记' }).click()
   await expect(panel.getByRole('button', { name: '移除标记' })).toHaveCount(2)
+  const firstMark = panel.getByRole('button', { name: '第 1 页 · 标记 1' })
+  await firstMark.click()
+  await expect(firstMark).toHaveAttribute('aria-pressed', 'true')
   await page.evaluate(() => (window as Window & { releaseMarkVeto: () => void }).releaseMarkVeto())
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const lock = studio.acquireCommandLock(['pdf.ui.go-to-page'], { id: 'mark-navigation', message: 'Navigation locked' },
+      { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releaseMarkPageLock: () => lock.dispose() })
+  })
+  await expect(firstMark).toBeEnabled()
+  await expect(panel.getByRole('button', { name: '第 2 页 · 标记 2' })).toBeDisabled()
+  await page.evaluate(() => (window as Window & { releaseMarkPageLock: () => void }).releaseMarkPageLock())
   await evaluateWorkbench(page, ({ studio, officeAPI }) => {
     const lock = studio.acquireCommandLock(['pdf.ui.select-redaction-mark', 'pdf.ui.remove-redaction-mark', 'pdf.ui.redact-list'],
       { id: 'mark-lock', message: 'Locked marks' }, { unitId: officeAPI.getActivePdf()!.getId() })

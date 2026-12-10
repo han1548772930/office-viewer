@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   comments: Readonly<Record<string, DocumentThreadComment>>
   currentUserId: string
   canComment: boolean
+  createFocusRequest?: number
   canCreate?: boolean
   canStartCreate?: boolean
   deletableCommentIds?: readonly string[]
@@ -41,6 +42,14 @@ const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallba
 const localeRef = inject(OfficeLocaleKey)
 const { token } = theme.useToken()
 const filter = ref<CommentFilter>('all')
+const panel = ref<HTMLElement | null>(null)
+
+function submitShortcut(event: KeyboardEvent, submit: () => void) {
+  if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  event.stopPropagation()
+  submit()
+}
 const newComment = ref('')
 const replyDrafts = ref<Record<string, string>>({})
 const replyingTo = ref('')
@@ -49,6 +58,14 @@ const editingMessage = ref<{ commentId: string; messageId: string } | null>(null
 const editDraft = ref('')
 const submitting = ref(false)
 const controlsBusy = computed(() => props.busy || submitting.value)
+// The dock may mount after the operation; focus only the requested draft, not a view-only opening.
+watch(() => props.createFocusRequest, async request => {
+  if (request === undefined) return
+  await nextTick()
+  if (request === props.createFocusRequest && props.canComment && props.canCreate && !controlsBusy.value) {
+    panel.value?.querySelector<HTMLElement>('.document-comments__composer textarea')?.focus()
+  }
+}, { immediate: true, flush: 'post' })
 const activeLocale = computed(() => props.locale || localeRef?.value || 'en-US')
 const panelStyle = computed(() => ({
   '--comment-background': token.value.colorBgContainer,
@@ -76,7 +93,7 @@ const visibleComments = computed(() => [...openComments.value, ...resolvedCommen
 
 watch(() => props.selectedCommentId, id => {
   if (!id) return
-  requestAnimationFrame(() => document.getElementById(`document-comment-${id}`)?.scrollIntoView({ block: 'nearest' }))
+  requestAnimationFrame(() => { if (props.selectedCommentId === id) panel.value?.querySelector(`#${CSS.escape('document-comment-' + id)}`)?.scrollIntoView({ block: 'nearest' }) })
 })
 watch(() => [props.canComment, props.comments] as const, () => {
   const editing = editingMessage.value
@@ -143,7 +160,7 @@ async function beginReply(commentId: string, message: DocumentCommentMessage) {
   replyDrafts.value[commentId] = `${label} `
   replyMentions.value[commentId] = message.authorId ? [{ userId: message.authorId, label }] : []
   await nextTick()
-  document.getElementById(`document-comment-reply-${commentId}`)?.focus()
+  if (props.selectedCommentId === commentId && props.canComment) panel.value?.querySelector<HTMLElement>(`#${CSS.escape('document-comment-reply-' + commentId)}`)?.focus()
 }
 
 async function submitReply(commentId: string) {
@@ -172,8 +189,13 @@ async function submitReply(commentId: string) {
   }
 }
 
+function editableMessage(commentId: string, messageId: string) {
+  const thread = props.comments[commentId]
+  if (!props.canComment || controlsBusy.value || !thread || thread.resolved) return
+  return thread.messages.find(item => item.id === messageId && item.authorId === props.currentUserId)
+}
 function messageMenu(comment: DocumentThreadComment, message: DocumentCommentMessage) {
-  const disabled = !props.canComment || controlsBusy.value || !props.comments[comment.id] || props.comments[comment.id]?.resolved || message.authorId !== props.currentUserId
+  const disabled = !editableMessage(comment.id, message.id)
   return {
     rootClass: 'office-command-menu',
     items: [
@@ -181,7 +203,7 @@ function messageMenu(comment: DocumentThreadComment, message: DocumentCommentMes
       { key: 'delete', label: t('doc.comments.delete-message', 'Delete comment'), disabled },
     ],
     onClick: ({ key }: { key: string | number }) => {
-      if (!props.canComment || controlsBusy.value || props.comments[comment.id]?.resolved || message.authorId !== props.currentUserId) return
+      if (!editableMessage(comment.id, message.id)) return
       if (key === 'edit') beginEdit(comment, message)
       if (key === 'delete') emit('delete-message', comment.id, message.id)
     },
@@ -189,16 +211,17 @@ function messageMenu(comment: DocumentThreadComment, message: DocumentCommentMes
 }
 
 async function beginEdit(comment: DocumentThreadComment, message: DocumentCommentMessage) {
-  if (!props.canComment || controlsBusy.value || props.comments[comment.id]?.resolved || message.authorId !== props.currentUserId) return
+  const current = editableMessage(comment.id, message.id)
+  if (!current) return
   editingMessage.value = { commentId: comment.id, messageId: message.id }
-  editDraft.value = message.text
+  editDraft.value = current.text
   await nextTick()
-  document.getElementById(`document-comment-edit-${message.id}`)?.focus()
+  if (editingMessage.value?.messageId === message.id && props.canComment) panel.value?.querySelector<HTMLElement>(`#${CSS.escape('document-comment-edit-' + message.id)}`)?.focus()
 }
 
 async function submitEdit(comment: DocumentThreadComment, message: DocumentCommentMessage) {
   const text = editDraft.value.trim()
-  if (!text || !props.canComment || message.authorId !== props.currentUserId || controlsBusy.value || props.comments[comment.id]?.resolved) return
+  if (!text || !editableMessage(comment.id, message.id) || editingMessage.value?.commentId !== comment.id || editingMessage.value.messageId !== message.id) return
   submitting.value = true
   try {
     if (props.onEditComment) {
@@ -219,7 +242,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
 </script>
 
 <template>
-  <section class="document-comments" :style="panelStyle" :aria-label="t('doc.comments.title', 'Comments')">
+  <section ref="panel" class="document-comments" :style="panelStyle" :aria-label="t('doc.comments.title', 'Comments')">
     <header class="document-comments__header">
       <div class="document-comments__heading">
         <h2>{{ t('doc.comments.title', 'Comments') }}</h2>
@@ -270,7 +293,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
           </div>
           <Form v-if="editingMessage?.commentId === comment.id && editingMessage.messageId === message.id" class="document-comments__edit" layout="vertical" @click.stop @finish="submitEdit(comment, message)">
             <FormItem class="document-comments__field">
-              <TextArea :id="`document-comment-edit-${message.id}`" v-model:value="editDraft" :aria-label="t('doc.comments.edit', 'Edit comment')" :auto-size="{ minRows: 2, maxRows: 5 }" :disabled="controlsBusy" @keydown.ctrl.enter.prevent="submitEdit(comment, message)" @keydown.meta.enter.prevent="submitEdit(comment, message)" />
+              <TextArea :id="`document-comment-edit-${message.id}`" v-model:value="editDraft" :aria-label="t('doc.comments.edit', 'Edit comment')" :auto-size="{ minRows: 2, maxRows: 5 }" :disabled="controlsBusy" @keydown="submitShortcut($event, () => submitEdit(comment, message))" />
             </FormItem>
             <div class="document-comments__actions">
               <Button size="small" type="primary" html-type="submit" :disabled="!editDraft.trim() || controlsBusy">{{ t('common.save', 'Save') }}</Button>
@@ -282,7 +305,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
 
         <Form v-if="canComment && !comment.resolved && !editingMessage && selectedCommentId === comment.id" class="document-comments__reply" layout="vertical" @click.stop @finish="submitReply(comment.id)">
           <FormItem class="document-comments__field">
-            <TextArea :id="`document-comment-reply-${comment.id}`" v-model:value="replyDrafts[comment.id]" :placeholder="t('doc.comments.reply-placeholder', 'Reply')" :aria-label="t('doc.comments.reply-placeholder', 'Reply')" :auto-size="{ minRows: 1, maxRows: 4 }" :disabled="controlsBusy" @focus="replyingTo = comment.id" @keydown.ctrl.enter.prevent="submitReply(comment.id)" @keydown.meta.enter.prevent="submitReply(comment.id)" />
+            <TextArea :id="`document-comment-reply-${comment.id}`" v-model:value="replyDrafts[comment.id]" :placeholder="t('doc.comments.reply-placeholder', 'Reply')" :aria-label="t('doc.comments.reply-placeholder', 'Reply')" :auto-size="{ minRows: 1, maxRows: 4 }" :disabled="controlsBusy" @focus="replyingTo = comment.id" @keydown="submitShortcut($event, () => submitReply(comment.id))" />
           </FormItem>
           <div v-if="replyingTo === comment.id || replyDrafts[comment.id]?.trim()" class="document-comments__actions">
             <Button size="small" type="primary" html-type="submit" :disabled="!replyDrafts[comment.id]?.trim() || controlsBusy">{{ t('doc.comments.reply-submit', 'Comment') }}</Button>
@@ -300,7 +323,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
 
     <Form v-if="canComment && canCreate" class="document-comments__composer" layout="vertical" @finish="submitCreate">
       <FormItem class="document-comments__field">
-      <TextArea v-model:value="newComment" :placeholder="t('doc.comments.new-placeholder', 'Add a comment')" :aria-label="t('doc.comments.new-placeholder', 'Add a comment')" :auto-size="{ minRows: 2, maxRows: 5 }" :disabled="controlsBusy" @keydown.ctrl.enter.prevent="submitCreate" @keydown.meta.enter.prevent="submitCreate" />
+      <TextArea v-model:value="newComment" :placeholder="t('doc.comments.new-placeholder', 'Add a comment')" :aria-label="t('doc.comments.new-placeholder', 'Add a comment')" :auto-size="{ minRows: 2, maxRows: 5 }" :disabled="controlsBusy" @keydown="submitShortcut($event, submitCreate)" />
       </FormItem>
       <div class="document-comments__composer-actions">
         <Button type="primary" :loading="controlsBusy" :disabled="!newComment.trim() || controlsBusy" html-type="submit">{{ t('doc.comments.add', 'Comment') }}</Button>

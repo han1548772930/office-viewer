@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { Button, Form, FormItem, InputNumber, Slider, Tooltip, theme } from 'antdv-next'
+import { Button, Form, FormItem, InputNumber, Select, Slider, Tooltip, theme } from 'antdv-next'
 import { Minus, PanelLeft, Plus } from 'lucide-vue-next'
 
-const props = defineProps<{ owner: unknown; index: number; count: number; percentage: number; zoomDisabled?: boolean; zoomInDisabled?: boolean; zoomOutDisabled?: boolean
+const props = defineProps<{ owner: unknown; labelChoices?: { label: string; value: string }[]; pageId?: string; index: number; count: number; percentage: number; zoomDisabled?: boolean; zoomInDisabled?: boolean; zoomOutDisabled?: boolean
   navigationDisabled?: boolean; sidebarDisabled?: boolean; sidebarOpen: boolean; sidebarVisible: boolean }>()
-const emit = defineEmits<{ navigate: [index: number]; zoom: [value: number]; zoomStep: [delta: number]; sidebar: [] }>()
+const emit = defineEmits<{ navigate: [index: number]; navigateLabel: [pageId: string]; zoom: [value: number]; zoomStep: [delta: number]; sidebar: [] }>()
 const { token } = theme.useToken()
 const number = ref<number | string | null>(1)
 const composing = ref(false)
@@ -47,6 +47,9 @@ function commit(event?: KeyboardEvent): void {
       <FormItem><InputNumber :value="number" @update:value="editNumber" size="small" :controls="false" :min="1" :max="count" :precision="0"
         aria-label="跳转页码" :disabled="navigationDisabled" @press-enter="commit" @blur="commit()" /></FormItem>
       <span class="pdf-count">/ {{ count }}</span>
+      <FormItem v-if="labelChoices"><Select class="pdf-status-label" aria-label="按页面标签跳转" size="small" :value="pageId" :options="labelChoices"
+        :virtual="labelChoices.length > 80" show-search option-filter-prop="label" :disabled="navigationDisabled"
+        @update:value="id => { if (!navigationDisabled && typeof id === 'string' && labelChoices?.some(choice => choice.value === id)) emit('navigateLabel', id) }" /></FormItem>
     </Form>
     <Form layout="inline" class="pdf-status-zoom">
       <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="zoomDisabled || zoomOutDisabled || percentage <= 10" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
@@ -69,6 +72,7 @@ function commit(event?: KeyboardEvent): void {
 .pdf-status-pages, .pdf-status-zoom { align-items: center; gap: 4px; }
 .pdf-status :deep(.ant-form-item) { margin: 0; }
 .pdf-status-pages :deep(.ant-input-number) { width: 60px; }
+.pdf-status-label { width: clamp(90px, 12vw, 160px); }
 .pdf-zoom-slider { width: clamp(60px, 12vw, 126px); }
 .pdf-count { color: v-bind('token.colorTextSecondary'); font-size: 12px; white-space: nowrap; }
 </style>

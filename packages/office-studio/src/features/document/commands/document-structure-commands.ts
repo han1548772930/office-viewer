@@ -104,7 +104,8 @@ function blocksForSelection(model: DocumentModel, selection: DocumentSelection, 
 /** Read-only counterpart of the wrap command's block-range validation. */
 export function documentWrapSelectionState(model: DocumentModel, selection: DocumentSelection): { available: boolean; reason?: string } {
   try {
-    blocksForSelection(model, selection)
+    const range = blocksForSelection(model, selection)
+    controlsForWrap(model, range)
     if (!selection.tableSelection) assertDocumentTextSelectionEditable(model, selection)
     return { available: true }
   } catch (error) {
@@ -174,18 +175,23 @@ function setQuoteStyle(model: DocumentModel, block: DocumentBlock, patch: Partia
   setStructuredTextColor(model, block, patch.textColor)
 }
 
-function remapControlsForWrap(model: DocumentModel, range: BlockRange, wrapper: DocumentBlock): void {
-  const selected = new Set(range.blocks.map(block => block.id))
-  for (const control of model.contentControls ?? []) {
-    if (!control.blockRange) continue
+/** Validate every intersecting block control before a toolbar preview or a mutation. */
+function controlsForWrap(model: DocumentModel, range: BlockRange) {
+  return (model.contentControls ?? []).flatMap(control => {
+    if (!control.blockRange) return []
     const owned = resolveDocumentContentControlBlocks(model, control.blockRange)
-    if (owned.container !== range.container) continue
-    const overlaps = owned.blockIds.some(id => selected.has(id))
-    if (!overlaps) continue
-    if (owned.startIndex <= range.start && owned.endIndex >= range.end) {
-      const ids = [...owned.blockIds], at = ids.indexOf(range.blocks[0]!.id)
-      ids.splice(at, range.blocks.length, wrapper.id); control.blockRange = { blockIds: ids }
-    } else if (owned.startIndex < range.start || owned.endIndex > range.end) throw new RangeError('高级块不能切开内容控件的完整块范围。')
+    if (owned.container !== range.container || owned.endIndex < range.start || owned.startIndex > range.end) return []
+    if (owned.startIndex <= range.start && owned.endIndex >= range.end) return [{ control, owned }]
+    if (owned.startIndex < range.start || owned.endIndex > range.end) throw new RangeError('高级块不能切开内容控件的完整块范围。')
+    return []
+  })
+}
+
+function remapControlsForWrap(model: DocumentModel, range: BlockRange, wrapper: DocumentBlock): void {
+  for (const { control, owned } of controlsForWrap(model, range)) {
+    const ids = [...owned.blockIds]
+    ids.splice(range.start - owned.startIndex, range.blocks.length, wrapper.id)
+    control.blockRange = { blockIds: ids }
   }
 }
 function remapControlsForUnwrap(model: DocumentModel, wrapper: DocumentBlock, children: DocumentBlock[]): void {

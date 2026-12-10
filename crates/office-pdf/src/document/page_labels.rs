@@ -85,6 +85,117 @@ pub(crate) fn read_ranges(
     Ok(ranges.into_values().collect())
 }
 
+// Page labels are optional display metadata. Limit expansion independently of the
+// native preservation path: a short /St can describe billions of Roman letters.
+const MAX_DISPLAY_LABEL_BYTES: usize = 1024;
+const MAX_DISPLAY_BYTES: usize = 1024 * 1024;
+
+fn suffix(style: &[u8], number: i64) -> Option<String> {
+    if number < 1 {
+        return None;
+    }
+    match style {
+        b"D" => Some(number.to_string()),
+        b"A" | b"a" => {
+            let count = usize::try_from((number - 1) / 26 + 1).ok()?;
+            if count > MAX_DISPLAY_LABEL_BYTES {
+                return None;
+            }
+            let base = if style == b"A" { b'A' } else { b'a' };
+            Some(
+                char::from(base + ((number - 1) % 26) as u8)
+                    .to_string()
+                    .repeat(count),
+            )
+        }
+        b"R" | b"r" => {
+            if number / 1000 > MAX_DISPLAY_LABEL_BYTES as i64 {
+                return None;
+            }
+            let mut rest = number;
+            let mut output = String::new();
+            for (n, letters) in [
+                (1000, "M"),
+                (900, "CM"),
+                (500, "D"),
+                (400, "CD"),
+                (100, "C"),
+                (90, "XC"),
+                (50, "L"),
+                (40, "XL"),
+                (10, "X"),
+                (9, "IX"),
+                (5, "V"),
+                (4, "IV"),
+                (1, "I"),
+            ] {
+                for _ in 0..rest / n {
+                    output.push_str(letters);
+                }
+                rest %= n;
+            }
+            if style == b"r" {
+                output.make_ascii_lowercase();
+            }
+            Some(output)
+        }
+        b"" => Some(String::new()),
+        _ => None,
+    }
+}
+
+/// A missing or malformed optional number tree must not prevent reading the PDF.
+/// Preserve native dictionaries even when display expansion exceeds its budget.
+pub(crate) fn display_labels(
+    document: &Document,
+    count: usize,
+    budget: usize,
+) -> Option<Vec<String>> {
+    let mut remaining = budget.min(MAX_DISPLAY_BYTES);
+    let ranges = read_ranges(document, count, &mut remaining).ok()?;
+    if ranges.first()?.index != 0 {
+        return None;
+    }
+    let mut labels = Vec::with_capacity(count);
+    for (i, range) in ranges.iter().enumerate() {
+        let prefix = if range.label.has(b"P") {
+            let value = range.label.get_deref(b"P", document).ok()?;
+            if value.as_str().ok()?.len() > MAX_DISPLAY_LABEL_BYTES * 2 + 2 {
+                return None;
+            }
+            lopdf::decode_text_string(value).ok()?
+        } else {
+            String::new()
+        };
+        if prefix.len() > MAX_DISPLAY_LABEL_BYTES {
+            return None;
+        }
+        let style = if range.label.has(b"S") {
+            range.label.get_deref(b"S", document).ok()?.as_name().ok()?
+        } else {
+            b""
+        };
+        let end = ranges.get(i + 1).map_or(count, |next| next.index);
+        for offset in 0..end - range.index {
+            let suffix = if style.is_empty() {
+                String::new()
+            } else {
+                suffix(style, range.start.checked_add(offset as i64)?)?
+            };
+            let size = prefix.len() + suffix.len();
+            if size > MAX_DISPLAY_LABEL_BYTES {
+                return None;
+            }
+            remaining = remaining.checked_sub(size)?;
+            let mut label = String::with_capacity(size);
+            label.push_str(&prefix);
+            label.push_str(&suffix);
+            labels.push(label);
+        }
+    }
+    Some(labels)
+}
+
 pub(crate) fn append_numbers(
     numbers: &mut Vec<Object>,
     ranges: &[PageLabelRange],
@@ -139,4 +250,51 @@ pub(crate) fn write_numbers(document: &mut Document, numbers: Vec<Object>) -> Re
         .catalog_mut()?
         .set("PageLabels", dictionary! { "Nums" => numbers });
     Ok(())
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn indirect_label_ranges_include_prefixes_offsets_and_prefix_only_pages() {
+        let mut doc = Document::new();
+        let prefix = doc.add_object(lopdf::text_string("章-"));
+        let roman = doc.add_object(dictionary! { "S" => "r", "P" => prefix, "St" => 4 });
+        let alpha = doc.add_object(dictionary! { "S" => "A", "St" => 26 });
+        let plain = doc.add_object(dictionary! { "P" => lopdf::text_string("Index") });
+        let leaf = doc.add_object(dictionary! { "Nums" => vec![Object::Integer(0), roman.into(), Object::Integer(2), alpha.into(), Object::Integer(5), plain.into()] });
+        let root = doc.add_object(dictionary! { "Type" => "Catalog", "PageLabels" => dictionary! { "Kids" => vec![Object::Reference(leaf)] } });
+        doc.trailer.set("Root", root);
+        assert_eq!(
+            display_labels(&doc, 7, MAX_DISPLAY_BYTES).unwrap(),
+            ["章-iv", "章-v", "Z", "AA", "BB", "Index", "Index"]
+        );
+        doc.get_dictionary_mut(alpha).unwrap().set("St", i64::MAX);
+        assert!(display_labels(&doc, 7, MAX_DISPLAY_BYTES).is_none());
+        assert_eq!(
+            doc.get_dictionary(alpha)
+                .unwrap()
+                .get(b"St")
+                .unwrap()
+                .as_i64()
+                .unwrap(),
+            i64::MAX
+        );
+    }
+
+    #[test]
+    fn number_styles_and_expansion_limits() {
+        for (style, n, result) in [
+            ("D", 1729, "1729"),
+            ("R", 1994, "MCMXCIV"),
+            ("r", 4001, "mmmmi"),
+            ("a", 53, "aaa"),
+            ("", 2, ""),
+        ] {
+            assert_eq!(suffix(style.as_bytes(), n).as_deref(), Some(result));
+        }
+        assert!(suffix(b"R", i64::MAX).is_none());
+        assert!(suffix(b"A", i64::MAX).is_none());
+    }
 }

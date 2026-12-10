@@ -4,6 +4,7 @@ import { Button, Modal, theme } from 'antdv-next'
 import { ArrowLeft, ArrowRight, Plus, RotateCcw, RotateCw, Trash2 } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import { dropPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
+import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction, type PdfWorkbenchActionParams } from '../../features/pdf/pdf-workbench-actions.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
@@ -15,6 +16,7 @@ const props = defineProps<{
   interactionOwner: unknown
   interactionCurrent: (owner: unknown, revision: number) => boolean
   pdf: FPdf
+  pageLabels?: readonly string[]
   pages: readonly PdfPage[]
   activeId: string
   revision: number
@@ -56,7 +58,7 @@ const tiles = computed(() => {
     const sideways = page.rotation % 180 !== 0
     const width = sideways ? page.height : page.width, height = sideways ? page.width : page.height
     const scale = Math.min(112 / width, 144 / height)
-    return { page, index, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
+    return { page, index, caption: pdfPageCaption(page, index, props.pageLabels), width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
   })
 })
 const selectedIds = computed(() => props.pages.flatMap(page => selected.value.has(page.id) ? [page.id] : []))
@@ -286,11 +288,11 @@ onScopeDispose(() => { resetDrag(); cancelFocus() })
             :aria-posinset="tile.index + 1" :aria-setsize="pages.length" :draggable="reorderable"
             @dragstart="event => startDrag(tile.page.id, event)" @dragover="event => dragOver(tile.page.id, event)"
             @drop="event => drop(tile.page.id, event)" @dragend="resetDrag">
-            <Button class="organizer-page" type="text" :data-page-index="tile.index" :aria-pressed="selected.has(tile.page.id)" :aria-label="`第 ${tile.index + 1} 页`"
+            <Button class="organizer-page" type="text" :data-page-index="tile.index" :aria-pressed="selected.has(tile.page.id)" :aria-label="tile.caption.title" :title="tile.caption.title"
               @click="event => choose(tile.page.id, event)" @dblclick="openPage(tile.page.id)"
               @keydown="(event: KeyboardEvent) => pageKey(tile.index, tile.page.id, event)">
               <span class="organizer-paper" aria-hidden="true"><PdfPageCanvas :pdf="pdf" :interaction-owner="interactionOwner" :page="tile.page" :revision="revision" :queue="queue" :width="tile.width" :height="tile.height" thumbnail /></span>
-              <span>{{ tile.index + 1 }}</span>
+              <span class="organizer-label">{{ tile.caption.text }}</span>
             </Button>
           </li>
       </ol>
@@ -308,6 +310,7 @@ onScopeDispose(() => { resetDrag(); cancelFocus() })
 .organizer-grid li.is-drop-target { outline: 2px solid v-bind('token.colorPrimary'); outline-offset: -2px; }
 .organizer-page { display: flex; width: 100%; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
 .organizer-page[aria-pressed='true'] { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }
+.organizer-label { overflow: hidden; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; }
 .organizer-paper { display: grid; width: 100%; height: 144px; place-items: center; }
 .organizer-paper :deep(.pdf-page-canvas) { box-shadow: v-bind('token.boxShadowTertiary'); }
 </style>

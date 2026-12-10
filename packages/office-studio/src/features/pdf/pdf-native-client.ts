@@ -1,3 +1,4 @@
+import { isPdfLinkQuad, type PdfLinkQuad } from './pdf-link-model.ts'
 import {
   createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl, WasmProtocolError,
 } from '../../platform/wasm/task-protocol.ts'
@@ -51,6 +52,7 @@ export interface PdfDocumentInformation {
   readonly signed: boolean
   readonly permissions: PdfFilePermissions | null
   readonly readerPermissions?: Readonly<Required<PdfFilePermissionSettings>> | null
+  readonly pageLabels?: readonly string[]
   readonly ocrPages?: readonly number[]
 }
 export interface PdfFilePermissions {
@@ -89,6 +91,7 @@ export interface NativePdfLink {
   sourceIndex: number
   ordinal: number
   bounds: [number, number, number, number]
+  quads?: PdfLinkQuad[]
   target: NativePdfLinkTarget
 }
 export interface PdfInspection {
@@ -218,12 +221,26 @@ function pageGeometry(value: unknown): value is PdfGeometry {
     && [0, 90, 180, 270].some(rotation => rotation === value.rotation)
 }
 
-function documentInformation(value: unknown): value is PdfDocumentInformation {
+function pageLabels(value: unknown, pageCount: number): boolean {
+  if (value === undefined) return true
+  if (!Array.isArray(value) || value.length !== pageCount) return false
+  const encoder = new TextEncoder()
+  let total = 0
+  return value.every(label => {
+    if (typeof label !== 'string' || label.length > 1024) return false
+    const bytes = encoder.encode(label).length
+    total += bytes
+    return bytes <= 1024 && total <= 1024 * 1024
+  })
+}
+
+function documentInformation(value: unknown, pageCount: number): value is PdfDocumentInformation {
   return isWasmRecord(value) && typeof value.version === 'string' && /^[0-9]+\.[0-9]+$/.test(value.version)
     && typeof value.byteLength === 'number' && Number.isSafeInteger(value.byteLength) && value.byteLength > 0
     && typeof value.tagged === 'boolean' && typeof value.fastWebView === 'boolean' && typeof value.signed === 'boolean'
     && (value.permissions === null || hasFilePermissions(value.permissions))
     && (value.readerPermissions == null || hasReaderPermissions(value.readerPermissions))
+    && pageLabels(value.pageLabels, pageCount)
     && (value.ocrPages === undefined || Array.isArray(value.ocrPages) && value.ocrPages.length <= 4000
       && value.ocrPages.every((index, order, indices) => Number.isSafeInteger(index) && index >= 0 && index < 4000
         && (order === 0 || index > indices[order - 1])))
@@ -260,12 +277,16 @@ function nativeLinks(value: unknown, pageCount: number): value is NativePdfLink[
   const isIndex = (index: unknown) => typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < pageCount
   const validText = (text: unknown) => typeof text === 'string' && text.length > 0 && text.length <= 16384
   const seen = new Set<string>()
+  let quadCount = 0
   return value.every(link => {
     if (!isWasmRecord(link) || typeof link.id !== 'string' || !link.id || link.id.length > 256 || seen.has(link.id)
       || !isIndex(link.sourceIndex) || typeof link.ordinal !== 'number' || !Number.isSafeInteger(link.ordinal)
       || link.ordinal < 0 || !Array.isArray(link.bounds) || link.bounds.length !== 4
       || !link.bounds.every(value => typeof value === 'number' && value >= 0 && value <= 1)
       || !(link.bounds[0] < link.bounds[2] && link.bounds[1] < link.bounds[3]) || !isWasmRecord(link.target)) return false
+    if (link.quads !== undefined && (!Array.isArray(link.quads) || !link.quads.length
+      || (quadCount += link.quads.length) > 32_768
+      || !link.quads.every(isPdfLinkQuad))) return false
     const target = link.target
     seen.add(link.id)
     if (target.kind === 'page') {
@@ -313,6 +334,7 @@ function nativeAnnotations(value: unknown, pageCount: number): value is NativePd
 function nativeFormFields(value: unknown, pageCount: number): value is NativePdfFormField[] {
   if (!Array.isArray(value) || value.length > 16_000) return false
   const ids = new Set<string>(), counts = new Map<number, number>()
+  const ranks = new Set<number>()
   let bytes = 0
   const encoder = new TextEncoder()
   const charge = (input: unknown, limit: number) => {
@@ -326,8 +348,11 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.designId !== null && !contentObjectId(field.designId)
       || !validPdfFieldId(field.fieldId) || typeof field.sourceIndex !== 'number'
       || !Number.isSafeInteger(field.sourceIndex) || field.sourceIndex < 0 || field.sourceIndex >= pageCount
+      || field.structureOrder !== undefined && (typeof field.structureOrder !== 'number' || !Number.isSafeInteger(field.structureOrder) || field.structureOrder < 0 || field.structureOrder >= value.length || ranks.has(field.structureOrder))
       || typeof field.ordinal !== 'number' || !Number.isSafeInteger(field.ordinal) || field.ordinal < 0
       || ![0, 90, 180, 270].some(rotation => rotation === field.rotation)
+      || field.widgetRotation !== undefined && ![0, 90, 180, 270].some(rotation => rotation === field.widgetRotation)
+      || field.quadding !== undefined && ![0, 1, 2].some(q => q === field.quadding)
       || !['text', 'checkbox', 'radio', 'dropdown', 'list'].some(kind => kind === field.kind)
       || !Array.isArray(field.bounds) || field.bounds.length !== 4 || !field.bounds.every(point =>
         typeof point === 'number' && point >= 0 && point <= 1)
@@ -341,6 +366,7 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.exportValue !== undefined && field.exportValue !== null && !charge(field.exportValue, 65_536)
       || !Array.isArray(field.options) || field.options.length > 1024
       || !field.options.every(option => isWasmRecord(option) && charge(option.value, 65_536) && charge(option.label, 65_536))) return false
+    if (typeof field.structureOrder === 'number') ranks.add(field.structureOrder)
     ids.add(field.id)
     const count = (counts.get(field.sourceIndex) ?? 0) + 1
     counts.set(field.sourceIndex, count)
@@ -530,7 +556,7 @@ function requestNativePdf(
         let result: NativePdfResult
         if (request.type === 'inspect') {
           if (!Array.isArray(data.pages) || !data.pages.length || data.pages.length > 4000 || !data.pages.every(pageGeometry)
-            || !documentInformation(data.information) || data.information.byteLength !== request.source.size
+            || !documentInformation(data.information, data.pages.length) || data.information.byteLength !== request.source.size
             || !nativeOutline(data.outline, data.pages.length) || !nativeLinks(data.links, data.pages.length)
             || !nativeAnnotations(data.annotations, data.pages.length) || !nativeFormFields(data.fields, data.pages.length)
             || !nativeContentObjects(data.contentObjects, data.pages.length)) {

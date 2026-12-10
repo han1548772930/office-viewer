@@ -8,7 +8,7 @@ import { revealPdfPanelItem, usePdfPanelReveal } from './use-pdf-panel-reveal.ts
 
 const props = defineProps<{ marks: readonly PdfRedactionMark[]; pages: readonly PdfPage[]; selected?: number; busy: boolean
   interactionOwner?: unknown; revision?: number; interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
-  closeDisabled?: boolean; selectDisabled?: boolean; removeDisabled?: boolean }>()
+  currentPageId: string; navigationDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; removeDisabled?: boolean }>()
 const emit = defineEmits<{ select: [mark: PdfRedactionMark]; remove: [id: number]; close: [] }>()
 const { token } = theme.useToken()
 const size = 15
@@ -47,7 +47,7 @@ watch([() => props.selected, () => props.interactionOwner, visible, rows], ([id,
       <Empty v-if="!marks.length" description="没有脱敏标记" />
       <ul v-else>
         <li v-for="(mark, index) in visible" :key="mark.id" :data-pdf-redaction-id="mark.id">
-          <Button size="small" type="text" :disabled="busy || selectDisabled" :aria-pressed="selected === mark.id" @click="emit('select', mark)">
+          <Button size="small" type="text" :disabled="busy || selectDisabled || (navigationDisabled && mark.pageId !== currentPageId)" :aria-pressed="selected === mark.id" @click="emit('select', mark)">
             第 {{ numbers.get(mark.pageId) }} 页 · 标记 {{ (page - 1) * size + index + 1 }}
           </Button>
           <Tooltip title="移除标记"><Button size="small" type="text" danger :disabled="busy || removeDisabled" aria-label="移除标记" @click="emit('remove', mark.id)"><template #icon><Trash2 :size="14" /></template></Button></Tooltip>

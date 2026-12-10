@@ -174,6 +174,8 @@ export interface PdfWorkbenchActionParams {
   pageIds?: readonly string[]
   /** Select on the active canvas without jumping. Omit for panel navigation. */
   openPanel?: boolean
+  /** Adopt a visible page in continuous layout without scrolling it to the top. */
+  preserveScroll?: boolean
   index?: number
   stampName?: string
   value?: string | number

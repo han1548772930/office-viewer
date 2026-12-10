@@ -2,7 +2,7 @@
 import DocumentReviewPanel from './document/DocumentReviewPanel.vue'
 import { DOCUMENT_REVIEW_COMMANDS, isDocumentReviewPanelAction } from '../api/document-revision-commands.ts'
 import { documentRevisionState } from '../features/document/model/document-revisions.ts'
-import { isDocumentReviewOnly } from '../features/document/model/document-review-protection'
+import { isDocumentReviewOnly, nativeDocumentProtectionAllows } from '../features/document/model/document-review-protection'
 import DocumentMailMergePanel from './document/DocumentMailMergePanel.vue'
 import { useDocumentMailMerge } from './document/use-document-mail-merge'
 import DocumentSpellingPanel from './document/DocumentSpellingPanel.vue'
@@ -108,7 +108,7 @@ import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme'
 import { WorkbenchThemeKey } from '../platform/workbench-theme-colors'
 import { activeOutlineIdForBlock, activeOutlineIdInViewport, buildDocumentOutline, documentOutlineEnabled, documentOutlineParagraphBounds, documentOutlinePlacement, type DocumentOutlineItem } from '../features/document/services/document-outline'
 import { documentContextItems } from './document/document-context-menu-state'
-import { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode, documentTableContextMenuItems, documentTocContextMenuItems, type DocumentTocContextActionStates } from './document/document-ribbon'
+import { createDocumentRibbon, documentCommandFromRibbon, documentReviewActionRequiresWrite, documentRibbonSelectionHasCode, documentTableContextMenuItems, documentTocContextMenuItems, type DocumentTocContextActionStates } from './document/document-ribbon'
 import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, type DocumentToolbarState } from './document/document-toolbar-state'
 import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } from './document/document-paragraph-settings-state'
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
@@ -146,7 +146,7 @@ import type { DocumentContentControlCommandRequest, DocumentContentControlPopupM
 import { contentControlPictureCommandState, contentControlSignatureCommandState, contentControlRepeatingItemCommandState, contentControlValueCommandState, type ContentControlCommandOptions } from '../features/document/commands/content-control-command-state'
 import { isDocumentNativeSignatureField } from '../features/document/services/document-native-signature-field'
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlInteractionCurrent, documentContentControlParentSelection, documentContentControlSelectionAfterRepeatingItemEdit, documentContentControlSelectionAfterValueEdit, documentContentControlSelectionForId, type DocumentContentControlFocusToken } from '../features/document/controllers/content-control-interaction'
-import { documentContentControlInputForSelection, documentContentControlSelectionAfterInsertion } from '../features/document/controllers/content-control-insertion'
+import { documentContentControlTextInsertionState, documentContentControlInputForSelection, documentContentControlSelectionAfterInsertion } from '../features/document/controllers/content-control-insertion'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, resolveDocumentContentControlTextInputId } from '../features/document/services/content-control-editing'
 import { codeBlockData, type DocumentCodeBlockData } from '../features/document/code-blocks/code-blocks.ts'
 import { documentStructuredBlockAtSelection, documentWrapSelectionState, isDocumentStructureCommand, type DocumentStructureCommand } from '../features/document/commands/document-structure-commands'
@@ -170,7 +170,8 @@ import { adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigat
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
 import { documentNoteReferenceLocation } from '../features/document/notes/document-note-references'
-import { createDocumentThreadComment, documentCommentAnchorsForSelection, documentCommentTableSelection, deleteDocumentCommentMessage, deleteDocumentThreadComment, editDocumentCommentMessage, replyToDocumentThreadComment, setDocumentThreadCommentResolved } from '../features/document/comments/thread-comments.ts'
+import { documentCommentAnchorsForSelection, documentCommentTableSelection } from '../features/document/comments/thread-comments.ts'
+import { applyDocumentCommentEdit, type DocumentCommentEdit } from '../features/document/comments/document-comment-edit'
 import { canManageDocumentPermissions, permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions.ts'
 import { documentPermissionTargetOptions } from '../features/document/permissions/permission-rules.ts'
 import { pointForMatch } from '../features/document/services/document-search.ts'
@@ -195,7 +196,7 @@ import type { DocumentInputSession, DocumentStoryInputCommit } from '../features
 import { sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
 import { cloneDocumentSelection, documentTableSelectedTextTargets, sameDocumentTableViewSelection } from '../features/document/model/document-table-selection'
 import { documentBlockHostForId, documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
-import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForInspectionBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
+import { documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForInspectionBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
 import { documentLayoutForBlockHost } from '../features/document/layout/document-auxiliary-layout'
 import DocumentWatermarkDialog from './document/DocumentWatermarkDialog.vue'
 import { useDocumentWatermarkEditor } from './document/use-document-watermark-editor'
@@ -356,6 +357,12 @@ const searchBusy = ref(false), searchProgress = ref<number>(), searchStatus = re
 const documentSearchCompute = new DocumentTextSearchComputeService(() => liveDocumentApi.value?.createAuxiliaryWorker('documentSearch')
   ?? props.studio?.createAuxiliaryWorker('documentSearch', model.value.id)
   ?? new Worker(new URL('../features/document/compute/document-text-search.worker.ts', import.meta.url), { type: 'module', name: 'office-document-search' }))
+// Facade input publications may be synchronous; selecting a search hit must scroll, not focus the editor.
+let searchPanelDispatch = false
+function fromSearchPanel(action: () => void) {
+  const previous = searchPanelDispatch
+  try { searchPanelDispatch = true; action() } finally { searchPanelDispatch = previous }
+}
 let searchEpoch = 0, searchAbort: AbortController | undefined, searchSchedule: ReturnType<typeof setTimeout> | undefined
 const searchScopeSelection = shallowRef<DocumentSelection>()
 const searchSelectionHost = shallowRef<DocumentAuxiliaryBlockHost>()
@@ -365,13 +372,17 @@ watch(searchInSelection, (enabled) => {
     : undefined
   searchSelectionHost.value = enabled && editingHost.value ? { ...editingHost.value } : undefined
   if (enabled) searchScope.value = 'current'
-})
+}, { flush: 'sync' })
 watch(searchScope, value => { if (value !== 'current') searchInSelection.value = false })
 watch([searchText, searchCaseSensitive, searchWholeWord, searchScope, searchInSelection], () => { searchFeedback.value = undefined; searchActionError.value = '' })
+watch([liveDocumentApi, () => model.value.id], () => {
+  searchScopeSelection.value = undefined
+  searchSelectionHost.value = undefined
+}, { flush: 'sync' })
 const searchHost = computed(() => searchInSelection.value ? searchSelectionHost.value : editingHost.value)
 const searchResult = shallowRef<{ matches: DocumentContentSearchMatch[]; error: string }>({ matches: [], error: '' })
 const searchMatches = computed(() => searchResult.value.matches)
-const searchDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
+const searchDisabled = computed(() => !canViewDocument.value || !inputStateActive.value || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
 const canReplaceCurrentSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && !!searchMatches.value[currentSearchMatchIndex()]?.replaceable)
 const canReplaceAllSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && searchMatches.value.some(match => match.replaceable))
 const activePageIndex = ref(0)
@@ -565,12 +576,24 @@ let notesClosingFocus: (() => void) | undefined, noteSettingsClosingFocus: (() =
 watch([notesPanelOpen, noteSettings], () => { noteUiVersion++ }, { flush: 'sync' })
 const permissionPanelOpen = ref(false)
 const commentsPanelOpen = ref(false)
+const commentFocusRequest = ref(0)
 const documentDockWidth = ref(384)
 const documentDockOpen = computed(() => paragraphSettingsPanelOpen.value || commentsPanelOpen.value)
 const activeCommentId = ref('')
 const commentDraftSelection = shallowRef<DocumentSelection>()
 const commentDraftHost = shallowRef<DocumentAuxiliaryBlockHost>()
 const commentDraftReference = ref('')
+function clearCommentDraft() {
+  commentDraftSelection.value = undefined
+  commentDraftHost.value = undefined
+  commentDraftReference.value = ''
+}
+watch([liveDocumentApi, () => model.value.id], () => {
+  commentsPanelOpen.value = false
+  activeCommentId.value = ''
+  clearCommentDraft()
+}, { flush: 'sync' })
+watch(commentsPanelOpen, open => { if (!open) clearCommentDraft() }, { flush: 'sync' })
 const permissionContext = computed(() => ({
   documentId: model.value.id ?? '',
   userId: liveDocumentApi.value?.getCurrentUserId() ?? props.permissionUserId,
@@ -580,9 +603,26 @@ const permissionContext = computed(() => ({
   readOnly: props.studio?.isReadOnly === true,
 }))
 const permissionTargets = computed(() => documentPermissionTargetOptions(model.value, createRibbonTranslator(officeLocale.value, 'doc')))
+const canViewDocument = computed(() => resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
+watch([canViewDocument, () => permissionContext.value.userId], ([allowed, user], [, previousUser]) => {
+  if (!allowed || user !== previousUser) {
+    showFind.value = false; searchFeedback.value = undefined; searchActionError.value = ''
+    commentsPanelOpen.value = false
+    activeCommentId.value = ''
+    clearCommentDraft()
+  }
+}, { flush: 'sync' })
 const canManagePermissionRules = computed(() => canManageDocumentPermissions(permissionContext.value))
-const canComment = computed(() => !permissionContext.value.readOnly
-  && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
+const visibleComments = computed<NonNullable<DocumentModel['comments']>>(() => {
+  const source = model.value, rules = source.permissionRules ?? [], actor = permissionContext.value
+  if (!canViewDocument.value) return {}
+  const threads = source.comments ?? {}
+  if (!rules.some(rule => rule.action === 'view' && rule.scope !== 'document')) return threads
+  return Object.fromEntries(Object.entries(threads).filter(([, thread]) =>
+    resolveDocumentPermission(rules, actor, 'view', thread.anchor.flatMap(a => permissionTargetsForBlock(source, a.blockId))).allowed))
+})
+const canComment = computed(() => !permissionContext.value.readOnly && nativeDocumentProtectionAllows(model.value, 'comment')
+  && canViewDocument.value && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
 const documentInputComposing = computed(() => storyComposing.value || canvasRef.value?.isBodyComposing() === true)
 const spelling = useDocumentSpelling({
   documentApi: () => liveDocumentApi.value?.id === model.value.id ? liveDocumentApi.value : undefined,
@@ -602,10 +642,12 @@ const { panelOpen: mailMergeOpen, selection: mailMergeSelection, host: mailMerge
   busy: mailMergeBusy, progress: mailMergeProgress, error: mailMergeError, downloads: mailMergeDownloads } = mailMerge
 
 const documentReviewOpen = ref(false)
+let restoreReviewFocus = false
 const documentReviewPanel = ref<InstanceType<typeof DocumentReviewPanel> | null>(null)
-const documentReviewDisabled = computed(() => !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value)
+const documentReviewDisabled = computed(() => !liveDocumentApi.value || !canViewDocument.value || !inputStateActive.value || documentInputComposing.value)
 const documentReviewReadOnly = computed(() => permissionContext.value.readOnly
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'edit').allowed)
+const reviewWritesDisabled = computed(() => documentReviewReadOnly.value || !nativeDocumentProtectionAllows(model.value, 'changeTracking'))
 const documentReviewOnly = computed(() => isDocumentReviewOnly(model.value))
 const documentReviewTracking = computed(() => documentReviewOnly.value
   || (liveDocumentApi.value?.getRevisionTrackingOverride() ?? documentRevisionState(model.value).tracking))
@@ -613,23 +655,32 @@ const documentReviewRevision = computed(() => {
   void model.value; void inputStateVersion.value
   return liveDocumentApi.value?.getModelRevision()
 })
-watch([() => model.value.id, () => props.studio, liveDocumentApi, inputStateActive], () => { documentReviewOpen.value = false }, { flush: 'sync' })
+watch([() => model.value.id, () => props.studio, liveDocumentApi, inputStateActive, canViewDocument, () => permissionContext.value.userId], () => { restoreReviewFocus = false; documentReviewOpen.value = false }, { flush: 'sync' })
+function closeReviewPanel() {
+  restoreReviewFocus = documentReviewOpen.value && !documentReviewDisabled.value
+  documentReviewOpen.value = false
+}
+function reviewPanelClosed() {
+  if (!restoreReviewFocus || documentReviewOpen.value) return
+  restoreReviewFocus = false
+  scheduleInputFocus(() => { if (!documentReviewOpen.value && !documentReviewDisabled.value) canvasRef.value?.focus() })
+}
 function reviewRibbonOperation(params: unknown): void {
   const api = liveDocumentApi.value
   if (!api || documentReviewDisabled.value) return
   const action = params && typeof params === 'object' && 'action' in params ? params.action : 'open'
-  if (!isDocumentReviewPanelAction(action)) return
+  if (!isDocumentReviewPanelAction(action) || documentReviewActionRequiresWrite(action) && reviewWritesDisabled.value) return
   if (action === 'toggle') {
-    if (documentReviewReadOnly.value || documentReviewOnly.value) return
     try { api.setLocalRevisionTracking(!documentReviewTracking.value) }
     catch (error) { notify(error instanceof Error ? error.message : '未能改变修订跟踪设置。') }
     return
   }
   const revision = api.getModelRevision()
+  restoreReviewFocus = false
   documentReviewOpen.value = true
   void nextTick(() => {
     if (documentReviewOpen.value && api === liveDocumentApi.value && !api.isDisposed && !documentReviewDisabled.value
-      && revision === api.getModelRevision()) documentReviewPanel.value?.invoke(action)
+      && (!documentReviewActionRequiresWrite(action) || !reviewWritesDisabled.value) && revision === api.getModelRevision()) documentReviewPanel.value?.invoke(action)
   })
 }
 
@@ -679,13 +730,19 @@ const fieldOpenHistoryGeneration = computed(() => {
 watch([() => liveDocumentApi.value, () => props.fieldCacheAdapter, () => model.value.id, fieldOpenHistoryGeneration], () => {
   if (pageSettingsOpen.value && !pageSettingsTargetCurrent()) setPageSettingsOpen(false, false)
 }, { flush: 'sync' })
+function commentRangeVisible(range: DocumentSelection) {
+  return resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
+    permissionTargetsForSelection(editingModel.value, range)).allowed
+}
+const canSubmitComment = computed(() => inputStateActive.value && !documentInputComposing.value && canComment.value
+  && !!commentDraftSelection.value && sameDocumentBlockHost(commentDraftHost.value, editingHost.value) && commentRangeVisible(commentDraftSelection.value))
 const canCreateComment = computed(() => {
   if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || editingHost.value?.kind === 'story' && storyLinkedToPrevious.value || !canComment.value || selectionCollapsed(selection.value)
-    || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment', permissionTargetsForSelection(editingModel.value, selection.value)).allowed) return false
+    || !commentRangeVisible(selection.value)) return false
   try { return documentCommentAnchorsForSelection(editingModel.value, selection.value).length > 0 }
   catch (error) { if (error instanceof RangeError || error instanceof TypeError) return false; throw error }
 })
-const deletableCommentIds = computed(() => Object.values(model.value.comments ?? {})
+const deletableCommentIds = computed(() => Object.values(visibleComments.value)
   .filter(comment => canComment.value && comment.messages[0]?.authorId === permissionContext.value.userId)
   .map(comment => comment.id))
 const activeTextBlock = computed(() => !selection.value.tableSelection && !legacyStoryActive.value ? blockAtPoint(editingModel.value, selection.value.focus) : undefined)
@@ -1077,9 +1134,16 @@ const insertModalAvailable = computed(() => modalKind.value === 'link'
   : pictureReplacementState.value.available)
 const structureInsertion = computed(() => {
   const { model: target, selection: range } = paragraphContext.value
+  if (!nativeDocumentProtectionAllows(model.value, 'edit')) return {
+    wrap: { available: false, reason: '文档保护不允许编辑高级块。' }, canOpenCallout: false, canOpenColumns: false,
+  }
   const wrap = documentWrapSelectionState(target, range)
   return { wrap, canOpenCallout: wrap.available || !!documentStructuredBlockAtSelection(target, range, 'callout'),
     canOpenColumns: wrap.available || !!documentStructuredBlockAtSelection(target, range, 'columns') }
+})
+const textControlInsertion = computed(() => {
+  const { model: target, selection: range } = paragraphContext.value
+  return !liveDocumentApi.value || range.tableSelection ? undefined : documentContentControlTextInsertionState(target, range)
 })
 const tableControlInsertion = computed(() => {
   const { model: target, selection: range } = paragraphContext.value
@@ -1124,7 +1188,7 @@ const ribbonTabs = computed(() => {
     freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
     printDisabled: printDisabled.value, permissionPanelDisabled: permissionPanelDisabled.value, findDisabled: searchDisabled.value || searchInputComposing.value,
     mailMergeDisabled: mailMergeDisabled.value,
-    reviewDisabled: documentReviewDisabled.value, reviewReadOnly: documentReviewReadOnly.value || documentReviewOnly.value,
+    reviewDisabled: documentReviewDisabled.value, reviewReadOnly: reviewWritesDisabled.value,
     reviewTracking: documentReviewTracking.value,
     shapes: {canInsert:shapeEditor.canInsert.value,shape:shapeEditor.selected.value,editable:shapeEditor.editable(),toolbarVisible:shapeEditor.toolbarVisible.value},
     latex: { visible: latexPanelOpen.value, disabled: latexReadOnly.value || latexComposing.value,
@@ -1161,7 +1225,7 @@ const ribbonTabs = computed(() => {
     flowBreakTargetDisabled: flowBreakTargetDisabled.value,
     tableInsertionDisabled: tableInsertionDisabled.value,
     structureInsertion: structureInsertion.value, chartInsertionDisabled: !chartEditor.canInsert.value,
-    tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
+    controlInsertionDisabled: !nativeDocumentProtectionAllows(model.value, 'edit'), textControlInsertion: textControlInsertion.value, tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
     imageInsertionDisabled: imageInsertionDisabled.value,
     codeInsertionDisabled: codeDialogComposing.value || !!paragraphContext.value.selection.tableSelection,
     pageSettingsDisabled: pageSettingsDisabled.value,
@@ -1233,7 +1297,7 @@ const ribbonTabs = computed(() => {
       canDeleteItem: deleteItem?.available ?? false,
       deleteItemDisabledReason: deleteItem?.reason,
     } : undefined,
-    commentsPanelOpen: commentsPanelOpen.value,
+    commentPanelDisabled: !canViewDocument.value || !inputStateActive.value, commentsPanelOpen: commentsPanelOpen.value,
     canCreateComment: canCreateComment.value,
     tableOfContents: { available: !editingHost.value && !legacyStoryActive.value && supportsDocumentTableOfContents(model.value), insertDisabled: !canInsertToc.value, selectedId: selectedTocId.value, editDisabled: !canEditSelectedToc.value,
       updateDisabled: !tocContextActionStates.value.update.available, updateReason: tocContextActionStates.value.update.reason,
@@ -1423,7 +1487,7 @@ watch(() => props.modelValue, (value) => {
   const normalizedSelection = sanitizeDocumentInputSelection(editingModel.value, sameDocument ? selection.value : { anchor: selection.value.anchor, focus: selection.value.focus })
   selection.value = editingHost.value ? normalizedSelection : normalizeDocumentHeadingSelection(model.value, normalizedSelection, headingVisibility.value)
   if (returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(model.value, returnBodySelection.value)
-  if (!sameDocument) { commentDraftSelection.value = undefined; commentDraftHost.value = undefined; commentDraftReference.value = ''; searchScopeSelection.value = undefined; searchInSelection.value = false }
+  if (!sameDocument) { searchScopeSelection.value = undefined; searchInSelection.value = false }
   paperSize.value = documentPaperSize(next.page)
   orientation.value = documentPageOrientation(next)
 }, { immediate: true })
@@ -1463,7 +1527,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
   const state = event.state
   const activeElement = workbenchRef.value?.ownerDocument.activeElement
   const controlInputFocused = !!activeElement?.closest('.content-control-overlay, .content-control-editor, .document-character-picker, .document-character-picker__variants, .document-character-picker__tone-menu')
-  const restoreFocus = !applyingOpenFieldCache && !applyingPageSetup && !applyingHeaderFooterOperation && !pageSettingsOpen.value
+  const restoreFocus = !searchPanelDispatch && !activeElement?.closest('.find-replace-toolbar') && !applyingOpenFieldCache && !applyingPageSetup && !applyingHeaderFooterOperation && !pageSettingsOpen.value
   const controlFocusReleased = () => !controlInputFocused || !activeElement?.isConnected
     && workbenchRef.value?.ownerDocument.activeElement === workbenchRef.value?.ownerDocument.body
   const current = () => {
@@ -1646,6 +1710,8 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
   if ((command.id === 'doc.command.horizontal-line' || command.id === 'doc.command.insert-divider')
     && command.afterBlockId === undefined && (selectionHasCode.value || !legacyStoryActive.value && selection.value.tableSelection)) return false
+  if ((command.id === 'doc.command.wrap-structured-block' || command.id === 'doc.command.wrap-column-group')
+    && !nativeDocumentProtectionAllows(model.value, 'edit')) return false
   if (isDocumentFontCommand(command) && fontAssetsDisabled.value) return false
   if (command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND && (!inputStateActive.value || documentInputComposing.value || editingHost.value || legacyStoryActive.value)) return false
   if ((editingHost.value || legacyStoryActive.value)
@@ -1854,6 +1920,7 @@ function applyCodeBlock(data: DocumentCodeBlockData) {
   if (execute(command)) codeBlockPanelOpen.value = false
 }
 function openStructurePanel(kind: 'quote' | 'callout' | 'columns', blockId?: string) {
+  if (!nativeDocumentProtectionAllows(model.value, 'edit') || editingDisabled.value) return
   const target = captureStructureTarget()
   if (!target) return
   const block = blockId ? findDocumentBlock(editingModel.value, blockId) : documentStructuredBlockAtSelection(editingModel.value, target.selection, kind)
@@ -1862,7 +1929,8 @@ function openStructurePanel(kind: 'quote' | 'callout' | 'columns', blockId?: str
 }
 function executeStructurePanelCommand(command: DocumentStructureCommand) {
   const dialog = structureDialog.value
-  if (!dialog || !structureTargetCurrent(dialog.target)) { notify('文档或高级块范围已变化，请重新打开设置。'); return }
+  if (!dialog?.open || !canEditContextSelection.value || !nativeDocumentProtectionAllows(model.value, 'edit')) return
+  if (!structureTargetCurrent(dialog.target)) { notify('文档或高级块范围已变化，请重新打开设置。'); return }
   if (execute(command)) structureDialog.value = { ...dialog, open: false }
 }
 function applyStructurePanel(value: DocumentStructurePanelValue) {
@@ -2141,7 +2209,6 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   returnBodySelection.value = position.host ? body ?? sanitizeDocumentInputSelection(source, selection.value) : undefined
   selection.value = cloneDocumentSelection(position.selection); activeContentControlId.value = undefined
   notesPanelOpen.value = false; documentContextMenu.value = undefined; activeTab.value = 'references'
-  searchScopeSelection.value = undefined; searchInSelection.value = false
   if (api && !api.setInputSelection(position.selection, undefined, position.host)) { syncCurrentInput(api); return }
   const session = api?.getInputState(), epoch = inputStateEpoch
   const positionCurrent = sameDocumentBlockHost(position.host, editingHost.value)
@@ -2414,7 +2481,7 @@ function selectSection(sectionId: string) {
   }
 }
 function insertContentControl(type: DocumentContentControlType | 'signature') {
-  if (!liveDocumentApi.value) return
+  if (!liveDocumentApi.value || editingDisabled.value || !nativeDocumentProtectionAllows(model.value, 'edit')) return
   if (legacyStoryActive.value) activateStoryBlockEditing()
   if (!inputStateActive.value || !canEditContextSelection.value || documentInputComposing.value) return
   const api = liveDocumentApi.value, source = model.value, host = editingHost.value && { ...editingHost.value }
@@ -2468,9 +2535,10 @@ function insertPageField(story: DocumentStoryKey, field: 'PAGE' | 'NUMPAGES') {
 function updateTitle() { if (!permissionContext.value.readOnly) { emit('update:fileName', documentTitle.value); publish(cloneDocument(model.value)) } }
 function saveDocument() { emit('save', { fileName: documentTitle.value, html: documentHtml(model.value), model: model.value }) }
 function toggleCommentsPanel() {
+  if (!inputStateActive.value || !canViewDocument.value) return
   commentsPanelOpen.value = !commentsPanelOpen.value
   if (commentsPanelOpen.value) paragraphSettingsPanelOpen.value = false
-  else { activeCommentId.value = ''; commentDraftSelection.value = undefined; commentDraftReference.value = ''; void nextTick(() => canvasRef.value?.focus()) }
+  else { activeCommentId.value = ''; scheduleInputFocus(() => { if (!documentDockOpen.value) canvasRef.value?.focus() }) }
 }
 function startAddComment() {
   if (!canCreateComment.value) {
@@ -2485,78 +2553,83 @@ function startAddComment() {
   activeCommentId.value = ''
   paragraphSettingsPanelOpen.value = false
   commentsPanelOpen.value = true
+  commentFocusRequest.value++
 }
 function commentActor() {
   const userId = permissionContext.value.userId
   return { ...permissionContext.value, userId, displayName: userId }
 }
-function commitCommentMutation(mutate: (next: DocumentModel) => void) {
-  if (!canComment.value || !inputStateActive.value || documentInputComposing.value) return false
-  const next = cloneDocument(model.value)
+function commitCommentMutation(edit: DocumentCommentEdit): string | undefined {
+  if (!canComment.value || !inputStateActive.value || documentInputComposing.value || !commentsPanelOpen.value) return
+  if (edit.kind !== 'create' && !Object.hasOwn(visibleComments.value, edit.commentId)) return
+  const api = liveDocumentApi.value, source = model.value
   try {
-    mutate(next)
-    publish(next)
-    return true
+    let next: DocumentModel, id: string | undefined
+    if (api) {
+      if (api.id !== source.id) return
+      const authoritative = api.getModel()
+      if (authoritative !== source && JSON.stringify(authoritative) !== JSON.stringify(source)) return
+      const revision = api.getModelRevision()
+      const result = api.editThreadComment(edit, revision)
+      if (!result?.changed || !result.commentId || api !== liveDocumentApi.value || !inputStateActive.value
+        || api.id !== model.value.id || api.getModelRevision() !== revision + 1) return
+      next = api.getModel()
+      id = result.commentId
+    } else {
+      next = cloneDocument(source)
+      id = applyDocumentCommentEdit(next, edit, commentActor())
+      next.modified = true
+    }
+    model.value = next
+    emit('update:modelValue', next)
+    emit('document-change', next)
+    return id
   } catch (error) {
     notify(error instanceof Error ? error.message : String(error))
-    return false
   }
 }
 function createComment(text: string) {
   const range = commentDraftSelection.value
   const host = commentDraftHost.value
-  if (!range || !canComment.value || !sameDocumentBlockHost(host, editingHost.value)) return false
+  if (!range || !canSubmitComment.value) return false
   let referenceCurrent = false
   try { referenceCurrent = selectedPlainText(editingModel.value, range) === commentDraftReference.value && documentCommentAnchorsForSelection(editingModel.value, range).length > 0 }
   catch (error) { if (!(error instanceof RangeError || error instanceof TypeError)) throw error }
   if (!referenceCurrent) {
     notify(createRibbonTranslator(officeLocale.value, 'doc')('doc.comments.selection-changed', 'The selected text changed. Select it again before commenting'))
-    commentDraftSelection.value = undefined
-    commentDraftReference.value = ''
+    clearCommentDraft()
     return false
   }
-  let commentId = ''
-  const committed = commitCommentMutation(next => {
-    const scoped = host ? documentModelForBlockHost(next, host, true) : next
-    commentId = createDocumentThreadComment(scoped, range, text, commentActor()).id
-    if (host) applyDocumentBlockHostModel(next, host, scoped)
-  })
-  if (committed) {
-    commentDraftSelection.value = undefined
-    commentDraftHost.value = undefined
-    commentDraftReference.value = ''
+  const commentId = commitCommentMutation({ kind: 'create', selection: range, host, text })
+  if (!commentId) return false
+  if (commentDraftSelection.value === range) {
+    clearCommentDraft()
     activeCommentId.value = commentId
-    selection.value = collapsedSelection(range.focus)
-    void nextTick(() => canvasRef.value?.focus())
+    if (sameDocumentBlockHost(host, editingHost.value) && JSON.stringify(range) === JSON.stringify(selection.value)) {
+      onSelection(collapsedSelection(range.focus))
+      scheduleInputFocus(() => canvasRef.value?.focus())
+    }
   }
-  return committed
+  return true
 }
 function replyToComment(commentId: string, text: string, mentions: readonly { userId: string; label: string }[] = []) {
-  if (!canDocumentPermission('comment')) return false
-  return commitCommentMutation(next => { replyToDocumentThreadComment(next, commentId, text, commentActor(), new Date().toISOString(), mentions) })
+  return !!commitCommentMutation({ kind: 'reply', commentId, text, mentions })
 }
 function editComment(commentId: string, messageId: string, text: string) {
-  if (!canDocumentPermission('comment')) return false
-  return commitCommentMutation(next => { editDocumentCommentMessage(next, commentId, messageId, text, commentActor()) })
+  return !!commitCommentMutation({ kind: 'edit', commentId, messageId, text })
 }
 function removeComment(commentId: string) {
-  if (!deletableCommentIds.value.includes(commentId) || !canDocumentPermission('comment')) return
-  commitCommentMutation(next => { deleteDocumentThreadComment(next, commentId, commentActor()) })
-  if (!model.value.comments?.[commentId]) activeCommentId.value = ''
+  if (deletableCommentIds.value.includes(commentId) && commitCommentMutation({ kind: 'delete', commentId }) && activeCommentId.value === commentId) activeCommentId.value = ''
 }
 function removeCommentMessage(commentId: string, messageId: string) {
-  if (!canDocumentPermission('comment')) return
-  commitCommentMutation(next => { deleteDocumentCommentMessage(next, commentId, messageId, commentActor()) })
-  if (!model.value.comments?.[commentId]) activeCommentId.value = ''
+  if (commitCommentMutation({ kind: 'deleteMessage', commentId, messageId }) && !model.value.comments?.[commentId] && activeCommentId.value === commentId) activeCommentId.value = ''
 }
 function resolveComment(commentId: string, resolved: boolean) {
-  if (!canDocumentPermission('comment')) return
-  commitCommentMutation(next => { setDocumentThreadCommentResolved(next, commentId, resolved, commentActor()) })
-  if (resolved && activeCommentId.value === commentId) activeCommentId.value = ''
+  if (commitCommentMutation({ kind: 'resolve', commentId, resolved }) && resolved && activeCommentId.value === commentId) activeCommentId.value = ''
 }
 function selectComment(commentId: string) {
   if (!commentId) { activeCommentId.value = ''; return }
-  let comment = model.value.comments?.[commentId]
+  let comment = visibleComments.value[commentId]
   if (!comment) return
   const host = comment.anchor[0] && documentBlockHostForId(model.value, comment.anchor[0].blockId)
   if (!sameDocumentBlockHost(host, editingHost.value)) {
@@ -3338,7 +3411,8 @@ function cancelContentSearch(status = '') {
 function refreshContentSearch() {
   cancelContentSearch()
   searchResult.value = { matches: [], error: '' }
-  if (!inputStateActive.value || !showFind.value || !searchText.value || searchInputComposing.value || documentInputComposing.value) return
+  if (searchDisabled.value || !showFind.value || !searchText.value || searchInputComposing.value
+    || searchInSelection.value && !searchScopeSelection.value) return
   const epoch = searchEpoch, source = model.value, api = liveDocumentApi.value
   const owner = api?.getModel(), revision = api?.getModelRevision(), history = api?.getHistoryGeneration(), permission = permissionContext.value
   const query = searchText.value, host = searchHost.value ? { ...searchHost.value } : undefined
@@ -3346,7 +3420,7 @@ function refreshContentSearch() {
     locale: officeLocale.value.replaceAll('_', '-'), selection: searchInSelection.value && searchScopeSelection.value ? cloneDocumentSelection(searchScopeSelection.value) : undefined,
     permissionContext: permission }
   const abort = new AbortController(); searchAbort = abort; searchBusy.value = true; searchProgress.value = 0
-  const current = () => epoch === searchEpoch && !abort.signal.aborted && inputStateActive.value && showFind.value
+  const current = () => epoch === searchEpoch && !abort.signal.aborted && !searchDisabled.value && showFind.value
     && source === model.value && api === liveDocumentApi.value && permission === permissionContext.value
     && !searchInputComposing.value && !documentInputComposing.value
     && (!api || api.id === source.id && api.getModel() === owner && api.getModelRevision() === revision && api.getHistoryGeneration() === history)
@@ -3363,14 +3437,14 @@ function refreshContentSearch() {
 }
 watch([model, () => liveDocumentApi.value, showFind, searchText, searchCaseSensitive, searchWholeWord, searchScope,
   searchInSelection, searchScopeSelection, () => searchHost.value ? documentBlockHostId(searchHost.value) : '',
-  officeLocale, permissionContext, searchInputComposing, documentInputComposing,
+  officeLocale, permissionContext, searchInputComposing, searchDisabled,
   () => { void inputStateVersion.value; const api = liveDocumentApi.value; return api && !api.isDisposed ? api.getModelRevision() : undefined },
 ], refreshContentSearch, { immediate: true, flush: 'sync' })
 
 function currentSearchMatchIndex() {
   return documentSearchMatchIndex(searchMatches.value, selection.value, editingHost.value)
 }
-function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxiliaryBlockHost, stored = false): boolean {
+function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxiliaryBlockHost, stored = false, focusCanvas = true): boolean {
   if (searchDisabled.value || searchInputComposing.value) return false
   const source = model.value, api = liveDocumentApi.value
   const scoped = host ? (stored ? documentModelForStoredBlockHost : documentModelForBlockHost)(source, host) : source
@@ -3414,13 +3488,16 @@ function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxili
       || !sameDocumentBlockHost(host, editingHost.value) || JSON.stringify(selection.value) !== JSON.stringify(range)) return
     const latest = api?.getInputState()
     if (api && (!state?.valid || !latest?.valid || state.generation !== latest.generation || state.modelRevision !== api.getModelRevision())) return
-    canvasRef.value?.scrollToBlock(range.focus.cellBlockId ?? range.focus.blockId); canvasRef.value?.focus()
+    canvasRef.value?.scrollToBlock(range.focus.cellBlockId ?? range.focus.blockId)
+    if (focusCanvas) canvasRef.value?.focus()
   })
   return true
 }
 function selectSearchMatch(match: DocumentContentSearchMatch) {
-  if (!searchMatches.value.some(current => current.key === match.key && current.matchedText === match.matchedText)) return
-  try { activateSearchSelection(pointForMatch(match), match.host) }
+  if (!showFind.value || searchDisabled.value || searchBusy.value || searchInputComposing.value) return
+  const current = searchMatches.value.find(current => current.key === match.key && current.matchedText === match.matchedText)
+  if (!current) return
+  try { fromSearchPanel(() => activateSearchSelection(pointForMatch(current), current.host, false, false)) }
   catch (error) { searchActionError.value = error instanceof Error ? error.message : String(error) }
 }
 function navigateSearch(direction: -1 | 1) {
@@ -3433,14 +3510,15 @@ function findPrevious() { navigateSearch(-1) }
 function findLabel(key: string, fallback: string) { return createRibbonTranslator(officeLocale.value, 'doc')(`document.search.${key}`, fallback) }
 function replaceCurrent() {
   const match = searchMatches.value[currentSearchMatchIndex()]
-  if (!match) { findNext(); return }
-  replaceSearchMatches([match])
+  if (!match?.replaceable) return
+  fromSearchPanel(() => replaceSearchMatches([match]))
 }
 function replaceAll() {
-  replaceSearchMatches(searchMatches.value)
+  fromSearchPanel(() => replaceSearchMatches(searchMatches.value, true))
 }
-function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[]) {
-  if (!matches.length || searchDisabled.value || searchBusy.value || searchInputComposing.value) return
+function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[], focusQuery = false) {
+  if (!showFind.value || !matches.some(match => match.replaceable) || searchDisabled.value || searchBusy.value || searchInputComposing.value
+    || searchInSelection.value && !searchScopeSelection.value) return
   const source = model.value, api = liveDocumentApi.value
   try {
     searchActionError.value = ''
@@ -3451,24 +3529,28 @@ function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[]) {
           selection: searchInSelection.value ? searchScopeSelection.value : undefined })
       if (api !== liveDocumentApi.value || api.id !== model.value.id || !inputStateActive.value) return
       searchFeedback.value = { success: result.success, failure: result.failure }
-      if (result.selectionCurrent) {
-        model.value = api.getModel(); syncCurrentInput(api)
-        if (result.selection) activateSearchSelection(result.selection, result.host)
-      }
+      if (!result.selectionCurrent) return
+      model.value = api.getModel(); syncCurrentInput(api)
+      if (result.selection) activateSearchSelection(result.selection, result.host, false, false)
     } else {
       const result = prepareDocumentContentSearchReplacement(source, matches, replaceText.value, permissionContext.value)
       if (source !== model.value || api !== liveDocumentApi.value || !inputStateActive.value) return
       if (result.changed) publish(result.model)
       searchFeedback.value = { success: result.success, failure: result.failure }
-      if (result.changed && result.selection) activateSearchSelection(result.selection, result.host)
+      if (result.changed && result.selection) activateSearchSelection(result.selection, result.host, false, false)
     }
+    if (focusQuery) scheduleInputFocus(() => {
+      if (showFind.value && !searchDisabled.value && !searchInputComposing.value) searchPanelRef.value?.focus('query')
+    })
   } catch (error) {
     searchActionError.value = error instanceof Error ? error.message : String(error)
   }
 }
 function closeFind() {
   if (searchInputComposing.value) return
-  showFind.value = false; scheduleInputFocus(() => canvasRef.value?.focus())
+  if (!showFind.value) return
+  showFind.value = false
+  scheduleInputFocus(() => { if (!showFind.value && !searchDisabled.value) canvasRef.value?.focus() })
 }
 const clipboardPermissions = computed(() => documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value
   ? { copy: false, cut: false }
@@ -3883,7 +3965,6 @@ function closeStory(refocus = true): boolean {
   tableProperties.value = undefined
   documentContextMenu.value = undefined
   clipboardRequest++; abortPictureImageRead()
-  searchScopeSelection.value = undefined; searchInSelection.value = false
   if (activeTab.value === 'header-footer' || activeTab.value === 'table' || activeTab.value === 'content-control') validTabAfterHeaderFooter()
   const restoredSelection = cloneDocumentSelection(selection.value)
   if (inputStateActive.value && api?.getInputState() && !api.setInputSelection(restoredSelection)) { syncCurrentInput(api); return false }
@@ -3964,7 +4045,6 @@ watch(() => {
 watch(editingHost, (host, previous) => {
   if (sameDocumentBlockHost(host, previous)) return
   if (!applyingInputState) standalonePendingMarks.value = {}
-  searchScopeSelection.value = undefined; searchInSelection.value = false
   documentContextMenu.value = undefined
   if (tableProperties.value && !sameDocumentBlockHost(tableProperties.value.host, host)) tableProperties.value = undefined
 }, { flush: 'sync' })
@@ -4322,7 +4402,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.operation.insert-column-group': {
       const count = params && typeof params === 'object' && 'columnCount' in params ? params.columnCount : undefined
       if (typeof count === 'number' && Number.isInteger(count) && count >= 2 && count <= 5) execute({ id: 'doc.command.wrap-column-group', columnCount: count })
-      else openStructurePanel('columns')
+      else if (params === undefined) openStructurePanel('columns')
       break
     }
     case 'doc.operation.edit-code-font':
@@ -4382,7 +4462,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     }
     case 'doc.operation.insert-content-control':
       if (typeof params === 'string' && ['text', 'richText', 'checkbox', 'date', 'dropDownList', 'comboBox', 'picture', 'signature', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(params)) insertContentControl(params as DocumentContentControlType | 'signature')
-      else insertContentControl('richText')
+      else if (params === undefined) insertContentControl('richText')
       break
     case 'doc.command.open-selected-sdt-properties':
       openContentControlProperties()
@@ -4497,7 +4577,7 @@ function onRibbonExecute(id: string, params?: unknown) {
       break
     case 'doc.operation.toggle-find':
       if (searchInputComposing.value) break
-      if (showFind.value) { showFind.value = false; break }
+      if (showFind.value) { closeFind(); break }
       openSearchPanel('query')
       break
     case 'ui.operation.open-find-dialog': openSearchPanel('query'); break
@@ -4552,7 +4632,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       @context-command="(key, commandId, params) => selectDocumentContextMenuItem({ key, commandId, params }, featureSearchTarget)"
       @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="onRibbonExecute">
       <template #tab-extra>
-        <DocumentFindReplacePanel v-if="showFind" ref="searchPanelRef" v-model:query="searchText" v-model:replacement="replaceText"
+        <DocumentFindReplacePanel v-if="showFind && canViewDocument" ref="searchPanelRef" v-model:query="searchText" v-model:replacement="replaceText"
           v-model:case-sensitive="searchCaseSensitive" v-model:whole-word="searchWholeWord" v-model:in-selection="searchInSelection" v-model:scope="searchScope"
           :matches="searchMatches" :selected-index="currentSearchMatchIndex()" :disabled="searchDisabled" :selection-available="!selectionCollapsed(selection)"
           :can-replace-current="canReplaceCurrentSearch" :can-replace-all="canReplaceAllSearch" :error="searchActionError || searchResult.error" :result="searchFeedback" :label="findLabel"
@@ -4603,11 +4683,11 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
               :line-metrics="paragraphSettingsLineMetrics" :selection-key="paragraphSettingsSelectionKey" :read-only="paragraphFormattingDisabled" @apply="applyParagraphSettings" @update:open="setParagraphSettingsPanelOpen" />
           </aside>
           <aside v-else-if="commentsPanelOpen" class="document-comments-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.comments.title', 'Comments')">
-            <DocumentCommentsPanel
-              :comments="model.comments ?? {}"
+            <DocumentCommentsPanel :key="permissionContext.userId" :create-focus-request="commentDraftSelection ? commentFocusRequest : undefined"
+              :comments="visibleComments"
               :current-user-id="permissionContext.userId"
               :can-comment="canComment"
-              :can-create="!!commentDraftSelection && canComment"
+              :can-create="canSubmitComment"
               :can-start-create="canCreateComment"
               :deletable-comment-ids="deletableCommentIds"
               :selected-comment-id="activeCommentId"
@@ -4674,10 +4754,10 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
         <Button type="primary" :disabled="insertModalComposing || !insertModalAvailable" @click="confirmModal">{{ t('common.apply', '应用') }}</Button>
       </template>
     </Modal>
-    <DocumentReviewPanel ref="documentReviewPanel" v-model:open="documentReviewOpen" :document-api="liveDocumentApi"
+    <DocumentReviewPanel ref="documentReviewPanel" :open="documentReviewOpen" @update:open="open => { if (!open) closeReviewPanel() }" :document-api="liveDocumentApi"
       :model-revision="documentReviewRevision" :user-id="permissionContext.userId ?? 'local-user'" :read-only="documentReviewReadOnly"
       :navigation-disabled="documentReviewDisabled || legacyStoryActive" :selection="legacyStoryActive ? undefined : selection" :host="editingHost"
-      @navigate="(next, host) => activateSearchSelection(next, host, !!host)" @closed="scheduleInputFocus(() => canvasRef?.focus())" />
+      @navigate="(next, host) => activateSearchSelection(next, host, !!host)" @closed="reviewPanelClosed" />
     <DocumentSpellingPanel v-model:open="spellingOpen" v-bind="spellingPanelProps" v-on="spellingPanelEvents" />
     <DocumentMailMergePanel :open="mailMergeOpen" :document-api="liveDocumentApi" :selection="mailMergeSelection" :host="mailMergeHost"
       :read-only="mailMergeReadOnly" :after-close="mailMerge.closed" :output-busy="mailMergeBusy" :output-progress="mailMergeProgress"
@@ -4719,7 +4799,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
     <DocumentSectionSettingsPanel v-model:open="sectionSettingsPanelOpen" :section-id="headerFooterSectionId" :setup="activeSectionSetup" :section-options="sectionOptions" @apply="applySectionSettings" @select-section="selectSection" />
     <DocumentCodeBlockPanel v-model:open="codeBlockPanelOpen" :initial="codeDialogData" :initial-focus="codeDialogFocus" @apply="applyCodeBlock" @composition-change="value => codeDialogComposing = value" @closed="closeStructureDialog(codeDialogTarget)" />
     <DocumentStructuredBlockPanel v-if="structureDialog" :open="structureDialog.open" :kind="structureDialog.kind" :block="structureDialog.block"
-      :read-only="!canEditContextSelection || documentInputComposing" @submit="applyStructurePanel" @command="executeStructurePanelCommand"
+      :read-only="!structureDialog.open || !canEditContextSelection || !structureTargetCurrent(structureDialog.target)" @submit="applyStructurePanel" @command="executeStructurePanelCommand"
       @update:open="open => { if (structureDialog) structureDialog = { ...structureDialog, open } }" @closed="closeStructureDialog(structureDialog?.target)" />
     <DocumentLatexPanel ref="latexPanelRef" :host="workbenchRef" :open="latexPanelOpen" :initial="latexDialogData" :initial-source="latexDialogSource" :editor-key="latexEditorKey" :compact="workbenchWidth <= 640" :readonly="latexReadOnly"
       :error="latexError || (latexPanelOpen && !latexTargetCurrent ? t('document.latex.stale') : '')"

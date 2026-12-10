@@ -540,6 +540,23 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   }
 })
 
+test('moving the caret outside an open column settings draft disables submission but not cancel', async () => {
+  await page.evaluate(() => {
+    window.documentStructuredFixture.select('columns-three-p-0')
+    window.documentStructuredFixture.operation('doc.operation.edit-structured-block', { blockId: 'columns-three' })
+  })
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('spinbutton', { name: '栏间距', exact: true }).fill('35')
+  const before = await page.evaluate(() => window.documentStructuredFixture.snapshot()), stack = await history()
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p'))
+  await expect(dialog.getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(dialog).toBeHidden()
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot()), before)
+  assert.deepEqual(await history(), stack)
+})
+
 test('structured properties keep ant controls in both themes and return focus after applying a current edit', async () => {
   for (const dark of [false, true]) {
     await page.evaluate(dark => window.documentStructuredFixture.dark(dark), dark)

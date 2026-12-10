@@ -123,6 +123,11 @@ test('complete-block insertion follows the live container and rejects partial te
   const reverse = { anchor: copy(full.focus), focus: copy(full.anchor) }
   assert.deepEqual(insertion.documentContentControlInputForSelection(value, 'group', reverse).blockRange, input.blockRange)
   const partial = copy(full); partial.anchor.offset = 1
+  for (const range of [full, reverse]) assert.deepEqual(insertion.documentContentControlTextInsertionState(value, range), { inline: false, block: true })
+  assert.deepEqual(insertion.documentContentControlTextInsertionState(value, partial), { inline: false, block: false })
+  const caret = { ...full.anchor, offset: 1 }
+  assert.deepEqual(insertion.documentContentControlTextInsertionState(value, { anchor: caret, focus: caret }), { inline: true, block: true })
+  assert.deepEqual(insertion.documentContentControlTextInsertionState(value, { anchor: full.anchor, focus: caret }), { inline: true, block: false })
   assert.throws(() => insertion.documentContentControlInputForSelection(value, 'richText', partial), /完整内容/)
   const first = target(value, 'table-p0-0'), last = target(value, 'table-p0-1')
   assert.throws(() => insertion.documentContentControlInputForSelection(value, 'group', {

@@ -32,7 +32,8 @@ export function usePdfFind(
   const matchCase = ref(false)
   const wholeWord = ref(false)
   const outcome = shallowRef<SearchOutcome>()
-  const index = ref(-1)
+  const index = ref(-1), selectionRequest = ref(0)
+  let choiceEpoch = 0
   const busy = ref(false)
   const error = ref('')
   const replacing = ref(false)
@@ -60,12 +61,13 @@ export function usePdfFind(
   }
 
   function choose(position: number): boolean {
-    const result = outcome.value, next = result?.matches[position]
+    const epoch = ++choiceEpoch, result = outcome.value, next = result?.matches[position]
     if (!next || !canView.value || !document().can('view')) return false
     const pdf = document(), fromRevision = revision.value, user = currentUser()
-    if (!navigate(next.pageId) || outcome.value !== result || pdf !== document() || fromRevision !== revision.value
+    if (!navigate(next.pageId) || epoch !== choiceEpoch || currentId.value !== next.pageId || outcome.value !== result || pdf !== document() || fromRevision !== revision.value
       || user !== currentUser() || !canView.value || !pdf.can('view')) return false
     index.value = position
+    selectionRequest.value++
     return true
   }
 
@@ -95,7 +97,7 @@ export function usePdfFind(
   }
 
   function step(direction: 1 | -1): boolean {
-    if (busy.value || replacing.value || !open.value) return false
+    if (busy.value || replacing.value || !open.value || !canView.value || !query.value.trim()) return false
     const total = outcome.value?.matches.length ?? 0
     if (total) return choose(index.value < 0 ? firstPdfFindHit(outcome.value!.matches, document().getPages(), currentId.value, direction)
       : (index.value + direction + total) % total)
@@ -200,6 +202,6 @@ export function usePdfFind(
   }, { flush: 'sync' })
 
   onScopeDispose(() => { stopReplacement(); clear() })
-  return { open, query, matchCase, wholeWord, outcome, index, busy, error, rectangles, step,
+  return { open, query, matchCase, wholeWord, outcome, index, selectionRequest, busy, error, rectangles, step,
     replaceOpen, replacement, replacing, replaced, replaceError, replace, cancelReplacement }
 }

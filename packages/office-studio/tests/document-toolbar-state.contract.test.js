@@ -395,6 +395,18 @@ test('insert media and adjacent menus expose the selection capabilities of their
     const denied = items(patch).find(item => item.id === 'doc-controls')
     assert.ok(denied.disabled && denied.children.every(child => child.disabled))
   }
+  for (const [textControlInsertion, blocked] of [
+    [{ inline: true, block: false }, ['repeatingSection', 'group']],
+    [{ inline: false, block: true }, ['picture', 'signature', 'checkbox', 'comboBox', 'dropDownList', 'date']],
+  ]) {
+    const menu = items({ textControlInsertion }).find(item => item.id === 'doc-controls')
+    assert.equal(menu.disabled, false)
+    assert.deepEqual(menu.children.filter(child => child.disabled).map(child => child.params), blocked)
+  }
+  for (const patch of [{ textControlInsertion: { inline: false, block: false } }, { controlInsertionDisabled: true }]) {
+    const menu = items(patch).find(item => item.id === 'doc-controls')
+    assert.ok(menu.disabled && menu.children.every(child => child.disabled))
+  }
   const ordinary = items({}).find(item => item.id === 'doc-controls')
   assert.equal(ordinary.params, 'richText')
   assert.ok(ordinary.children.every(child => !child.disabled))

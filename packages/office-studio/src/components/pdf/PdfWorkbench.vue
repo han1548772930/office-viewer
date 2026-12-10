@@ -9,7 +9,9 @@ import { pdfServerUnitsFor } from '../../api/pdf-server-facade.ts'
 import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObjectInput, type PdfPoint, type PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
 import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
-import { pdfDestinationView, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
+import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
+import type { PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
+import { pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import { viewWheelZoomRatio } from '../../domain/view-zoom.ts'
 import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
@@ -52,7 +54,7 @@ import PdfPageFilesDialog from './PdfPageFilesDialog.vue'
 import PdfPageFrameDialog from './PdfPageFrameDialog.vue'
 import PdfPageNumberDialog from './PdfPageNumberDialog.vue'
 import PdfPageOutline from './PdfPageOutline.vue'
-import { usePdfPanelReveal } from './use-pdf-panel-reveal.ts'
+import { pdfRangeScrollDelta, usePdfPanelReveal } from './use-pdf-panel-reveal.ts'
 import PdfPageOrganizer from './PdfPageOrganizer.vue'
 import PdfOutlineEditDialog from './PdfOutlineEditDialog.vue'
 import PdfPageThumbnails from './PdfPageThumbnails.vue'
@@ -131,6 +133,15 @@ const pages = shallowRef<readonly PdfPage[]>([])
 const visibleTextPages = shallowRef<readonly PdfPage[]>([])
 const outline = shallowRef<ReturnType<FPdf['getOutline']>>([])
 const sourceInformation = shallowRef<ReturnType<FPdf['getInformation']>['source']>(null)
+const labelChoices = computed(() => {
+  const labels = sourceInformation.value?.pageLabels
+  if (!labels) return undefined
+  const choices = pages.value.map((page, index) => {
+    const caption = pdfPageCaption(page, index, labels)
+    return { value: page.id, label: caption.title, custom: caption.text !== String(index + 1) }
+  })
+  return choices.some(choice => choice.custom) ? choices : undefined
+})
 const currentId = ref('')
 const revision = ref(0)
 const name = ref('')
@@ -192,10 +203,10 @@ const pageLinks = computed(() => {
 const findBar = ref<{ focus(): void; isComposing(): boolean }>()
 const canSearch = computed(() => canView.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.search, unitId.value).length)
 const { open: findOpen, query: findQuery, wholeWord: findWholeWord, matchCase: findMatchCase, outcome: findOutcome,
-  index: findIndex, busy: findBusy, error: findError, rectangles: findRectangles, step: stepFind,
+  index: findIndex, selectionRequest: findSelectionRequest, busy: findBusy, error: findError, rectangles: findRectangles, step: stepFind,
   replaceOpen, replacement, replacing, replaced, replaceError, replace, cancelReplacement } = usePdfFind(
   () => props.pdf, revision, canSearch, () => props.studio.currentUserId, currentId, queue,
-  id => execute(actions.goToPage, { pageId: id }), canEditContent,
+  id => execute(actions.goToPage, { pageId: id, preserveScroll: id === currentId.value && !!continuous.value }), canEditContent,
 )
 const { request: printDialog, busy: printing, error: printError, ready: printReady, open: openPrintDialog,
   cancel: cancelPrint, closed: restorePrintFocus, print, quickPrint } = usePdfPrint(
@@ -226,10 +237,11 @@ const form = usePdfFormFill({
   pdf: () => props.pdf, studio: () => props.studio, revision, pageId: currentId, enabled: canFillForms, active: fillMode,
   permitted: () => props.pdf.can('fill'),
   visible: () => canView.value && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
+  navigationLocked: () => actionLocked(actions.goToPage),
   navigate: pageId => execute(actions.goToPage, { pageId }), focus, captureFocus: captureWorkbenchFocus, report,
   stopOtherTools: () => { redactions.stopDrawing(); objectMode.value = null; cancelLink(false); annotation.stop(); annotationPanelOpen.value = false; findOpen.value = false; text.clear() },
 })
-const { fields: formFields, pageFields: pageFormFields, editableFields, selected: activeField, draft: fieldDraft,
+const { fields: formFields, navigationFields: formNavigationFields, pageFields: pageFormFields, editableFields, selected: activeField, draft: fieldDraft,
   focusRequest: fieldFocusRequest, properties: formProperties, error: formError, composing: fieldComposing } = form
 const formDesignEnabled = computed(() => canEditContent.value && canView.value
   && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false)
@@ -574,7 +586,7 @@ const inlineTableCell = computed(() => {
   return index >= 0 ? { row: Math.floor(index / body.columnCount), column: index % body.columnCount } : undefined
 })
 const activeCanvasTools = computed(() => ({
-  highlights: findRectangles.value, links: pageLinks.value, pageNumber: linkedPageNumber,
+  highlights: findRectangles.value, links: pageLinks.value, pageNumber: linkedPageNumber, followDisabled: linkFollowDisabled,
   drawingRegion: redactionDrawing.value ? 'redact' as const : drawingLink.value ? 'link' as const : designDrawing.value ? 'form' as const : undefined,
   selectionRegion: linkDialog.value?.rectangle, editableLinks: canEditContent.value,
   updateLink: canEditContent.value && !actionLocked(actions.editLink), removeLink: canEditContent.value && !actionLocked(actions.removeLink),
@@ -620,13 +632,13 @@ function canvasTools(pageId: string) {
 // enters the neighbor Canvas. Failed IME commits leave the original page active.
 async function activateCanvasPage(pageId: string): Promise<boolean> {
   if (pageId === currentId.value) return !modalOpen.value && canView.value
-  if (handEnabled() || modalOpen.value) return false
+  if (handEnabled() || modalOpen.value || actionLocked(actions.goToPage)) return false
   const pdf = props.pdf, studio = props.studio, userId = studio.currentUserId
-  if (!pick(pageId, true, false)) return false
+  if (!execute(actions.goToPage, { pageId, preserveScroll: true })) return false
   const acceptedRevision = revision.value
   await nextTick()
   return props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === userId
-    && currentId.value === pageId && revision.value === acceptedRevision && canView.value && !modalOpen.value
+    && currentId.value === pageId && revision.value === acceptedRevision && pdf.getRevision() === acceptedRevision && commandHost.current() && !modalOpen.value
 }
 
 function setScrollTop(top: number, left?: number): void {
@@ -659,6 +671,7 @@ watch([layout, scrollRequest], () => {
 function onScroll(): void {
   const element = viewport.value
   if (!element) return
+  const previousTop = scrollTop.value
   scrollTop.value = element.scrollTop
   scrollLeft.value = element.scrollLeft
   const controlled = controlledScrollTop === element.scrollTop
@@ -666,9 +679,16 @@ function onScroll(): void {
   if (controlled || !continuous.value || grabbing.value || modalOpen.value) return
   const index = pdfPageIndexAt(continuous.value.frames, pdfReadingPosition(element.scrollTop, element.clientHeight))
   const page = pages.value[index]
-  if (page && !pick(page.id, true, false)) {
-    const active = continuous.value.frames[selectedIndex.value]
-    if (active) setScrollTop(Math.max(0, active.top - PDF_PAGE_PADDING))
+  if (!page || page.id === currentId.value) return
+  const owner = canvasInteractionOwner.value, previous = currentId.value, request = scrollRequest.value
+  if ((actionLocked(actions.goToPage) || !execute(actions.goToPage, { pageId: page.id, preserveScroll: true }))
+    && owner === canvasInteractionOwner.value && previous === currentId.value && viewport.value === element && request === scrollRequest.value) {
+    const frames = continuous.value?.frames
+    const active = frames?.[selectedIndex.value]
+    if (frames && active) {
+      const previousPage = frames[pdfPageIndexAt(frames, pdfReadingPosition(previousTop, element.clientHeight))]
+      setScrollTop(previousPage?.id === active.id ? previousTop : Math.max(0, active.top - PDF_PAGE_PADDING))
+    }
   }
 }
 
@@ -701,8 +721,10 @@ function navigate(index: number): boolean {
 
 function navigateDestination(targetPage: PdfPage, destination: PdfDestination): boolean {
   const originalPdf = props.pdf, originalStudio = props.studio, originalUser = originalStudio.currentUserId
+  const sourcePage = currentId.value, sourceRequest = scrollRequest.value, sourceLayout = layout.value
   if (!prepareCurrentInput()) return false
-  if (props.pdf !== originalPdf || props.studio !== originalStudio || originalStudio.currentUserId !== originalUser || originalStudio.isDisposed) return false
+  if (props.pdf !== originalPdf || props.studio !== originalStudio || originalStudio.currentUserId !== originalUser || originalStudio.isDisposed
+    || currentId.value !== sourcePage || scrollRequest.value !== sourceRequest || layout.value !== sourceLayout) return false
   const pdf = props.pdf, studio = props.studio, userId = studio.currentUserId, before = revision.value
   const element = viewport.value
   const page = pages.value.find(entry => entry.id === targetPage.id)
@@ -713,24 +735,26 @@ function navigateDestination(targetPage: PdfPage, destination: PdfDestination): 
   const preservedX = paper ? (viewportBox.left + PDF_PAGE_PADDING - paper.left) / oldScale : 0
   const preservedY = paper ? (viewportBox.top + PDF_PAGE_PADDING - paper.top) / oldScale : 0
   if (view.zoom !== undefined && !execute(actions.setZoom, { zoom: view.zoom })) return false
-  if (props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== userId || revision.value !== before || !canView.value) return false
-  if (!pick(page.id)) return false
+  if (props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== userId || revision.value !== before || !commandHost.current()
+    || currentId.value !== sourcePage || scrollRequest.value !== sourceRequest || layout.value !== sourceLayout || modalOpen.value
+    || pdf.getRevision() !== before || view.zoom !== undefined && zoom.value !== view.zoom) return false
+  if (!pick(page.id, false, false)) return false
   scrollRequest.value++
   const request = scrollRequest.value, expectedZoom = zoom.value, expectedLayout = layout.value
   void nextTick(() => {
     if (props.pdf !== pdf || props.studio !== studio || studio.isDisposed || studio.currentUserId !== userId
       || revision.value !== before || scrollRequest.value !== request || currentId.value !== page.id
       || zoom.value !== expectedZoom || layout.value !== expectedLayout || viewport.value !== element
-      || !element.isConnected || modalOpen.value || !canView.value) return
+      || !element.isConnected || modalOpen.value || !commandHost.current() || pdf.getRevision() !== before) return
     const target = activePaper()?.getBoundingClientRect()
     if (!target) return
     const bounds = element.getBoundingClientRect(), scale = target.width / (page.rotation % 180 ? page.height : page.width)
+    const surplus = pdfFitSurplus(destination, page.rotation, target, { width: element.clientWidth, height: element.clientHeight }, PDF_PAGE_PADDING)
     const left = element.scrollLeft + target.left - bounds.left - PDF_PAGE_PADDING
       + (view.x === null ? preservedX * scale : Math.max(0, Math.min(1, view.x)) * target.width)
     const top = element.scrollTop + target.top - bounds.top - PDF_PAGE_PADDING
       + (view.y === null ? preservedY * scale : Math.max(0, Math.min(1, view.y)) * target.height)
-    element.scrollLeft = Math.max(0, left)
-    setScrollTop(Math.max(0, top))
+    setScrollTop(Math.max(0, top - surplus.y), Math.max(0, left - surplus.x))
   })
   return true
 }
@@ -740,43 +764,56 @@ function linkedPageNumber(id: string): number | undefined {
   return index < 0 ? undefined : index + 1
 }
 
+function linkFollowDisabled(target: PdfLinkTarget): boolean {
+  if (!canView.value || actionLocked(PDF_COMMANDS.followLink)) return true
+  if (target.kind !== 'page') return false
+  const dest = target.destination
+  return actionLocked(actions.goToPage) || !!dest && (dest.kind !== 'xyz' || dest.zoom !== null) && actionLocked(actions.setZoom)
+}
+
 function followLink(linkId: string, event: MouseEvent, pageId = currentId.value): void {
-  const pdf = props.pdf, before = revision.value, userId = props.studio.currentUserId
-  if (!event.isTrusted || !pageId || drawingLink.value || linkDialog.value || fillMode.value || formDesignActive.value || redactionDrawing.value || objectMode.value || !pdf.can('view')) return
+  const owner = canvasInteractionOwner.value, pdf = props.pdf, before = revision.value
+  const stable = commandHost.capture()
+  const current = () => owner === canvasInteractionOwner.value && commandHost.current() && stable() && !modalOpen.value
+    && !drawingLink.value && !annotationMode.value && !fillMode.value && !formDesignActive.value && !redactionDrawing.value && !objectMode.value
+    && pdf.getRevision() === before && revision.value === before && !actionLocked(PDF_COMMANDS.followLink) && pdf.can('view')
   try {
+    if (!event.isTrusted || !pageId || !current()) return
     const target = pdf.followLink(pageId, linkId)
-    if (!target || props.pdf !== pdf || revision.value !== before || props.studio.currentUserId !== userId || !pdf.can('view')) return
+    if (!target || !current() || linkFollowDisabled(target)) return
     if (target.kind === 'page') { if (execute(actions.goToPage, { pageId: target.pageId, destination: target.destination })) focus(); return }
     const url = new URL(target.url)
     if (['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol)) root.value?.ownerDocument.defaultView?.open(url.href, '_blank', 'noopener,noreferrer')
   } catch (reason) { report(reason) }
 }
 
-// Keep the active find hit in view when a zoomed page extends beyond its viewport.
-watch(findRectangles, rectangles => {
-  const hit = rectangles?.[0]
-  const element = viewport.value
-  const paper = activePaper()
-  if (!hit || !element || !paper) return
-  const page = paper.getBoundingClientRect(), visible = element.getBoundingClientRect()
-  const x = page.left + (hit.x + hit.width / 2) * page.width
-  const y = page.top + (hit.y + hit.height / 2) * page.height
-  element.scrollBy({ left: x < visible.left || x > visible.right ? x - visible.left - visible.width / 2 : 0,
-    top: y < visible.top || y > visible.bottom ? y - visible.top - visible.height / 2 : 0 })
-}, { flush: 'post' })
-
-function scrollBoundsIntoView([left, top, right, bottom]: readonly [number, number, number, number]): void {
-  const element = viewport.value
-  const paper = activePaper()
+function revealPageRectangles(rectangles: readonly PdfRectangle[]): void {
+  const element = viewport.value, paper = activePaper()
   if (!element || !paper) return
-  const rect = paper.getBoundingClientRect(), visible = element.getBoundingClientRect()
-  const x = rect.left + (left + right) / 2 * rect.width, y = rect.top + (top + bottom) / 2 * rect.height
-  element.scrollBy({ left: x < visible.left || x > visible.right ? x - visible.left - visible.width / 2 : 0,
-    top: y < visible.top || y > visible.bottom ? y - visible.top - visible.height / 2 : 0 })
+  const viewportBox = element.getBoundingClientRect()
+  const delta = pdfRangeScrollDelta(paper.getBoundingClientRect(), {
+    left: viewportBox.left + element.clientLeft, top: viewportBox.top + element.clientTop,
+    width: element.clientWidth, height: element.clientHeight,
+  }, rectangles)
+  if (delta.left || delta.top) setScrollTop(element.scrollTop + delta.top, element.scrollLeft + delta.left)
 }
 
-watch(selectedAnnotation, selected => { if (selected) scrollBoundsIntoView(selected.bounds) }, { flush: 'post' })
-watch(activeField, field => { if (field) scrollBoundsIntoView(field.bounds) }, { flush: 'post' })
+watch([findRectangles, findSelectionRequest], ([rectangles]) => {
+  if (rectangles?.length) revealPageRectangles(rectangles)
+}, { flush: 'post' })
+
+function scrollBoundsIntoView([x, y, right, bottom]: readonly [number, number, number, number]): void {
+  revealPageRectangles([{ x, y, width: right - x, height: bottom - y }])
+}
+
+// A revision elsewhere recreates field and annotation DTOs; it must not pull a
+// reader back to a selection that has not moved.
+watch([currentId, () => selectedAnnotation.value?.id, () => selectedAnnotation.value?.bounds.join(',')], () => {
+  if (selectedAnnotation.value) scrollBoundsIntoView(selectedAnnotation.value.bounds)
+}, { flush: 'post' })
+watch([currentId, () => activeField.value?.id, () => activeField.value?.bounds.join(','), fieldFocusRequest], () => {
+  if (activeField.value?.pageId === currentId.value) scrollBoundsIntoView(activeField.value.bounds)
+}, { flush: 'post' })
 
 function openFind(available: () => boolean = () => true): boolean {
   const owner = canvasInteractionOwner.value, page = currentId.value
@@ -824,10 +861,12 @@ function stepZoom(step: number): boolean { return execute(actions.setZoom, { zoo
 
 function prepareCurrentInput(): boolean {
   const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
+  const pageId = currentId.value, host = root.value
   const organizer = organizerOpen.value, otherModal = otherModalOpen.value
   const current = () => props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === user
-    && canView.value && organizerOpen.value === organizer && otherModalOpen.value === otherModal
-  return inlineText.commit() && current() && (!fillMode.value || form.commit()) && current()
+    && currentId.value === pageId && root.value === host && !!host?.isConnected && canView.value
+    && organizerOpen.value === organizer && otherModalOpen.value === otherModal
+  return current() && inlineText.commit() && current() && (!fillMode.value || form.commit()) && current()
     && (contentProperties.value?.commitDraft() ?? true) && current()
 }
 
@@ -1359,6 +1398,7 @@ function annotationPanelAction(action: PdfWorkbenchAction, pageId: string, id: s
   const owner = canvasInteractionOwner.value
   const available = () => {
     if (fillMode.value || modalOpen.value || owner !== canvasInteractionOwner.value || !canView.value || actionLocked(action)) return false
+    if (pageId !== currentId.value && actionLocked(actions.goToPage)) return false
     const item = props.pdf.getAnnotations(pageId).find(entry => entry.id === id)
     return !!item && (action === actions.selectAnnotation || canEditAnnotations.value)
       && (action !== actions.replyAnnotation || item.kind === 'text')
@@ -1366,24 +1406,20 @@ function annotationPanelAction(action: PdfWorkbenchAction, pageId: string, id: s
   }
   if (!available() || !prepareCurrentInput() || !available()) return false
   const epoch = ++annotationSelectionEpoch, sourceRevision = props.pdf.getRevision()
-  if (!execute(actions.goToPage, { pageId })) return false
-  const current = () => epoch === annotationSelectionEpoch && pageId === currentId.value && available()
+  if (pageId !== currentId.value && !execute(actions.goToPage, { pageId })) return false
+  const current = () => epoch === annotationSelectionEpoch && pageId === currentId.value && commandHost.current() && available()
     && sourceRevision === revision.value && props.pdf.getRevision() === sourceRevision
-  async function finish(): Promise<void> {
-    await nextTick()
-    if (!current()) return
-    const item = annotations.value.find(entry => entry.id === id)
-    if (!item) return
-    annotation.select(id, false)
-    await nextTick()
-    if (!current() || selectedAnnotation.value?.id !== id) return
-    scrollBoundsIntoView(item.bounds)
-    if (action === actions.editAnnotation) annotation.edit(item)
-    else if (action === actions.removeAnnotation) annotation.remove(item)
-    else if (action === actions.replyAnnotation) annotation.reply(item)
-    else if (action === actions.resolveAnnotation) annotation.resolve(item)
-  }
-  void finish().catch(report)
+  if (!current()) return false
+  const item = annotations.value.find(entry => entry.id === id)
+  if (!item) return false
+  if (action === actions.removeAnnotation) return annotation.remove(item)
+  if (action === actions.editAnnotation) return annotation.edit(item)
+  annotation.select(id, false)
+  if (!current() || selectedAnnotation.value?.id !== id) return false
+  if (action === actions.replyAnnotation) return annotation.reply(item)
+  if (action === actions.resolveAnnotation) return annotation.resolve(item)
+  // Only scrolling needs the newly mounted paper. Do not defer mutation or dialog admission.
+  void nextTick(() => { if (current() && selectedAnnotation.value?.id === id) scrollBoundsIntoView(item.bounds) })
   return true
 }
 
@@ -1437,10 +1473,14 @@ function redactionDialogClosed(): void {
 }
 
 function selectRedactionMark(mark: PdfRedactionMark): boolean {
-  if (redactionBusy.value || !redactEnabled.value || !prepareCurrentInput() || !redactionMarks.value.includes(mark)) return false
   const pdf = props.pdf, studio = props.studio, user = studio.currentUserId, before = revision.value
-  if (!execute(actions.goToPage, { pageId: mark.pageId }) || props.pdf !== pdf || props.studio !== studio
-    || studio.currentUserId !== user || revision.value !== before || !redactions.select(mark)) return false
+  const available = () => props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === user
+    && revision.value === before && pdf.getRevision() === before && !redactionBusy.value && redactEnabled.value
+    && !modalOpen.value && commandHost.current() && !actionLocked(actions.selectRedactionMark) && redactionMarks.value.includes(mark)
+  if (!available()) return false
+  // Crossing pages commits pending input inside the cancellable navigation command.
+  if (currentId.value !== mark.pageId ? !execute(actions.goToPage, { pageId: mark.pageId }) : !prepareCurrentInput()) return false
+  if (currentId.value !== mark.pageId || !available() || !redactions.select(mark)) return false
   const request = scrollRequest.value
   const restoreFocus = captureWorkbenchFocus()
   const { x, y, width, height } = mark.region
@@ -1602,9 +1642,9 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     }
     case actions.pickFormField: return typeof params.value === 'string' && !!params.value
       && (params.pageId === undefined || params.pageId === currentId.value) && pickFormWidget(params.value)
-    case actions.selectFormField: return typeof params.value === 'string' && form.select(params.value)
-    case actions.previousField: return form.navigate(-1)
-    case actions.nextField: return form.navigate(1)
+    case actions.selectFormField: return typeof params.value === 'string' && form.select(params.value, params.pageId)
+    case actions.previousField: return (!params.pageId || params.pageId === currentId.value) && form.navigate(-1)
+    case actions.nextField: return (!params.pageId || params.pageId === currentId.value) && form.navigate(1)
     case actions.clearFields: return form.reset(true)
     case actions.resetFields: return form.reset(false)
     case actions.save: return saveCurrent()
@@ -1729,7 +1769,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       return true
     case actions.selectRedactionMark: {
       const mark = redactionMarks.value.find(mark => mark.id === params.value)
-      return !!mark && selectRedactionMark(mark)
+      return !!mark && (params.pageId === undefined || mark.pageId === params.pageId) && selectRedactionMark(mark)
     }
     case actions.removeRedactionMark:
       if (redactionBusy.value || !redactEnabled.value || !redactionMarks.value.some(mark => mark.id === params.value)) return false
@@ -1769,12 +1809,13 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.zoomIn: return stepZoom(10)
     case actions.zoomOut: return stepZoom(-10)
     case actions.goToPage: {
+      if (params.preserveScroll && (!continuous.value || !params.pageId || params.destination !== undefined)) return false
       let accepted = false
       if (params.destination !== undefined) {
         const page = params.pageId !== undefined ? pages.value.find(page => page.id === params.pageId)
           : pages.value[params.index ?? (typeof params.value === 'number' ? params.value - 1 : -1)]
         accepted = !!page && navigateDestination(page, params.destination)
-      } else if (params.pageId !== undefined) accepted = pick(params.pageId)
+      } else if (params.pageId !== undefined) accepted = pick(params.pageId, true, !params.preserveScroll)
       else if (params.index !== undefined) accepted = navigate(params.index)
       else accepted = typeof params.value === 'number' && navigate(params.value - 1)
       if (accepted && organizerOpen.value) closePageOrganizer()
@@ -2302,7 +2343,7 @@ const tabs = computed<RibbonTab[]>(() => {
         { ...item(actions.removeFormField, '删除设计字段', Trash2, !designSelection.value?.designId || designBusy.value, true), hidden: !formDesignActive.value },
       ] },
       { id: 'pdf-fill', items: [{ ...item(actions.fillForms, fillMode.value ? '结束填写' : '开始填写', SquarePen, !canFillForms.value || !editableFields.value.length, true), activated: fillMode.value }] },
-      { id: 'pdf-form-navigation', items: [item(actions.previousField, '上一个字段', ChevronLeft, !fillMode.value || !editableFields.value.length, true), item(actions.nextField, '下一个字段', ChevronRight, !fillMode.value || !editableFields.value.length, true)] },
+      { id: 'pdf-form-navigation', items: [item(actions.previousField, '上一个字段', ChevronLeft, !form.canNavigate(-1), true), item(actions.nextField, '下一个字段', ChevronRight, !form.canNavigate(1), true)] },
       { id: 'pdf-form-values', items: [item(actions.clearFields, '清空表单', Eraser, !fillMode.value || fieldComposing.value, true), item(actions.resetFields, '恢复默认值', RotateCcw, !fillMode.value || fieldComposing.value, true)] },
       { id: 'pdf-form-submit', hidden: !formActions.value.length, items: [
         { ...item(actions.submitForm, '提交表单', FileOutput, !canFillForms.value || formSubmitting.value || fieldComposing.value, true), type: 'menu',
@@ -2533,7 +2574,7 @@ defineExpose({ save, saveCopy, focus })
         <WorkbenchUIPart part="custom-left" :unit-id="unitId" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="unitId" />
         <template v-if="extensions?.isUIVisible('left-sidebar') !== false">
-          <PdfPageThumbnails :user-id="studio.currentUserId" v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
+          <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
             :viewport-regions="visiblePageRegions"
             :queue="queue" :editable="canOrganizePages" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
             :navigate-page="id => execute(actions.goToPage, { pageId: id })"
@@ -2608,7 +2649,7 @@ defineExpose({ save, saveCopy, focus })
           :interaction-owner="canvasInteractionOwner" :revision="revision" :interaction-current="canvasInteractionCurrent"
           :editable="canEditAnnotations" :resolvable="annotation.canResolve.value && !actionLocked(actions.resolveAnnotation)"
           :close-disabled="actionLocked(actions.annotationPanel)" :scope-disabled="actionLocked(actions.annotationScope)"
-          :select-disabled="actionLocked(actions.selectAnnotation) || actionLocked(actions.goToPage)"
+          :select-disabled="actionLocked(actions.selectAnnotation)" :navigation-disabled="actionLocked(actions.goToPage)"
           :update-disabled="actionLocked(actions.editAnnotation)" :remove-disabled="actionLocked(actions.removeAnnotation)" :reply-disabled="actionLocked(actions.replyAnnotation)"
           @scope="value => execute(actions.annotationScope, { value })" @select="item => panelAnnotationCommand(actions.selectAnnotation, item)"
           @edit="item => panelAnnotationCommand(actions.editAnnotation, item)" @remove="item => panelAnnotationCommand(actions.removeAnnotation, item)"
@@ -2617,10 +2658,10 @@ defineExpose({ save, saveCopy, focus })
         <PdfRedactionPanel v-if="redactionPanelOpen && !fillMode && !annotationPanelOpen" :marks="redactionMarks" :pages="pages"
           :interaction-owner="canvasInteractionOwner" :revision="revision" :interaction-current="canvasInteractionCurrent"
           :selected="selectedRedactionMark?.id" :busy="redactionBusy" :close-disabled="actionLocked(actions.redactList)"
-          :select-disabled="actionLocked(actions.selectRedactionMark) || actionLocked(actions.goToPage)" :remove-disabled="actionLocked(actions.removeRedactionMark)"
+          :current-page-id="currentId" :navigation-disabled="actionLocked(actions.goToPage)" :select-disabled="actionLocked(actions.selectRedactionMark)" :remove-disabled="actionLocked(actions.removeRedactionMark)"
           @select="mark => execute(actions.selectRedactionMark, { value: mark.id })" @remove="value => execute(actions.removeRedactionMark, { value })" @close="execute(actions.redactList)" />
-        <PdfFormPanel v-if="fillMode && formProperties" :fields="formFields" :selected="activeField" :page-number="linkedPageNumber"
-          :close-disabled="actionLocked(actions.formProperties)" :select-disabled="actionLocked(actions.selectFormField)"
+        <PdfFormPanel v-if="fillMode && formProperties" :fields="formNavigationFields" :selected="activeField" :page-number="linkedPageNumber"
+          :close-disabled="actionLocked(actions.formProperties)" :select-disabled="actionLocked(actions.selectFormField)" :reachable="form.reachable"
           @select="value => execute(actions.selectFormField, { value })" @close="execute(actions.formProperties)" />
         <PdfContentObjectPanel v-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" :key="contentPropertyGeneration" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
           :interaction-owner="canvasInteractionOwner" :interaction-current="canvasInteractionCurrent"
@@ -2632,7 +2673,7 @@ defineExpose({ save, saveCopy, focus })
       </main>
       <WorkbenchUIPart part="floating" :unit-id="unitId" />
       <WorkbenchUIPart part="footer" :unit-id="unitId" />
-      <PdfStatusBar :owner="canvasInteractionOwner" v-if="canView && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
+      <PdfStatusBar :label-choices="labelChoices" :page-id="currentId" @navigate-label="pageId => execute(actions.goToPage, { pageId })" :owner="canvasInteractionOwner" v-if="canView && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
         :percentage="pageSize.percentage" :navigation-disabled="actionLocked(actions.goToPage)" :zoom-disabled="actionLocked(actions.setZoom)"
         :zoom-in-disabled="actionLocked(actions.zoomIn)" :zoom-out-disabled="actionLocked(actions.zoomOut)"
         :sidebar-disabled="actionLocked(sidebar === 'outline' ? actions.outline : actions.thumbnails)"
@@ -2640,7 +2681,7 @@ defineExpose({ save, saveCopy, focus })
         @navigate="index => execute(actions.goToPage, { index })" @sidebar="execute(sidebar === 'outline' ? actions.outline : actions.thumbnails)"
         @zoom="zoom => execute(actions.setZoom, { zoom })" @zoom-step="delta => execute(delta < 0 ? actions.zoomOut : actions.zoomIn)" />
       <WorkbenchUIPart part="custom-footer" :unit-id="unitId" />
-      <PdfPageOrganizer :interaction-owner="canvasInteractionOwner" :interaction-current="organizerInteractionCurrent" :open="organizerOpen && canView" :pdf="pdf" :pages="pages" :active-id="currentId" :revision="revision" :queue="queue"
+      <PdfPageOrganizer :page-labels="sourceInformation?.pageLabels" :interaction-owner="canvasInteractionOwner" :interaction-current="organizerInteractionCurrent" :open="organizerOpen && canView" :pdf="pdf" :pages="pages" :active-id="currentId" :revision="revision" :queue="queue"
         :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :numberable="canEditContent" :is-action-disabled="actionLocked"
         @close="execute(actions.closeOrganizer)" @closed="pageOrganizerClosed" @open-page="id => execute(actions.goToPage, { pageId: id })"
         @action="execute" />
@@ -2658,7 +2699,7 @@ defineExpose({ save, saveCopy, focus })
       <PdfInformationDialog :open="informationOpen && canView" :name="name" :information="information" :page="selected"
         :editable="informationEditable" :busy="informationBusy" :error="informationError"
         @submit="updateInformation" @close="closeInformation()" @closed="restoreInformationFocus" />
-      <PdfLinkDialog :request="linkDialog" :locked="linkLocked || actionLocked(linkDialog?.link ? actions.editLink : actions.insertLink)" :pages="pages" :page-id="currentId" :error="linkError"
+      <PdfLinkDialog :page-labels="sourceInformation?.pageLabels" :request="linkDialog" :locked="linkLocked || actionLocked(linkDialog?.link ? actions.editLink : actions.insertLink)" :pages="pages" :page-id="currentId" :error="linkError"
         @submit="submitLink" @cancel="cancelLink()" @closed="restoreLinkFocus" />
       <PdfAnnotationDialog :request="annotationDialog" :locked="annotationSubmitLocked" :error="annotationError" @submit="annotation.submit" @cancel="annotation.close()" @closed="annotation.closed" />
       <PdfImageDialog :open="!!imageRequest" :replace="!!imageRequest?.target" :busy="imageBusy" :error="imageError"
@@ -2684,7 +2725,7 @@ defineExpose({ save, saveCopy, focus })
         @close="closePageNumbers" @closed="pageNumbersClosed" />
       <PdfFormDesignDialog :draft="designDraft" :open="designOpen" :busy="designBusy" :error="designError"
         @submit="formDesign.submit" @add-placement="formDesign.addPlacement" @close="formDesign.close" @closed="formDesign.closed" />
-      <PdfOutlineEditDialog :request="outlineDialog" :entries="outline" :pages="pages" :busy="outlineBusy" :error="outlineError"
+      <PdfOutlineEditDialog :page-labels="sourceInformation?.pageLabels" :request="outlineDialog" :entries="outline" :pages="pages" :busy="outlineBusy" :error="outlineError"
         @submit="outlineEdit.apply" @close="outlineEdit.close()" @closed="outlineEdit.closed" />
       <PdfRedactionDialog :mode="redactionDialogMode" :pages="pages" :page-id="currentId" :marks="redactionMarks.length"
         :busy="redactionBusy" :error="redactionError" @range="pageIds => execute(actions.redactPageRange, { pageIds })" @apply="redactions.apply" @close="closeRedactionDialog" @closed="redactionDialogClosed" />

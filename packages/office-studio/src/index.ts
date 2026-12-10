@@ -62,7 +62,7 @@ export type { PdfContentObjectInsertion, PdfDividerStrokeStyle } from './feature
 export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfObjectNudgeDirection, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
 export type { PdfDestination } from './features/pdf/pdf-destination.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
-export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions, PdfLinkTarget, PdfPageLink, PdfPermissionProvider, PdfRectangle, PdfRenderOptions, PdfSearchOptions, PdfSnapshot, PdfUnitOptions } from './api/pdf-facade.ts'
+export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions, PdfLinkQuad, PdfLinkTarget, PdfPageLink, PdfPermissionProvider, PdfRectangle, PdfRenderOptions, PdfSearchOptions, PdfSnapshot, PdfUnitOptions } from './api/pdf-facade.ts'
 export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from './api/pdf-facade.ts'
 export { PDF_BUILTIN_STAMPS, type PdfBuiltinStamp } from './features/pdf/pdf-stamps.ts'
 export type { PdfVisualSignatureMethod } from './features/pdf/pdf-content-object-model.ts'

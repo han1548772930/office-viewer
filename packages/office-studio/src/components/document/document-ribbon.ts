@@ -104,6 +104,8 @@ export interface DocumentRibbonContext {
   codeInsertionDisabled?: boolean
   latexInsertion?: { available: boolean; reason?: string }
   /** Structural selections accept only a validated repeating section. */
+  controlInsertionDisabled?: boolean
+  textControlInsertion?: { inline: boolean; block: boolean }
   tableControlInsertion?: { repeatingAvailable: boolean }
   structureInsertion?: { wrap: { available: boolean; reason?: string }; canOpenCallout: boolean; canOpenColumns: boolean }
   chartInsertionDisabled?: boolean
@@ -147,6 +149,7 @@ export interface DocumentRibbonContext {
     canDeleteItem?: boolean
     deleteItemDisabledReason?: string
   }
+  commentPanelDisabled?: boolean
   commentsPanelOpen?: boolean
   canCreateComment?: boolean
   tableOfContents?: {
@@ -180,10 +183,14 @@ function documentRibbonFontOptions(locale?: string): RibbonOption[] {
   return language?.split('-')[0] === 'zh' && language !== 'zh-tw' ? chineseDocumentFontOptions : documentFontSizes
 }
 
+export function documentReviewActionRequiresWrite(action: DocumentReviewPanelAction): boolean {
+  return !['open', 'previous', 'next', 'original', 'final', 'markup', 'autocorrect'].includes(action)
+}
+
 function reviewRibbonAction(context: DocumentRibbonContext, name: DocumentReviewPanelAction, label: string,
-  icon: Component | undefined, column: number, writes = false): RibbonItem {
+  icon: Component | undefined, column: number): RibbonItem {
   return action(`doc-review-${name}`, label, icon, DOCUMENT_REVIEW_COMMANDS.open, { action: name }, {
-    disabled: context.reviewDisabled || writes && context.reviewReadOnly,
+    disabled: context.reviewDisabled || documentReviewActionRequiresWrite(name) && context.reviewReadOnly,
     ...(column ? { showLabel: true, gridLayout: { row: 1, column, rowSpan: 2, showLabel: true } } : {}),
   })
 }
@@ -211,7 +218,16 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const flowBreakDisabled = breaksDisabled || !!state.table || !!context.flowBreakTargetDisabled
   const tableInsertDisabled = !!(context.editingDisabled || context.tableInsertionDisabled || state.hasSelection)
   const tocInsertDisabled = context.tableOfContents?.insertDisabled ?? true
-  const controlsDisabled = !!context.editingDisabled || !context.contentControlsAvailable || context.tableControlInsertion?.repeatingAvailable === false
+  const controlsDisabled = !!context.editingDisabled || !!context.controlInsertionDisabled || !context.contentControlsAvailable || context.tableControlInsertion?.repeatingAvailable === false
+  const controlTypeDisabled = (type: string) => {
+    if (controlsDisabled) return true
+    if (context.tableControlInsertion) return type !== 'repeatingSection'
+    const text = context.textControlInsertion
+    if (!text) return false
+    if (type === 'group' || type === 'repeatingSection') return !text.block
+    if (type === 'richText' || type === 'text' || type === 'docPartObj') return !text.inline && !text.block
+    return !text.inline
+  }
   const wrapDisabled = !!context.editingDisabled || context.structureInsertion?.wrap.available === false
   const columnsDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenColumns === false
   const calloutDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenCallout === false
@@ -407,7 +423,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           action('doc-insert-table-of-contents-custom', tocLabel('document.toc.custom', 'Custom table of contents'), FileCog, 'doc.operation.insert-table-of-contents', { mode: 'custom' }, { disabled: tocInsertDisabled }),
         ],
       },
-      { ...action('doc-controls', '内容控件', SquareCheckBig, 'doc.operation.insert-content-control', context.tableControlInsertion ? 'repeatingSection' : 'richText', { order: 7.1, showLabel: true, disabled: controlsDisabled, disabledReason: !context.contentControlsAvailable ? '内容控件需要连接文档命令服务' : undefined, gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'split', children: [
+      { ...action('doc-controls', '内容控件', SquareCheckBig, 'doc.operation.insert-content-control', context.tableControlInsertion ? 'repeatingSection' : 'richText', { order: 7.1, showLabel: true, disabled: controlTypeDisabled(context.tableControlInsertion ? 'repeatingSection' : 'richText'), disabledReason: !context.contentControlsAvailable ? '内容控件需要连接文档命令服务' : undefined, gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'split', children: [
         ...[
           { type: 'richText', title: '富文本控件', icon: FilePenLine },
           { type: 'text', title: '纯文本控件', icon: Type },
@@ -421,7 +437,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           { type: 'group', title: '分组控件', icon: Layers2 },
           { type: 'docPartObj', title: '文档部件控件', icon: FileCog },
         ].map((item) => action(`doc-controls-${item.type}`, item.title, item.icon, 'doc.operation.insert-content-control', item.type,
-          { disabled: controlsDisabled || !!context.tableControlInsertion && item.type !== 'repeatingSection' })),
+          { disabled: controlTypeDisabled(item.type) })),
       ] },
       ] },
       { id: 'doc-insert-structured-blocks', title: '高级块', order: 2, items: [
@@ -434,7 +450,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ] },
       ] },
       { id: 'doc-insert-extensions', title: '更多', order: 3, items: [
-        action('doc-comment-toggle', '评论', MessageSquarePlus, 'docs.operation.toggle-comment-panel', undefined, { order: 0, activated: context.commentsPanelOpen, gridLayout: { row: 1, column: 1, showLabel: true } }),
+        action('doc-comment-toggle', '评论', MessageSquarePlus, 'docs.operation.toggle-comment-panel', undefined, { order: 0, disabled: context.commentPanelDisabled, activated: context.commentsPanelOpen, gridLayout: { row: 1, column: 1, showLabel: true } }),
         action('doc-comment-add', '添加评论', MessageSquarePlus, 'docs.operation.start-add-comment', undefined, { order: 0.1, disabled: !context.canCreateComment, disabledReason: '选择文本后可添加评论', gridLayout: { row: 2, column: 1, showLabel: true } }),
         documentShapeObjectRibbonItem(),
         action('doc-insert-chart', '图表', Grid2X2, 'doc.operation.open-chart-editor', undefined, { order: 2,
@@ -447,11 +463,11 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     // display, previous/next and accept/reject before compare and mail merge.
     { id: 'collaboration', title: '协作', order: 1.5, groups: [
       { id: 'doc-review', title: '修订', order: 0, items: [
-        { ...reviewRibbonAction(context, 'toggle', '跟踪更改', TextCursorInput, 1, true), activated: context.reviewTracking, type: 'split', children: [
-          reviewRibbonAction(context, 'local-on', '仅为我开启', undefined, 0, true),
-          reviewRibbonAction(context, 'local-off', '仅为我关闭', undefined, 0, true),
-          reviewRibbonAction(context, 'global-on', '为所有人开启', undefined, 0, true),
-          reviewRibbonAction(context, 'global-off', '为所有人关闭', undefined, 0, true),
+        { ...reviewRibbonAction(context, 'toggle', '跟踪更改', TextCursorInput, 1), activated: context.reviewTracking, type: 'split', children: [
+          reviewRibbonAction(context, 'local-on', '仅为我开启', undefined, 0),
+          reviewRibbonAction(context, 'local-off', '仅为我关闭', undefined, 0),
+          reviewRibbonAction(context, 'global-on', '为所有人开启', undefined, 0),
+          reviewRibbonAction(context, 'global-off', '为所有人关闭', undefined, 0),
         ] },
         { ...reviewRibbonAction(context, 'open', '审阅显示', FileText, 2), type: 'split', children: [
           { ...reviewRibbonAction(context, 'open', '审阅列表', undefined, 0), id: 'doc-review-list' },
@@ -463,16 +479,16 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         reviewRibbonAction(context, 'next', '下一处', ArrowRight, 4),
         ...(['accept', 'reject'] as const).map((decision, index) => {
           const title = decision === 'accept' ? '接受' : '拒绝'
-          return { ...reviewRibbonAction(context, decision, title, decision === 'accept' ? Check : X, index + 5, true), type: 'split' as const, children: [
-            reviewRibbonAction(context, `${decision}-and-next`, `${title}并到下一处`, undefined, 0, true),
-            reviewRibbonAction(context, `${decision}-selection`, `${title}选区`, undefined, 0, true),
-            reviewRibbonAction(context, `${decision}-all`, `${title}全部`, undefined, 0, true),
+          return { ...reviewRibbonAction(context, decision, title, decision === 'accept' ? Check : X, index + 5), type: 'split' as const, children: [
+            reviewRibbonAction(context, `${decision}-and-next`, `${title}并到下一处`, undefined, 0),
+            reviewRibbonAction(context, `${decision}-selection`, `${title}选区`, undefined, 0),
+            reviewRibbonAction(context, `${decision}-all`, `${title}全部`, undefined, 0),
           ] }
         }),
       ] },
       { id: 'doc-compare', title: '比较和合并', order: 7, items: [
-        reviewRibbonAction(context, 'compare', '比较文档', Search, 1, true),
-        reviewRibbonAction(context, 'combine', '合并文档修订', Layers2, 2, true),
+        reviewRibbonAction(context, 'compare', '比较文档', Search, 1),
+        reviewRibbonAction(context, 'combine', '合并文档修订', Layers2, 2),
       ] },
       { id: 'doc-signatures', title: '数字签名', order: 7.5, items: [
         action('doc-open-signatures', '数字签名', ShieldCheck, OPEN_OFFICE_SIGNATURES, undefined,

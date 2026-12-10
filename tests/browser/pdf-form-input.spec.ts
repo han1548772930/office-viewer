@@ -7,7 +7,7 @@ test('PDF field drafts survive unrelated updates, block conflicts and commit bef
   await evaluateWorkbench(page, async ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!, second = pdf.insertPage()!
     await pdf.designFormFields({ fields: [
-      { id: 'local', name: 'Local', kind: 'text', defaultValue: { kind: 'text', text: 'Before' },
+      { id: 'local', name: 'Local', kind: 'text', maxLength: 11, defaultValue: { kind: 'text', text: 'Before' },
         widgets: [{ pageId: first.getId(), bounds: [.1, .1, .5, .15] }] },
       { id: 'remote', name: 'Remote', kind: 'text', defaultValue: { kind: 'text', text: 'Before' },
         widgets: [{ pageId: second.getId(), bounds: [.1, .1, .5, .15] }] },
@@ -18,6 +18,13 @@ test('PDF field drafts survive unrelated updates, block conflicts and commit bef
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
   const input = viewport.getByRole('textbox', { name: 'Local', exact: true })
   await expect(input).toBeFocused()
+  await input.fill('Draft beyond limit')
+  await input.press('Tab')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('Draft beyond limit')
+  await expect(workbench.getByText('此 PDF 字段最多允许 11 个字符。', { exact: true })).toBeVisible()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getFormFields().find(field => field.name === 'Local')!.value))
+    .toEqual({ kind: 'text', text: 'Before' })
   await input.fill('Local draft')
   await input.dispatchEvent('compositionstart')
   await evaluateWorkbench(page, ({ officeAPI }) => {
@@ -41,6 +48,20 @@ test('PDF field drafts survive unrelated updates, block conflicts and commit bef
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getFormFields().find(field => field.name === 'Local')!.value))
     .toEqual({ kind: 'text', text: 'Before' })
   await page.evaluate(() => (window as Window & { releasePdfFieldNavigation: () => void }).releasePdfFieldNavigation())
+  await evaluateWorkbench(page, ({ studio }) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.ui.go-to-page') event.cancel = true
+    })
+    Object.assign(window, { releasePageVeto: () => veto.dispose() })
+  })
+  await input.press('Tab')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('Local draft')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return pdf.getFormFields().find(field => field.name === 'Local')!.value
+  })).toEqual({ kind: 'text', text: 'Before' })
+  await page.evaluate(() => (window as Window & { releasePageVeto: () => void }).releasePageVeto())
   await input.press('Tab')
   const remote = viewport.getByRole('textbox', { name: 'Remote', exact: true })
   await expect(remote).toBeFocused()

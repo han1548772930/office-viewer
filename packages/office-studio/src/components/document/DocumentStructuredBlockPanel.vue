@@ -40,13 +40,13 @@ watch(() => [props.open, props.kind, props.block] as const, ([open]) => {
   columnIds.value = group?.columns.map(column => column.id) ?? []
 }, { immediate: true })
 watch(() => columns.count, count => {
-  if (props.block || !Number.isInteger(count)) return
+  if (props.block || !Number.isInteger(count) || count < DOCUMENT_COLUMN_GROUP_MIN_COLUMNS || count > DOCUMENT_COLUMN_GROUP_MAX_COLUMNS) return
   columns.ratios = Array.from({ length: count }, (_, index) => columns.ratios[index] ?? 1)
   columns.minimums = Array.from({ length: count }, (_, index) => columns.minimums[index] ?? null)
 })
 
 function submit() {
-  if (props.readOnly) return
+  if (!props.open || props.readOnly) return
   try {
     const textColor = textAppearance.changed ? textAppearance.reset ? null : textAppearance.color : undefined
     if (textColor !== undefined && textColor !== null) validateDocumentRunPatch({ color: textColor })
@@ -73,7 +73,7 @@ function setTextColor(value: unknown) {
   textAppearance.color = value; textAppearance.changed = true; textAppearance.reset = false
 }
 function resetTextColor() { textAppearance.color = '#1f2937'; textAppearance.reset = true; textAppearance.changed = true }
-function command(value: DocumentStructureCommand) { if (!props.readOnly) emit('command', value) }
+function command(value: DocumentStructureCommand) { if (props.open && !props.readOnly) emit('command', value) }
 </script>
 
 <template>

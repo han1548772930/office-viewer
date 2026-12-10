@@ -1,18 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Button, theme } from 'antdv-next'
-import type { PdfPageLink } from '../../api/pdf-facade.ts'
+import type { PdfLinkTarget, PdfPageLink } from '../../api/pdf-facade.ts'
+
+import { revealPdfViewportItem, usePdfPanelReveal } from './use-pdf-panel-reveal.ts'
 
 const props = defineProps<{
   links: readonly PdfPageLink[]
   pageNumber?: (pageId: string) => number | undefined
+  followDisabled?: (target: PdfLinkTarget) => boolean
   editable?: boolean
+  interactionOwner?: unknown
+  revision: number
 }>()
 const emit = defineEmits<{ follow: [linkId: string, event: MouseEvent]; menu: [link: PdfPageLink, event: KeyboardEvent] }>()
 const { token } = theme.useToken()
 const index = ref(0)
 const host = ref<HTMLElement>()
+const reveal = usePdfPanelReveal(() => host.value?.closest<HTMLElement>('.pdf-viewport') ?? undefined)
 const link = computed(() => props.links[index.value])
+const disabled = computed(() => !!link.value && !!props.followDisabled?.(link.value.target))
 const position = computed(() => {
   if (!link.value) return undefined
   const { x, y, width, height } = link.value.rectangle
@@ -37,18 +44,26 @@ function step(event: KeyboardEvent): void {
     emit('menu', link.value, event)
     return
   }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowRight') index.value = (index.value + 1) % props.links.length
+  if (event.shiftKey) return
+  if (event.key === 'Home') index.value = 0
+  else if (event.key === 'End') index.value = props.links.length - 1
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') index.value = (index.value + 1) % props.links.length
   else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') index.value = (index.value + props.links.length - 1) % props.links.length
   else return
   event.preventDefault()
-  void nextTick(() => host.value?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  event.stopPropagation()
+  const selected = link.value, source = host.value, focused = event.currentTarget
+  const owner = props.interactionOwner, revision = props.revision
+  if (source) void reveal.reveal(() => host.value === source && link.value === selected && props.revision === revision
+    && props.interactionOwner === owner && source.ownerDocument.activeElement === focused,
+  viewport => revealPdfViewportItem(viewport, source))
 }
 </script>
 
 <template>
   <span v-if="link" ref="host" class="pdf-page-link-focus" :style="position">
-    <Button type="link" role="link" class="pdf-focusable-link" :aria-label="label" :title="label" :aria-keyshortcuts="editable ? 'Shift+F10' : undefined"
-      @keydown="step" @click.stop="emit('follow', link.id, $event)" />
+    <Button type="link" role="link" class="pdf-focusable-link" :aria-disabled="disabled" :aria-label="label" :title="label" :aria-keyshortcuts="editable ? 'Shift+F10' : undefined"
+      @keydown="step" @click.stop="!disabled && emit('follow', link.id, $event)" />
   </span>
 </template>
 

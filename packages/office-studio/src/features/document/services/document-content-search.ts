@@ -1,9 +1,10 @@
 import type { DocumentModel } from '../../../domain/model'
+import { nativeDocumentProtectionAllows } from '../model/document-review-protection'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { runText, runsForTarget, targetKey, type DocumentSelection } from '../model/document-model'
 import { documentTextFieldParagraphs, documentTextFieldRangeIntersects, documentTextFieldRanges } from '../model/document-text-fields'
-import { assertDocumentPermission, permissionTargetsForChangedBlocks, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { applyDocumentBlockHostModel, documentModelForBlockHost, documentTextBlockHosts, resolveDocumentBlockHost } from './document-block-host'
 import { applyDocumentSearchMatchesInScope, createDocumentTextSearcher, documentSearchTextScopes, pointForMatch, type DocumentSearchMatch, type DocumentSearchOptions } from './document-search'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
@@ -50,6 +51,9 @@ export function documentContentSearchMatchKey(match: DocumentSearchMatch, host?:
 }
 
 function replacementStateForHost(model: DocumentModel, permission?: DocumentPermissionContext, linked = false) {
+  if (!nativeDocumentProtectionAllows(model, 'edit')) return (_match: DocumentSearchMatch) => ({
+    replaceable: false, reason: '文档保护不允许查找替换。'
+  })
   const paragraphs = new Map(documentTextFieldParagraphs(model).map(paragraph => [paragraph.block.id, paragraph]))
   const fields = documentTextFieldRanges(model)
   return (match: DocumentSearchMatch): { replaceable: boolean; reason?: string } => {
@@ -83,9 +87,16 @@ function contentSearchRequest(model: DocumentModel, query: string, options: Docu
 }
 
 function contentSearchScopes(model: DocumentModel, hosts: Array<DocumentAuxiliaryBlockHost | undefined>, options: DocumentContentSearchOptions) {
+  const rules = model.permissionRules ?? [], actor = options.permissionContext
+  const scopedViewRules = rules.some(rule => rule.scope !== 'document' && rule.action === 'view')
+  if (actor && !scopedViewRules && !resolveDocumentPermission(rules, actor, 'view').allowed) return []
   return hosts.map(host => {
     const scoped = host ? documentModelForBlockHost(model, host) : model
-    return { host, model: scoped, scopes: documentSearchTextScopes(scoped, options),
+    const scopes = documentSearchTextScopes(scoped, options)
+    // Do not give a Worker the text of a paragraph the actor cannot view. Keep the per-hit entity check as well.
+    const visible = actor && scopedViewRules ? scopes.filter(({ target }) => resolveDocumentPermission(rules, actor, 'view',
+      permissionTargetsForBlock(scoped, target.cellBlockId ?? target.blockId)).allowed) : scopes
+    return { host, model: scoped, scopes: visible,
       replacementState: replacementStateForHost(scoped, options.permissionContext, host ? resolveDocumentBlockHost(model, host).linked : false) }
   })
 }

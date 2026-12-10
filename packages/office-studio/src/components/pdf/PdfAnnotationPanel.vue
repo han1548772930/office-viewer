@@ -9,10 +9,11 @@ import { revealPdfPanelItem, usePdfPanelReveal } from './use-pdf-panel-reveal.ts
 
 const props = defineProps<{ annotations: readonly PdfPanelAnnotation[]; selected?: string; pageId: string; scope: 'current' | 'all'; editable: boolean; resolvable: boolean
   interactionOwner?: unknown; revision?: number; interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
-  updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; scopeDisabled?: boolean }>()
+  updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; navigationDisabled?: boolean; scopeDisabled?: boolean }>()
 const emit = defineEmits<{ select: [annotation: PdfPanelAnnotation]; edit: [annotation: PdfPanelAnnotation]; remove: [annotation: PdfPanelAnnotation]; reply: [annotation: PdfPanelAnnotation];
   resolve: [annotation: PdfPanelAnnotation]; scope: [scope: 'current' | 'all']; close: [] }>()
 const { token } = theme.useToken()
+const cannotReach = (item: PdfPanelAnnotation) => !!props.navigationDisabled && item.pageId !== props.pageId
 const SIZE = 15
 const page = ref(1)
 const list = ref<HTMLElement>()
@@ -67,7 +68,7 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
       <article v-for="annotation in [thread.root, ...thread.replies]" :key="annotation.id" class="pdf-annotation-item"
         :data-pdf-annotation-id="annotation.id" :data-pdf-page-id="annotation.pageId"
         :class="{ 'is-selected': selected === annotation.id && pageId === annotation.pageId, 'is-reply': annotation !== thread.root }">
-        <Button type="text" block class="pdf-annotation-select" :disabled="selectDisabled" :aria-pressed="selected === annotation.id && pageId === annotation.pageId" @click="emit('select', annotation)">
+        <Button type="text" block class="pdf-annotation-select" :disabled="selectDisabled || cannotReach(annotation)" :aria-pressed="selected === annotation.id && pageId === annotation.pageId" @click="emit('select', annotation)">
           <span class="pdf-annotation-swatch" :style="{ background: annotationHex(annotation.color) }" aria-hidden="true" />
           <span>{{ annotation.kind === 'stamp' ? pdfStampLabel(annotation) : PDF_ANNOTATION_LABELS[annotation.kind] }}{{ annotation.parentId ? ' · 回复' : '' }}</span>
           <span v-if="annotation.resolved" class="pdf-annotation-resolved">已解决</span>
@@ -79,14 +80,14 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
           <div v-if="annotation.content">{{ annotation.content }}</div>
         </div>
         <div v-if="editable" class="pdf-annotation-actions">
-          <Tooltip title="编辑批注"><Button type="text" size="small" aria-label="编辑批注" :disabled="updateDisabled" @click="emit('edit', annotation)"><template #icon><Pencil :size="14" /></template></Button></Tooltip>
-          <Tooltip v-if="annotation.kind === 'text'" title="回复便签"><Button type="text" size="small" aria-label="回复便签" :disabled="replyDisabled" @click="emit('reply', annotation)"><template #icon><MessageSquarePlus :size="14" /></template></Button></Tooltip>
+          <Tooltip title="编辑批注"><Button type="text" size="small" aria-label="编辑批注" :disabled="updateDisabled || cannotReach(annotation)" @click="emit('edit', annotation)"><template #icon><Pencil :size="14" /></template></Button></Tooltip>
+          <Tooltip v-if="annotation.kind === 'text'" title="回复便签"><Button type="text" size="small" aria-label="回复便签" :disabled="replyDisabled || cannotReach(annotation)" @click="emit('reply', annotation)"><template #icon><MessageSquarePlus :size="14" /></template></Button></Tooltip>
           <Tooltip v-if="!annotation.parentId" :title="annotation.resolved ? '重新打开批注' : '解决批注'">
-            <Button type="text" size="small" :aria-label="annotation.resolved ? '重新打开批注' : '解决批注'" :disabled="!resolvable" @click="emit('resolve', annotation)">
+            <Button type="text" size="small" :aria-label="annotation.resolved ? '重新打开批注' : '解决批注'" :disabled="!resolvable || cannotReach(annotation)" @click="emit('resolve', annotation)">
               <template #icon><RotateCcw v-if="annotation.resolved" :size="14" /><Check v-else :size="14" /></template>
             </Button>
           </Tooltip>
-          <Tooltip title="删除批注"><Button type="text" size="small" danger aria-label="删除批注" :disabled="removeDisabled" @click="emit('remove', annotation)"><template #icon><Trash2 :size="14" /></template></Button></Tooltip>
+          <Tooltip title="删除批注"><Button type="text" size="small" danger aria-label="删除批注" :disabled="removeDisabled || cannotReach(annotation)" @click="emit('remove', annotation)"><template #icon><Trash2 :size="14" /></template></Button></Tooltip>
         </div>
       </article>
       </section>

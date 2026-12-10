@@ -3,6 +3,7 @@ import { computed, ref, useId, watch } from 'vue'
 import { Alert, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select } from 'antdv-next'
 import type { PdfOutlineChange } from '../../api/pdf-facade.ts'
 import type { PdfOutlineEntry } from '../../features/pdf/pdf-native-client.ts'
+import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { normalizePdfDestination, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import PdfDestinationFields from './PdfDestinationFields.vue'
@@ -14,14 +15,14 @@ export interface PdfOutlineEditRequest {
   readonly parentId?: string | null
   readonly pageId?: string
 }
-const props = defineProps<{ request?: PdfOutlineEditRequest; entries: readonly PdfOutlineEntry[]; pages: readonly PdfPage[]; busy: boolean; error: string }>()
+const props = defineProps<{ request?: PdfOutlineEditRequest; entries: readonly PdfOutlineEntry[]; pages: readonly PdfPage[]; pageLabels?: readonly string[]; busy: boolean; error: string }>()
 const emit = defineEmits<{ submit: [change: PdfOutlineChange]; close: []; closed: [] }>()
 const fieldsId = useId()
 const draft = ref({ title: '', pageId: '', parentId: '', position: 1 as number | null, expanded: false })
 const composing = ref(false), validation = ref('')
 const destination = ref<PdfDestination>()
 const title = computed(() => props.request?.mode === 'move' ? '移动书签' : props.request?.mode === 'edit' ? '编辑书签' : '添加书签')
-const pageOptions = computed(() => [{ label: '无目标', value: '' }, ...props.pages.map((page, index) => ({ label: `第 ${index + 1} 页`, value: page.id }))])
+const pageOptions = computed(() => [{ label: '无目标', value: '' }, ...props.pages.map((page, index) => ({ label: pdfPageCaption(page, index, props.pageLabels).title, value: page.id }))])
 const parentOptions = computed(() => {
   const rejected = new Set<string>(), levels = new Map<string, number>()
   const request = props.request

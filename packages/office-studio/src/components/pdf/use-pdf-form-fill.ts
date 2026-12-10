@@ -1,7 +1,7 @@
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfFormField, type PdfFormValue } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
-import { samePdfFormValue } from '../../features/pdf/pdf-form-model.ts'
+import { pdfFormTabOrder, samePdfFormValue } from '../../features/pdf/pdf-form-model.ts'
 
 interface FormOwner { pdf: FPdf; studio: OfficeStudio; userId: string; revision: number; widgetId: string; initialValue?: PdfFormValue }
 
@@ -14,7 +14,9 @@ export function usePdfFormFill(options: {
   permitted: () => boolean
   active: Ref<boolean>
   visible: () => boolean
+  /** The host commits current input inside its cancellable page command, before switching pages. */
   navigate: (pageId: string) => boolean
+  navigationLocked?: () => boolean
   focus: () => void
   captureFocus?: () => () => void
   stopOtherTools: () => void
@@ -28,6 +30,7 @@ export function usePdfFormFill(options: {
   const focusRequest = ref(0)
   const composing = ref(false)
   let owner: FormOwner | undefined
+  let publishing = false
   let focusEpoch = 0
   let disposed = false
 
@@ -38,7 +41,8 @@ export function usePdfFormFill(options: {
     try { return pdf.getFormFields() } catch { return [] }
   })
   const pageFields = computed(() => fields.value.filter(field => field.pageId === options.pageId.value))
-  const editableFields = computed(() => fields.value.filter(field => !field.readOnly))
+  const navigationFields = computed(() => pdfFormTabOrder(fields.value))
+  const editableFields = computed(() => navigationFields.value.filter(field => !field.readOnly))
   const selected = computed(() => fields.value.find(field => field.id === selectedId.value))
 
   function capture(widgetId: string): FormOwner {
@@ -73,55 +77,72 @@ export function usePdfFormFill(options: {
   function requestFocus(): void { focusRequest.value++ }
 
   function load(field: PdfFormField, focus: boolean): boolean {
-    const context = capture(field.id)
-    if (options.pageId.value !== field.pageId && !options.navigate(field.pageId)) return false
+    const context = capture(field.id), previousId = selectedId.value, epoch = focusEpoch
+    const crossing = options.pageId.value !== field.pageId
+    if (crossing && (options.navigationLocked?.() || !options.navigate(field.pageId))) return false
+    // A successful nested page command may have committed our old widget once.
+    // Do not mistake that revision for a replacement widget, or accept unrelated edits.
+    const expectedRevision = crossing && owner?.widgetId === previousId ? owner.revision : context.revision
     if (!canFill() || options.pageId.value !== field.pageId || options.pdf() !== context.pdf || options.studio() !== context.studio
-      || context.studio.isDisposed || context.studio.currentUserId !== context.userId || options.revision.value !== context.revision
-      || context.pdf.getRevision() !== context.revision) return false
+      || context.studio.isDisposed || context.studio.currentUserId !== context.userId || options.revision.value !== expectedRevision
+      || context.pdf.getRevision() !== expectedRevision || epoch !== focusEpoch || previousId !== selectedId.value) return false
+    const fresh = fields.value.find(item => item.pageId === field.pageId && item.id === field.id)
+    if (!fresh) return false
+    const accepted = capture(fresh.id)
     focusEpoch++
-    owner = context
-    selectedId.value = field.id
-    draft.value = field.value
+    owner = accepted
+    selectedId.value = fresh.id
+    draft.value = fresh.value
     error.value = ''
     composing.value = false
-    if (focus && current(context)) requestFocus()
+    if (focus && !fresh.readOnly && current(accepted)) requestFocus()
     return true
   }
 
   function commit(): boolean {
+    if (publishing) return false
     const field = selected.value, value = draft.value, context = owner
-    if (!field || !value || !context) return true
-    if (composing.value || !current(context)) return false
+    if (!context) return true
+    if (!field || !value || composing.value || !current(context)) return false
     if (samePdfFormValue(value, field.value)) { error.value = ''; return true }
     if (field.readOnly || context.studio.getCommandDisabledReasons(PDF_COMMANDS.setFormFieldValue, context.pdf.getId()).length) {
       error.value = '当前字段不可编辑。'
       return false
     }
+    // A command subscriber can re-enter blur, save, Tab or even start a new draft.
+    // Only this invocation may publish; never clear a replacement owner's input.
+    publishing = true
+    const stillEditing = () => owner === context && sameSession(context)
     try {
       if (!context.pdf.setFormFieldValue(field.fieldId, value)) {
-        error.value = '表单字段未修改。'
+        if (stillEditing()) error.value = '表单字段未修改。'
         return false
       }
-      if (owner !== context || selectedId.value !== context.widgetId) return true
-      if (context.pdf === options.pdf() && context.studio === options.studio() && context.userId === context.studio.currentUserId && canFill()) {
-        const updated = fields.value.find(item => item.id === context.widgetId)
-        if (updated) { owner = capture(updated.id); draft.value = updated.value; error.value = ''; return true }
-      }
-      discard()
+      if (!stillEditing()) return false
+      const updated = selected.value
+      if (!updated) return false
+      owner = capture(updated.id)
+      if (draft.value !== value || composing.value) return false
+      draft.value = updated.value
+      error.value = ''
       return true
     } catch (reason) {
-      error.value = reason instanceof Error ? reason.message : '无法修改表单字段。'
+      if (stillEditing()) error.value = reason instanceof Error ? reason.message : '无法修改表单字段。'
       return false
-    }
+    } finally { publishing = false }
   }
 
-  function select(id: string): boolean {
-    const before = capture(selectedId.value), pageId = options.pageId.value
-    if (!canFill() || !fields.value.some(field => field.id === id) || !commit() || !canFill()
-      || options.pdf() !== before.pdf || options.studio() !== before.studio || before.studio.currentUserId !== before.userId
-      || options.pageId.value !== pageId || before.widgetId !== selectedId.value) return false
+  function reachable(field: PdfFormField): boolean {
+    return canFill() && !publishing && !composing.value && (field.pageId === options.pageId.value || !options.navigationLocked?.())
+  }
+
+  function select(id: string, expectedPage?: string): boolean {
     const field = fields.value.find(item => item.id === id)
-    if (!field) return false
+    if (!field || expectedPage !== undefined && field.pageId !== expectedPage || !reachable(field)) return false
+    if (field.pageId !== options.pageId.value) return load(field, !field.readOnly)
+    const before = capture(selectedId.value), epoch = focusEpoch
+    if (!commit() || !canFill() || epoch !== focusEpoch || options.pdf() !== before.pdf || options.studio() !== before.studio
+      || before.studio.currentUserId !== before.userId || options.pageId.value !== field.pageId || before.widgetId !== selectedId.value) return false
     return load(field, !field.readOnly)
   }
 
@@ -136,12 +157,21 @@ export function usePdfFormFill(options: {
     return true
   }
 
-  function navigate(direction: -1 | 1): boolean {
+  function adjacent(direction: -1 | 1): PdfFormField | undefined {
     const values = editableFields.value
-    if (!canFill() || !values.length) return false
+    if (!values.length) return
     const index = values.findIndex(field => field.id === selectedId.value)
-    const target = index < 0 ? (direction === 1 ? 0 : values.length - 1) : (index + direction + values.length) % values.length
-    return select(values[target]!.id)
+    return values[index < 0 ? (direction === 1 ? 0 : values.length - 1) : (index + direction + values.length) % values.length]
+  }
+
+  function canNavigate(direction: -1 | 1): boolean {
+    const target = adjacent(direction)
+    return !!target && reachable(target)
+  }
+
+  function navigate(direction: -1 | 1): boolean {
+    const target = adjacent(direction)
+    return !!target && select(target.id)
   }
 
   function stop(commitDraft = false, restoreFocus = true): boolean {
@@ -185,17 +215,20 @@ export function usePdfFormFill(options: {
   }
 
   function reset(clear: boolean): boolean {
-    if (!canFill() || composing.value) return false
+    if (publishing || !canFill() || composing.value) return false
+    const epoch = focusEpoch, originalDraft = draft.value
     const context = capture(selectedId.value), command = clear ? PDF_COMMANDS.clearFormFields : PDF_COMMANDS.resetFormFields
     if (context.studio.getCommandDisabledReasons(command, context.pdf.getId()).length) return false
+    publishing = true
     try {
       const changed = clear ? context.pdf.clearFormFields() : context.pdf.resetFormFields()
-      if (changed && context.pdf === options.pdf() && context.userId === options.studio().currentUserId && canFill()) {
+      if (changed && epoch === focusEpoch && draft.value === originalDraft && sameSession(context)) {
         const field = fields.value.find(item => item.id === selectedId.value)
         if (field) load(field, !field.readOnly)
       }
       return changed
     } catch (reason) { options.report(reason); return false }
+    finally { publishing = false }
   }
 
   function change(value: PdfFormValue, immediate = false): boolean {
@@ -238,6 +271,6 @@ export function usePdfFormFill(options: {
   watch(composing, value => { if (!value) refresh() })
   onScopeDispose(() => { disposed = true; discard() })
 
-  return { active, fields, pageFields, editableFields, selected, draft, focusRequest, properties, error, composing,
-    toggle, select, pickOnCanvas, navigate, stop, reset, commit, change, cancelDraft, releaseField }
+  return { active, fields, navigationFields, pageFields, editableFields, selected, draft, focusRequest, properties, error, composing,
+    toggle, select, pickOnCanvas, reachable, canNavigate, navigate, stop, reset, commit, change, cancelDraft, releaseField }
 }

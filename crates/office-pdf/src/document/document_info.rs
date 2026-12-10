@@ -33,6 +33,8 @@ pub struct PdfDocumentInfo {
     pub permissions: Option<PdfFilePermissions>,
     pub reader_permissions: Option<PdfPermissionSettings>,
     pub ocr_pages: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_labels: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -64,6 +66,7 @@ fn information(
     byte_length: usize,
     permissions: Option<PdfFilePermissions>,
     ocr_pages: Vec<usize>,
+    page_labels: Option<Vec<String>>,
 ) -> Result<PdfDocumentInfo, PdfError> {
     let catalog = document.catalog()?;
     let info = resolve(document, &document.trailer, b"Info").and_then(|value| value.as_dict().ok());
@@ -110,6 +113,7 @@ fn information(
         permissions,
         reader_permissions: protection::reader_permissions(document),
         ocr_pages,
+        page_labels,
     })
 }
 
@@ -137,6 +141,8 @@ pub fn inspect_pdf_document_with_password(
         .enumerate()
         .filter_map(|(index, &page)| ocr::has_ocr_layer(&document, page).then_some(index))
         .collect();
+    let page_labels =
+        crate::document::page_labels::display_labels(&document, ids.len(), working_bytes / 8);
     let pages = ids
         .into_iter()
         .map(|page| page_tree::page_geometry(&document, page))
@@ -149,6 +155,6 @@ pub fn inspect_pdf_document_with_password(
         fields,
         form_submission,
         content_objects,
-        information: information(&document, bytes.len(), permissions, ocr_pages)?,
+        information: information(&document, bytes.len(), permissions, ocr_pages, page_labels)?,
     })
 }

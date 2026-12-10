@@ -1,6 +1,6 @@
 import { effectScope } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { revealPdfPanelItem, usePdfPanelReveal } from '../src/components/pdf/use-pdf-panel-reveal.ts'
+import { pdfNearestEdge, pdfRangeScrollDelta, revealPdfPanelItem, usePdfPanelReveal } from '../src/components/pdf/use-pdf-panel-reveal.ts'
 import { pdfPointerFixture } from './helpers/pdf-pointer-fixture.ts'
 
 function fixture() {
@@ -70,6 +70,25 @@ describe('PDF side panel selection reveal', () => {
       await pending
       expect(h.apply).toHaveBeenCalledOnce()
     } finally { h.scope.stop() }
+  })
+
+  it('moves keyboard link focus to the nearest edge without scrolling an enclosing workbench', () => {
+    expect(pdfNearestEdge(110, 150, 100, 200)).toBe(0)
+    expect(pdfNearestEdge(60, 210, 100, 200)).toBe(0)
+    expect(pdfNearestEdge(180, 220, 100, 200)).toBe(20)
+    expect(pdfNearestEdge(80, 120, 100, 200)).toBe(-20)
+    expect(pdfNearestEdge(80, 195, 100, 200)).toBe(-5)
+    expect(pdfNearestEdge(110, 225, 100, 200)).toBe(10)
+  })
+
+  it('reveals all match fragments that fit, otherwise reveals the first on the overflowing axis', () => {
+    const paper = { left: -100, top: -100, width: 1000, height: 1000 }
+    const view = { left: 1, top: 2, width: 200, height: 200 }
+    const first = { x: .20, y: .05, width: .05, height: .02 }
+    const second = { x: .27, y: .16, width: .06, height: .02 }
+    expect(pdfRangeScrollDelta(paper, view, [first, second])).toEqual({ left: 29, top: -52 })
+    expect(pdfRangeScrollDelta(paper, view, [first, { ...second, y: .8 }])).toEqual({ left: 29, top: -52 })
+    expect(pdfRangeScrollDelta(paper, view, [])).toEqual({ left: 0, top: 0 })
   })
 
   it('centers an offscreen item in its own scroller without moving a visible item', () => {

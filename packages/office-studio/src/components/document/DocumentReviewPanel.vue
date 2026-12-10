@@ -59,6 +59,8 @@ function guarded(callback: () => void): void {
 function refresh(): void {
   const api = props.documentApi
   if (!api || api.isDisposed) { state.value = undefined; loadedRevision = undefined; return }
+  // Drop the old list before reading: a denied refresh must not leave its text visible.
+  state.value = undefined; loadedRevision = undefined
   const revision = api.getModelRevision(), summary = api.getReviewState()
   if (api !== props.documentApi || api.getModelRevision() !== revision) return
   state.value = summary; loadedRevision = revision
@@ -152,9 +154,10 @@ function openPreview(mode: DocumentRevisionPreviewMode): void {
   })
 }
 function invoke(action: DocumentReviewPanelAction): void {
+  if (!props.open) return
   if (action === 'autocorrect') { autoCorrectOpen.value = true; return }
   guarded(refresh)
-  if (action === 'open') return
+  if (action === 'open' || !state.value) return
   if (action === 'compare' || action === 'combine') {
     if (!reviewActionsDisabled.value && loadedRevision !== undefined) {
       comparisonFeedback.value = undefined; comparison.value = { mode: action, revision: loadedRevision }
@@ -259,7 +262,7 @@ defineExpose({ invoke })
         :permission-context="{ documentId: preview.model.id ?? documentApi?.id ?? '', userId, readOnly: true }" />
     </div>
   </Modal>
-  <DocumentComparisonDialog :mode="comparison?.mode" :document-api="documentApi" :expected-revision="comparison?.revision"
+  <DocumentComparisonDialog :mode="comparison?.mode" :document-api="documentApi" :expected-revision="comparison?.revision" :current-revision="modelRevision"
     :disabled="reviewActionsDisabled" :existing-changes="!!state?.items.length" @close="comparison = undefined"
     @completed="result => { comparisonFeedback = result; guarded(refresh) }" />
   <DocumentAutoCorrectDialog v-model:open="autoCorrectOpen" :document-api="documentApi" :read-only="mutationsDisabled" />

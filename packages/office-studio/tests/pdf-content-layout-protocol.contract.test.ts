@@ -195,6 +195,25 @@ describe('PDF destination inspection protocol', () => {
   })
 })
 
+describe('PDF source-indexed page label inspection protocol', () => {
+  it.each([
+    { pageLabels: ['前言-iv', '附录'], valid: true }, { pageLabels: ['', ''], valid: true },
+    { pageLabels: ['one'], valid: false }, { pageLabels: ['one', 2], valid: false },
+    { pageLabels: ['x'.repeat(1025), ''], valid: false }, { pageLabels: ['章'.repeat(345), ''], valid: false },
+  ])('requires bounded strings for every source page', async ({ pageLabels, valid }) => {
+    const h = workerHarness(), source = new Blob(['%PDF-1.7\n%%EOF\n'])
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'inspect', source }, {})
+    const information = { version: '1.7', byteLength: source.size, title: null, subject: null, author: null,
+      keywords: null, creator: null, producer: null, creationDate: null, modificationDate: null, tagged: false,
+      fastWebView: false, signed: false, permissions: null, pageLabels }
+    const checked = valid ? expect(result).resolves.toMatchObject({ information: { pageLabels } })
+      : expect(result).rejects.toMatchObject({ code: 'PDF_INVALID' })
+    h.replyInspection(await h.sent, { information, pages: Array.from({ length: 2 }, () => ({ width: 200, height: 300, rotation: 0 })),
+      outline: [], links: [], annotations: [], fields: [], contentObjects: [] })
+    await checked
+  })
+})
+
 describe('PDF structured replacement Worker boundary', () => {
   const source = '😀a middle a'
   const edits = [{ start: 2, end: 3, text: 'Z' }, { start: 11, end: 12, text: 'Z' }]
