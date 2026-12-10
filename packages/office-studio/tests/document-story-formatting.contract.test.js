@@ -15,6 +15,7 @@ import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
 import { setDocumentTextFields, documentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { applyDocumentStoryTextFormatting, documentStoryTextFormattingState, prepareDocumentStoryTextFormatting } from '../src/features/document/services/document-story-formatting.ts'
+import { documentStoryToolbarState } from '../src/components/document/document-toolbar-state.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FDocument } from '../src/api/facade.ts'
 import { prepareDocumentClearFormattingInput } from '../src/api/document-input-commands.ts'
@@ -39,6 +40,16 @@ test('flat and rich whitespace story clear reset only the active paragraph and p
     assert.equal((rich ? content.blocks[0].style : content.paragraphs[0].style).align, model.defaultStyle.paragraph.align)
     assert.equal(model.sectionHeaderFooters.first.header, '   '); assert.deepEqual(model.blocks, body)
   }
+})
+
+test('flat story font selection distinguishes two displayed families in one run', () => {
+  const model = storyModel('A中')
+  Object.assign(model.sectionHeaderFooters.first.storyContent.header.runs[0], { fontFamily: 'Arial', eastAsiaFontFamily: 'SimSun' })
+  const state = (start, end) => documentStoryToolbarState(model, { sectionId: 'first', story: 'header', start, end })
+  assert.equal(state(0, 1).marks.fontFamily, 'Arial')
+  assert.equal(state(1, 2).marks.fontFamily, 'SimSun')
+  assert.ok(state(0, 2).mixedMarks.includes('fontFamily'))
+  assert.equal(state(0, 2).marks.bold, true)
 })
 
 function blockStoryModel(blocks) {

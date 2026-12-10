@@ -12,6 +12,7 @@ import { computed, createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
 import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
 import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
+import { createDocumentContentControl } from '/packages/office-studio/src/features/document/services/content-controls'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
@@ -77,6 +78,12 @@ window.documentHomeFixture = {
   paragraphs: styles => {
     const next = copy(initial)
     next.blocks = styles.map((style, index) => { const paragraph = createParagraph('段落' + (index + 1)); paragraph.style = { ...paragraph.style, ...style }; return paragraph })
+    replaceFixtureModel(next, true)
+  },
+  paragraphWithLockedSuffix: () => {
+    const next = createBlankDocument(), block = createParagraph('Editable prefix, locked suffix')
+    next.id = 'paragraph-lock-menu'; next.blocks = [block, createParagraph('Unlocked paragraph')]
+    createDocumentContentControl(next, { type: 'text', blockId: block.id, startOffset: 17, endOffset: 23, lock: 'contentLocked' })
     replaceFixtureModel(next, true)
   },
   codeRange: () => {
@@ -450,6 +457,31 @@ test('permission changes discard an open draft, use disabled theme tokens and bl
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
 })
 
+test.each(['classic', 'grid'])('%s Home history icons follow live direction without swapping actions', async variant => {
+  await page.evaluate(value => window.documentHomeFixture.variant(value), variant)
+  const before = await snapshot()
+  await selectAll()
+  await bridge().press('Control+b')
+  await expect.poll(history).toEqual({ undo: 1, redo: 0 })
+  const edited = await snapshot()
+  const undo = ribbonItem('doc-undo').getByRole('button'), redo = ribbonItem('doc-redo').getByRole('button')
+  const paths = button => button.locator('svg path').evaluateAll(nodes => nodes.map(node => node.getAttribute('d')))
+  const glyphs = () => Promise.all([paths(undo), paths(redo)])
+  const [left, right] = await glyphs()
+  assert.ok(left.length && right.length)
+  assert.notDeepEqual(left, right)
+  await page.evaluate(() => window.documentHomeFixture.appearance(false, 'ar-SA'))
+  await expect.poll(glyphs).toEqual([right, left])
+  await expect(redo).toBeDisabled()
+  await undo.click()
+  await expect.poll(snapshot).toEqual(before)
+  await expect(undo).toBeDisabled()
+  await redo.click()
+  await expect.poll(snapshot).toEqual(edited)
+  await page.evaluate(() => window.documentHomeFixture.appearance(false, 'zh-CN'))
+  await expect.poll(glyphs).toEqual([left, right])
+})
+
 test('a portaled palette updates theme and RTL direction while retaining its usable presets', async () => {
   await selectAll()
   const panel = await openColor()
@@ -797,6 +829,26 @@ test('numbering InputNumber guards IME confirmation and follows ConfigProvider t
   await expect(bridge()).toBeFocused()
 })
 
+test('a locked suffix disables paragraph commands at the editable prefix across Ribbon, keyboard and context menu', async () => {
+  await page.goto(baseURL + '?api=1')
+  await page.evaluate(() => window.documentHomeFixture.paragraphWithLockedSuffix())
+  await clickParagraph(0)
+  const before = await snapshot(), depth = await history()
+  await bridge().press('Control+Shift+R')
+  await bridge().press('Control+Shift+7')
+  for (const id of ['doc-align', 'doc-checklist', 'doc-numbered']) {
+    const buttons = (await homeItem(id)).getByRole('button')
+    await expect(buttons.first()).toBeDisabled()
+  }
+  const point = await page.evaluate(() => window.documentHomeFixture.paragraphPoint(0))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await expect(page.getByRole('menuitem', { name: '段落设置', exact: true })).toBeDisabled()
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  await page.keyboard.press('Escape')
+  await clickParagraph(1)
+  await expect((await homeItem('doc-align')).getByRole('button').first()).toBeEnabled()
+})
+
 for (const reverse of [false, true]) test(`paragraph settings preserve a ${reverse ? 'reverse' : 'forward'} mixed selection on right-click and share public history`, async () => {
   await page.goto(baseURL + '?api=1')
   await page.evaluate(() => window.documentHomeFixture.paragraphs([
@@ -858,6 +910,15 @@ test.each([false, true])('the divider button disables across a CODE block in a b
   await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   const divider = page.locator('[data-ribbon-item="doc-divider"]:visible button')
   await expect(divider).toBeDisabled()
+  const result = await page.getByTestId('workbench-ribbon').evaluate(element => {
+    const replies = []
+    element.__vueParentComponent.emit('execute', 'doc.command.insert-special-character', {
+      value: 'X', keepOpen: true, onResult: accepted => replies.push(accepted),
+    })
+    element.__vueParentComponent.emit('execute', 'doc.command.horizontal-line')
+    return replies
+  })
+  assert.deepEqual(result, [false])
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
   await bridge().focus()
@@ -895,7 +956,7 @@ test.each([['classic', false], ['grid', true]])('body composition disables Home 
     }
   })
   const groups = page.locator('.ribbon-visible-groups, .ribbon-grid-group:not(.is-hidden)')
-  for (const id of ['doc-bold', 'doc-italic', 'doc-underline', 'doc-strike', 'doc-subscript', 'doc-superscript', 'doc-clear-format']) {
+  for (const id of ['doc-bold', 'doc-italic', 'doc-underline', 'doc-strike', 'doc-subscript', 'doc-superscript', 'doc-clear-format', 'doc-format-painter']) {
     await expect(groups.locator('[data-ribbon-item="' + id + '"]').getByRole('button')).toBeDisabled()
   }
   for (const id of ['doc-font-family', 'doc-font-size']) await expect(groups.locator('[data-ribbon-item="' + id + '"]').getByRole('combobox')).toBeDisabled()
@@ -920,8 +981,10 @@ test.each([['classic', false], ['grid', true]])('body composition disables Home 
     for (const id of ['doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow']) {
       element.__vueParentComponent.emit('execute', id)
     }
+    element.__vueParentComponent.emit('execute', 'ui.operation.activate-format-painter')
     element.__vueParentComponent.emit('execute', 'ui.command.clear-formatting')
   })
+  await expect(groups.locator('[data-ribbon-item="doc-format-painter"]').getByRole('button')).toHaveAttribute('aria-pressed', 'false')
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
   assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.apiCommands()), previousCommands)
@@ -934,7 +997,7 @@ test.each([['classic', false], ['grid', true]])('body composition disables Home 
   await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.text).join('')).toBe('中文')
   assert.equal((await snapshot()).blocks[0].runs.every(run => run.bold === false), true)
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  for (const id of ['doc-bold', 'doc-italic', 'doc-underline', 'doc-strike', 'doc-subscript', 'doc-superscript', 'doc-clear-format']) {
+  for (const id of ['doc-bold', 'doc-italic', 'doc-underline', 'doc-strike', 'doc-subscript', 'doc-superscript', 'doc-clear-format', 'doc-format-painter']) {
     await expect(groups.locator('[data-ribbon-item="' + id + '"]').getByRole('button')).toBeEnabled()
   }
   await expect(bridge()).toBeFocused()
@@ -1067,6 +1130,7 @@ test.each([['classic', false], ['grid', true]])('fixed strike, alignment and lis
     for (const [code, key] of [['KeyX', 'X'], ['KeyL', 'L'], ['KeyE', 'E'], ['KeyR', 'R'], ['KeyJ', 'J'], ['Digit7', '&'], ['Digit8', '*']]) {
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true }))
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true, altKey: true }))
+      element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true, metaKey: true }))
     }
   })
   await page.getByRole('tab', { name: /^开\s*始$/ }).focus()
@@ -1198,11 +1262,15 @@ test('a cancelled clear preserves pending typing format and restores the Canvas 
   const before = await snapshot()
   await (await homeItem('doc-bold')).getByRole('button').click()
   const previousCommands = await page.evaluate(() => window.documentHomeFixture.apiCommands())
+  const painter = (await homeItem('doc-format-painter')).getByRole('button')
+  await painter.click()
+  await expect(painter).toHaveAttribute('aria-pressed', 'true')
   await page.evaluate(() => window.documentHomeFixture.cancelClear(true))
   await (await homeItem('doc-clear-format')).getByRole('button').click()
   await expect(bridge()).toBeFocused()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), { undo: 0, redo: 0 })
   assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.apiCommands()), previousCommands)
+  await expect(painter).toHaveAttribute('aria-pressed', 'false')
   await page.evaluate(() => window.documentHomeFixture.cancelClear(false))
   await bridge().press('x')
   await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.text).join('')).toBe('Hello worldx')

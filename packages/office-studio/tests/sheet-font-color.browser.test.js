@@ -181,6 +181,26 @@ async function defaultSwatch(field) {
   }, field)
 }
 
+test('changing locale mirrors Home history icons while undo still reverts the color edit', async () => {
+  const historyIcon = async action => (await homeItem('sheet.command.' + action))
+    .locator('.ribbon-button-icon svg').evaluate(svg => svg.innerHTML)
+  const [undo, redo] = [await historyIcon('undo'), await historyIcon('redo')]
+  assert.notEqual(undo, redo)
+  const before = await colors('color')
+  await page.evaluate(() => {
+    window.sheetColorFixture.apiColor('color', '#f05252')
+    window.sheetColorFixture.appearance(false, 'ar-SA')
+  })
+  await expect.poll(() => historyIcon('undo')).toBe(redo)
+  await expect.poll(() => historyIcon('redo')).toBe(undo)
+  await expect.poll(() => colors('color')).toEqual(['#f05252'])
+  await (await homeItem('sheet.command.undo')).getByRole('button').click()
+  await expect.poll(() => colors('color')).toEqual(before)
+  await page.evaluate(() => window.sheetColorFixture.appearance(false, 'zh-CN'))
+  await expect.poll(() => historyIcon('undo')).toBe(undo)
+  await expect.poll(() => historyIcon('redo')).toBe(redo)
+})
+
 test('45 presets format Canvas cells through one command and survive undo, redo and snapshot reopen', async () => {
   await selectRange('A1:A3')
   const before = await snapshot(), panel = await openColor('color', true)
@@ -211,7 +231,9 @@ test('mixed font marks, toolbar buttons and desktop shortcuts share the register
   await bold.click()
   await expect.poll(async () => (await snapshot()).sheets[0].cells['0:0'].style.font.bold).toBe(true)
   await expect(bold).toHaveAttribute('aria-pressed', 'true')
-  await grid().press('Control+B')
+  await grid().dispatchEvent('keydown', { key: 'b', keyCode: 66, ctrlKey: true, metaKey: true, bubbles: true, cancelable: true })
+  await expect(bold).toHaveAttribute('aria-pressed', 'true')
+  await grid().dispatchEvent('keydown', { key: 'Unidentified', keyCode: 66, ctrlKey: true, bubbles: true, cancelable: true })
   await expect.poll(async () => {
     const model = await snapshot()
     return [0, 1, 2].map(row => model.sheets[0].cells[row + ':0'].style.font.bold)

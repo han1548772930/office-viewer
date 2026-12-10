@@ -54,6 +54,7 @@ const props = defineProps<{
   annotationStyle?: PdfAnnotationStyle
   annotations?: readonly PdfAnnotation[]
   selectedAnnotation?: PdfAnnotation
+  pickAnnotation?: (id: string, openPanel: boolean) => boolean
   editableAnnotations?: boolean
   updateAnnotation?: boolean
   removeAnnotation?: boolean
@@ -188,7 +189,7 @@ const pagePointer = usePdfPagePointer({
     stampMovable: !!props.stampMovable, startText: props.startText }),
   valid: context => currentInteraction(context.owner, context.revision, context.page.id),
   selectedAnnotation: () => props.selectedAnnotation?.id, stampAt,
-  selectStamp: id => emit('selectAnnotation', id, false),
+  selectStamp: id => pickAnnotation(id, false),
   placeRegion: region => emit('placeRegion', region),
   moveStamp: (id, bounds, revision) => emit('moveStamp', id, bounds, revision),
   moveText: point => emit('moveText', point), textSettled: () => emit('textSettled'),
@@ -338,6 +339,12 @@ function cancelPointer(pointerId?: number): void {
 
 function lostPointerCapture(event: PointerEvent): void { objectPointer.lost(event); pagePointer.cancel(event.pointerId) }
 
+function pickAnnotation(id: string, openPanel: boolean): boolean {
+  if (props.pickAnnotation) return props.pickAnnotation(id, openPanel)
+  emit('selectAnnotation', id, openPanel)
+  return true
+}
+
 function onPageClick(event: MouseEvent): void {
   if (!pagePointer.acceptClick(event) || props.drawingRegion || props.annotationTool || props.markingText || props.filling || props.objectTool) return
   const link = linkAt(event)
@@ -346,7 +353,7 @@ function onPageClick(event: MouseEvent): void {
   if (props.annotations?.length && element) {
     const at = pointAt(event, element)
     const annotation = at && hitPdfAnnotation(props.annotations, [at.x, at.y], props.page, props.width, props.height)
-    if (annotation) emit('selectAnnotation', annotation.id)
+    if (annotation) pickAnnotation(annotation.id, true)
   }
 }
 

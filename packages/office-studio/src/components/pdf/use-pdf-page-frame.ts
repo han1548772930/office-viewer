@@ -11,11 +11,11 @@ interface Owner { pdf: FPdf; studio: OfficeStudio; user: string; revision: numbe
 
 export function usePdfPageFrame(options: {
   pdf: () => FPdf; studio: () => OfficeStudio; revision: Ref<number>; enabled: Ref<boolean>
-  visible: () => boolean; queue: PdfRasterQueue; focus: () => void; navigate: (pageId: string) => void
+  visible: () => boolean; queue: PdfRasterQueue; captureFocus: () => () => void; navigate: (pageId: string) => void
 }) {
   const request = shallowRef<PdfPageFrameRequest>()
   const busy = ref(false), error = ref('')
-  let owner: Owner | undefined, restore: Owner | undefined
+  let owner: Owner | undefined, restore: (() => void) | undefined
   let task: AbortController | undefined
 
   function capture(): Owner {
@@ -37,20 +37,21 @@ export function usePdfPageFrame(options: {
     return permitted(context) && options.revision.value === context.revision && context.pdf.getRevision() === context.revision
   }
 
-  function open(mode: PdfPageFrameRequest['mode'], pageId: string): void {
+  function open(mode: PdfPageFrameRequest['mode'], pageId: string): boolean {
     const context = capture()
-    if (request.value || !current(context)) return
+    if (request.value || !current(context)) return false
     const page = context.pdf.getPages().find(page => page.id === pageId)
-    if (!page) return
+    if (!page) return false
     error.value = ''
     restore = undefined
     owner = context
     request.value = { mode, page, pdf: context.pdf, revision: context.revision }
+    return true
   }
 
   function close(restoreFocus = true): void {
     const context = owner, pending = task
-    restore = restoreFocus && context && sameView(context) ? capture() : undefined
+    restore = restoreFocus && context && sameView(context) ? options.captureFocus() : undefined
     owner = undefined
     request.value = undefined
     task = undefined
@@ -60,9 +61,9 @@ export function usePdfPageFrame(options: {
   }
 
   function closed(): void {
-    const context = restore
+    const restoreFocus = restore
     restore = undefined
-    if (!request.value && context && sameView(context) && context.revision === options.revision.value) options.focus()
+    if (!request.value) restoreFocus?.()
   }
 
   async function submit(change: PdfPageFrameChange): Promise<void> {
@@ -79,8 +80,9 @@ export function usePdfPageFrame(options: {
         return context.pdf.changePageFrame(change, { signal })
       }, signal, false)
       if (task !== execution || !permitted(context)) return
-      if (changed) options.navigate(change.pageId)
-      close()
+      if (!changed) { error.value = '页面设置未更改。'; return }
+      options.navigate(change.pageId)
+      if (task === execution && owner === context) close()
     } catch (reason) {
       if (task === execution && current(context) && !(reason instanceof DOMException && reason.name === 'AbortError')) {
         error.value = reason instanceof Error ? reason.message : '无法设置 PDF 页面。'

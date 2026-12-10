@@ -32,11 +32,13 @@ defineExpose({ focus })
   <div ref="root" class="ribbon-overflow-panel" :dir="direction" :style="style" role="dialog" :aria-label="label" tabindex="-1" @keydown.esc="escape">
     <section v-for="{ group, rows } in sections" :key="group.id" :aria-label="group.title">
       <h3 v-if="group.title">{{ group.title }}</h3>
-      <div v-for="(row, index) in rows" :key="index" class="ribbon-overflow-group">
-        <template v-for="item in row" :key="item.id">
-          <span v-if="$slots[`item-${item.id}`]" :data-ribbon-item="item.id"><slot :name="`item-${item.id}`" :item="item" :grid="grid" :overflow="true" :execute="(id: string, params?: unknown) => execute(item, id, params)" /></span>
-          <RibbonItemControl v-else :item="item" overflow grid :show-label="item.gridLayout?.showLabel" @execute="(id, params) => execute(item, id, params)" />
-        </template>
+      <div class="ribbon-overflow-groups">
+        <div v-for="row in rows" :key="row[0]?.id" class="ribbon-overflow-group">
+          <template v-for="item in row" :key="item.id">
+            <span v-if="$slots[`item-${item.id}`]" :data-ribbon-item="item.id"><slot :name="`item-${item.id}`" :item="item" :grid="grid" :overflow="true" :execute="(id: string, params?: unknown) => execute(item, id, params)" /></span>
+            <RibbonItemControl v-else :item="item" overflow grid :show-label="item.gridLayout?.showLabel" @execute="(id, params) => execute(item, id, params)" />
+          </template>
+        </div>
       </div>
     </section>
   </div>
@@ -47,7 +49,7 @@ defineExpose({ focus })
 .ribbon-overflow-panel section { padding-block: 6px; }
 .ribbon-overflow-panel section + section { border-block-start: 1px solid var(--ribbon-border); }
 .ribbon-overflow-panel h3 { margin: 0 0 4px; padding-inline: 4px; font-size: 12px; font-weight: 500; color: var(--ribbon-text-secondary); }
-.ribbon-overflow-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.ribbon-overflow-group + .ribbon-overflow-group { margin-block-start: 4px; }
+.ribbon-overflow-groups, .ribbon-overflow-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ribbon-overflow-group { max-inline-size: 100%; min-inline-size: 0; }
 .ribbon-overflow-group > * { max-inline-size: 100%; }
 </style>

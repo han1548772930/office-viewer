@@ -45,6 +45,67 @@ test('PDF classic and grid present the four Univer tabs and their leading contro
   await expect(tab('文件')).toHaveAttribute('aria-selected', 'true')
 })
 
+test('RTL swaps only the PDF history icons; the leading undo still removes the inserted page', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    officeAPI.setRibbonType('grid')
+    studio.regionalSettings.setDirection('ltr')
+    officeAPI.getActivePdf()!.insertPage(1)
+  })
+  const grid = workbench.getByTestId('ribbon-grid-toolbar')
+  const icon = (id: string) => grid.locator(`[data-ribbon-item="pdf.command.${id}"] .ribbon-button-icon svg`).first().evaluate(svg => svg.innerHTML)
+  const undo = await icon('undo'), redo = await icon('redo')
+  expect(undo).not.toBe(redo)
+  await evaluateWorkbench(page, ({ studio }) => studio.regionalSettings.setDirection('rtl'))
+  await expect.poll(() => icon('undo')).toBe(redo)
+  await expect.poll(() => icon('redo')).toBe(undo)
+  await grid.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageCount())).toBe(1)
+  await expect(grid.getByRole('button', { name: '重做', exact: true })).toBeEnabled()
+})
+
+test('shortcut panel shows grouped plugin bindings and removes them on release while open', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const registration = officeAPI.getShortcut().registerShortcut({ id: 'pdf-plugin-next', binding: 'Mod+F8', commandId: 'pdf.ui.next-page',
+      group: '20_plugin', groupTitle: '扩展导航', description: '插件下一页' })
+    Object.assign(window, { releasePanelShortcut: () => registration.dispose() })
+  })
+  await workbench.locator('.pdf-viewport').press('ControlOrMeta+Backslash')
+  const panel = page.getByRole('dialog', { name: '快捷键面板', exact: true })
+  await expect(panel.getByRole('heading', { name: '扩展导航' })).toBeVisible()
+  await expect(panel.getByText('插件下一页')).toBeVisible()
+  await page.evaluate(() => (window as Window & { releasePanelShortcut(): void }).releasePanelShortcut())
+  await expect(panel.getByText('插件下一页')).toHaveCount(0)
+  await expect(panel.getByRole('heading', { name: '扩展导航' })).toHaveCount(0)
+})
+
+test('PDF status page input does not navigate on a clean blur or dispatch a pending edit twice', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.insertPage(1)
+    const state = { attempts: 0 }
+    Object.assign(window, { pdfNumberState: state })
+    studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.ui.go-to-page') {
+        state.attempts++
+        event.cancel = true
+        document.querySelector<HTMLElement>('.pdf-viewport')!.focus()
+      }
+    })
+  })
+  const number = workbench.getByRole('spinbutton', { name: '跳转页码' })
+  const attempts = () => page.evaluate(() => (window as Window & { pdfNumberState: { attempts: number } }).pdfNumberState.attempts)
+  await number.focus()
+  await workbench.locator('.pdf-viewport').focus()
+  expect(await attempts()).toBe(0)
+  await number.fill('2')
+  await number.press('Enter')
+  await expect(number).toHaveValue('1')
+  expect(await attempts()).toBe(1)
+})
+
 test('PDF commands share cancellable events and unit locks across toolbar, menu, shortcuts and status bar', async ({ page }) => {
   const workbench = await openPdf(page)
   const viewport = workbench.locator('.pdf-viewport')
@@ -226,7 +287,20 @@ test('PDF thumbnail arrow and end navigation use cancellable page commands and r
   await first.press('ArrowDown')
   await expect(first).toBeFocused()
   await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 1 页，共 24 页')
+  // Scroll only the sidebar away from the current page. Home still needs
+  // command approval before remounting the already-current first thumbnail.
+  const scroller = thumbnails.locator('.pdf-thumbnails-scroll')
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  const remote = thumbnails.getByRole('button', { name: '第 24 页', exact: true })
+  await expect(first).toHaveCount(0)
+  await remote.focus()
+  await remote.press('Home')
+  await expect(remote).toBeFocused()
+  await expect(first).toHaveCount(0)
   await page.evaluate(() => (window as Window & { pdfReleaseThumbnailNavigation: () => void }).pdfReleaseThumbnailNavigation())
+  await remote.press('Home')
+  await expect(first).toBeFocused()
+  await expect(first).toBeInViewport()
   await first.press('ArrowDown')
   const second = thumbnails.getByRole('button', { name: '第 2 页', exact: true })
   await expect(second).toBeFocused()
@@ -277,6 +351,66 @@ test('PDF thumbnail edge scrolling retains the native source and applies one dis
   })).toEqual({ ids: order, revision: before.revision + 1 })
   await viewport.press('ControlOrMeta+z')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.id))).toEqual(before.ids)
+})
+
+test('organizer retains a virtualized drag source and accepts only its original transfer', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    for (let i = 1; i < 60; i++) pdf.insertPage(i)
+    return { ids: pdf.getPages().map(page => page.id), revision: pdf.getRevision() }
+  })
+  await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+  const grid = page.getByRole('region', { name: '页面网格' })
+  const source = grid.locator('li[aria-posinset="1"]'), last = grid.locator('li[aria-posinset="60"]')
+  const start = () => source.evaluate(el => {
+    const dataTransfer = new DataTransfer()
+    Object.assign(window, { organizerTransfer: dataTransfer, organizerSource: el })
+    el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }))
+  })
+  const drop = (original: boolean) => last.evaluate((el, original) => {
+    const rect = el.getBoundingClientRect()
+    const dataTransfer = original ? (window as Window & { organizerTransfer: DataTransfer }).organizerTransfer : new DataTransfer()
+    el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, clientX: rect.right - 6, clientY: rect.top + rect.height / 2 }))
+  }, original)
+  await start()
+  await grid.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(last).toBeInViewport()
+  expect(await source.evaluate(el => el === (window as Window & { organizerSource: Element }).organizerSource)).toBe(true)
+  await drop(false)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision)
+  await grid.evaluate(el => { el.scrollTop = 0 })
+  await start()
+  await grid.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(last).toBeInViewport()
+  await drop(true)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(p => p.id))).toEqual([...before.ids.slice(1), before.ids[0]])
+})
+
+test('organizer keyboard browsing preserves the selection until toggled or extended', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const revision = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    for (let i = 1; i < 35; i++) pdf.insertPage(i)
+    return pdf.getRevision()
+  })
+  await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+  const organizer = page.getByRole('dialog', { name: '组织页面' })
+  const tile = (n: number) => organizer.getByRole('button', { name: '第 ' + n + ' 页', exact: true })
+  await tile(1).click()
+  await tile(1).press('ControlOrMeta+End')
+  await expect(tile(35)).toBeFocused()
+  await expect(tile(35)).toHaveAttribute('aria-pressed', 'false')
+  await tile(35).press('ControlOrMeta+Space')
+  await expect(organizer.getByText('已选 2 页')).toBeVisible()
+  await tile(35).press('Shift+Home')
+  await expect(tile(1)).toBeFocused()
+  await expect(organizer.getByText('已选 35 页')).toBeVisible()
+  // At the first tile another backward step cannot toggle the same tile off.
+  await tile(1).press('ControlOrMeta+ArrowLeft')
+  await expect(tile(1)).toHaveAttribute('aria-pressed', 'true')
+  await expect(organizer.getByRole('button', { name: '删除所选页' })).toBeDisabled()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
 })
 
 test('PDF page organizer uses one native history item for multi-page rotation and restores the reading page', async ({ page }) => {
@@ -409,6 +543,7 @@ test('continuous PDF format painter applies to two objects, keeps native history
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
     const ids = [0, 1, 2].map(index => target.addContentObject({ kind: 'text', text: String(index),
       bounds: [.2, .15 + index * .2, .5, .25 + index * .2], bold: index === 0, fontSize: index === 0 ? 22 : 12 })!)
+    pdf.insertPage(1)
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return ids
   })
@@ -417,6 +552,14 @@ test('continuous PDF format painter applies to two objects, keeps native history
   let size = (await paper.boundingBox())!
   await paper.click({ position: { x: size.width * .3, y: size.height * .2 } })
   const painter = workbench.getByRole('button', { name: '格式刷', exact: true })
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() }))
+  const fontSize = workbench.getByRole('spinbutton', { name: '对象字号' })
+  await fontSize.fill('29')
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, params = { unitId: pdf.getId(), pageId: pdf.getPageByIndex(1)!.id }
+    return ['pdf.ui.format-painter', 'pdf.ui.format-painter-continuous', 'pdf.ui.clear-formatting'].map(id => studio.executeCommandSync(id, params))
+  })).toEqual([false, false, false])
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects()[0]!.fontSize)).toBe(22)
   await painter.dblclick()
   await expect(painter).toHaveAttribute('aria-pressed', 'true')
   for (const index of [1, 2]) {
@@ -427,10 +570,10 @@ test('continuous PDF format painter applies to two objects, keeps native history
   }
   const formats = () => evaluateWorkbench(page, ({ officeAPI }, ids) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects()
     .filter(object => ids.includes(object.id)).map(object => ({ bold: object.bold, fontSize: object.fontSize })), ids)
-  await expect.poll(formats).toEqual(Array.from({ length: 3 }, () => ({ bold: true, fontSize: 22 })))
+  await expect.poll(formats).toEqual(Array.from({ length: 3 }, () => ({ bold: true, fontSize: 29 })))
   const viewport = workbench.locator('.pdf-viewport')
   await viewport.press('Escape')
   await expect(painter).toHaveAttribute('aria-pressed', 'false')
   await viewport.press('ControlOrMeta+z')
-  await expect.poll(formats).toEqual([{ bold: true, fontSize: 22 }, { bold: true, fontSize: 22 }, { bold: false, fontSize: 12 }])
+  await expect.poll(formats).toEqual([{ bold: true, fontSize: 29 }, { bold: true, fontSize: 29 }, { bold: false, fontSize: 12 }])
 })

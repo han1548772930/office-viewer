@@ -470,6 +470,33 @@ test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [fa
   assert.deepEqual(await page.evaluate(() => window.documentTableFixture.commands()), readonlyCommands)
 })
 
+test('moving the caret while the insert dialog is open cannot insert into the new cell', async () => {
+  await page.evaluate(() => window.documentTableFixture.selectText(0, 0, 1))
+  const ribbon = page.locator('[data-testid="workbench-ribbon"]')
+  await ribbon.evaluate(element => element.__vueParentComponent.emit('execute', 'doc.operation.create-table'))
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  const before = await snapshot(), historyBefore = await history()
+  await page.evaluate(() => window.documentTableFixture.selectText(0, 1, 0))
+  await expect(dialog).toBeHidden()
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(await history(), historyBefore)
+})
+
+test('Home print follows the live print permission without creating content history', async () => {
+  const disabled = () => page.locator('[data-testid="workbench-ribbon"]').evaluate(element =>
+    !!element.__vueParentComponent.props.tabs.flatMap(tab => tab.groups).flatMap(group => group.items).find(item => item.id === 'doc-print').disabled)
+  await expect.poll(disabled).toBe(false)
+  await page.evaluate(() => window.documentTableFixture.permission([{ id: 'no-print', scope: 'document', action: 'print', effect: 'deny', userIds: [] }]))
+  await expect.poll(disabled).toBe(true)
+  const historyBefore = await history()
+  await page.locator('[data-testid="workbench-ribbon"]').evaluate(element => element.__vueParentComponent.emit('execute', 'doc.command.print'))
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  assert.deepEqual(await history(), historyBefore)
+  await page.evaluate(() => window.documentTableFixture.permission([]))
+  await expect.poll(disabled).toBe(false)
+})
+
 test('row and column handles select real structural ranges and insert dots create one history item', async () => {
   await selected(rect(0, 0)); await hoverCell()
   await page.getByRole('button', { name: '选择第 1 列', exact: true }).first().click()

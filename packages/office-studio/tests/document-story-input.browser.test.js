@@ -458,6 +458,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
     for (const [code, key] of [['KeyX', 'X'], ['KeyL', 'L'], ['KeyE', 'E'], ['KeyR', 'R'], ['KeyJ', 'J'], ['Digit7', '&'], ['Digit8', '*']]) {
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true }))
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true, altKey: true }))
+      element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true, metaKey: true }))
     }
   })
   await page.getByRole('tab', { name: /^开\s*始$/ }).focus()
@@ -1201,6 +1202,8 @@ test.each(['classic', 'grid'])('font size buttons, SDK bracket shortcuts and pen
   }, variant)
   await expect(bodyBridge()).toBeFocused()
   const initial = await snapshot(), depth = (await history()).undo
+  await bodyBridge().dispatchEvent('keydown', { key: ']', code: 'BracketRight', ctrlKey: true, metaKey: true })
+  assert.deepEqual(await snapshot(), initial); assert.equal((await history()).undo, depth)
   await (await homeItem('doc-font-size-increase')).getByRole('button').click()
   await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.fontSize)).toEqual([11, 22])
   await expect(bodyBridge()).toBeFocused(); assert.equal((await history()).undo, depth + 1)
@@ -1235,6 +1238,8 @@ test.each([['flat', 'classic'], ['rich', 'grid']])('%s header font size shortcut
     const content = (await snapshot()).sectionHeaderFooters.first.storyContent.header
     return (kind === 'flat' ? content.runs : content.blocks[0].runs).map(run => run.fontSize)
   }
+  await bridge.dispatchEvent('keydown', { key: ']', code: 'BracketRight', ctrlKey: true, metaKey: true })
+  assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, depth)
   await bridge.dispatchEvent('keydown', { key: ']', code: 'BracketRight', ctrlKey: true })
   await expect.poll(sizes).toEqual([11, 22]); assert.equal((await history()).undo, depth + 1)
   assert.deepEqual((await inputState()).location, location); assert.deepEqual((await snapshot()).blocks, before.blocks)

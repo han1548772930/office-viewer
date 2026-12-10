@@ -29,6 +29,11 @@ const currentUpdateState = computed(() => props.mode === 'update' ? props.update
 const { token } = theme.useToken()
 const previewStyle = computed(() => ({ background: token.value.colorFillQuaternary, color: token.value.colorText,
   borderColor: token.value.colorBorderSecondary, '--toc-leader-color': token.value.colorTextTertiary }))
+const previewIndent = computed(() => ({ fromTemplate: 18, classic: 14, modern: 20, simple: 12 })[draft.value.format])
+function setShowPageNumbers(show: boolean) {
+  draft.value.showPageNumbers = show
+  if (!show) draft.value.rightAlignPageNumbers = false
+}
 const levelOptions = computed(() => Array.from({ length: 9 }, (_, index) => ({ value: index + 1, label: String(index + 1) })))
 const formatOptions = computed(() => ([
   ['fromTemplate', 'document.toc.format-template'],
@@ -67,7 +72,7 @@ function apply() {
 <template>
   <Modal
     :open="open"
-    :title="t(mode === 'insert' ? 'document.toc.insert' : 'document.toc.update', mode === 'insert' ? 'Table of Contents' : 'Update Table of Contents')"
+    :title="t(mode === 'insert' ? 'document.toc.custom' : 'document.toc.update', mode === 'insert' ? 'Custom table of contents' : 'Update Table of Contents')"
     :ok-text="t('common.apply', 'Apply')"
     :cancel-text="t('common.cancel', 'Cancel')"
     :width="500"
@@ -88,7 +93,7 @@ function apply() {
         </FormItem>
       </div>
       <div v-if="mode === 'insert'" class="toc-options">
-        <Checkbox v-model:checked="draft.showPageNumbers">
+        <Checkbox :checked="draft.showPageNumbers" @update:checked="setShowPageNumbers">
           {{ t('document.toc.show-page-numbers', 'Show page numbers') }}
         </Checkbox>
         <Checkbox v-model:checked="draft.rightAlignPageNumbers" :disabled="!draft.showPageNumbers">
@@ -102,8 +107,9 @@ function apply() {
         :help="currentUpdateState?.reason" :validate-status="currentUpdateState?.available === false ? 'warning' : undefined">
         <Select v-model:value="draftUpdateMode" :options="updateOptions" />
       </FormItem>
-      <section v-if="mode === 'insert'" class="toc-preview" :style="previewStyle" :aria-label="t('document.toc.preview', 'Preview')">
-        <div v-for="level in Math.min(draft.levels, 3)" :key="level" class="toc-preview-row" :style="{ paddingInlineStart: `${(level - 1) * 18}px` }">
+      <section v-if="mode === 'insert'" class="toc-preview" :class="{ 'toc-preview-modern': draft.format === 'modern' }" :style="previewStyle" :aria-label="t('document.toc.preview', 'Preview')">
+        <span class="toc-preview-title">{{ t('document.toc.preview', 'Preview') }}</span>
+        <div v-for="level in Math.min(draft.levels, 3)" :key="level" class="toc-preview-row" :style="{ paddingInlineStart: `${(level - 1) * previewIndent}px` }">
           <span>{{ t('document.toc.preview-heading', 'Heading') }} {{ level }}</span>
           <span v-if="draft.showPageNumbers && draft.rightAlignPageNumbers" class="toc-preview-leader" aria-hidden="true">
             {{ draft.tabLeader === 'dots' ? '··········' : draft.tabLeader === 'dashes' ? '----------' : draft.tabLeader === 'underline' ? '__________' : '' }}
@@ -126,7 +132,9 @@ function apply() {
 .toc-leader :deep(.ant-form-item-label), .toc-update-mode :deep(.ant-form-item-label) { padding: 0; }
 .toc-leader :deep(.ant-form-item-control), .toc-update-mode :deep(.ant-form-item-control) { min-width: 0; }
 .toc-update-mode :deep(.ant-select) { width: 100%; }
-.toc-preview { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid; }
+.toc-preview { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid; }
+.toc-preview-modern { gap: 8px; }
+.toc-preview-title { color: var(--toc-leader-color); font-size: 12px; }
 .toc-preview-row { display: flex; min-width: 0; align-items: baseline; gap: 8px; }
 .toc-preview-leader { flex: 1; overflow: hidden; color: var(--toc-leader-color); white-space: nowrap; }
 @media (max-width: 520px) {

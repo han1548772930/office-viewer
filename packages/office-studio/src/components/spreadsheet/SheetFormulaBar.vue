@@ -7,6 +7,7 @@ import { sheetCellInputActionForKey } from '../../features/sheet-workbench/sheet
 import { replaceSheetCellInputSelection } from '../../features/sheet-workbench/sheet-cell-edit-input.ts'
 import { createSheetCellNativeInputBridge, type SheetCellInputBridgeContext } from '../../features/sheet-workbench/sheet-cell-native-input.ts'
 import type { SheetCellNativeInputEvent } from '../../features/sheet-workbench/sheet-cell-input-trace.ts'
+import { isSheetHyperlinkShortcut } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetFontFormatCommandForShortcut } from '../../features/sheet-workbench/sheet-font-format-command.ts'
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 
@@ -106,8 +107,7 @@ function onKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented) return
   const fontCommand = sheetFontFormatCommandForShortcut(event)
   if (fontCommand) { event.preventDefault(); emit('format-command', fontCommand); return }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !event.isComposing && event.keyCode !== 229
-    && !formulaComposing.value && !props.composing) {
+  if (isSheetHyperlinkShortcut(event)) {
     event.preventDefault(); emit('format-command', 'sheet.operation.insert-hyperlink'); return
   }
   const action = sheetCellInputActionForKey(event, formulaComposing.value || props.composing)

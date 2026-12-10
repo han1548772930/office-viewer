@@ -26,6 +26,22 @@ test('automatic color and absent highlight preview concrete document defaults wi
   assert.deepEqual(rememberDocumentColors(previous, { id: 'doc.command.format-text', patch: { color: '#aaaaaa' }, clearFields: ['color'] }), previous)
 })
 
+test('Office color spellings select the matching preset without converting the document value', () => {
+  const marks = { color: 'F05252', highlight: 'white' }
+  const state = { marks, mixedMarks: [], paragraph: {}, hasSelection: true }
+  const items = () => createDocumentRibbon({ state }).find(tab => tab.id === 'home').groups.flatMap(group => group.items)
+  const active = id => items().find(item => item.id === id).children.filter(item => item.activated).map(item => item.id)
+  assert.equal(documentColorPreview('color', marks.color, 'black'), '#F05252')
+  assert.equal(documentColorPreview('highlight', marks.highlight, 'blue'), '#ffffff')
+  assert.deepEqual(active('doc-text-color'), ['doc-text-color-preset-f05252'])
+  assert.deepEqual(active('doc-highlight'), ['doc-highlight-preset-ffffff'])
+  assert.deepEqual(marks, { color: 'F05252', highlight: 'white' })
+  marks.highlight = 'NONE'
+  assert.deepEqual(active('doc-highlight'), ['doc-highlight-clear'])
+  assert.equal(documentColorPreview('highlight', marks.highlight, '#abcdef'), '#abcdef')
+  assert.deepEqual(rememberDocumentColors({ highlight: '#abc123' }, { id: 'doc.command.format-text', patch: { highlight: 'none' } }), { highlight: '#abc123' })
+})
+
 test('a partial HEX or incomplete channel draft cannot silently apply the previously valid color', () => {
   assert.equal(documentColorDraftIsValid('hex', ['123456']), true)
   assert.equal(documentColorDraftIsValid('hex', ['#AbCdEf']), true)

@@ -8,6 +8,12 @@ import { parseFormula } from '../formula/formula-parser.ts'
 export const SET_SHEET_HYPERLINK_COMMAND = 'sheet.command.set-cell-hyperlink'
 export const REMOVE_SHEET_HYPERLINK_COMMAND = 'sheet.command.remove-cell-hyperlink'
 
+// InsertLinkShortcut in sheets-hyper-link-ui binds K with CTRL_COMMAND only.
+export function isSheetHyperlinkShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey' | 'isComposing' | 'keyCode' | 'defaultPrevented'>): boolean {
+  return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && !event.altKey && !event.shiftKey
+    && event.ctrlKey !== event.metaKey && event.key.toLowerCase() === 'k'
+}
+
 export interface SheetHyperlinkDraft {
   target: string
   display: string

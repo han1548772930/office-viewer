@@ -258,11 +258,12 @@ export function usePdfContentObjects(options: {
     } catch (reason) { options.report(reason); return false }
   }
 
-  function nudge(dx: number, dy: number): void {
+  function nudge(dx: number, dy: number): boolean {
     const object = selected.value, page = options.page()
-    if (!object || !page) return
+    if (!object || !page) return false
     const [width, height] = page.rotation % 180 === 0 ? [page.width, page.height] : [page.height, page.width]
-    transform(object.id, movedObjectBounds(object.bounds, dx / width, dy / height, width, height), options.revision.value)
+    const bounds = movedObjectBounds(object.bounds, dx / width, dy / height, width, height)
+    return bounds.some((value, i) => value !== object.bounds[i]) && transform(object.id, bounds, options.revision.value)
   }
 
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.editable, options.visible], stop)

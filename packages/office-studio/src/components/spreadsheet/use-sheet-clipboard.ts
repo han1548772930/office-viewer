@@ -152,7 +152,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     if (model) return model
     return { id: view.id ?? standaloneUnitId, tables: view.tables, nativeProtection: view.nativeProtection ?? undefined, sheets: view.sheets.map(sheet => ({
       id: sheet.id, visible: sheet.visible, rowCount: sheet.rowCount, columnCount: sheet.columnCount,
-      worksheetProtection: sheet.worksheetProtection, rangeProtectionRules: sheet.rangeProtectionRules,
+      nativeProtection: sheet.nativeProtection ?? undefined, worksheetProtection: sheet.worksheetProtection, rangeProtectionRules: sheet.rangeProtectionRules,
       filteredRows: sheet.filteredRows, autoFilter: sheet.autoFilter,
       mergedRanges: (sheet.merges ?? []).flatMap(address => {
         const parsed = parseSheetAddress(address, { rowCount: 1_048_576, columnCount: 16_384 })

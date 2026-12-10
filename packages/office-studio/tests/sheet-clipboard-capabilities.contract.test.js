@@ -69,6 +69,19 @@ test('text content cannot supply formats or widths while formula-only internal d
   assert.equal(formulas.paste.formats.disabled, true)
 })
 
+test('native formatCells and formatColumns independently gate paste modes even with a permissive host', () => {
+  const book = workbook(), snapshot = clipboard(book), sheet = book.sheets[1]
+  for (const [formatCells, formatColumns] of [[true, false], [false, true]]) {
+    sheet.nativeProtection = { version: 1, flags: { sheet: true, formatCells, formatColumns } }
+    const state = sheetClipboardCapabilities(input(book, snapshot, { permission: () => true }))
+    assert.equal(state.paste.formats.disabled, formatCells)
+    assert.equal(state.paste.exceptBorders.disabled, formatCells)
+    assert.equal(state.paste.columnWidths.disabled, formatColumns)
+    assert.equal(state.copy.disabled, false)
+    assert.equal(state.ribbonPaste.disabled, false)
+  }
+})
+
 test('worksheet copy, view and edit protection stay separate and optional operation points cannot override them', () => {
   const book = workbook(), snapshot = clipboard(book)
   book.sheets[1].worksheetProtection = { ...protection(range(0, 0)), unitType: 'worksheet' }

@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Button, Modal, theme } from 'antdv-next'
 import { ArrowLeft, ArrowRight, Plus, RotateCcw, RotateCw, Trash2 } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
+import { dropPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction, type PdfWorkbenchActionParams } from '../../features/pdf/pdf-workbench-actions.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
+import { bindPdfPointerLifetime, pdfPointerElement, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 
 const props = defineProps<{
   open: boolean
+  interactionOwner: unknown
+  interactionCurrent: (owner: unknown, revision: number) => boolean
   pdf: FPdf
   pages: readonly PdfPage[]
   activeId: string
@@ -32,6 +36,10 @@ const selected = shallowRef<ReadonlySet<string>>(new Set())
 const dragged = ref<string>()
 const target = ref<string>()
 let rangeAnchor: string | undefined
+const dragType = 'application/x-office-studio-pdf-organizer'
+let releaseDrag: (() => void) | undefined
+let currentDrag: (() => boolean) | undefined
+let focusRequest: PdfPointerLifetime | undefined
 const rowHeight = 190
 const tileWidth = 140
 
@@ -41,11 +49,14 @@ const firstRow = computed(() => Math.max(0, Math.floor(gridSize.value.top / rowH
 const tiles = computed(() => {
   const start = firstRow.value * columns.value
   const rows = Math.ceil(gridSize.value.height / rowHeight) + 3
-  return props.pages.slice(start, start + rows * columns.value).map((page, offset) => {
+  const entries = props.pages.slice(start, start + rows * columns.value).map((page, offset) => ({ page, index: start + offset }))
+  const source = dragged.value ? props.pages.findIndex(page => page.id === dragged.value) : -1
+  if (source >= 0 && !entries.some(entry => entry.index === source)) entries.push({ page: props.pages[source]!, index: source })
+  return entries.map(({ page, index }) => {
     const sideways = page.rotation % 180 !== 0
     const width = sideways ? page.height : page.width, height = sideways ? page.width : page.height
     const scale = Math.min(112 / width, 144 / height)
-    return { page, index: start + offset, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
+    return { page, index, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
   })
 })
 const selectedIds = computed(() => props.pages.flatMap(page => selected.value.has(page.id) ? [page.id] : []))
@@ -78,11 +89,12 @@ watch(grid, (element, _, cleanup) => {
   cleanup(() => observer.disconnect())
 }, { flush: 'post' })
 
-watch([() => props.open, () => props.pdf], ([open]) => {
+watch([() => props.open, () => props.pdf, () => props.interactionOwner], ([open]) => {
+  cancelFocus()
   resetDrag()
   rangeAnchor = open ? props.activeId : undefined
   selected.value = rangeAnchor ? new Set([rangeAnchor]) : new Set()
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 
 watch(() => props.pages, pages => {
   const retained = pages.filter(page => selected.value.has(page.id)).map(page => page.id)
@@ -90,7 +102,7 @@ watch(() => props.pages, pages => {
   resetDrag()
   if (rangeAnchor && !pages.some(page => page.id === rangeAnchor)) rangeAnchor = selected.value.values().next().value
 })
-watch(reorderable, enabled => { if (!enabled) resetDrag() })
+watch([reorderable, selected, () => props.revision, () => props.pages, grid], resetDrag, { flush: 'sync' })
 watch(() => props.activeId, id => {
   if (!props.open || !props.pages.some(page => page.id === id)) return
   if (!selected.value.has(id)) { selected.value = new Set([id]); rangeAnchor = id }
@@ -116,27 +128,50 @@ function choose(id: string, event: MouseEvent | KeyboardEvent): void {
   } else selected.value = new Set([id])
 }
 
-function focusPage(index: number, event: KeyboardEvent): void {
-  const page = props.pages[index]
-  if (!page) return
-  choose(page.id, event)
+function cancelFocus(): void {
+  focusRequest?.release()
+  focusRequest = undefined
+}
+
+function focusPage(index: number, event: KeyboardEvent, select = true): void {
+  cancelFocus()
+  const page = props.pages[index], element = grid.value, owner = props.interactionOwner, revision = props.revision
+  if (!page || !element || !props.interactionCurrent(owner, revision)) return
+  const lifetime = bindPdfPointerLifetime(element, cancelFocus)
+  focusRequest = lifetime
+  const document = element.ownerDocument, previous = document.activeElement
+  if (select) choose(page.id, event)
   reveal(index)
-  const pdf = props.pdf, revision = props.revision, element = grid.value
   void nextTick(() => {
-    if (props.open && props.pdf === pdf && props.revision === revision && grid.value === element && props.pages[index]?.id === page.id) {
-      element?.querySelector<HTMLElement>(`[data-page-index="${index}"]`)?.focus({ preventScroll: true })
-    }
+    try {
+      const active = document.activeElement
+      if (focusRequest === lifetime && lifetime.current() && props.open && grid.value === element && props.pages[index]?.id === page.id
+        && props.interactionCurrent(owner, revision) && (!active || active === previous || active === document.body || active === document.documentElement)) {
+        element.querySelector<HTMLElement>(`[data-page-index="${index}"]`)?.focus({ preventScroll: true })
+      }
+    } finally { lifetime.release(); if (focusRequest === lifetime) focusRequest = undefined }
   })
 }
 
 function pageKey(index: number, id: string, event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229) return
+  if (event.defaultPrevented || event.altKey || event.isComposing || event.keyCode === 229 || event.ctrlKey && event.metaKey
+    || !props.open || !props.interactionCurrent(props.interactionOwner, props.revision)) return
+  const modifier = event.ctrlKey || event.metaKey
   const rtl = grid.value && getComputedStyle(grid.value).direction === 'rtl'
   const steps: Record<string, number> = { ArrowLeft: rtl ? 1 : -1, ArrowRight: rtl ? -1 : 1, ArrowUp: -columns.value, ArrowDown: columns.value }
   const step = steps[event.key]
-  if (step !== undefined) {
+  if (step !== undefined || event.key === 'Home' || event.key === 'End') {
     event.preventDefault()
-    focusPage(Math.max(0, Math.min(props.pages.length - 1, index + step)), event)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? props.pages.length - 1
+      : Math.max(0, Math.min(props.pages.length - 1, index + step!))
+    if (index !== next) focusPage(next, event, !modifier || event.shiftKey)
+  } else if (event.key === ' ' && (modifier || event.shiftKey)) {
+    event.preventDefault()
+    if (!event.repeat) choose(id, event)
+  } else if (modifier && !event.shiftKey && event.key.toLowerCase() === 'a') {
+    event.preventDefault()
+    selected.value = new Set(props.pages.map(page => page.id))
+    rangeAnchor = id
   } else if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
     event.preventDefault()
     openPage(id)
@@ -154,13 +189,9 @@ function remove(): void {
 }
 
 function move(targetId: string, after: boolean): void {
-  const ids = selectedIds.value
-  if (!reorderable.value || !ids.length || selected.value.has(targetId)) return
-  const remaining = props.pages.flatMap(page => selected.value.has(page.id) ? [] : [page.id])
-  const position = remaining.indexOf(targetId)
-  if (position < 0) return
-  remaining.splice(position + Number(after), 0, ...ids)
-  emit('action', actions.reorderPages, { pageIds: remaining })
+  if (!reorderable.value) return
+  const order = dropPdfPageSelection(props.pages, selected.value, targetId, after)
+  if (order) emit('action', actions.reorderPages, { pageIds: order })
 }
 
 function step(direction: -1 | 1): void {
@@ -173,31 +204,63 @@ function openPage(id: string): void {
   if (props.open && !blocked(actions.goToPage)) emit('openPage', id)
 }
 
-function resetDrag(): void { dragged.value = target.value = undefined }
-
-function startDrag(id: string, event: DragEvent): void {
-  if (!reorderable.value || !event.dataTransfer) { event.preventDefault(); return }
-  if (!selected.value.has(id)) selected.value = new Set([id])
-  dragged.value = id
-  event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('text/plain', id)
+function resetDrag(): void {
+  currentDrag = undefined
+  releaseDrag?.()
+  releaseDrag = undefined
+  dragged.value = target.value = undefined
 }
 
+function startDrag(id: string, event: DragEvent): void {
+  resetDrag()
+  const element = grid.value, owner = props.interactionOwner, revision = props.revision, transfer = event.dataTransfer
+  if (!element || !reorderable.value || !transfer || !props.interactionCurrent(owner, revision)) { event.preventDefault(); return }
+  if (!selected.value.has(id)) { selected.value = new Set([id]); rangeAnchor = id }
+  const document = element.ownerDocument, lifetime = bindPdfPointerLifetime(element, resetDrag)
+  // An id is not a drag identity: another instance can have identical page IDs.
+  const token = crypto.getRandomValues(new Uint32Array(4)).join('-')
+  currentDrag = () => grid.value === element && lifetime.current() && reorderable.value && props.interactionCurrent(owner, revision)
+  const outsideDrop = (event: Event) => { if (!event.composedPath().includes(element)) resetDrag() }
+  document.addEventListener('dragend', resetDrag, true)
+  document.addEventListener('drop', outsideDrop, true)
+  releaseDrag = () => {
+    lifetime.release()
+    document.removeEventListener('dragend', resetDrag, true)
+    document.removeEventListener('drop', outsideDrop, true)
+  }
+  if (!currentDrag()) { resetDrag(); event.preventDefault(); return }
+  try {
+    transfer.effectAllowed = 'move'
+    transfer.setData(dragType, token)
+    dragged.value = id
+    dragToken = token
+  } catch { resetDrag(); event.preventDefault() }
+}
+
+let dragToken = ''
+
 function dragOver(id: string, event: DragEvent): void {
-  if (!dragged.value || !reorderable.value || selected.value.has(id)) return
+  if (!currentDrag?.()) { resetDrag(); return }
+  if (!event.dataTransfer?.types.includes(dragType) || selected.value.has(id)) { target.value = undefined; return }
   event.preventDefault()
   target.value = id
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  event.dataTransfer.dropEffect = 'move'
 }
 
 function drop(id: string, event: DragEvent): void {
-  if (!dragged.value || !reorderable.value || !(event.currentTarget instanceof HTMLElement)) { resetDrag(); return }
-  event.preventDefault()
-  const box = event.currentTarget.getBoundingClientRect()
-  const rightHalf = event.clientX > box.x + box.width / 2
-  move(id, getComputedStyle(event.currentTarget).direction === 'rtl' ? !rightHalf : rightHalf)
-  resetDrag()
+  try {
+    const element = pdfPointerElement(event.currentTarget)
+    if (!currentDrag?.() || !element || event.dataTransfer?.getData(dragType) !== dragToken || selected.value.has(id)) return
+    const box = element.getBoundingClientRect()
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || box.width <= 0 || box.height <= 0
+      || event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) return
+    const after = (event.clientX > box.left + box.width / 2) !== (getComputedStyle(element).direction === 'rtl')
+    event.preventDefault()
+    move(id, after)
+  } finally { resetDrag() }
 }
+
+onScopeDispose(() => { resetDrag(); cancelFocus() })
 </script>
 
 <template>
@@ -218,21 +281,19 @@ function drop(id: string, event: DragEvent): void {
       <Button size="small" danger aria-label="删除所选页" title="删除所选页" :disabled="!editable || blocked(actions.remove) || !selectedIds.length || selectedIds.length === pages.length" @click="remove"><template #icon><Trash2 :size="16" /></template></Button>
     </div>
     <div ref="grid" class="organizer-scroll" role="region" aria-label="页面网格" @scroll.passive="measure">
-      <div class="organizer-extent" :style="{ height: `${totalRows * rowHeight}px` }">
-        <ol class="organizer-grid" :style="{ top: `${firstRow * rowHeight}px`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }">
-          <li v-for="tile in tiles" :key="tile.page.id" :style="{ height: `${rowHeight}px` }" :class="{ 'is-drop-target': target === tile.page.id }"
+      <ol class="organizer-grid" :style="{ height: `${totalRows * rowHeight}px` }">
+          <li v-for="tile in tiles" :key="tile.page.id" :style="{ top: `${Math.floor(tile.index / columns) * rowHeight}px`, insetInlineStart: `${tile.index % columns * 100 / columns}%`, width: `${100 / columns}%`, height: `${rowHeight}px` }" :class="{ 'is-drop-target': target === tile.page.id }"
             :aria-posinset="tile.index + 1" :aria-setsize="pages.length" :draggable="reorderable"
             @dragstart="event => startDrag(tile.page.id, event)" @dragover="event => dragOver(tile.page.id, event)"
             @drop="event => drop(tile.page.id, event)" @dragend="resetDrag">
             <Button class="organizer-page" type="text" :data-page-index="tile.index" :aria-pressed="selected.has(tile.page.id)" :aria-label="`第 ${tile.index + 1} 页`"
               @click="event => choose(tile.page.id, event)" @dblclick="openPage(tile.page.id)"
               @keydown="(event: KeyboardEvent) => pageKey(tile.index, tile.page.id, event)">
-              <span class="organizer-paper" aria-hidden="true"><PdfPageCanvas :pdf="pdf" :page="tile.page" :revision="revision" :queue="queue" :width="tile.width" :height="tile.height" thumbnail /></span>
+              <span class="organizer-paper" aria-hidden="true"><PdfPageCanvas :pdf="pdf" :interaction-owner="interactionOwner" :page="tile.page" :revision="revision" :queue="queue" :width="tile.width" :height="tile.height" thumbnail /></span>
               <span>{{ tile.index + 1 }}</span>
             </Button>
           </li>
-        </ol>
-      </div>
+      </ol>
     </div>
   </Modal>
 </template>
@@ -242,9 +303,8 @@ function drop(id: string, event: DragEvent): void {
 .organizer-toolbar [role='status'] { margin-inline-end: auto; }
 .organizer-selection { color: v-bind('token.colorTextSecondary'); }
 .organizer-scroll { height: min(60vh, 560px); overflow: auto; scrollbar-gutter: stable; background: v-bind('token.colorFillQuaternary'); }
-.organizer-extent { position: relative; }
-.organizer-grid { position: absolute; inset-inline: 0; display: grid; list-style: none; padding: 0; margin: 0; }
-.organizer-grid li { box-sizing: border-box; padding: 4px; min-width: 0; }
+.organizer-grid { position: relative; list-style: none; padding: 0; margin: 0; }
+.organizer-grid li { position: absolute; box-sizing: border-box; padding: 4px; min-width: 0; }
 .organizer-grid li.is-drop-target { outline: 2px solid v-bind('token.colorPrimary'); outline-offset: -2px; }
 .organizer-page { display: flex; width: 100%; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
 .organizer-page[aria-pressed='true'] { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }

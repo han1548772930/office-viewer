@@ -1,3 +1,4 @@
+import { setSheetDrawingSelection } from '../src/api/sheet-drawing-selection.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { assertModelSnapshot } from './fixtures/assert-model-snapshot.js'
 import assert from 'node:assert/strict'
@@ -60,6 +61,23 @@ test('sampling stores sparse, deeply immutable formatting and excludes source co
   setSheetCellStyleProperties(sheet.cells['0:0'], { font: { size: 72 } }); sheet.cells['0:0'].style.metadata.vendor.id = 'edited later'
   assert.deepEqual(cloneModel(source), before)
   assert.throws(() => { source.styles['0:0'].font.size = 99 }, TypeError)
+})
+
+test('native formatCells protection blocks brush capture and application before any style or merge write', () => {
+  const workbook = sample(), sheet = workbook.sheets[0], view = toExcelWorkbookView(workbook).sheets[0]
+  const source = sourceFor(sheet), target = [range(3, 3)]
+  for (const [owner, capture, apply] of [
+    [sheet, captureSheetFormatPainterSource, applySheetFormatPainterCommand],
+    [view, captureSheetViewFormatPainterSource, applySheetViewFormatPainterCommand],
+  ]) {
+    owner.nativeProtection = { version: 1, flags: { sheet: true, formatCells: true } }
+    const before = cloneModel(owner)
+    assert.throws(() => capture(owner, range(0, 0)), /formatCells/)
+    assert.throws(() => apply(owner, source, target), /formatCells/)
+    assert.deepEqual(cloneModel(owner), before)
+    owner.nativeProtection.flags.formatCells = false
+    assert.deepEqual(capture(owner, range(0, 0)).range, range(0, 0))
+  }
 })
 
 test('view and domain capture share formatting, relative coordinates and merge snapshots', () => {
@@ -574,6 +592,16 @@ test('API continuous mode paints another sheet in the same workbook using the or
     assert.equal(studio.sheetFormatPainter.state.mode, 'continuous')
   }, workbook)
 })
+
+test('implicit brush capture cannot reuse a cell selection behind a selected drawing', () => withStudio((studio, api) => {
+  api.getActiveWorkbook().getActiveSheet().getRange('A1').activate()
+  const unit = studio.activeWorkbookId, sheet = studio.editor.workbook.model.activeSheetId
+  setSheetDrawingSelection(studio, unit, sheet, [{ kind: 'shape', id: 'selected-shape' }])
+  assert.equal(studio.executeCommandSync(SHEET_FORMAT_PAINTER_ALIASES.activate), false)
+  assert.equal(studio.sheetFormatPainter.state.mode, 'off')
+  assert.equal(activate(studio, [range(0, 0)]), true)
+  assert.equal(undoCount(studio), 0)
+}))
 
 test('shared UI aliases cannot activate from a Docs context with stale cell coordinates', () => withStudio(studio => {
   studio.editor.state.activeKind = 'document'

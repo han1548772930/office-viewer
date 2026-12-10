@@ -24,6 +24,7 @@ const props = defineProps<{
   frozen: boolean
   hasHiddenRows: boolean
   hasHiddenColumns: boolean
+  canClearFormat?: boolean
   canFormat?: boolean
   canConvertText?: boolean
   hasHyperlink?: boolean

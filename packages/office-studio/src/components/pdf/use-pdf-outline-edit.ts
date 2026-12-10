@@ -10,12 +10,12 @@ interface Context { pdf: FPdf; studio: OfficeStudio; revision: number; user: str
 export function usePdfOutlineEdit(options: {
   pdf: () => FPdf; studio: () => OfficeStudio; revision: Ref<number>; enabled: Ref<boolean>
   entries: () => readonly PdfOutlineEntry[]; pageId: Ref<string>; queue: PdfRasterQueue
-  focus: () => void; report: (reason: unknown) => void
+  captureFocus: () => () => void; report: (reason: unknown) => void
 }) {
   const request = shallowRef<PdfOutlineEditRequest>()
   const selected = ref<string>()
   const busy = ref(false), error = ref('')
-  let owner: Context | undefined, focusContext: Context | undefined, task: AbortController | undefined
+  let owner: Context | undefined, focusContext: (() => void) | undefined, task: AbortController | undefined
 
   function capture(): Context {
     const studio = options.studio()
@@ -34,20 +34,22 @@ export function usePdfOutlineEdit(options: {
 
   function select(id: string | undefined): void { selected.value = id }
 
-  function open(mode: PdfOutlineEditRequest['mode'], useSelectedParent = false): void {
-    const context = capture(), entry = options.entries().find(entry => entry.id === selected.value)
-    if (!current(context) || busy.value || request.value || (mode !== 'add' || useSelectedParent) && !entry) return
+  function open(mode: PdfOutlineEditRequest['mode'], useSelectedParent = false, target = selected.value): boolean {
+    const context = capture(), entry = options.entries().find(entry => entry.id === target)
+    if (!current(context) || busy.value || request.value || (mode !== 'add' || useSelectedParent) && !entry) return false
     focusContext = undefined
     error.value = ''
     owner = context
     request.value = mode === 'add'
       ? { mode, id: `office-outline-${globalThis.crypto.randomUUID()}`, parentId: useSelectedParent ? entry?.id : null, pageId: options.pageId.value }
       : { mode, id: entry!.id, entry }
+    if (entry && (mode !== 'add' || useSelectedParent)) selected.value = entry.id
+    return true
   }
 
   function close(focus = true): void {
     const context = owner, pending = task
-    focusContext = focus && request.value && context && available(context) ? capture() : undefined
+    focusContext = focus && request.value && context && available(context) ? options.captureFocus() : undefined
     request.value = undefined
     owner = undefined
     task = undefined
@@ -57,9 +59,9 @@ export function usePdfOutlineEdit(options: {
   }
 
   function closed(): void {
-    const context = focusContext
+    const restoreFocus = focusContext
     focusContext = undefined
-    if (context && !request.value && current(context)) options.focus()
+    if (!request.value) restoreFocus?.()
   }
 
   async function apply(change: PdfOutlineChange): Promise<void> {
@@ -76,8 +78,12 @@ export function usePdfOutlineEdit(options: {
         return context.pdf.editOutline([change], { signal })
       }, signal, false)
       if (task !== execution || !available(context)) return
-      if (changed && change.kind !== 'delete') selected.value = change.id
-      if (changed && change.kind === 'delete' && selected.value === change.id) selected.value = undefined
+      if (!changed) {
+        if (request.value) error.value = '书签设置未更改。'
+        return
+      }
+      if (change.kind !== 'delete') selected.value = change.id
+      if (change.kind === 'delete' && selected.value === change.id) selected.value = undefined
       close()
     } catch (reason) {
       if (task === execution && current(context) && !(reason instanceof DOMException && reason.name === 'AbortError')) {
@@ -93,16 +99,20 @@ export function usePdfOutlineEdit(options: {
     }
   }
 
-  function remove(): void {
-    const id = selected.value
-    if (id && options.entries().some(entry => entry.id === id)) void apply({ kind: 'delete', id })
+  function remove(id = selected.value): boolean {
+    if (!id || !current(capture()) || task || request.value || !options.entries().some(entry => entry.id === id)) return false
+    void apply({ kind: 'delete', id })
+    return true
   }
 
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.enabled, options.revision], () => {
     if (owner && (!available(owner) || !task && !current(owner))) close(false)
     if (selected.value && !options.entries().some(entry => entry.id === selected.value)) selected.value = undefined
   })
-  watch(options.pdf, () => { selected.value = undefined })
+  watch([options.pdf, options.studio, () => options.studio().currentUserId], () => {
+    selected.value = undefined
+    close(false)
+  }, { flush: 'sync' })
   watch(options.pageId, pageId => {
     if (options.entries().find(entry => entry.id === selected.value)?.pageId !== pageId) selected.value = undefined
   }, { flush: 'sync' })

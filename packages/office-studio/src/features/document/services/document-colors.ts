@@ -1,3 +1,4 @@
+import { normalizeDocumentHighlight } from '../model/document-highlight'
 import type { DocumentCommand } from '../commands/document-commands'
 import type { DocumentRunClearField, RunPatch } from '../model/document-model'
 
@@ -23,11 +24,13 @@ export function isDocumentColorField(value: unknown): value is DocumentColorFiel
 
 /** The model keeps automatic text color as `auto`; a picker needs a concrete preview. */
 export function documentColorIsAutomatic(field: DocumentColorField, value?: string): boolean {
-  return value === undefined || value === '' || (field === 'color' && value === 'auto')
+  return value === undefined || value === '' || (field === 'color' ? value === 'auto' : value.toLowerCase() === 'none')
 }
 
 export function documentColorPreview(field: DocumentColorField, value: string | undefined, defaultColor: string): string {
-  return documentColorIsAutomatic(field, value) ? defaultColor : value ?? defaultColor
+  if (value === undefined || documentColorIsAutomatic(field, value)) return defaultColor
+  if (field === 'highlight') return normalizeDocumentHighlight(value)?.toLowerCase() ?? value
+  return /^[\da-f]{6}$/i.test(value) ? '#' + value : value
 }
 
 /** ColorPicker supplies opaque hex values; clear intent remains explicit in the command. */

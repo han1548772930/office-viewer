@@ -28,6 +28,7 @@ export function usePdfAnnotations(options: {
   clearSelection: () => void
   activateSelect: () => void
   focus: () => void
+  captureFocus: () => () => void
   report: (reason: unknown) => void
 }) {
   const mode = options.mode
@@ -41,7 +42,7 @@ export function usePdfAnnotations(options: {
   const request = shallowRef<{ owner: Context; value: PdfAnnotationDialogRequest }>()
   const error = ref('')
   const dialog = computed(() => request.value?.value)
-  let focusOwner: Context | undefined
+  let focusOwner: (() => void) | undefined
 
   const annotations = computed(() => {
     void options.revision.value
@@ -72,20 +73,18 @@ export function usePdfAnnotations(options: {
     const before = request.value
     request.value = undefined
     error.value = ''
-    focusOwner = restore && before && sameView(before.owner) ? capture() : undefined
+    focusOwner = restore && before && sameView(before.owner) ? options.captureFocus() : undefined
   }
 
   function closed(): void {
     const owner = focusOwner
     focusOwner = undefined
-    if (!request.value && owner && sameView(owner) && owner.revision === options.revision.value) options.focus()
+    if (!request.value) owner?.()
   }
 
   function restoreSoon(): void {
-    const owner = capture()
-    void nextTick(() => {
-      if (owner && !request.value && sameView(owner) && owner.revision === options.revision.value) options.focus()
-    })
+    const restore = options.captureFocus()
+    void nextTick(() => { if (!request.value) restore() })
   }
 
   function select(id: string, openPanel = true): void {
@@ -138,11 +137,12 @@ export function usePdfAnnotations(options: {
     if (input) create(input)
   }
 
-  function open(owner: Context, value: PdfAnnotationDialogRequest): void {
-    if (!owns(owner)) return
+  function open(owner: Context, value: PdfAnnotationDialogRequest): boolean {
+    if (!owns(owner)) return false
     error.value = ''
     focusOwner = undefined
     request.value = { owner, value }
+    return true
   }
 
   function placeNote(point: PdfPoint): void {
@@ -164,20 +164,20 @@ export function usePdfAnnotations(options: {
     return placed
   }
 
-  function moveStamp(id: string, bounds: PdfAnnotationBounds, revision: number): void {
-    const owner = capture()
-    if (!owner || revision !== owner.revision || !owns(owner) || !annotations.value.some(annotation => annotation.id === id && annotation.kind === 'stamp')) return
+  function moveStamp(id: string, bounds: PdfAnnotationBounds, revision: number): boolean {
+    const owner = capture(), stamp = selected.value
+    if (!owner || revision !== owner.revision || !owns(owner) || stamp?.id !== id || stamp.kind !== 'stamp'
+      || bounds.every((v, i) => v === stamp.bounds[i])) return false
     try {
-      if (owner.pdf.updateAnnotation(owner.page.id, id, { bounds }) && sameView(owner)) {
-        select(id, false)
-        restoreSoon()
-      }
-    } catch (reason) { options.report(reason) }
+      const changed = owner.pdf.updateAnnotation(owner.page.id, id, { bounds })
+      if (changed && sameView(owner) && selectedId.value === id) restoreSoon()
+      return changed
+    } catch (reason) { options.report(reason); return false }
   }
 
-  function settings(): void {
+  function settings(): boolean {
     const owner = capture()
-    if (owner) open(owner, { kind: lastKind.value, style: style.value })
+    return !!owner && open(owner, { kind: lastKind.value, style: style.value })
   }
 
   function edit(annotation: PdfAnnotation): void {

@@ -76,6 +76,35 @@ describe('PDF page viewport', () => {
 })
 
 describe('PDF workbench command ownership', () => {
+  it('retains only the bound request identity for private browser clipboard data', () => {
+    const routing = new PdfWorkbenchHosts(), calls: unknown[] = []
+    const gestures = new WeakMap<object, string>()
+    const host: PdfWorkbenchHost = { current: () => true, focused: () => true, capture: () => () => true,
+      run: (_id, request) => { calls.push(gestures.get(request)); return true } }
+    routing.bind('doc', host)
+    const explicit = routing.forHost({ unitId: 'doc' }, host)
+    gestures.set(explicit, 'native paste')
+    routing.run(PDF_WORKBENCH_ACTIONS.paste, { ...explicit })
+    routing.run(PDF_WORKBENCH_ACTIONS.paste, explicit)
+    expect(calls).toEqual([undefined, 'native paste'])
+  })
+
+  it('routes a bounded object nudge and detects reentrant direction changes', () => {
+    const routing = new PdfWorkbenchHosts(), calls: unknown[] = []
+    const host: PdfWorkbenchHost = { focused: () => true, current: () => true, capture: () => () => true,
+      run: (_, params) => { calls.push([params.direction, params.step]); return true } }
+    routing.bind('doc', host)
+    const params = { unitId: 'doc', direction: 'right', step: 10 }
+    const captured = routing.capture(params)
+    expect(routing.run(PDF_WORKBENCH_ACTIONS.nudgeObject, params)).toBe(true)
+    expect(calls).toEqual([['right', 10]])
+    params.direction = 'up'
+    expect(() => captured.assertCurrent()).toThrow(/context changed/)
+    for (const change of [{ step: 0 }, { step: -1 }, { direction: 'diagonal' }]) {
+      expect(() => routing.run(PDF_WORKBENCH_ACTIONS.nudgeObject, { ...params, ...change })).toThrow(/parameters/)
+    }
+  })
+
   it('copies batch page selections and rejects mutation during command callbacks', () => {
     const routing = new PdfWorkbenchHosts(), received: Readonly<{ pageIds?: readonly string[] }>[] = []
     const host: PdfWorkbenchHost = { current: () => true, focused: () => true, capture: () => () => true,
@@ -134,6 +163,33 @@ describe('PDF workbench command ownership', () => {
     registration.dispose()
     expect(routing.run(PDF_WORKBENCH_ACTIONS.next, explicit)).toBe(false)
     expect(calls).toEqual(['second', 'first'])
+  })
+
+  it('does not resurrect captured requests when the same view rebinds', () => {
+    const routing = new PdfWorkbenchHosts()
+    const host: PdfWorkbenchHost = { current: () => true, focused: () => true, capture: () => () => true, run: () => true }
+    const request = () => routing.forHost({ unitId: 'doc' }, host)
+    const orphan = request(), first = routing.bind('doc', host), second = routing.bind('doc', host)
+    const bound = request(), captured = routing.capture({ unitId: 'doc' })
+    expect(routing.run(PDF_WORKBENCH_ACTIONS.next, orphan)).toBe(false)
+    first.dispose(); first.dispose()
+    expect(routing.run(PDF_WORKBENCH_ACTIONS.next, bound)).toBe(true)
+    second.dispose(); routing.bind('doc', host)
+    expect(routing.run(PDF_WORKBENCH_ACTIONS.next, bound)).toBe(false)
+    expect(() => captured.assertCurrent()).toThrow(/context changed/)
+  })
+
+  it('allows headless output but never silently skips an ambiguous mounted draft', () => {
+    const routing = new PdfWorkbenchHosts(), prepared: string[] = []
+    let focused = ''
+    const host = (name: string): PdfWorkbenchHost => ({ current: () => true, focused: () => focused === name,
+      capture: () => () => true, run: () => true, prepareOutput: () => { prepared.push(name); return true } })
+    expect(routing.prepareOutput('doc')).toBe(true)
+    routing.bind('doc', host('left')); routing.bind('doc', host('right'))
+    expect(routing.prepareOutput('doc')).toBe(false)
+    focused = 'right'
+    expect(routing.prepareOutput('doc')).toBe(true)
+    expect(prepared).toEqual(['right'])
   })
 
   it('rejects reentrant changes to the view, selected context or request before a command applies', () => {

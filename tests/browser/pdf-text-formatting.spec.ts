@@ -88,9 +88,33 @@ for (const variant of ['classic', 'grid'] as const) {
   })
 }
 
+test('PDF canvas double-click honors cancellation before reopening text input', async ({ page }) => {
+  const { input, viewport, paper, identity } = await setup(page, 'grid')
+  await input.press('Escape')
+  const point = await evaluateWorkbench(page, ({ officeAPI, studio }, id) => {
+    const pdf = officeAPI.getActivePdf()!, object = pdf.getPageByIndex(0)!.getContentObjects().find(item => item.id === id)!
+    const cancel = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.ui.edit-text-box' && event.unitId === pdf.getId()) event.cancel = true
+    })
+    Object.assign(window, { releaseTextOpen: () => cancel.dispose() })
+    return { x: (object.bounds[0] + object.bounds[2]) / 2, y: (object.bounds[1] + object.bounds[3]) / 2 }
+  }, identity.id)
+  const box = (await paper.boundingBox())!
+  await paper.dblclick({ position: { x: box.width * point.x, y: box.height * point.y } })
+  await expect(input).toBeHidden()
+  await page.evaluate(() => (window as Window & { releaseTextOpen(): void }).releaseTextOpen())
+  await viewport.press('Enter')
+  await expect(input).toBeVisible()
+})
+
 test('PDF format actions reject cancelled, locked, IME and reentrant selections without publishing the draft', async ({ page }) => {
   const { workbench, input, identity } = await setup(page, 'grid')
   await selectRange(input, 0, 5)
+  for (const extra of [{ key: 'b', metaKey: true }, { key: 'Enter', altKey: true }, { key: 'Enter', shiftKey: true }]) {
+    await input.dispatchEvent('keydown', { ctrlKey: true, bubbles: true, cancelable: true, ...extra })
+    await expect(input).toBeVisible()
+    await expect(workbench.getByRole('button', { name: '粗体', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  }
   await evaluateWorkbench(page, ({ studio }) => {
     const veto = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'pdf.ui.text-bold') event.cancel = true })
     Object.assign(window, { releaseFormatVeto: () => veto.dispose() })
@@ -100,6 +124,10 @@ test('PDF format actions reject cancelled, locked, IME and reentrant selections 
   await page.evaluate(() => (window as Window & { releaseFormatVeto: () => void }).releaseFormatVeto())
   await input.dispatchEvent('compositionstart')
   expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.text-bold', { unitId: officeAPI.getActivePdf()!.getId() }))).toBe(false)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const params = { unitId: officeAPI.getActivePdf()!.getId(), selectionStart: 0, selectionEnd: 0, value: 'forward' }
+    return ['pdf.ui.split-text-record', 'pdf.ui.navigate-text-record', 'pdf.ui.delete-text-record-boundary'].map(id => studio.executeCommandSync(id, params))
+  })).toEqual([false, false, false])
   await input.dispatchEvent('compositionend')
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const lock = studio.acquireCommandLock(['pdf.command.update-content-object'], { id: 'format-lock', message: 'Locked' }, { unitId: officeAPI.getActivePdf()!.getId() })

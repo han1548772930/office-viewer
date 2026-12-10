@@ -22,7 +22,7 @@ export function isWorkbenchUiOperation(id: string): id is WorkbenchUiOperation {
 
 export function workbenchUiShortcut(event: KeyboardEvent): WorkbenchUiOperation | undefined {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229
-    || event.altKey || !(event.ctrlKey || event.metaKey)) return
+    || event.altKey || event.ctrlKey === event.metaKey) return
   if (event.shiftKey && (event.code === 'KeyP' || event.key.toLowerCase() === 'p')) return OPEN_FEATURE_SEARCH
   if (!event.shiftKey && (event.code === 'Backslash' || event.key === '\\')) return TOGGLE_SHORTCUT_PANEL
 }

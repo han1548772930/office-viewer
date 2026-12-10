@@ -20,6 +20,20 @@ function sample() {
   return workbook
 }
 
+test('format protection rejects clear-format and clear-all without touching cells, merges or resources', () => {
+  const workbook = sample(), sheet = workbook.sheets[0]
+  sheet.mergedRanges = [area(0, 0, 0, 1)]
+  const view = toExcelWorkbookView(workbook).sheets[0]
+  for (const [owner, clear] of [[sheet, applySheetClearCommand], [view, applySheetViewClearCommand]]) {
+    owner.nativeProtection = { version: 1, flags: { sheet: true } }
+    const before = JSON.stringify(owner)
+    for (const mode of ['format', 'all']) assert.throws(() => clear(owner, [area(0, 0)], mode), /formatCells/)
+    assert.equal(JSON.stringify(owner), before)
+    owner.nativeProtection.flags.formatCells = false
+    assert.equal(clear(owner, [area(0, 0)], 'format'), true)
+  }
+})
+
 test('clear-all trims the first range using the retained original predicate for validation and conditional rules', () => {
   const workbook = sample(), sheet = workbook.sheets[0]
   const beforeValidation = sheetValidationFormulaAt(sheet.dataValidations[0].formula1, sheet.dataValidations[0], 2, 2)

@@ -30,6 +30,7 @@ export function usePdfInlineText(host: {
   const pendingStyle = shallowRef<{ recordId: string; offset: number; style: PdfBlockTextStyle }>()
   const insertionStyle = computed(() => pendingStyle.value?.recordId === draft.value?.recordId ? pendingStyle.value?.style : undefined)
   let origin: { pdf: FPdf; studio: OfficeStudio; pageId: string; revision: number; userId: string; objectId: string } | undefined
+  let publishing = false
   let task: AbortController | undefined
   let reflowTask: AbortController | undefined
   let reflowTimer: ReturnType<typeof setTimeout> | undefined
@@ -51,18 +52,29 @@ export function usePdfInlineText(host: {
   function cancel(): void { clear(); host.focus() }
   function commit(focus = false): boolean {
     const editing = draft.value, owner = origin
-    if (!editing || !owner) { abort(); origin = undefined; return true }
+    // Publication can synchronously notify command listeners which try to
+    // commit again (or dispose this editor). Never publish a second patch.
+    if (publishing || busy.value) return false
+    if (!editing || !owner) return true
     if (!owned()) { clear(); return true }
-    if (editing.composing || busy.value || locked.value) return false
+    if (editing.composing || locked.value) return false
+    publishing = true
     try {
       const patch = editing.body ? editing.body !== editing.initialBody
         && JSON.stringify(normalizePdfStructuredContent(editing.body)) !== JSON.stringify(normalizePdfStructuredContent(editing.initialBody!)) ? { body: editing.body } : undefined
         : editing.value !== editing.object.text ? { text: editing.value } : undefined
       if (patch && !owner.pdf.updateContentObject(owner.pageId, editing.object.id, patch)) return false
+      // A successful update advances revision; compare session identity and
+      // view ownership, not the pre-commit model revision.
+      if (origin !== owner || draft.value !== editing) return false
       clear()
+      if (owner.pdf !== host.pdf() || owner.studio !== host.studio() || owner.studio.isDisposed
+        || owner.userId !== owner.studio.currentUserId || owner.pageId !== host.pageId()
+        || host.selectedId && host.selectedId() !== owner.objectId || !host.allowed()) return false
       if (focus) host.focus()
       return true
     } catch (reason) { host.report(reason); return false }
+    finally { publishing = false }
   }
   async function start(object: PdfContentObject, point?: PdfPagePoint, cell?: PdfTableCellPosition): Promise<boolean> {
     if ((!object.body && object.kind !== 'text') || !host.allowed() || !commit()) return false
@@ -260,9 +272,9 @@ export function usePdfInlineText(host: {
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
     finally { if (task === controller) { task = undefined; busy.value = false } }
   }
-  function split(start: number, end: number): void {
+  function split(start: number, end: number): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
-    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return
+    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return false
     try {
       const pending = pendingStyle.value?.recordId === id && pendingStyle.value.offset === start && start === end ? pendingStyle.value.style : undefined
       if (body.kind === 'paragraph') {
@@ -276,43 +288,49 @@ export function usePdfInlineText(host: {
         if (pending && !result.records.find(record => record.id === result.id)?.text) next = formatRange(next, result.id, 0, 0, pending)
         void transition(next, result.id, 0, pending)
       }
-    } catch (reason) { host.report(reason) }
+      return true
+    } catch (reason) { host.report(reason); return false }
   }
-  function deleteBoundary(direction: 'forward' | 'backward', start: number, end = start): void {
+  function deleteBoundary(direction: 'forward' | 'backward', start: number, end = start): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
-    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return
+    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return false
     try {
       if (body.kind === 'paragraph') {
         const result = deletePdfTextRecordBoundary(body.blocks, id, direction, start, end)
-        if (result) void transition({ ...body, blocks: result.records }, result.id, result.offset)
+        if (!result) return false
+        void transition({ ...body, blocks: result.records }, result.id, result.offset)
       } else {
         const result = deletePdfListItemBoundary(body.items, id, direction, start, end)
-        if (result) void transition({ ...body, items: result.records }, result.id, result.offset)
+        if (!result) return false
+        void transition({ ...body, items: result.records }, result.id, result.offset)
       }
-    } catch (reason) { host.report(reason) }
+      return true
+    } catch (reason) { host.report(reason); return false }
   }
-  function navigate(direction: 'forward' | 'backward', start = 0, end = start): void {
+  function navigate(direction: 'forward' | 'backward', start = 0, end = start): boolean {
     const editing = draft.value, body = editing?.body, id = editing?.recordId
-    if (!editing || !body || !id || !current() || editing.composing || busy.value) return
+    if (!editing || !body || !id || !current() || editing.composing || busy.value) return false
     try {
+      validatePdfTextRecordSelection(editing.value, start, end)
       const index = pdfInlineRecords(body).findIndex(record => record.id === id)
+      if (index < 0) return false
       if (body.kind === 'table') {
         const next = navigatePdfTableCell(body, { row: Math.floor(index / body.columnCount), column: index % body.columnCount }, direction)
         void transition(next.table, next.table.cells[next.cell.row * next.table.columnCount + next.cell.column]!.id)
       } else if (body.kind === 'list' && !body.items[index]?.paragraph && index > 0 && start === 0) {
         const level = body.items[index]!.level + (direction === 'forward' ? 1 : -1)
         const range = pdfListItemLevelRange(body.items, index)
-        if (level >= range.min && level <= range.max) void transition({ ...body, items: setPdfListItemLevel(body.items, id, level) }, id, 0)
+        if (level < range.min || level > range.max) return false
+        void transition({ ...body, items: setPdfListItemLevel(body.items, id, level) }, id, 0)
       } else if (direction === 'forward') {
-        // Reuse Enter's UTF-16 range validation before replacing the selection.
-        splitPdfTextRecord([{ id, text: editing.value }], id, start, end)
         const value = editing.value.slice(0, start) + '\t' + editing.value.slice(end)
         let next = changePdfInlineRecord(body, id, value, { start, end })
         const pending = pendingStyle.value?.recordId === id && pendingStyle.value.offset === start && start === end ? pendingStyle.value.style : undefined
         if (pending) next = formatRange(next, id, start, start + 1, pending)
         void transition(next, id, start + 1, pending)
-      }
-    } catch (reason) { host.report(reason) }
+      } else return false
+      return true
+    } catch (reason) { host.report(reason); return false }
   }
   watch([host.pdf, host.studio, host.pageId, host.revision, () => host.studio().currentUserId, host.allowed,
     () => host.selectedId?.()], () => { if (origin && !owned()) clear() })

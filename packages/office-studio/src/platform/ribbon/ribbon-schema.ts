@@ -264,6 +264,14 @@ export function placeRibbonGridItems(items: readonly RibbonItem[]): RibbonGridPl
   return items.map((item) => placements.get(item.id)!).sort((a, b) => a.row - b.row || a.column - b.column)
 }
 
+// Invalidate an open overflow menu when its controls are replaced, even at
+// the same width/count. Ordinary value, active and disabled updates stay live.
+export function ribbonOverflowIdentity(groups: readonly RibbonGroup[]): string {
+  const itemKey = (item: RibbonItem): unknown[] => [item.id, item.type, item.commandId, item.subId, item.popupCommandId,
+    item.children?.filter(child => !child.hidden).map(itemKey), item.options?.map(option => [option.value, option.commandId])]
+  return JSON.stringify(groups.map(group => [group.id, group.items.map(itemKey)]))
+}
+
 export function groupRibbonGridOverflowItems(items: readonly RibbonItem[]): RibbonItem[][] {
   const placements = placeRibbonGridItems(items)
   const groups: RibbonItem[][] = []

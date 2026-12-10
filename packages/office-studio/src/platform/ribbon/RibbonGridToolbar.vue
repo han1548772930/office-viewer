@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 import { Button, Popover, Tooltip } from 'antdv-next'
 import { ChevronDown, MoreHorizontal } from 'lucide-vue-next'
 import RibbonItemControl from './RibbonItem.vue'
-import { fitRibbonGridGroups, GRID_RIBBON, placeRibbonGridItems, type RibbonGroup, type RibbonItem } from './ribbon-schema'
+import { ribbonOverflowIdentity, fitRibbonGridGroups, GRID_RIBBON, placeRibbonGridItems, type RibbonGroup, type RibbonItem } from './ribbon-schema'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n'
 import { RibbonPopupScopeKey } from './ribbon-popup-scope'
 import { useRibbonTheme } from './ribbon-theme'
@@ -120,8 +120,8 @@ watch(() => props.groups, async () => {
   await nextTick()
   observeGroups()
 }, { flush: 'post' })
-watch(() => overflowGroups.value.length, (count) => {
-  if (!count) moreOpen.value = false
+watch(() => moreOpen.value ? ribbonOverflowIdentity(hiddenGroups.value) : undefined, (next, previous) => {
+  if (next !== undefined && previous !== undefined && next !== previous) moreOpen.value = false
 })
 watch(moreOpen, () => { moreTooltipOpen.value = false; popupScope?.close() })
 watch(visibleGroupCount, () => { moreOpen.value = false; popupScope?.close() })

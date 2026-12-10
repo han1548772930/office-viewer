@@ -59,6 +59,7 @@ const { key: pageKey } = usePdfThumbnailNavigation({
   context: () => ({ owner: rasterOwner.value, revision: props.revision, pages: props.pages, currentId: props.currentId }),
   element: () => scroller.value, revision: () => props.pdf.getRevision(),
   disabled: id => props.isActionDisabled?.(actions.goToPage, id) === true,
+  revealActive,
   navigate: id => {
     if (props.navigatePage) return props.navigatePage(id)
     emit('select', id)

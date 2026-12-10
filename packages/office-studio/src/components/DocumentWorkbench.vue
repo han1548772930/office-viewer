@@ -107,12 +107,13 @@ import { useWorkbenchDisplay, workbenchVisibility } from '../platform/workbench-
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme'
 import { WorkbenchThemeKey } from '../platform/workbench-theme-colors'
 import { activeOutlineIdForBlock, activeOutlineIdInViewport, buildDocumentOutline, documentOutlineEnabled, documentOutlineParagraphBounds, documentOutlinePlacement, type DocumentOutlineItem } from '../features/document/services/document-outline'
+import { documentContextItems } from './document/document-context-menu-state'
 import { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode, documentTableContextMenuItems, documentTocContextMenuItems, type DocumentTocContextActionStates } from './document/document-ribbon'
 import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, type DocumentToolbarState } from './document/document-toolbar-state'
 import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } from './document/document-paragraph-settings-state'
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
 import { documentOrientedPage, documentPaperSize, type DocumentPageMode, type DocumentPaperSize } from './document/document-page-settings'
-import { blockAtPoint, canChangeDocumentParagraphIndent, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentFlowBreakTarget, documentListNestingMenuState, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
+import { blockAtPoint, canChangeDocumentParagraphIndent, canFormatDocumentParagraphs, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentFlowBreakTarget, documentListNestingMenuState, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
 import { isDocumentFontCommand } from '../features/document/commands/document-font-commands'
 import { documentFontAssets, type DocumentFontAsset } from '../features/document/fonts/document-font-assets'
 import DocumentFontsPanel from './document/DocumentFontsPanel.vue'
@@ -504,6 +505,10 @@ const paragraphSettingsStyle = computed(() => documentParagraphSettingsStyle({ .
   ...documentParagraphPagination(activeParagraphBlock.value?.style ?? {}, paragraphContext.value.model) }))
 const paragraphSettingsFontSize = computed(() => activeParagraphBlock.value?.runs[0]?.fontSize ?? 11)
 const paragraphSettingsSelectionKey = computed(() => `${model.value.id}:${paragraphContext.value.host ? documentBlockHostId(paragraphContext.value.host) : 'body'}:${JSON.stringify(paragraphContext.value.selection)}`)
+// A size dialog belongs to the document, host and caret at which it was opened.
+watch(tableInsertOpen, (open, _, cleanup) => {
+  if (open) cleanup(watch([liveDocumentApi, paragraphSettingsSelectionKey], () => { tableInsertOpen.value = false }, { flush: 'sync' }))
+}, { flush: 'sync' })
 const paragraphSettingsLineMetrics = computed<DocumentParagraphLineMetrics | undefined>(() => {
   const point = activeParagraphPoint.value
   const line = point && editingLayout.value.lines.find(candidate => sameTarget(candidate.target, point))
@@ -641,6 +646,7 @@ const watermarkEditorDisabled = computed(() => !inputStateActive.value || docume
 const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
   pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()), chartThemes: () => chartThemes.value })
+const printDisabled = computed(() => !printEditor.canOpen())
 const permissionPanelDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
 watch(permissionPanelDisabled, disabled => { if (disabled) permissionPanelOpen.value = false })
@@ -751,7 +757,10 @@ const previousTabBeforeToc = ref<string>()
 const canEditContextSelection = computed(() => resolveDocumentPermission(
   model.value.permissionRules ?? [], permissionContext.value, 'edit', permissionTargetsForSelection(editingModel.value, selection.value),
 ).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
-const tableInsertionDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !canEditContextSelection.value)
+const editingDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
+  || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value))
+const tableInsertionDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value
+  || !selectionCollapsed(selection.value) || !canEditContextSelection.value)
 const flowBreakTargetDisabled = computed(() => !documentFlowBreakTarget(editingModel.value, selection.value).allowed)
 const openEmbeddingTarget = ref<{ blockId: string; host?: DocumentAuxiliaryBlockHost }>()
 function embeddingAtTarget(blockId: string, host?: DocumentAuxiliaryBlockHost) {
@@ -797,7 +806,9 @@ const fontSizeFormattingState = computed(() => documentInputComposing.value ? { 
   : currentStoryRange.value ? documentStoryFontSizeFormattingState(model.value, currentStoryRange.value, permissionContext.value)
   : legacyStoryActive.value ? { available: false, reason: '当前页眉页脚片段不可用。' }
   : documentFontSizeFormattingState(editingModel.value, selection.value, permissionContext.value))
-const clearFormattingState = computed(() => documentInputComposing.value ? { available: false, reason: '请先完成当前输入法输入。' }
+const canSamplePainter = computed(() => inputStateActive.value && !documentInputComposing.value && !legacyStoryActive.value && canEditContextSelection.value)
+const clearFormattingState = computed(() => !inputStateActive.value ? { available: false }
+  : documentInputComposing.value ? { available: false, reason: '请先完成当前输入法输入。' }
   : documentClearFormattingState(currentStoryRange.value ? model.value : editingModel.value, selection.value, permissionContext.value, currentStoryRange.value))
 const currentTocPageLocations = computed(() => tocLayoutPublication.value?.complete && tocLayoutPublication.value.source === model.value
   ? documentTocPageLocations(model.value, tocLayoutPublication.value.layout!) : {})
@@ -855,13 +866,13 @@ watch([() => liveDocumentApi.value, () => model.value.id, fieldOpenHistoryGenera
   if (tocDialog.value.open && target && (target.api !== liveDocumentApi.value || target.unitId !== (model.value.id ?? '')
     || target.api && target.historyGeneration !== target.api.getHistoryGeneration())) setTocDialogOpen(false, false)
 }, { flush: 'sync' })
-const contextMenuActions = computed(() => {
+const baseContextMenuActions = computed(() => {
   const translate = createRibbonTranslator(officeLocale.value, 'doc')
   const story = currentStoryRange.value
   if (story) return [{
     id: 'doc-context-paragraph-settings', title: translate('doc.context.paragraph-settings', 'Paragraph settings'),
     commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined,
-    disabled: !inputStateActive.value || documentInputComposing.value || !canEditStory.value || storyLinkedToPrevious.value, group: 'layout' as const,
+    disabled: paragraphFormattingDisabled.value, group: 'layout' as const,
   }, ...(documentStoryRangeHasField(resolveSectionHeaderFooter(model.value, story.sectionId), story.story, story) ? [{
     id: 'doc-context-update-fields', title: translate('docs-ui.headerFooter.refreshFields', '更新字段'),
     commandId: 'doc.command.update-selected-fields', params: undefined,
@@ -884,7 +895,7 @@ const contextMenuActions = computed(() => {
   const paragraphSettings = {
     id: 'doc-context-paragraph-settings', title: translate('doc.context.paragraph-settings', 'Paragraph settings'),
     commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined,
-    disabled: !inputStateActive.value || documentInputComposing.value || !canEditContextSelection.value, group: 'layout' as const,
+    disabled: paragraphFormattingDisabled.value, group: 'layout' as const,
   }
   const layoutActions = [paragraphSettings]
   if (!editingHost.value && supportsDocumentTableOfContents(model.value) && selection.value.focus.row == null) layoutActions.push({
@@ -954,12 +965,9 @@ const contextMenuActions = computed(() => {
 })
 const extensionContextGroups = computed(() => menuExtensions.value?.contextGroups('contextMenu.paragraph') ?? [])
 const extensionContextMenu = computed(() => createRibbonMenuModel(extensionContextGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
+const contextMenuActions = computed(() => documentContextItems(baseContextMenuActions.value, (id, commandId) => menuExtensions.value?.getMenuConfig(id, commandId)))
 const documentContextMenuItems = computed<MenuItemType[]>(() => {
-  const actions = contextMenuActions.value.map(action => {
-    const config = menuExtensions.value?.getMenuConfig(action.id, action.commandId)
-    return { ...action, ...(config ? { title: config.title ?? action.title, hidden: config.hidden,
-      disabled: config.disabled ?? action.disabled } : {}) }
-  }).filter(action => !action.hidden)
+  const actions = contextMenuActions.value
   const quickItems = actions.filter(item => item.group === 'quick')
   const pasteSpecialActions = actions.filter(item => item.group === 'paste-special')
   const formatItems = actions.filter(item => item.group === 'format')
@@ -983,11 +991,14 @@ const documentContextMenuItems = computed<MenuItemType[]>(() => {
   ]
 })
 function documentContextMenuItem(item: { id: string; title: string; disabled?: boolean; disabledReason?: string; children?: RibbonItem[] }): MenuItemType {
-  const config = menuExtensions.value?.getMenuConfig(item.id)
-  return { key: item.id, label: config?.title ?? item.title, disabled: config?.disabled ?? item.disabled, title: item.disabledReason,
-    ...(item.children?.length ? { popupClassName: 'office-command-submenu', children: item.children.filter(child => !child.hidden).map(documentContextMenuItem) } : {}) }
+  return { key: item.id, label: item.title, disabled: item.disabled, title: item.disabledReason,
+    ...(item.children?.length ? { popupClassName: 'office-command-submenu', children: item.children.map(documentContextMenuItem) } : {}) }
 }
 const currentMarks = computed(() => toolbarState.value.marks)
+const paragraphFormattingDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
+  || (legacyStoryActive.value && !currentStoryRange.value)
+  || (paragraphContext.value.host?.kind === 'story' && (!canEditStory.value || storyLinkedToPrevious.value))
+  || !canFormatDocumentParagraphs(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value))
 const namedStyleState = computed(() => documentNamedParagraphStyleState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value))
 const shortcutPanelOpen = ref(false)
 const workbenchUiHost = computed(() => liveDocumentApi.value?.workbenchUiHost())
@@ -1111,7 +1122,7 @@ const ribbonTabs = computed(() => {
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
     freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
-    permissionPanelDisabled: permissionPanelDisabled.value, findDisabled: searchDisabled.value || searchInputComposing.value,
+    printDisabled: printDisabled.value, permissionPanelDisabled: permissionPanelDisabled.value, findDisabled: searchDisabled.value || searchInputComposing.value,
     mailMergeDisabled: mailMergeDisabled.value,
     reviewDisabled: documentReviewDisabled.value, reviewReadOnly: documentReviewReadOnly.value || documentReviewOnly.value,
     reviewTracking: documentReviewTracking.value,
@@ -1126,6 +1137,7 @@ const ribbonTabs = computed(() => {
     table: !legacyStoryActive.value ? tableRibbonContext.value : undefined,
     fontList: documentFontList.value,
     locale: officeLocale.value,
+    direction: officeDirection.value,
     fontSizeNotation: fontSizeNotation.value,
     fontsDisabled: fontAssetsDisabled.value,
     watermarkDisabled: watermarkEditorDisabled.value,
@@ -1134,15 +1146,17 @@ const ribbonTabs = computed(() => {
     defaultTextColor: DOCUMENT_DEFAULT_TEXT_COLOR, defaultHighlightColor: themeToken.value.colorPrimary,
     numbering: { canRestart: canRestartDocumentNumbering(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value), canContinue: canContinueDocumentNumbering(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value) },
     listNesting: documentListNestingMenuState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value),
+    paragraphFormattingDisabled: paragraphFormattingDisabled.value,
     indentation: { canDecrease: canChangeDocumentParagraphIndent(paragraphContext.value.model, paragraphContext.value.selection, -1, permissionContext.value), canIncrease: canChangeDocumentParagraphIndent(paragraphContext.value.model, paragraphContext.value.selection, 1, permissionContext.value) },
-    painterActive: !!painter.value, painterUnavailable: !canEditContextSelection.value || legacyStoryActive.value,
+    painterActive: !!painter.value, painterUnavailable: !canSamplePainter.value,
     clearFormatting: clearFormattingState.value,
     clipboard: clipboardRibbonState.value,
+    editingShapeText: shapeEditor.textOpen.value,
     hyperlink: hyperlinkState.value,
     bookmarks: { disabled: !inputStateActive.value || documentInputComposing.value },
     shortcutPanelOpen: shortcutPanelOpen.value,
     mode: pageMode.value,
-    editingDisabled: !inputStateActive.value || documentInputComposing.value || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value),
+    editingDisabled: editingDisabled.value,
     selectionHasCode: selectionHasCode.value,
     flowBreakTargetDisabled: flowBreakTargetDisabled.value,
     tableInsertionDisabled: tableInsertionDisabled.value,
@@ -1262,6 +1276,7 @@ onUnmounted(() => { inputStateActive.value = false; cancelContentSearch(); docum
 onDeactivated(() => {
   inputStateActive.value = false
   recentPaste.value = undefined
+  tableInsertOpen.value = false
   clipboardMediaAbort?.abort()
   openEmbeddingTarget.value = undefined
   bookmarkPanelOpen.value = false; bookmarkPanelTarget.value = undefined
@@ -1629,6 +1644,8 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
 }
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
+  if ((command.id === 'doc.command.horizontal-line' || command.id === 'doc.command.insert-divider')
+    && command.afterBlockId === undefined && (selectionHasCode.value || !legacyStoryActive.value && selection.value.tableSelection)) return false
   if (isDocumentFontCommand(command) && fontAssetsDisabled.value) return false
   if (command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND && (!inputStateActive.value || documentInputComposing.value || editingHost.value || legacyStoryActive.value)) return false
   if ((editingHost.value || legacyStoryActive.value)
@@ -1641,6 +1658,9 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
       'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id) || isDocumentBookmarkCommand(command))
     && (!inputStateActive.value || documentInputComposing.value)) return false
+  if ((command.id === 'doc.command.format-paragraph' || command.id === 'doc.command.toggle-paragraph-spacing'
+    || command.id === 'doc.command.change-list-type' || command.id === 'doc.command.set-block-type' && ['numbered', 'bullet', 'checklist'].includes(command.type))
+    && paragraphFormattingDisabled.value) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
     && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting'
     && command.id !== 'doc.command.change-font-size') {
@@ -1671,6 +1691,8 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
   if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
+  // Clear exits the local painter session even if the content command is later cancelled.
+  if (command.id === 'doc.command.clear-formatting') painter.value = undefined
   try {
     if (derivedFieldRefresh && !documentApi) {
       if (command.id !== 'doc.command.refresh-header-footer-fields') return false
@@ -1746,7 +1768,6 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     if (command.id === 'doc.command.clear-formatting') {
       if (!clearedInput) clearInputMarks()
       else if (!documentApi) standalonePendingMarks.value = { ...clearedInput.patch }
-      painter.value = undefined
       if (clearedStory && clearedStory.sectionId === headerFooterSectionId.value && clearedStory.story === storyKey.value) {
         storySelection.value = { start: clearedStory.start, end: clearedStory.end }
       }
@@ -2369,8 +2390,7 @@ function applyParagraphSettings(patch: Partial<DocumentParagraphStyle>) {
   execute({ id: 'doc.command.format-paragraph', patch }, false)
 }
 function setParagraphSettingsPanelOpen(open: boolean) {
-  if (open && (!inputStateActive.value || documentInputComposing.value
-    || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value))) return
+  if (open && paragraphFormattingDisabled.value) return
   if (open && legacyStoryActive.value) activateStoryBlockEditing()
   paragraphSettingsPanelOpen.value = open
   if (!open) { scheduleInputFocus(() => canvasRef.value?.focus()); return }
@@ -2683,7 +2703,7 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
   if (!sameDocumentBlockHost(payload.host, editingHost.value)) return
   const story = payload.story, current = currentStoryRange.value
   if (story ? !current || current.sectionId !== story.sectionId || current.story !== story.story || current.start !== story.start || current.end !== story.end : legacyStoryActive.value) return
-  if (!contextMenuActions.value.length) return
+  if (!contextMenuActions.value.length && !extensionContextMenu.value.items.length) return
   const host = workbenchRef.value
   if (!host) return
   const local = officeEmbedClientPoint(host, payload.x, payload.y)
@@ -2791,7 +2811,8 @@ function applyTableProperties(command: DocumentTableCommand) {
 }
 function closeTableProperties() { scheduleInputFocus(() => canvasRef.value?.focus()) }
 function insertTableFromDialog(size: { rows: number; columns: number; options?: DocumentTableInsertOptions }) {
-  if (tableInsertionDisabled.value) return
+  if (!tableInsertOpen.value || tableInsertionDisabled.value) return
+  tableInsertOpen.value = false
   execute({ ...size.options, id: 'doc.command.create-table', rowCount: size.rows, colCount: size.columns })
 }
 function openTocInsertDialog(mode: 'automatic' | 'custom') {
@@ -3459,8 +3480,8 @@ const clipboardPermissions = computed(() => documentInputComposing.value || lega
 const canPasteSelection = computed(() => !documentInputComposing.value && !imageOverlayActive.value && canEditContextSelection.value
   && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
     'view', permissionTargetsForSelection(editingModel.value, selection.value)).allowed)
-const canStartPaste = computed(() => legacyStoryActive.value
-  ? !documentInputComposing.value && !imageOverlayActive.value && canEditStory.value && !storyLinkedToPrevious.value : canPasteSelection.value)
+const canStartPaste = computed(() => inputStateActive.value && !shapeEditor.textOpen.value && (legacyStoryActive.value
+  ? !documentInputComposing.value && !imageOverlayActive.value && canEditStory.value && !storyLinkedToPrevious.value : canPasteSelection.value))
 const clipboardRibbonState = computed(() => {
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
   const writable = !!clipboard?.write || !!clipboard?.writeText, readable = !!clipboard?.read || !!clipboard?.readText
@@ -3592,7 +3613,7 @@ function changeRecentPasteMode(mode: DocumentPasteMode): void {
 }
 
 function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMode) {
-  if (!inputStateActive.value || !canStartPaste.value) return
+  if (!canStartPaste.value) return
   recentPaste.value = undefined
   try {
     if (legacyStoryActive.value) {
@@ -3631,7 +3652,7 @@ function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMod
 }
 
 async function pasteSelection(mode: DocumentPasteMode = 'source') {
-  if (!inputStateActive.value || !canStartPaste.value) return
+  if (!canStartPaste.value) return
   try {
     const current = captureClipboardTarget()
     const data = await readDocumentClipboard(navigator.clipboard).catch(() => {
@@ -3644,7 +3665,7 @@ async function pasteSelection(mode: DocumentPasteMode = 'source') {
 }
 function onNativeClipboardCopy(transfer: DataTransfer, cut: boolean) { void copySelection(cut, transfer) }
 function pasteFromCanvas(data: DocumentClipboardData, mode: DocumentPasteMode) {
-  if (!inputStateActive.value || !canStartPaste.value) return
+  if (!canStartPaste.value) return
   void publishClipboardData(data, mode, captureClipboardTarget())
 }
 async function publishClipboardData(data: DocumentClipboardData, mode: DocumentPasteMode, current: () => boolean): Promise<void> {
@@ -3694,7 +3715,7 @@ function onCanvasWheelZoom(direction: -1 | 1) {
   if (next !== zoom.value) setZoom(next)
 }
 function printDocument() {
-  if (!canDocumentPermission('print')) return
+  if (!printEditor.canOpen()) return
   if (liveDocumentApi.value) liveDocumentApi.value.print()
   else printEditor.open()
 }
@@ -4182,14 +4203,16 @@ function refreshSelectedFields(source = model.value, story?: DocumentStoryRange,
 function activatePainter(continuous: boolean) {
   if (painter.value) {
     painter.value = continuous ? { ...painter.value, continuous } : undefined
-  } else if (!legacyStoryActive.value && canEditContextSelection.value) {
+  } else {
+    if (!canSamplePainter.value) return
     const format = captureDocumentFormat(editingModel.value, selection.value)
-    if (format) painter.value = { format, continuous }
+    if (!format) return
+    painter.value = { format, continuous }
   }
-  canvasRef.value?.focus()
+  if (!documentInputComposing.value && inputStateActive.value) canvasRef.value?.focus()
 }
 function applyPainter(format?: DocumentPainterFormat) {
-  if (!format || legacyStoryActive.value || !documentPainterTarget(editingModel.value, selection.value)) return
+  if (!format || !canSamplePainter.value || !documentPainterTarget(editingModel.value, selection.value)) return
   if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
 }
 function openDocumentSpelling(point = selection.value.focus): void {
@@ -4243,7 +4266,8 @@ function onRibbonExecute(id: string, params?: unknown) {
   if (command) {
     const specialCharacter = id === 'doc.command.insert-special-character'
     const keepOpen = specialCharacter && params && typeof params === 'object' && 'keepOpen' in params && params.keepOpen === true
-    const accepted = execute(command, !keepOpen, undefined, specialCharacter ? id : undefined)
+    const allowed = !specialCharacter || (!editingDisabled.value && !selectionHasCode.value)
+    const accepted = allowed && execute(command, !keepOpen, undefined, specialCharacter ? id : undefined)
     if (accepted && command.id === 'doc.command.format-text' && command.patch.fontSize !== undefined
       && params && typeof params === 'object' && 'fontSizeNotation' in params
       && (params.fontSizeNotation === 'named' || params.fontSizeNotation === 'numeric')) fontSizeNotation.value = params.fontSizeNotation
@@ -4576,7 +4600,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
         <SplitterPanel :size="documentDockOpen ? documentDockWidth : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
           <aside v-if="paragraphSettingsPanelOpen" class="document-settings-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.paragraph-settings.title', 'Paragraph settings')">
             <DocumentParagraphSettingsPanel :open="paragraphSettingsPanelOpen" :style="paragraphSettingsStyle" :mixed="toolbarState.mixedParagraph" :font-size="paragraphSettingsFontSize"
-              :line-metrics="paragraphSettingsLineMetrics" :selection-key="paragraphSettingsSelectionKey" :read-only="!inputStateActive || !canEditContextSelection || documentInputComposing" @apply="applyParagraphSettings" @update:open="setParagraphSettingsPanelOpen" />
+              :line-metrics="paragraphSettingsLineMetrics" :selection-key="paragraphSettingsSelectionKey" :read-only="paragraphFormattingDisabled" @apply="applyParagraphSettings" @update:open="setParagraphSettingsPanelOpen" />
           </aside>
           <aside v-else-if="commentsPanelOpen" class="document-comments-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.comments.title', 'Comments')">
             <DocumentCommentsPanel

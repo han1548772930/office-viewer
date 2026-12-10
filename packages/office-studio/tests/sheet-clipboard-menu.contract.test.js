@@ -27,6 +27,9 @@ function pasteRoot(caps) { return createSheetRibbon({ ...state, clipboardCapabil
 
 test('Ribbon and context clipboard leaves share each mode capability and block disabled invocations', () => {
   const caps = capabilities({ permission: request => request.point !== 'setCellStyle' }), ribbon = pasteRoot(caps)
+  const allowed = pasteRoot(capabilities())
+  assert.equal(allowed.type, 'menu'); assert.equal(ribbonInvocation(allowed), undefined)
+  assert.equal(ribbonInvocation(allowed.children[0])?.commandId, 'sheet.command.paste')
   const menu = flatten(createSheetContextMenuItems(hit, { ...context, clipboardCapabilities: caps }))
   for (const [command, mode] of [['sheet.command.paste', 'all'], ['sheet.command.paste-values', 'values'],
     ['sheet.command.paste-formulas', 'formulas'], ['sheet.command.paste-formats', 'formats'],

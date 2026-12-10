@@ -157,7 +157,7 @@ for (const change of ['selection', 'same-document', 'rebind', 'new-document', 'd
 })
 
 test('collapsed insertion and a protected existing link disable both toolbar and shortcut edits', async () => {
-  await page.evaluate(() => window.documentHyperlinkFixture.select(0))
+  await page.evaluate(() => window.documentHyperlinkFixture.select(2))
   await expect(await linkButton()).toBeDisabled()
   await bridge().focus(); await bridge().press('Control+k'); await expect(dialog()).toBeHidden()
   await page.evaluate(() => { window.documentHyperlinkFixture.add('example.org'); window.documentHyperlinkFixture.select(2); window.documentHyperlinkFixture.denyTail() })

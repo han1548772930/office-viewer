@@ -12,7 +12,7 @@ import type {
 import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
 import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 import { annotationThread, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
-import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation } from '../features/pdf/pdf-annotation-model.ts'
+import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
 import { isPdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
 import { applyPdfFormOverrides, displayedPdfFormField, emptyPdfFormValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
   pdfFormOverrides, samePdfFormValue, validPdfFieldId, validatePdfFieldValue } from '../features/pdf/pdf-form-model.ts'
@@ -49,7 +49,7 @@ import type { PdfChartData } from '../features/pdf/pdf-chart.ts'
 import type { PdfStructuredContent } from '../features/pdf/pdf-structured-content.ts'
 import { outputNativePdfPrint, pdfPrintPages } from '../features/pdf/pdf-print.ts'
 import type { PdfPrintOptions } from '../features/pdf/pdf-print.ts'
-import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS } from '../features/pdf/pdf-workbench-actions.ts'
+import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS, type PdfObjectNudgeDirection } from '../features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts } from '../features/pdf/pdf-workbench-hosts.ts'
 import { createWasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
@@ -375,6 +375,16 @@ export class FPdf {
   getName(): string { this.owner.assert(this.unit, 'view'); return this.unit.name }
   getPages(): readonly PdfPage[] { this.owner.assert(this.unit, 'view'); return this.unit.pages }
   getPageCount(): number { return this.getPages().length }
+  /** Move the focused workbench selection. No mounted selection means no mutation. */
+  nudgeSelectedObject(direction: PdfObjectNudgeDirection, step: 1 | 10 = 1): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_WORKBENCH_ACTIONS.nudgeObject, { unitId: this.unit.id, direction, step })
+  }
+  /** Move the selected stamp's upper-left corner in normalized visible page coordinates. */
+  moveSelectedStamp(at: PdfPoint): boolean {
+    this.owner.assert(this.unit, 'annotate')
+    return this.owner.commands.executeCommandSync(PDF_WORKBENCH_ACTIONS.moveStamp, { unitId: this.unit.id, at })
+  }
   changePageNumbers(change: PdfPageNumberChange): boolean {
     this.owner.assert(this.unit, 'edit')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.pageNumbers, { unitId: this.unit.id, change })

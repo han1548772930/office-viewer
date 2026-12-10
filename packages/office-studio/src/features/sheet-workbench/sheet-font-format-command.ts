@@ -68,12 +68,15 @@ export interface SheetFontFormatShortcutInput {
   isComposing?: boolean; keyCode?: number; defaultPrevented?: boolean;
 }
 
+const fontShortcutKeys: Readonly<Partial<Record<number, string>>> = { 66: 'b', 73: 'i', 85: 'u', 88: 'x', 188: ',', 190: '.' }
+
 export function sheetFontFormatCommandForShortcut(event: SheetFontFormatShortcutInput): string | undefined {
-  if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return undefined
-  const key = event.key.toLowerCase()
+  if (event.ctrlKey === event.metaKey || event.altKey || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return undefined
+  // Fixed Univer style.shortcut.ts binds virtual keys, not the character
+  // produced by the current keyboard layout. Synthetic bridges may omit it.
+  const code = event.keyCode
+  const key = code ? fontShortcutKeys[code] : event.key.toLowerCase()
   if (event.shiftKey) {
-    if (event.keyCode === 190) return SHEET_FONT_FORMAT_COMMANDS.increaseFontSize
-    if (event.keyCode === 188) return SHEET_FONT_FORMAT_COMMANDS.decreaseFontSize
     if (key === '.' || key === '>') return SHEET_FONT_FORMAT_COMMANDS.increaseFontSize
     if (key === ',' || key === '<') return SHEET_FONT_FORMAT_COMMANDS.decreaseFontSize
     return key === 'x' ? SHEET_FONT_FORMAT_COMMANDS.strike : undefined

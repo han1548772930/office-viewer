@@ -40,3 +40,22 @@ test('disposing a shortcut owner removes capture listeners and leaves other inst
   await page.locator('#b').focus(); await page.keyboard.press('Control+Shift+K')
   assert.deepEqual(await page.evaluate(() => fixture.calls.splice(0)), ['second'])
 })
+
+
+test('Mod dispatch and native matching use the host platform and preserve explicitly combined modifiers', async () => {
+  await page.locator('#a').focus()
+  for (const platform of ['Win32', 'MacIntel']) {
+    const result = await page.evaluate(platform => {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: platform })
+      const mac = platform === 'MacIntel', api = fixture.first
+      const base = api.registerShortcut({ id: 'mod-f8', binding: 'Mod+F8', commandId: 'mod' })
+      const both = api.registerShortcut({ id: 'both-f8', binding: mac ? 'Mod+Ctrl+F8' : 'Mod+Meta+F8', commandId: 'both' })
+      try {
+        const dispatch = (ctrlKey, metaKey) => api.dispatchShortcutEvent(new KeyboardEvent('keydown', { key: 'F8', ctrlKey, metaKey }))
+        return { events: [dispatch(!mac, mac), dispatch(mac, !mac), dispatch(true, true),
+          api.triggerShortcut('Mod+F8'), api.triggerShortcut(mac ? 'Mod+Ctrl+F8' : 'Mod+Meta+F8')], calls: fixture.calls.splice(0) }
+      } finally { base.dispose(); both.dispose(); delete navigator.platform }
+    }, platform)
+    assert.deepEqual(result, { events: [true, false, true, true, true], calls: ['mod', 'both', 'mod', 'both'] })
+  }
+})

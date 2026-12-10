@@ -181,7 +181,7 @@ function blur(event: FocusEvent): void {
   })
 }
 function keydown(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229 || composing.value) return
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing.value || event.ctrlKey && event.metaKey) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['b', 'i'].includes(event.key.toLowerCase())) {
     if (props.isShortcutEnabled?.() === false) return
     event.preventDefault(); event.stopPropagation()
@@ -216,12 +216,12 @@ function keydown(event: KeyboardEvent): void {
   preferredAxis = undefined
   if (props.busy && ['Enter', 'Tab', 'Backspace', 'Delete'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return }
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); emit('cancel') }
-  else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+  else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
     event.preventDefault()
     event.stopPropagation()
     emit('commit', true)
   }
-  else if (event.key === 'Enter' && !event.shiftKey && !event.altKey && props.object.body?.kind !== 'table' && props.recordId
+  else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && props.object.body?.kind !== 'table' && props.recordId
     && event.target instanceof HTMLTextAreaElement) {
     event.preventDefault(); event.stopPropagation()
     emit('split', event.target.selectionStart, event.target.selectionEnd)

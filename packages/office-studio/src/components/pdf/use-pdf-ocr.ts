@@ -29,14 +29,14 @@ export function usePdfOcr(options: {
   canEdit: Ref<boolean>
   visible: () => boolean
   queue: PdfRasterQueue
-  focus: () => void
+  captureFocus: () => () => void
 }) {
   const request = shallowRef<Context>()
   const busy = ref(false)
   const error = ref('')
   const progress = shallowRef<{ completed: number; total: number }>()
   let task: AbortController | undefined
-  let restore: Context | undefined
+  let restore: (() => void) | undefined
 
   const modes = computed(() => {
     void options.revision.value
@@ -62,20 +62,21 @@ export function usePdfOcr(options: {
     return allowed(context) && context.revision === options.revision.value && context.pdf.getRevision() === context.revision
   }
 
-  function open(): void {
-    if (!enabled.value || request.value) return
+  function open(): boolean {
+    if (!enabled.value || request.value) return false
     const studio = options.studio()
     const context = { pdf: options.pdf(), studio, user: studio.currentUserId, revision: options.revision.value,
       pages: options.pages.value, pageId: options.pageId.value }
-    if (!current(context)) return
+    if (!current(context)) return false
     restore = undefined
     error.value = ''
     request.value = context
+    return true
   }
 
   function close(focus = true): void {
     const context = request.value, pending = task
-    restore = focus && context && sameView(context) ? context : undefined
+    restore = focus && context && sameView(context) ? options.captureFocus() : undefined
     task = undefined
     request.value = undefined
     busy.value = false
@@ -85,9 +86,9 @@ export function usePdfOcr(options: {
   }
 
   function closed(): void {
-    const context = restore
+    const after = restore
     restore = undefined
-    if (context && !request.value && sameView(context)) options.focus()
+    if (!request.value) after?.()
   }
 
   async function recognize(selection: PdfOcrSelection): Promise<void> {

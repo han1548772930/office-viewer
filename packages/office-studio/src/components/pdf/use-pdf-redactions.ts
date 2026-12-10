@@ -111,11 +111,12 @@ export function usePdfRedactions(options: {
     return true
   }
 
-  function openApply(): void {
-    if (!owner || !current(owner) || !marks.value.length || busy.value) return
+  function openApply(): boolean {
+    if (!owner || !current(owner) || !marks.value.length || busy.value || confirming.value) return false
     stopDrawing()
     confirming.value = true
     error.value = ''
+    return true
   }
 
   function closeApply(focus = true): void {

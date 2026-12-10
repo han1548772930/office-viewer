@@ -15,3 +15,14 @@ export function stepPdfPageSelection(pages: readonly PdfPage[], pageIds: readonl
   result.splice(position + Number(direction > 0), 0, ...ordered)
   return result
 }
+
+/** Place selected pages as a block, preserving document order rather than click order. */
+export function dropPdfPageSelection(pages: readonly PdfPage[], selected: ReadonlySet<string>, targetId: string, after: boolean): readonly string[] | undefined {
+  if (!selected.size || selected.has(targetId)) return
+  const moved: string[] = [], remaining: string[] = []
+  for (const { id } of pages) (selected.has(id) ? moved : remaining).push(id)
+  const target = remaining.indexOf(targetId)
+  if (target < 0 || moved.length !== selected.size) return
+  remaining.splice(target + Number(after), 0, ...moved)
+  return remaining.some((id, i) => pages[i]?.id !== id) ? remaining : undefined
+}

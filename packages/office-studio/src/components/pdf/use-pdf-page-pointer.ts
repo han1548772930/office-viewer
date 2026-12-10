@@ -29,7 +29,7 @@ export function usePdfPagePointer(options: {
   valid?: (context: PdfPagePointerContext) => boolean
   selectedAnnotation: () => string | undefined
   stampAt: (point: PdfPagePoint) => PdfAnnotation | undefined
-  selectStamp: (id: string) => void
+  selectStamp: (id: string) => boolean | void
   placeRegion: (region: PdfRectangle) => void
   moveStamp: (id: string, bounds: PdfAnnotationBounds, revision: number) => void
   moveText: (point: PdfPagePoint) => void
@@ -87,7 +87,10 @@ export function usePdfPagePointer(options: {
     const before: Press = { context, element, clientX: event.clientX, clientY: event.clientY }
     const stamp = options.stampAt(origin)
     let kind: Gesture['kind']
-    if (stamp) { kind = 'stamp'; options.selectStamp(stamp.id) }
+    if (stamp) {
+      if (options.selectStamp(stamp.id) === false) return true
+      kind = 'stamp'
+    }
     else if (context.region) kind = 'region'
     else if (context.annotation) kind = context.annotation === 'ink' ? 'ink' : 'note'
     else kind = context.startText?.(origin, event.shiftKey) ? 'text' : 'click'

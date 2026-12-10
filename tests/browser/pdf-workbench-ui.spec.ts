@@ -672,6 +672,13 @@ test('PDF bookmark deletion commits the active text draft, refuses IME and keeps
   const input = paper.getByRole('textbox', { name: '编辑页内文字' })
   await expect(input).toBeFocused()
   await input.fill('After')
+  // Invalid explicit targets must not fall back to deleting the current bookmark.
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, before = pdf.getRevision()
+    const result = ['edit', 'move', 'remove'].map(action => studio.executeCommandSync('pdf.ui.' + action + '-bookmark', { unitId: pdf.getId(), value: 0 }))
+    return { result, commits: pdf.getRevision() - before }
+  })).toEqual({ result: [false, false, false], commits: 0 })
+  await expect(input).toHaveValue('After')
   await input.dispatchEvent('compositionstart')
   const remove = () => evaluateWorkbench(page, ({ studio, officeAPI }, id) => studio.executeCommandSync('pdf.ui.remove-bookmark',
     { unitId: officeAPI.getActivePdf()!.getId(), value: id }), identity.bookmark)
@@ -791,10 +798,31 @@ test('PDF print preview and printer frame share the selected paper, orientation 
   await expect(viewport).toBeFocused()
 })
 
+test('late quick print completion leaves a newly focused control alone', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-viewport')
+  await openPdfToolTab(page.locator('.pdf-workbench'), '文件')
+  await viewport.focus()
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, prototype = Object.getPrototypeOf(pdf) as typeof pdf, original = prototype.print
+    prototype.print = () => new Promise<boolean>(resolve => {
+      Object.assign(window, { releaseQuickPrint: () => { prototype.print = original; resolve(true) } })
+    })
+    if (!studio.executeCommandSync('pdf.ui.quick-print', { unitId: pdf.getId() })) throw new Error('Quick print not admitted')
+  })
+  await page.waitForFunction(() => 'releaseQuickPrint' in window)
+  const pageNumber = page.getByRole('spinbutton', { name: '跳转页码' })
+  await pageNumber.focus()
+  await page.evaluate(() => (window as Window & { releaseQuickPrint(): void }).releaseQuickPrint())
+  await expect(page.getByRole('button', { name: '快速打印', exact: true })).toBeEnabled()
+  await expect(pageNumber).toBeFocused()
+})
+
 test('PDF print cancel restores focus and revoked permission closes the dialog before any printer frame', async ({ page }) => {
   await openSource(page)
   await interceptPrint(page)
   const workbench = page.locator('.pdf-workbench')
+  await openPdfToolTab(workbench, '文件')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
   await viewport.press('ControlOrMeta+p')
   const dialog = page.getByRole('dialog', { name: '打印 PDF' })
@@ -1295,6 +1323,20 @@ test('PDF stamp presets place on a rotated page, move with one history entry and
   const center: [number, number] = [(original.bounds[0] + original.bounds[2]) / 2, (original.bounds[1] + original.bounds[3]) / 2]
   expect(center[0]).toBeCloseTo(.5, 2)
   expect(center[1]).toBeCloseTo(.5, 2)
+  const revision = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const cancel = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.ui.move-stamp') event.cancel = true
+    })
+    Object.assign(window, { permitStampMove: () => cancel.dispose() })
+    return pdf.getRevision()
+  })
+  await dragPageRegion(page, paper, center, [center[0] + .19, center[1] + .17])
+  await viewport.press('Shift+ArrowRight')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.moveSelectedStamp([.2, .3]))).toBe(false)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
+  expect((await pdfStamps(page))[1]!.bounds).toEqual(original.bounds)
+  await page.evaluate(() => (window as Window & { permitStampMove(): void }).permitStampMove())
   await dragPageRegion(page, paper, center, [center[0] + .19, center[1] + .17])
   const moved = (await pdfStamps(page)).find(annotation => annotation.id === original.id)!
   expect(moved.bounds[0] - original.bounds[0]).toBeCloseTo(.19, 2)
@@ -1334,6 +1376,20 @@ function pdfPagesText(page: Page): Promise<string[]> {
   })
 }
 
+test('find open and close do not reclaim focus from a newer status input', async ({ page }) => {
+  await openSource(page)
+  const pageNumber = page.getByRole('spinbutton', { name: '跳转页码' })
+  for (const id of ['pdf.ui.find', 'pdf.ui.close-find']) {
+    await evaluateWorkbench(page, ({ officeAPI, studio }, command) => {
+      const root = document.querySelector<HTMLElement>('.pdf-workbench')!
+      root.querySelector<HTMLElement>('.pdf-viewport')!.focus()
+      if (!studio.executeCommandSync(command, { unitId: officeAPI.getActivePdf()!.getId() })) throw Error('Find command rejected')
+      root.querySelector<HTMLInputElement>('input[aria-label="跳转页码"]')!.focus()
+    }, id)
+    await expect(pageNumber).toBeFocused()
+  }
+})
+
 test('PDF replace uses the active find settings, current page scope and one native history transaction per batch', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -1343,6 +1399,10 @@ test('PDF replace uses the active find settings, current page scope and one nati
   const query = toolbar.getByRole('textbox', { name: '在 PDF 中查找' })
   await toolbar.getByRole('checkbox', { name: '区分大小写' }).check()
   await toolbar.getByRole('checkbox', { name: '全词匹配' }).check()
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    return ['pdf.ui.replace-page', 'pdf.ui.replace-document'].map(id => studio.executeCommandSync(id, { unitId }))
+  })).toEqual([false, false])
   await query.fill('Alpha')
   await expect(toolbar.getByText('1 / 2', { exact: true })).toBeVisible()
   await toolbar.getByRole('textbox', { name: '替换为' }).fill('Omega')
@@ -1496,6 +1556,13 @@ test('PDF export and print commit the current text draft once and wait for linke
     catch (reason) { return reason instanceof DOMException && reason.name === 'AbortError' }
   })
   expect(blocked).toBe(true)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    return ['pdf.ui.print', 'pdf.ui.quick-print', 'pdf.ui.visual-signature', 'pdf.ui.recognize-text',
+      'pdf.ui.protect', 'pdf.ui.sanitize-pdf', 'pdf.ui.inspect-signatures'].map(id => studio.executeCommandSync(id, { unitId }))
+  })).toEqual(Array(7).fill(false))
+  await expect(page.getByRole('dialog', { name: '打印 PDF' })).toBeHidden()
+  expect(await printCaptures(page)).toEqual([])
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
   await expect(text).toHaveValue('Current export draft')
   await text.dispatchEvent('compositionend', { data: '' })
@@ -1843,6 +1910,20 @@ function visiblePdfPageFrame(page: Page) {
   })
 }
 
+test('delayed page tool dismissal does not blur a newly focused page input', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), number = workbench.getByRole('spinbutton', { name: '跳转页码' })
+  for (const [command, title] of [['pdf.ui.crop-page', '裁剪页面'], ['pdf.ui.extract-pages', '提取 PDF 页面']]) {
+    expect(await evaluateWorkbench(page, ({ officeAPI, studio }, id) => studio.executeCommandSync(id, { unitId: officeAPI.getActivePdf()!.getId() }), command)).toBe(true)
+    const dialog = page.getByRole('dialog', { name: title, exact: true })
+    await expect(dialog).toBeVisible()
+    await dialog.press('Escape')
+    await number.focus()
+    await expect(dialog).toBeHidden()
+    await expect(number).toBeFocused()
+  }
+})
+
 test('PDF crop and paper resize use rotated page coordinates and reopen through native history', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -1854,6 +1935,19 @@ test('PDF crop and paper resize use rotated page coordinates and reopen through 
   await crop.getByRole('spinbutton', { name: '左边裁剪' }).fill('10')
   await crop.getByRole('spinbutton', { name: '右边裁剪' }).fill('20')
   await crop.getByRole('spinbutton', { name: '上边裁剪' }).fill('10')
+  const beforeCrop = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.command.change-page-frame') event.cancel = true
+    })
+    Object.assign(window, { releaseFrameEdit: () => listener.dispose() })
+    return pdf.getRevision()
+  })
+  await crop.getByRole('button', { name: '应用设置' }).click()
+  await expect(crop.getByText('页面设置未更改。')).toBeVisible()
+  await expect(crop.getByRole('spinbutton', { name: '左边裁剪' })).toHaveValue('10')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(beforeCrop)
+  await page.evaluate(() => (window as Window & { releaseFrameEdit(): void }).releaseFrameEdit())
   await crop.getByRole('button', { name: '应用设置' }).click()
   await expect(crop).toBeHidden()
   await expect(viewport).toBeFocused()
@@ -1891,6 +1985,20 @@ test('PDF document properties edit title and clear author through native history
   await expect(title).toBeFocused()
   await title.fill('Edited native title')
   await info.getByRole('textbox', { name: '作者', exact: true }).fill('')
+  const metadataRevision = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.command.update-metadata' && event.unitId === pdf.getId()) event.cancel = true
+    })
+    Object.assign(window, { allowMetadata: () => listener.dispose() })
+    return pdf.getRevision()
+  })
+  await info.getByRole('button', { name: '应用属性' }).click()
+  await expect(info.getByText('文档属性未更改。')).toBeVisible()
+  await expect(title).toHaveValue('Edited native title')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(metadataRevision)
+  await page.evaluate(() => (window as Window & { allowMetadata(): void }).allowMetadata())
+
   await info.getByRole('button', { name: '应用属性' }).click()
   await expect(info.getByText('Edited native title', { exact: true })).toBeVisible()
   await expect(info.getByText('Office Studio', { exact: true })).toBeHidden()
@@ -2285,6 +2393,31 @@ test('PDF panel close does not restore stale Canvas focus after its command open
   await query.fill('Alpha')
   await expect(query).toHaveValue('Alpha')
   await page.evaluate(() => (window as Window & { releasePanelFocusListener: () => void }).releasePanelFocusListener())
+})
+
+test('inactive PDF panel targets are rejected without navigating or committing content', async ({ page }) => {
+  await openSource(page)
+  const pageNumber = page.getByRole('spinbutton', { name: '跳转页码' })
+  await expect(pageNumber).toHaveValue('1')
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId(), pageId = pdf.getPageByIndex(1)!.id
+    const revision = pdf.getRevision()
+    const result = ['pdf.ui.select-annotation', 'pdf.ui.edit-annotation', 'pdf.ui.reply-annotation', 'pdf.ui.submit-form',
+      'pdf.ui.remove-form-field', 'pdf.ui.annotation-scope'].map(id => studio.executeCommandSync(id, { unitId, pageId, value: 'unknown' }))
+    return { result, revisionChange: pdf.getRevision() - revision }
+  })).toEqual({ result: Array(6).fill(false), revisionChange: 0 })
+  await expect(pageNumber).toHaveValue('1')
+})
+
+test('redaction admission distinguishes empty selections, invalid ranges and duplicate whole pages', async ({ page }) => {
+  await openSource(page)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId(), revision = pdf.getRevision()
+    const run = (name: string, extra = {}) => studio.executeCommandSync('pdf.ui.' + name, { unitId, ...extra })
+    return { result: [run('redact-clear'), run('redact-apply'), run('redact-selected-text'), run('redact-search-hit'),
+      run('redact-page-range', { pageIds: ['missing'] }), run('redact-current-page'), run('redact-current-page'), run('redact-clear')],
+      commits: pdf.getRevision() - revision }
+  })).toEqual({ result: [false, false, false, false, false, true, false, true], commits: 0 })
 })
 
 test('PDF redaction panel selection and removal share cancellation and UI locks without losing marks', async ({ page }) => {

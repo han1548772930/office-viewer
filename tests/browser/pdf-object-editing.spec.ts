@@ -40,6 +40,27 @@ test('object property drafts survive unrelated edits and thumbnail keyboard navi
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   const text = panel.getByRole('textbox', { name: '对象文字' })
   await text.fill('Keep this draft')
+  const refused = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId(), ids = pdf.getPages().map(page => page.id)
+    const revision = pdf.getRevision()
+    const result = [
+      studio.executeCommandSync('pdf.ui.move-earlier', { unitId, pageId: ids[0] }),
+      studio.executeCommandSync('pdf.ui.move-page', { unitId, pageId: ids[0], index: 0 }),
+      studio.executeCommandSync('pdf.ui.reorder-pages', { unitId, pageIds: [ids[1]] }),
+      studio.executeCommandSync('pdf.ui.remove', { unitId, pageIds: ids }),
+      studio.executeCommandSync('pdf.ui.navigate-table-cell', { unitId, value: 'forward' }),
+      ...['pdf.ui.crop-page', 'pdf.ui.page-size', 'pdf.ui.append-before', 'pdf.ui.extract-pages',
+        'pdf.ui.split-pdf', 'pdf.ui.download-formats'].map(action => studio.executeCommandSync(action, { unitId, pageId: 'retired-page' })),
+      studio.executeCommandSync('pdf.ui.replace-image', { unitId }),
+      studio.executeCommandSync('pdf.ui.insert-content-list', { unitId, value: 'invalid' }),
+    ]
+    let invalidSizeRejected = false
+    try { studio.executeCommandSync('pdf.ui.insert-table', { unitId, rows: 1000, columns: 1000 }) }
+    catch (reason) { invalidSizeRejected = reason instanceof RangeError }
+    return { result, invalidSizeRejected, commits: pdf.getRevision() - revision }
+  })
+  expect(refused).toEqual({ result: Array(13).fill(false), invalidSizeRejected: true, commits: 0 })
+  await expect(text).toHaveValue('Keep this draft')
   const before = await evaluateWorkbench(page, ({ officeAPI }, id) => {
     const pdf = officeAPI.getActivePdf()!
     pdf.getPageByIndex(0)!.updateContentObject(id, { angle: 17 })
@@ -118,11 +139,38 @@ test('pointer insertion opens the Canvas text input and its edit uses the native
   await expect(viewport).toBeFocused()
 })
 
+test('PDF selection nudges route keyboard and Facade through a cancellable command and native history', async ({ page }) => {
+  const { canvas, viewport } = await open(page)
+  const before = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const id = target.addContentObject({ kind: 'rectangle', bounds: [.2, .2, .6, .6] })!
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    const cancel = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.ui.nudge-object') event.cancel = true
+    })
+    Object.assign(window, { releasePdfNudge: () => cancel.dispose() })
+    return { id, revision: pdf.getRevision(), width: target.getGeometry().width }
+  })
+  const box = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: .4 * box.width, y: .4 * box.height } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', before.id)
+  await viewport.press('Shift+ArrowRight')
+  expect((await objects(page))[0]?.bounds).toEqual([.2, .2, .6, .6])
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.nudgeSelectedObject('down'))).toBe(false)
+  await page.evaluate(() => (window as Window & { releasePdfNudge(): void }).releasePdfNudge())
+  await viewport.press('Shift+ArrowRight')
+  expect((await objects(page))[0]!.bounds[0]).toBeCloseTo(.2 + 10 / before.width)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision + 1)
+  await viewport.press('ControlOrMeta+z')
+  expect((await objects(page))[0]?.bounds).toEqual([.2, .2, .6, .6])
+})
+
 test('clipboard uses selected PDF objects, and cut and paste retain author content and appearance', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const { workbench, canvas, viewport } = await open(page)
   const id = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    pdf.insertPage(1)
     const id = target.addContentObject({ kind: 'text', bounds: [.2, .2, .52, .32], text: '剪贴板保真',
       bold: true, fontSize: 18, textColor: [.15, .25, .75] })!
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
@@ -130,6 +178,11 @@ test('clipboard uses selected PDF objects, and cut and paste retain author conte
   })
   const size = (await canvas.boundingBox())!
   await canvas.click({ position: { x: size.width * .3, y: size.height * .25 } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, params = { unitId: pdf.getId(), pageId: pdf.getPageByIndex(1)!.id }
+    return ['pdf.ui.copy', 'pdf.ui.cut', 'pdf.ui.paste', 'pdf.ui.copy-text'].map(id => studio.executeCommandSync(id, params))
+  })).toEqual([false, false, false, false])
   await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
   await workbench.getByRole('button', { name: '剪切', exact: true }).click()
   await expect.poll(async () => (await objects(page)).length).toBe(0)

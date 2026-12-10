@@ -138,7 +138,7 @@ export function documentHyperlinkSelectionState(model: DocumentModel, selection:
   if (!first || !last) return { available: false, reason: '当前内容没有可编辑的文字。' }
   const start = first.startOffset + range.start.offset, end = last.startOffset + range.end.offset
   const link = documentHyperlinkForSelection(model, selection)
-  if (!link && !body.segments.some(segment => segment.startOffset < end && segment.endOffset > start)) {
+  if (!link && !body.segments.some(segment => Math.max(start, segment.startOffset) < Math.min(end, segment.endOffset))) {
     return { available: false, reason: '请选择需要添加链接的文字。' }
   }
   try {
@@ -183,7 +183,7 @@ export function executeDocumentHyperlinkCommand(model: DocumentModel, selection:
   const body = flattenDocumentBody(candidate), ordered = orderedSelection(candidate, editedRange)
   const first = body.segments.find(segment => sameTarget(segment, ordered.start))!, last = body.segments.find(segment => sameTarget(segment, ordered.end))!
   const start = first.startOffset + ordered.start.offset, end = last.startOffset + ordered.end.offset
-  const affected = body.segments.filter(segment => segment.startOffset < end && segment.endOffset > start)
+  const affected = body.segments.filter(segment => Math.max(start, segment.startOffset) < Math.min(end, segment.endOffset))
   if (!affected.length) throw new RangeError('请选择需要添加链接的文字。')
   const id = link?.id ?? documentId('hyperlink')
   const updates = affected.map(segment => ({ segment, runs: formatDocumentRunRange(runsForTarget(candidate, segment),

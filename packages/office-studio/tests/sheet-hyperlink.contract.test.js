@@ -2,9 +2,19 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
-import { canSetSheetHyperlink, normalizeExternalSheetHyperlink, normalizeSheetHyperlinkTarget, parseSheetHyperlinkTarget, removeSheetCellHyperlink, setSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
+import { canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, normalizeSheetHyperlinkTarget, parseSheetHyperlinkTarget, removeSheetCellHyperlink, setSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetRichTextHyperlinks } from '../src/features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { createSheetCellTextCommands, hitsSheetCellTextHyperlink } from '../src/rendering/spreadsheet/cell-text.ts'
+
+test('only an unconsumed Ctrl/Command K opens the hyperlink editor', () => {
+  const key = { key: 'K', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, keyCode: 75, isComposing: false, defaultPrevented: false }
+  assert.ok(isSheetHyperlinkShortcut(key))
+  assert.ok(isSheetHyperlinkShortcut({ ...key, ctrlKey: false, metaKey: true }))
+  for (const patch of [{ shiftKey: true }, { altKey: true }, { metaKey: true }, { ctrlKey: false }, { key: 'l' },
+    { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
+    assert.equal(isSheetHyperlinkShortcut({ ...key, ...patch }), false)
+  }
+})
 
 test('external hyperlinks accept web and mail targets and reject unsafe protocols or credentials', () => {
   assert.equal(normalizeExternalSheetHyperlink(' https://example.com/path '), 'https://example.com/path')

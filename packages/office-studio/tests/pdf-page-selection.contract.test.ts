@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
+import { dropPdfPageSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
 describe('PDF organizer selected-page movement', () => {
@@ -10,6 +10,13 @@ describe('PDF organizer selected-page movement', () => {
     expect(stepPdfPageSelection(pages, ['d', 'b'], 1)).toEqual(['a', 'c', 'e', 'b', 'd'])
     expect(stepPdfPageSelection(pages, ['d', 'b'], -1)).toEqual(['b', 'd', 'a', 'c', 'e'])
     expect(pages.map(page => page.id)).toEqual(['a', 'b', 'c', 'd', 'e'])
+  })
+  it('drops in document order and ignores stale, self and unchanged destinations', () => {
+    expect(dropPdfPageSelection(pages, new Set(['d', 'b']), 'e', true)).toEqual(['a', 'c', 'e', 'b', 'd'])
+    expect(dropPdfPageSelection(pages, new Set(['d', 'b']), 'a', false)).toEqual(['b', 'd', 'a', 'c', 'e'])
+    for (const [ids, target, after] of [
+      [['a', 'b'], 'c', false], [['a'], 'a', true], [['missing'], 'c', true], [['b'], 'missing', true],
+    ] as const) expect(dropPdfPageSelection(pages, new Set<string>(ids), target, after)).toBeUndefined()
   })
   it('rejects stale selections and moves beyond the document edge', () => {
     for (const ids of [[], ['missing'], ['b', 'b'], ['b', 'missing']]) {

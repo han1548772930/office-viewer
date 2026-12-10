@@ -22,6 +22,7 @@ import SheetNumberFormatControl from '/packages/office-studio/src/components/spr
 const active = ref('home')
 const variant = ref('classic')
 const locked = ref(false)
+const alternateTool = ref(false)
 const showContext = ref(true)
 const menusVisible = ref(true)
 const direction = ref('ltr')
@@ -41,7 +42,8 @@ const PopupPicker = {
   },
 }
 window.ribbonInvocations = []
-window.ribbonFixture = { active, variant, locked, showContext, menusVisible, direction, family, bold, longTabTitles, popupTools, dark, customTokens, customSlot, geometryTools, longCaptions }
+const searchTarget = { style: 'heading1', disabled: false }
+window.ribbonFixture = { searchTarget, active, variant, locked, alternateTool, showContext, menusVisible, direction, family, bold, longTabTitles, popupTools, dark, customTokens, customSlot, geometryTools, longCaptions }
 window.ribbonContextInvocations = []
 const tabs = computed(() => menusVisible.value ? [
   { id: 'home', title: longTabTitles.value ? '开始与格式编辑' : '开始', order: 0, groups: [
@@ -57,7 +59,7 @@ const tabs = computed(() => menusVisible.value ? [
       ] },
     ] },
     { id: 'paragraph', title: '段落', items: [
-      ...Array.from({ length: 5 }, (_, n) => ({ id: 'tool-' + n, type: 'button', title: '段落工具' + n, commandId: 'doc.command.tool', params: n, showLabel: true })),
+      ...Array.from({ length: 5 }, (_, n) => ({ id: 'tool-' + n, type: 'button', title: '段落工具' + n, commandId: alternateTool.value ? 'doc.command.alternate' : 'doc.command.tool', params: n, showLabel: true })),
       { id: 'validation-rule', type: 'select', title: '验证规则', commandId: 'sheet.command.set-validation', value: 'whole', options: [
         { label: '整数', value: 'whole', commandId: 'sheet.command.set-validation', params: { rule: { type: 'whole', operator: 'between', formula1: 1, formula2: 9 } } },
         { label: '列表', value: 'list', commandId: 'sheet.command.set-validation-list', params: { values: ['A', 'B'] } },
@@ -140,7 +142,7 @@ createApp({ render() { return h(ConfigProvider, { theme: { algorithm: dark.value
   featureSearchScope: document.getElementById('app'),
   shortcuts: [{ title: '重做', shortcut: 'Ctrl+Shift+Z' }, { title: '切换工作表', shortcut: 'Control+PageDown' }],
   featureSearchContext: () => [{ id: 'context', items: [{ id: 'context-style', type: 'select', title: '上下文段落样式', options: [
-    { value: 'heading', label: '搜索测试标题', commandId: 'doc.command.set-paragraph-named-style', params: { namedStyle: 'heading1' } },
+    { value: 'heading', label: '搜索测试标题', disabled: searchTarget.disabled, commandId: 'doc.command.set-paragraph-named-style', params: { namedStyle: searchTarget.style } },
   ] }] }],
   onContextCommand: (key, commandId, params) => window.ribbonContextInvocations.push([key, commandId, params]),
   'onUpdate:modelValue': (value) => active.value = value,
@@ -531,6 +533,24 @@ test('a menu closes when the editor context becomes disabled and cannot keep act
   assert.deepEqual(await page.evaluate(() => window.ribbonInvocations), [])
   assert.deepEqual(errors, [])
 })
+
+for (const variant of ['classic', 'grid']) {
+  test(variant + ' More survives state feedback but closes on a same-size replacement command', async () => {
+    await page.evaluate(value => { window.ribbonFixture.variant.value = value }, variant)
+    await page.setViewportSize({ width: 210, height: 700 })
+    const more = page.getByRole('button', { name: '更多功能', exact: true })
+    const panel = page.getByRole('dialog', { name: '更多功能', exact: true })
+    await more.click()
+    await expect(panel.locator('[data-ribbon-item="tool-4"]')).toBeVisible()
+    await page.evaluate(() => { window.ribbonFixture.bold.value = true })
+    await expect(panel).toBeVisible()
+    await page.evaluate(() => { window.ribbonFixture.alternateTool.value = true })
+    await expect(panel).toBeHidden()
+    await more.click()
+    await panel.getByRole('button', { name: '段落工具4', exact: true }).click()
+    expect(await page.evaluate(() => window.ribbonInvocations.at(-1))).toEqual(['doc.command.alternate', 4])
+  })
+}
 
 test('resize tracking survives temporarily empty menus and does not reopen stale overflow popups', async () => {
   await page.evaluate(() => { window.ribbonFixture.menusVisible.value = false })
@@ -1023,6 +1043,25 @@ test.each([['classic', 'ltr', false], ['classic', 'rtl', true], ['grid', 'ltr', 
   assert.equal(await more.getAttribute('aria-expanded'), 'false')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   assert.deepEqual(errors, [])
+})
+
+test('feature search resolves context parameters at dispatch and rejects a retired permission', async () => {
+  const tab = page.getByRole('tab', { name: '开始', exact: true })
+  const search = page.getByRole('dialog', { name: '搜索功能', exact: true })
+  for (const disabled of [false, true]) {
+    await tab.focus()
+    await page.keyboard.press('Control+Shift+P')
+    await search.getByRole('combobox').fill('搜索测试标题')
+    const option = search.getByText('搜索测试标题', { exact: true })
+    await expect(option).toBeVisible()
+    // Model-backed extension getters are not necessarily Vue reactive.
+    await page.evaluate(disabled => Object.assign(window.ribbonFixture.searchTarget, { style: 'heading2', disabled }), disabled)
+    await option.click()
+    await expect(search).toBeHidden()
+    assert.deepEqual(await page.evaluate(() => window.ribbonContextInvocations), [
+      ['context-style', 'doc.command.set-paragraph-named-style', { namedStyle: 'heading2' }],
+    ])
+  }
 })
 
 test('feature search forwards the context selector command and complete parameters, and the shortcut panel lists editor shortcuts', async () => {

@@ -10,6 +10,8 @@ import { workbookTaskLifecycle } from '../platform/commands/workbook-task-lifecy
 import { resolveSheetRangeCommandTarget } from './sheet-range-editor-commands.ts'
 import { applySheetFormatPainterCommand, captureSheetFormatPainterSource, previewSheetFormatPainterCommand,
   sheetFormatPainterTaskWork, sheetFormatPainterTargetRanges, type SheetFormatPainterSource } from '../features/sheet-workbench/sheet-format-painter.ts'
+import { getSheetDrawingSelection } from './sheet-drawing-selection.ts'
+import { readChartSheet } from '../features/charts/chart-sheet-model.ts'
 import { formatPainterActionForCommand, SHEET_FORMAT_PAINTER_COMMAND_IDS, sheetFormatPainterCommandInput,
   SHEET_FORMAT_PAINTER_ASYNC_COMMAND_IDS, sheetFormatPainterInputSnapshot,
   type SheetFormatPainterCommandInput, type SheetFormatPainterState } from '../features/sheet-workbench/sheet-format-painter-session.ts'
@@ -185,7 +187,8 @@ export function registerSheetFormatPainterCommands(api: OfficeStudio, compute?: 
     // Shared UI operations never fall through from a Docs/object context to stale cell coordinates.
     if (api.editor.state.activeKind !== 'workbook') return false
     const target = resolveSheetRangeCommandTarget(api, input), range = target.ranges.at(-1)
-    if (!range) return false
+    if (!range || readChartSheet(target.sheet)) return false
+    if (!input.range && !input.ranges && !input.selections && getSheetDrawingSelection(api, target.unitId, target.sheetId).length) return false
     api.assertCanViewWorksheet(target.unitId, target.sheetId)
     const capture = () => captureSheetFormatPainterSource(target.sheet, range, api.currentUserId, target.workbook)
     return action.kind === 'activate' ? painter.activate(target.unitId, target.sheetId, capture, action.continuous, action.legacyToggle)

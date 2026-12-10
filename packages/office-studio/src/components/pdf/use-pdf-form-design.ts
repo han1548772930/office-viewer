@@ -150,9 +150,11 @@ export function usePdfFormDesign(options: {
     if (dialogOpen.value && draft.value?.id === field.id) void apply({ fields: [field] }, field.id)
   }
 
-  function remove(): void {
+  function remove(): boolean {
     const id = selected.value?.designId
-    if (id) void apply({ removeFieldIds: [id] })
+    if (!id || !active.value || !context || !current(context) || task || selected.value?.pageId !== options.pageId.value) return false
+    void apply({ removeFieldIds: [id] })
+    return true
   }
 
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.enabled], () => {

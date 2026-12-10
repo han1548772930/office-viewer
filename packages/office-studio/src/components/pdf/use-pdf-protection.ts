@@ -21,13 +21,13 @@ export function usePdfProtection(options: {
   canExport: Ref<boolean>
   visible: () => boolean
   queue: PdfRasterQueue
-  focus: () => void
+  captureFocus: () => () => void
 }) {
   const request = shallowRef<Context>()
   const busy = ref(false)
   const error = ref('')
   let task: AbortController | undefined
-  let restore: Context | undefined
+  let restore: (() => void) | undefined
 
   function canApply(mode: PdfProtectionMode, studio: OfficeStudio, pdf: FPdf, source: typeof options.source.value): boolean {
     const command = mode === 'protect' ? PDF_COMMANDS.protect : PDF_COMMANDS.removeProtection
@@ -52,19 +52,20 @@ export function usePdfProtection(options: {
       && canApply(context.mode, context.studio, context.pdf, context.pdf.getInformation().source)
   }
 
-  function open(mode: PdfProtectionMode): void {
-    if (request.value) return
+  function open(mode: PdfProtectionMode): boolean {
+    if (request.value) return false
     const studio = options.studio()
     const context = { studio, pdf: options.pdf(), user: studio.currentUserId, revision: options.revision.value, mode }
-    if (!allowed(context)) return
+    if (!allowed(context)) return false
     restore = undefined
     error.value = ''
     request.value = context
+    return true
   }
 
   function close(focus = true): void {
     const context = request.value
-    restore = focus && context && current(context) ? context : undefined
+    restore = focus && context && current(context) ? options.captureFocus() : undefined
     const pending = task
     task = undefined
     request.value = undefined
@@ -74,9 +75,9 @@ export function usePdfProtection(options: {
   }
 
   function closed(): void {
-    const context = restore
+    const after = restore
     restore = undefined
-    if (context && !request.value && current(context)) options.focus()
+    if (!request.value) after?.()
   }
 
   async function submit(input?: PdfProtectionOptions): Promise<void> {

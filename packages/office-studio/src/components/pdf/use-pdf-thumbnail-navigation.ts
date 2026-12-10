@@ -15,6 +15,7 @@ export function usePdfThumbnailNavigation(options: {
   element: () => HTMLElement | undefined
   revision: () => number
   disabled: (id: string) => boolean
+  revealActive: () => void
   navigate: (id: string) => boolean
 }) {
   let pending: { lifetime: PdfPointerLifetime } | undefined
@@ -48,13 +49,22 @@ export function usePdfThumbnailNavigation(options: {
       // that accepted revision, rather than rejecting the jump's own commit.
       const acceptedRevision = revision()
       if (acceptedRevision === undefined) return
+      const stillAccepted = () => {
+        const next = options.context(), active = document.activeElement
+        return pending === request && next.owner === context.owner && next.revision === acceptedRevision
+          && next.currentId === target.id && options.element() === element && request.lifetime.current()
+          && (!active || active === sourceFocus || active === document.body || active === document.documentElement)
+          && revision() === acceptedRevision && !options.disabled(target.id)
+      }
       await nextTick()
-      const next = options.context()
-      const active = document.activeElement
-      if (pending !== request || next.owner !== context.owner || next.revision !== acceptedRevision
-        || next.currentId !== target.id || options.element() !== element || !request.lifetime.current()
-        || active && active !== sourceFocus && active !== document.body && active !== document.documentElement
-        || revision() !== acceptedRevision || options.disabled(target.id)) return
+      if (!stillAccepted()) return
+      // With an independent sidebar scroll the active row can be unmounted.
+      // A jump to that same page doesn't trigger the current-page watcher.
+      if (context.currentId === target.id) {
+        options.revealActive()
+        await nextTick()
+        if (!stillAccepted()) return
+      }
       element.querySelector<HTMLElement>('[aria-current="page"]')?.focus({ preventScroll: true })
     } finally {
       request.lifetime.release()

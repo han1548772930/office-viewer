@@ -5,13 +5,13 @@ import type { MenuItemType, MenuRef } from 'antdv-next'
 import { ChevronDown, Database, EllipsisVertical, Eye, House, LayoutPanelLeft, ListPlus, MoreVertical, Sigma } from 'lucide-vue-next'
 import RibbonItemControl from './RibbonItem.vue'
 import RibbonGridToolbar from './RibbonGridToolbar.vue'
-import { CLASSIC_RIBBON, GRID_RIBBON, fitRibbonItems, nextRibbonTab, resolveRibbonTab, ribbonPlacementKey, simpleRibbonTab, visibleRibbonTabs, type RibbonGroup, type RibbonItem, type RibbonTab, type RibbonVariant } from './ribbon-schema'
+import { ribbonOverflowIdentity, CLASSIC_RIBBON, GRID_RIBBON, fitRibbonItems, nextRibbonTab, resolveRibbonTab, ribbonPlacementKey, simpleRibbonTab, visibleRibbonTabs, type RibbonGroup, type RibbonItem, type RibbonTab, type RibbonVariant } from './ribbon-schema'
 import { OfficeDirectionKey, OfficeTranslatorKey } from '../../i18n/office-i18n'
 import { provideRibbonPopupScope } from './ribbon-popup-scope'
 import { useRibbonTheme } from './ribbon-theme'
 import RibbonOverflowPanel from './RibbonOverflowPanel.vue'
 import FeatureSearchDialog from './FeatureSearchDialog.vue'
-import type { FeatureSearchResult } from './feature-search'
+import { collectFeatureSearchResults, type FeatureSearchResult } from './feature-search'
 import ShortcutPanel from './ShortcutPanel.vue'
 import { isWorkbenchUiOperation, OPEN_FEATURE_SEARCH, OPEN_OFFICE_SIGNATURES, workbenchUiShortcut, type WorkbenchUiHost, type WorkbenchUiOperation } from './workbench-operations'
 import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
@@ -66,12 +66,12 @@ const moreTooltipOpen = ref(false)
 const featureSearchOpen = ref(false)
 const shortcutPanelOpen = ref(false)
 watch(shortcutPanelOpen, open => emit('shortcutPanel', open))
-const contextGroups = computed(() => {
-  if (!featureSearchOpen.value) return undefined
+function searchContextGroups() {
   const extensions = props.uiHost?.extensions, groups = props.featureSearchContext?.() ?? []
   return [...groups.map(group => ({ ...group, items: extensions?.decorateItems(group.items, props.uiHost?.menuUnitId) ?? group.items })),
     ...(extensions?.contextGroups(props.uiHost?.contextPosition ?? 'contextMenu.mainArea', props.uiHost?.menuUnitId) ?? [])]
-})
+}
+const contextGroups = computed(() => featureSearchOpen.value ? searchContextGroups() : undefined)
 let hostActive = true
 let observer: ResizeObserver | undefined
 let disposed = false
@@ -154,7 +154,14 @@ function execute(commandId: string, params?: unknown) {
   emit('execute', commandId, params)
 }
 
-function executeSearchResult(result: FeatureSearchResult) {
+function executeSearchResult(selected: FeatureSearchResult) {
+  if (!hostActive || disposed || props.hidden) return
+  // Closing the search and restoring editor focus can change the target,
+  // command parameters or permission before the choice is dispatched.
+  const results = collectFeatureSearchResults(resolvedTabs.value, '', selected.contextId
+    ? { title: '', groups: searchContextGroups() } : undefined)
+  const result = results.find(item => item.id === selected.id && item.commandId === selected.commandId)
+  if (!result) return
   if (result.commandId === INVOKE_WORKBENCH_MENU) { execute(result.commandId, result.params); return }
   if (result.contextId) {
     emit('contextCommand', result.contextId, result.commandId, result.params)
@@ -223,7 +230,9 @@ watch(toolbar, (element, previous) => {
   if (element) observer?.observe(element)
   void measure()
 }, { flush: 'post' })
-watch(() => overflowGroups.value.length, (count) => { if (!count) moreOpen.value = false })
+watch(() => moreOpen.value ? ribbonOverflowIdentity(overflowGroups.value) : undefined, (next, previous) => {
+  if (next !== undefined && previous !== undefined && next !== previous) moreOpen.value = false
+})
 watch(() => props.featureSearchScope, (scope, _previous, onCleanup) => {
   if (!scope) return
   scope.addEventListener('keydown', onWorkbenchUiShortcut, true)
@@ -293,7 +302,7 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
       </template>
     </div>
     <FeatureSearchDialog v-model:open="featureSearchOpen" :tabs="resolvedTabs" :context-groups="contextGroups" @execute="executeSearchResult" />
-    <ShortcutPanel v-model:open="shortcutPanelOpen" :tabs="resolvedTabs" :shortcuts="shortcuts" @keydown="onWorkbenchUiShortcut" />
+    <ShortcutPanel v-model:open="shortcutPanelOpen" :registry="uiHost?.extensions?.shortcuts" :tabs="resolvedTabs" :shortcuts="shortcuts" @keydown="onWorkbenchUiShortcut" />
   </section>
 </template>
 

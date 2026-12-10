@@ -26,7 +26,7 @@ export function usePdfPageFiles(options: {
   canCopy: Ref<boolean>
   visible: () => boolean
   queue: PdfRasterQueue
-  focus: () => void
+  captureFocus: () => () => void
   navigate: (id: string) => void
 }) {
   const request = shallowRef<PdfPageFileRequest>()
@@ -39,7 +39,7 @@ export function usePdfPageFiles(options: {
   const appended = ref(0)
   const readyFile = shallowRef<File>()
   let owner: Owner | undefined
-  let focusOwner: Owner | undefined
+  let focusOwner: (() => void) | undefined
   let active: AbortController | undefined
   let exportGroups: readonly (readonly string[])[] | undefined
   let copyingText = false
@@ -77,7 +77,7 @@ export function usePdfPageFiles(options: {
 
   function close(restore = true): void {
     const context = owner
-    focusOwner = restore && context && sameView(context) ? capture() : undefined
+    focusOwner = restore && context && sameView(context) ? options.captureFocus() : undefined
     cancel()
     request.value = undefined
     owner = undefined
@@ -86,16 +86,16 @@ export function usePdfPageFiles(options: {
   }
 
   function closed(): void {
-    const context = focusOwner
+    const restoreFocus = focusOwner
     focusOwner = undefined
-    if (!request.value && context && sameView(context) && context.revision === options.revision.value) options.focus()
+    if (!request.value) restoreFocus?.()
   }
 
-  function open(mode: PdfPageFileMode, reference: string, placement?: PdfAppendPlacement): void {
+  function open(mode: PdfPageFileMode, reference: string, placement?: PdfAppendPlacement): boolean {
     const context = capture()
-    if (request.value || !permitted(context, mode)) return
+    if (request.value || !permitted(context, mode) || context.revision !== context.pdf.getRevision()) return false
     const pages = context.pdf.getPages()
-    if (!pages.length) return
+    if (!pages.some(page => page.id === reference)) return false
     owner = context
     focusOwner = undefined
     error.value = ''
@@ -103,6 +103,7 @@ export function usePdfPageFiles(options: {
     finished.value = false
     exportTotal.value = exported.value = appended.value = 0
     request.value = { mode, pages, reference, placement }
+    return true
   }
 
   function start(): AbortController {

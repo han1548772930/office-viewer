@@ -1,4 +1,4 @@
-import { onBeforeUnmount, watch } from 'vue'
+import { onScopeDispose, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { FPdf, PdfContentObject, PdfPoint } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -13,11 +13,9 @@ interface PdfClipboardHost {
   editable(): boolean
   visible(): boolean
   browser(): Window | null | undefined
-  prepare(): boolean
   canCopy(): boolean
   canCut(): boolean
   canPaste(): boolean
-  copyText(): void
   removed(): void
   select(id: string): void
   report(reason: unknown): void
@@ -35,17 +33,17 @@ export function usePdfClipboard(host: PdfClipboardHost) {
     const userId = studio.currentUserId, revision = pdf.getRevision(), selectionId = host.selection()?.id
     const sameView = () => !studio.isDisposed && host.visible() && host.studio() === studio && host.pdf() === pdf
       && studio.currentUserId === userId && host.page()?.id === page.id
-    const current = () => pending === controller && !controller.signal.aborted && sameView() && allowed()
-      && host.selection()?.id === selectionId && pdf.getRevision() === revision
+    const ownsSelection = () => pending === controller && !controller.signal.aborted && sameView() && host.selection()?.id === selectionId
+    const current = () => ownsSelection() && allowed() && pdf.getRevision() === revision
     const finish = () => { if (pending === controller) pending = undefined }
-    return { pdf, page, selectionId, controller, sameView, current, finish }
+    return { pdf, page, selectionId, controller, ownsSelection, current, finish }
   }
 
   async function copy(cut = false): Promise<void> {
     const allowed = cut ? host.canCut : host.canCopy
-    if (!allowed() || cut && !host.prepare()) return
+    if (!allowed()) return
     const selected = host.selection()
-    if (!selected) { if (!cut) host.copyText(); return }
+    if (!selected) return
     const owner = capture(allowed)
     if (!owner?.selectionId) return
     try {
@@ -56,13 +54,13 @@ export function usePdfClipboard(host: PdfClipboardHost) {
         return payload
       })
       await writePdfObjectClipboard(clipboard, data, pdfClipboardObjectText(selected))
-      if (cut && owner.current() && owner.pdf.removeContentObject(owner.page.id, owner.selectionId) && owner.sameView()) host.removed()
+      if (cut && owner.current() && owner.pdf.removeContentObject(owner.page.id, owner.selectionId) && owner.ownsSelection()) host.removed()
     } catch (reason) { if (owner.current()) host.report(reason) }
     finally { owner.finish() }
   }
 
   async function paste(at: PdfPoint, incoming?: PdfBrowserClipboardContent): Promise<void> {
-    if (!host.canPaste() || !host.prepare()) return
+    if (!host.canPaste()) return
     const owner = capture(host.canPaste)
     if (!owner) return
     try {
@@ -86,12 +84,12 @@ export function usePdfClipboard(host: PdfClipboardHost) {
         const bounds = pdfClipboardObjectBounds([0, 0, .5, Math.min(.55, .05 * lines.length + .03)], x, y)
         id = owner.pdf.addContentObject(owner.page.id, { kind: 'text', text: content.text, bounds })
       }
-      if (id && owner.sameView() && host.editable()) host.select(id)
+      if (id && owner.ownsSelection() && host.editable()) host.select(id)
     } catch (reason) { if (owner.current()) host.report(reason) }
     finally { owner.finish() }
   }
 
   watch([host.pdf, host.studio, () => host.page()?.id, () => host.studio().currentUserId, () => host.selection()?.id, host.editable, host.visible], stop, { flush: 'sync' })
-  onBeforeUnmount(stop)
+  onScopeDispose(stop)
   return { copy, paste }
 }

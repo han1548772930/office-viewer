@@ -2,6 +2,7 @@ import { nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfPrintOptions } from '../../features/pdf/pdf-print.ts'
+import { pdfPointerElement } from './pdf-pointer-lifetime.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 
 export interface PdfPrintDialogRequest {
@@ -22,25 +23,39 @@ export function usePdfPrint(
   let restoreFocus: (() => void) | undefined
 
   function captureFocus(owner: FPdf, userId: string, sourceRevision: number): () => void {
-    const element = root.value
-    const previous = element?.ownerDocument.activeElement
+    const element = root.value, document = element?.ownerDocument, page = currentPage.value
+    const previous = pdfPointerElement(document?.activeElement ?? null)
+    const external = previous && previous !== document?.body && previous !== document?.documentElement && !element?.contains(previous)
     return () => {
-      if (!element?.isConnected || owner !== pdf() || userId !== user() || sourceRevision !== revision.value || !owner.can('view')) return
-      if (previous instanceof HTMLElement && element.contains(previous) && !previous.matches(':disabled')) {
+      if (!element?.isConnected || root.value !== element || !document || document !== element.ownerDocument
+        || document.visibilityState === 'hidden' || currentPage.value !== page || owner !== pdf() || userId !== user()
+        || sourceRevision !== revision.value || !owner.can('view') || owner.getRevision() !== sourceRevision) return
+      const active = document.activeElement
+      if (active && active !== previous && active !== document.body && active !== document.documentElement) return
+      // A command can be invoked without focus in this workbench. It must not
+      // claim the external caller's focus when printing completes.
+      if (external) return
+      if (previous && element.contains(previous) && !previous.matches(':disabled')) {
         previous.focus({ preventScroll: true })
-        if (element.ownerDocument.activeElement === previous) return
+        if (document.activeElement === previous || document.activeElement !== active) return
       }
       focus()
     }
   }
 
-  function open(): void {
+  function ready(): boolean {
     const owner = pdf()
-    if (request.value || busy.value || !canPrint.value || !owner.can('print')) return
+    return !request.value && !busy.value && canPrint.value && owner.can('print') && owner.getRevision() === revision.value
+  }
+
+  function open(): boolean {
+    if (!ready()) return false
+    const owner = pdf()
     const sourceRevision = owner.getRevision()
     request.value = { pdf: owner, pages: owner.getPages(), currentPageId: currentPage.value, revision: sourceRevision }
     restoreFocus = captureFocus(owner, user(), sourceRevision)
     error.value = ''
+    return true
   }
 
   function cancel(): void {
@@ -74,7 +89,7 @@ export function usePdfPrint(
     let printStarted = false
     try {
       printStarted = await queue.run(() => {
-        if (!current() || !canPrint.value || !owner.can('print')) throw new DOMException('PDF 打印请求已过期。', 'AbortError')
+        if (!current() || !canPrint.value || !owner.can('print') || owner.getRevision() !== sourceRevision) throw new DOMException('PDF 打印请求已过期。', 'AbortError')
         return owner.print({ ...options, signal })
       }, signal, false)
       if (current() && configured && printStarted) request.value = null
@@ -96,8 +111,12 @@ export function usePdfPrint(
   watch([pdf, user, canPrint, revision], cancel, { flush: 'sync' })
   onBeforeUnmount(() => { restoreFocus = undefined; cancel() })
 
-  return { request, busy, error, open, cancel, closed,
+  return { request, busy, error, ready, open, cancel, closed,
     print: (options: PdfPrintOptions) => { void start(options, true) },
-    quickPrint: () => { void start({ scope: 'all', currentPageId: currentPage.value }, false) },
+    quickPrint: () => {
+      if (!ready()) return false
+      void start({ scope: 'all', currentPageId: currentPage.value }, false)
+      return true
+    },
   }
 }

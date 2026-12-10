@@ -19,6 +19,11 @@ test('a DOCX title retains its font slots from normalization through caret state
   assert.equal(documentToolbarState(model, caret(1)).blockStyle, 'title')
   assert.equal(documentToolbarState(model, caret(1)).marks.fontFamily, 'Arial')
   assert.equal(documentToolbarState(model, caret(2)).marks.fontFamily, 'SimSun')
+  for (const [from, to] of [[0, 2], [2, 0]]) {
+    const selected = documentToolbarState(model, { anchor: caret(from).anchor, focus: caret(to).focus })
+    assert.equal(selected.marks.fontFamily, undefined)
+    assert.ok(selected.mixedMarks.includes('fontFamily'))
+  }
   const glyphs = layoutDocument(model, { measure: () => 8 }).lines.flatMap(line => line.glyphs)
   assert.match(glyphs.find(g => g.text === 'A').font, /px Arial,/)
   assert.match(glyphs.find(g => g.text === '中').font, /px SimSun,/)
@@ -41,6 +46,16 @@ test('toolbar reports uniform and mixed formats from the actual selected run sli
   const uniform = documentToolbarState(model, { anchor: { blockId: first.id, offset: 0 }, focus: { blockId: first.id, offset: 2 } })
   assert.equal(uniform.marks.bold, true)
   assert.equal(uniform.marks.fontFamily, 'Arial')
+})
+
+test('equivalent Office RGB and no-highlight spellings do not create a mixed toolbar selection', () => {
+  const model = createBlankDocument(), block = model.blocks[0]
+  block.runs = [createRun('a', { color: 'F05252', highlight: 'none' }), createRun('b', { color: '#f05252' })]
+  const range = { anchor: { blockId: block.id, offset: 0 }, focus: { blockId: block.id, offset: 2 } }
+  const state = documentToolbarState(model, range)
+  assert.ok(!state.mixedMarks.includes('color') && !state.mixedMarks.includes('highlight'))
+  block.runs[1].color = 'auto'
+  assert.ok(documentToolbarState(model, range).mixedMarks.includes('color'))
 })
 
 test('collapsed pending marks affect only the caret and backwards ranges resolve the same state', () => {
@@ -163,6 +178,21 @@ test.each([
   assert.equal(removed.listPresetMixed, false)
   assert.equal(removed.blockStyle, type === 'heading' ? 'H3' : 'normal')
   assert.deepEqual(model.blocks.map(block => block.runs.map(run => run.text).join('')), ['First', 'Second'])
+})
+
+test('checklist activation requires a uniform checked or unchecked list type', () => {
+  const model = createBlankDocument()
+  const [first, last] = model.blocks = ['One', 'Two'].map(text => ({
+    ...createParagraph(text), type: 'checklist', checklist: { listId: 'tasks', checked: false },
+  }))
+  const range = { anchor: { blockId: first.id, offset: 1 }, focus: { blockId: last.id, offset: 2 } }
+  const active = () => createDocumentRibbon({ state: documentToolbarState(model, range) })
+    .find(tab => tab.id === 'home').groups.flatMap(group => group.items).find(item => item.id === 'doc-checklist').activated
+  assert.equal(active(), true)
+  last.checklist.checked = true
+  assert.equal(active(), false)
+  first.checklist.checked = true
+  assert.equal(active(), true)
 })
 
 test('legacy numbered paragraphs keep their default preset and active root without a direct list record', () => {
@@ -380,6 +410,9 @@ test('flow breaks reject cross-section ranges in both directions without disabli
     assert.equal(target.allowed, false)
     const tabs = createDocumentRibbon({ state: documentToolbarState(model, selection), flowBreakTargetDisabled: !target.allowed })
     const items = tabs.find(tab => tab.id === 'insert').groups.flatMap(group => group.items)
+    const table = items.find(item => item.id === 'doc-table')
+    assert.equal(table.disabled, true)
+    assert.equal(table.children[0].disabled, true)
     const menu = items.find(item => item.id === 'doc-breaks')
     assert.equal(menu.disabled, false)
     assert.deepEqual(menu.children.map(child => child.disabled), [true, true, false])
@@ -408,6 +441,10 @@ test.each([
   const tabs = createDocumentRibbon({ state: documentToolbarState(model, selection), selectionHasCode,
     canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false, paper: 'A4', orientation: 'portrait', zoom: 100 })
   const divider = tabs.find(tab => tab.id === 'insert').groups.flatMap(group => group.items).find(item => item.id === 'doc-divider')
+  for (const id of ['doc-emoji', 'doc-symbol']) {
+    const picker = tabs.find(tab => tab.id === 'insert').groups.flatMap(group => group.items).find(item => item.id === id)
+    assert.equal(picker.disabled, expected, id)
+  }
   assert.equal(Boolean(divider.disabled), expected)
   assert.equal(divider.commandId, 'doc.command.horizontal-line')
   assert.equal(divider.order, 4)
@@ -423,10 +460,11 @@ test.each([[0, 0, true], [1, 1, false], [0, 1, true]])('divider disabling scans 
   const selection = createDocumentTableViewSelection(model, cell.focus.blockId,
     { startRow: 0, endRow: 0, startColumn, endColumn })
   assert.equal(documentRibbonSelectionHasCode(model, selection), expected)
-  const divider = createDocumentRibbon({ state: documentToolbarState(model, selection), selectionHasCode: documentRibbonSelectionHasCode(model, selection),
+  const items = createDocumentRibbon({ state: documentToolbarState(model, selection), selectionHasCode: documentRibbonSelectionHasCode(model, selection),
     canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false, paper: 'A4', orientation: 'portrait', zoom: 100 })
-    .find(tab => tab.id === 'insert').groups.flatMap(group => group.items).find(item => item.id === 'doc-divider')
-  assert.equal(Boolean(divider.disabled), expected)
+    .find(tab => tab.id === 'insert').groups.flatMap(group => group.items)
+  assert.equal(items.find(item => item.id === 'doc-divider').disabled, true)
+  for (const id of ['doc-emoji', 'doc-symbol']) assert.equal(items.find(item => item.id === id).disabled, expected)
 })
 
 test('break menus follow body, auxiliary, table and Code capabilities while preserving their commands and view operations', () => {
@@ -500,6 +538,34 @@ test.each([
   assert.equal(Boolean(createDocumentRibbon(legacyContext).find(tab => tab.id === 'view').groups[0].items
     .find(item => item.id === 'doc-page-settings').disabled), false)
   assert.deepEqual(model, before)
+})
+
+test('mixed alignment uses the first paragraph in the selector without hiding mixed values in the settings panel', () => {
+  const first = createParagraph('One'), last = createParagraph('Two'), model = createBlankDocument()
+  first.style.align = 'right'; last.style.align = 'center'; model.blocks = [first, last]
+  const a = { blockId: first.id, offset: 1 }, b = { blockId: last.id, offset: 2 }
+  for (const range of [{ anchor: a, focus: b }, { anchor: b, focus: a }]) {
+    const state = documentToolbarState(model, range)
+    assert.ok(state.mixedParagraph.includes('align'))
+    const items = createDocumentRibbon({ state }).find(tab => tab.id === 'home').groups.flatMap(group => group.items)
+    assert.deepEqual(createRibbonMenuModel(items.find(item => item.id === 'doc-align').children).selectedKeys, ['doc-align-right'])
+  }
+})
+
+test('manual paragraph spacing presets are not selected for automatic or mixed automatic spacing', () => {
+  const first = createParagraph('One'), last = createParagraph('Two'), model = createBlankDocument()
+  model.blocks = [first, last]
+  const menu = () => {
+    const state = documentToolbarState(model, { anchor: { blockId: first.id, offset: 0 }, focus: { blockId: last.id, offset: 1 } })
+    const items = createDocumentRibbon({ state }).find(tab => tab.id === 'home').groups.flatMap(group => group.items)
+    return createRibbonMenuModel(items.find(item => item.id === 'doc-paragraph-spacing').children).selectedKeys
+  }
+  first.style.spaceBefore = last.style.spaceBefore = 12
+  assert.ok(menu().includes('doc-spaceBefore-12'))
+  first.style.beforeAutoSpacing = true
+  assert.ok(!menu().includes('doc-spaceBefore-12'))
+  last.style.beforeAutoSpacing = true
+  assert.ok(!menu().includes('doc-spaceBefore-12'))
 })
 
 test('paragraph Ribbon actions dispatch relative indentation and change fixed spacing to a multiplier explicitly', () => {

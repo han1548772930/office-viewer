@@ -3,28 +3,48 @@ import { nextTick, ref, watch } from 'vue'
 import { Button, Form, FormItem, InputNumber, Slider, Tooltip, theme } from 'antdv-next'
 import { Minus, PanelLeft, Plus } from 'lucide-vue-next'
 
-const props = defineProps<{ index: number; count: number; percentage: number; zoomDisabled?: boolean; zoomInDisabled?: boolean; zoomOutDisabled?: boolean
+const props = defineProps<{ owner: unknown; index: number; count: number; percentage: number; zoomDisabled?: boolean; zoomInDisabled?: boolean; zoomOutDisabled?: boolean
   navigationDisabled?: boolean; sidebarDisabled?: boolean; sidebarOpen: boolean; sidebarVisible: boolean }>()
 const emit = defineEmits<{ navigate: [index: number]; zoom: [value: number]; zoomStep: [delta: number]; sidebar: [] }>()
 const { token } = theme.useToken()
 const number = ref<number | string | null>(1)
 const composing = ref(false)
-watch(() => props.index, index => { number.value = index + 1 }, { immediate: true })
+let dirty = false
+let editVersion = 0
+function resetNumber(): void {
+  dirty = false
+  editVersion++
+  number.value = props.index + 1
+}
+
+watch([() => props.owner, () => props.index], resetNumber, { immediate: true, flush: 'sync' })
+watch(() => props.owner, () => { composing.value = false }, { flush: 'sync' })
+
+function editNumber(value: number | string | null): void {
+  editVersion++
+  dirty = true
+  number.value = value
+}
 
 function commit(event?: KeyboardEvent): void {
   if (composing.value || event?.isComposing || event?.keyCode === 229) return
   event?.preventDefault()
+  if (!dirty) return
   const index = Number(number.value) - 1
+  // Consume before dispatch: listeners can blur the input synchronously.
+  dirty = false
+  const version = editVersion
   if (!props.navigationDisabled && Number.isInteger(index) && index >= 0 && index < props.count) emit('navigate', index)
-  else number.value = props.index + 1
-  void nextTick(() => { number.value = props.index + 1 })
+  if (editVersion === version) void nextTick(() => {
+    if (editVersion === version) resetNumber()
+  })
 }
 </script>
 
 <template>
   <footer class="pdf-status" aria-label="PDF 状态栏">
     <Form layout="inline" class="pdf-status-pages" @finish="commit()" @compositionstart="composing = true" @compositionend="composing = false">
-      <FormItem><InputNumber v-model:value="number" size="small" :controls="false" :min="1" :max="count" :precision="0"
+      <FormItem><InputNumber :value="number" @update:value="editNumber" size="small" :controls="false" :min="1" :max="count" :precision="0"
         aria-label="跳转页码" :disabled="navigationDisabled" @press-enter="commit" @blur="commit()" /></FormItem>
       <span class="pdf-count">/ {{ count }}</span>
     </Form>

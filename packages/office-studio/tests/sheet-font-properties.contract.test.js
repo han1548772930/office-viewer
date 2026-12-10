@@ -86,6 +86,15 @@ test('font-size shortcuts accept fixed punctuation key codes and shifted keys wi
   }
 })
 
+test('font marks resolve native virtual keys even when the layout produces another character', () => {
+  for (const [keyCode, shiftKey, action] of [[66, false, 'bold'], [73, false, 'italic'], [85, false, 'underline'], [88, true, 'strike']]) {
+    const event = { key: 'Unidentified', keyCode, shiftKey, ctrlKey: true, metaKey: false }
+    assert.equal(sheetFontFormatCommandForShortcut(event), 'sheet.command.toggle-' + action)
+    assert.equal(sheetFontFormatCommandForShortcut({ ...event, metaKey: true }), undefined)
+    assert.equal(sheetFontFormatCommandForShortcut({ ...event, key: 'b', keyCode: 81 }), undefined)
+  }
+})
+
 test('command input preserves explicit objects and wraps all supported raw scalars without losing null or false', () => {
   const input = { unitId: 'other', subUnitId: 'target', ranges: [range(1)], value: 'Arial' }
   assert.equal(sheetFontFormatCommandInput(input), input)

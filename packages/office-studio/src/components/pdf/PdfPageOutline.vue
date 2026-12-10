@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Button, Empty, Tooltip, Tree, theme } from 'antdv-next'
 import type { TreeDataNode, TreeEmits } from 'antdv-next'
 import { BookmarkPlus, CornerDownRight, Move, Pencil, Trash2, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction } from '../../features/pdf/pdf-workbench-actions.ts'
+import { pdfOutlineAncestors, pdfOutlineExpanded } from '../../features/pdf/pdf-outline-expansion.ts'
 import { usePdfPanelReveal } from './use-pdf-panel-reveal.ts'
 
 type OutlineEntry = ReturnType<FPdf['getOutline']>[number]
@@ -20,7 +21,7 @@ const body = ref<HTMLElement>()
 const selectionReveal = usePdfPanelReveal(() => body.value)
 const tree = ref<{ scrollTo(options: { key: string; align: 'auto' }): void }>()
 const height = ref(340)
-const userExpanded = ref<string[]>()
+const userExpanded = shallowRef<ReadonlyMap<string, boolean>>(new Map())
 let observer: ResizeObserver | undefined
 
 const entriesById = computed(() => new Map(props.entries.map(entry => [entry.id, entry])))
@@ -46,10 +47,25 @@ const treeData = computed(() => {
   return roots
 })
 
-const expanded = computed(() => userExpanded.value?.filter(id => entriesById.value.has(id))
-  ?? props.entries.filter(entry => entry.expanded).map(entry => entry.id))
+const expanded = computed(() => pdfOutlineExpanded(props.entries, userExpanded.value))
+const ancestorKey = computed(() => JSON.stringify(pdfOutlineAncestors(entriesById.value, shownSelection.value)))
 
-function expand(keys: readonly (string | number)[]): void { userExpanded.value = keys.map(String) }
+function expand(keys: readonly (string | number)[]): void {
+  const open = new Set(keys.map(String)), previous = new Set(expanded.value), overrides = new Map(userExpanded.value)
+  for (const entry of props.entries) {
+    if (previous.has(entry.id) !== open.has(entry.id)) overrides.set(entry.id, open.has(entry.id))
+  }
+  userExpanded.value = overrides
+}
+
+// Explicit saved expansion changes (including undo) take precedence over old UI choices.
+watch(entriesById, (next, previous) => {
+  const overrides = new Map(userExpanded.value)
+  for (const id of overrides.keys()) {
+    if (!next.has(id) || next.get(id)?.expanded !== previous.get(id)?.expanded) overrides.delete(id)
+  }
+  if (overrides.size !== userExpanded.value.size) userExpanded.value = overrides
+}, { flush: 'sync' })
 
 const select: TreeEmits<TreeDataNode>['select'] = (_keys, { node }) => {
   const entry = entriesById.value.get(String(node.key))
@@ -65,13 +81,14 @@ function edit(action: OutlineAction): void {
   if (!editDisabled(action)) emit('execute', editActions[action], action === 'add' ? undefined : shownSelection.value)
 }
 
-watch(() => props.interactionOwner, () => { userExpanded.value = undefined; selectionReveal.cancel() }, { flush: 'sync' })
-watch([shownSelection, () => props.visible, () => props.interactionOwner, body], ([id, visible, owner], _previous, onCleanup) => {
+watch(() => props.interactionOwner, () => { userExpanded.value = new Map(); selectionReveal.cancel() }, { flush: 'sync' })
+watch([shownSelection, () => props.visible, () => props.interactionOwner, body, ancestorKey], ([id, visible, owner], _previous, onCleanup) => {
   if (!id || visible === false) return
-  const path = new Set(expanded.value), visited = new Set<string>()
-  let parent = entriesById.value.get(id)?.parentId
-  while (parent && !visited.has(parent)) { visited.add(parent); path.add(parent); parent = entriesById.value.get(parent)?.parentId }
-  userExpanded.value = [...path]
+  const overrides = new Map(userExpanded.value)
+  for (const id of pdfOutlineAncestors(entriesById.value, shownSelection.value)) {
+    if (!(overrides.get(id) ?? entriesById.value.get(id)?.expanded)) overrides.set(id, true)
+  }
+  userExpanded.value = overrides
   const revision = props.revision, pageId = props.currentId, target = tree.value
   onCleanup(selectionReveal.cancel)
   void selectionReveal.reveal(() => shownSelection.value === id && props.visible !== false && props.interactionOwner === owner

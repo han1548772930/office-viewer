@@ -56,7 +56,7 @@ function select(value: unknown) {
         :default-active-first-option="true" class="feature-search-select" @select="select">
         <template #optionRender="{ option }">
           <div class="feature-search-option">
-            <span :data-ribbon-editor-owner="editor?.ownerId">{{ option.data.title }}</span><small>{{ option.data.path }}</small>
+            <span class="feature-search-name" :data-ribbon-editor-owner="editor?.ownerId"><span v-if="option.data.parentTitle">{{ option.data.parentTitle }} / </span><span>{{ option.data.title }}</span></span><small>{{ option.data.path }}</small>
           </div>
         </template>
         <template #notFoundContent><Empty :description="t('feature-search.empty', '没有匹配的功能')" /></template>
@@ -70,5 +70,6 @@ function select(value: unknown) {
 .feature-search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .feature-search-select { inline-size: 100%; }
 .feature-search-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.feature-search-option > small { max-inline-size: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ant-color-text-secondary, currentColor); }
+.feature-search-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feature-search-option > small { max-inline-size: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ant-color-text-secondary, currentColor); }
 </style>

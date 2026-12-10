@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { ArrowRightToLine, CalendarDays, Info, MoveRight, TextCursor, WrapText } from 'lucide-vue-next'
+import { ArrowRightToLine, CalendarDays, Info, MoveRight, Redo2, TextCursor, Undo2, WrapText } from 'lucide-vue-next'
 import { createSheetRibbon } from '../src/components/spreadsheet/sheet-ribbon.ts'
 import { placeRibbonGridItems, ribbonInvocation, visibleRibbonTabs } from '../src/platform/ribbon/ribbon-schema.ts'
 import { SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../src/features/sheet-workbench/sheet-function-catalog.ts'
@@ -29,8 +29,8 @@ test('the sheet Ribbon exposes only populated semantic categories and stable edi
   assert.equal(new Set(items.map(item => item.id)).size, items.length)
   const paste = tabs[0].groups[0].items.find(item => item.commandId === 'sheet.command.paste')
   assert.deepEqual(paste.children.map(item => item.commandId), [
-    'sheet.command.paste', 'sheet.command.paste-values', 'sheet.command.paste-formulas', 'sheet.command.paste-formats',
-    'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders', 'sheet.command.paste-comments', 'sheet.command.paste-link',
+    'sheet.command.paste', 'sheet.command.paste-values', 'sheet.command.paste-formats',
+    'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders', 'sheet.command.paste-formulas', 'sheet.command.paste-comments', 'sheet.command.paste-link',
   ])
   assert.ok(items.some(item => item.commandId === 'sheet.command.paste-formulas'))
   assert.ok(items.some(item => item.commandId === 'sheet.operation.open-range-protection'))
@@ -38,6 +38,22 @@ test('the sheet Ribbon exposes only populated semantic categories and stable edi
   assert.ok(leafItems.every(item => /^sheet\.(command|operation)\./.test(item.commandId) || ['base-ui.operation.toggle-shortcut-panel', 'ui.operation.open-feature-search', 'office.operation.open-signatures', SHEET_INSERT_FUNCTION_OPERATION, SHEET_CALCULATION_OPTIONS_OPERATION].includes(item.commandId)))
   assert.ok(!items.some(item => item.title === '剪切' || item.title === '复制'))
   assert.ok(items.some(item => item.id === 'sheet.menu.print' && item.title === '打印'))
+})
+
+// Univer 6a0969cc: packages/ui/src/menu/{schema,history.menu}.ts.
+test('Home history mirrors only the icons in RTL, not their positions or command availability', () => {
+  for (const direction of [undefined, 'ltr', 'rtl']) {
+    const home = createSheetRibbon({ ...state, direction }).find(tab => tab.id === 'home')
+    const [undo, redo] = home.groups[0].items
+    assert.equal(undo.icon, direction === 'rtl' ? Redo2 : Undo2)
+    assert.equal(redo.icon, direction === 'rtl' ? Undo2 : Redo2)
+    assert.equal(undo.commandId, 'sheet.command.undo')
+    assert.equal(ribbonInvocation(undo), undefined)
+    assert.deepEqual(ribbonInvocation(redo), { commandId: 'sheet.command.redo', params: undefined })
+    assert.deepEqual([undo.gridLayout, redo.gridLayout], [
+      { row: 1, column: 1, iconSize: 18 }, { row: 2, column: 1, iconSize: 18 },
+    ])
+  }
 })
 
 test('Home clear-format uses its range capability independently of text-format controls and retains its source position', () => {

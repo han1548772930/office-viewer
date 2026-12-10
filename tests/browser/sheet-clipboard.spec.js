@@ -19,6 +19,10 @@ const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true
 const editor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
 const nameBox = () => page.getByRole('textbox', { name: '名称框', exact: true })
 const pasteButton = () => page.locator('[data-ribbon-item="sheet.command.paste"]').getByRole('button', { name: '粘贴', exact: true }).first()
+async function pasteAll() {
+  await pasteButton().click()
+  await page.locator('.ribbon-command-menu:visible [data-ribbon-item="sheet.menu.paste-all"]').click()
+}
 const optionsButton = () => page.locator('.sheet-paste-options')
 const snapshot = () => page.evaluate(() => window.sheetClipboardFixture.snapshot())
 const history = () => page.evaluate(() => window.sheetClipboardFixture.history())
@@ -214,9 +218,19 @@ test('cell and formula inputs keep their native copy/cut/paste scope and rich in
   assert.equal(after, before)
 })
 
+test('opening and dismissing Home Paste does not read the clipboard or write history', async () => {
+  await page.evaluate(() => window.sheetClipboardFixture.setBoard({ text: 'not pasted' }))
+  const before = await snapshot(), depth = await history()
+  await pasteButton().click()
+  await expect(page.locator('.ribbon-command-menu:visible [data-ribbon-item="sheet.menu.paste-all"]')).toBeVisible()
+  await page.keyboard.press('Escape')
+  assert.equal(await page.evaluate(() => window.sheetClipboardFixture.reads()), 0)
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+})
+
 test('async clipboard reads retain the initial target without taking back later selection or focus', async () => {
   await page.evaluate(() => { window.sheetClipboardFixture.setBoard({ text: 'fixed' }); window.sheetClipboardFixture.delay(true) })
-  await select('E5'); await pasteButton().click(); await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(1)
+  await select('E5'); await pasteAll(); await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(1)
   await select('H9'); const selected = await page.evaluate(() => window.sheetClipboardFixture.selection())
   await page.evaluate(() => window.sheetClipboardFixture.resolveRead(0, { text: 'fixed' }))
   await expect.poll(async () => (await cell(4, 4))?.value).toBe('fixed')
@@ -227,7 +241,7 @@ test('async clipboard reads retain the initial target without taking back later 
 test('an async paste keeps a new external Input focus with an unchanged selection in production and standalone hosts', async () => {
   for (const standalone of [false, true]) {
     if (standalone) { await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible() }
-    await page.evaluate(() => window.sheetClipboardFixture.delay(true)); await select('E5'); await pasteButton().click()
+    await page.evaluate(() => window.sheetClipboardFixture.delay(true)); await select('E5'); await pasteAll()
     await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(1)
     const outside = page.getByRole('textbox', { name: '外部文本', exact: true })
     await outside.focus(); await page.evaluate(() => window.sheetClipboardFixture.resolveRead(0, { text: 'fixed target' }))
@@ -241,7 +255,7 @@ test('an async paste keeps a new external Input focus with an unchanged selectio
 test('late reads after sheet, unit, same-ID reopen, studio replacement and new edits never publish the old candidate', async () => {
   for (const action of ['sheet', 'unit', 'same-id', 'studio', 'edit']) {
     await page.goto(baseURL); await expect(grid()).toBeVisible(); await select('E5')
-    await page.evaluate(() => window.sheetClipboardFixture.delay(true)); await pasteButton().click()
+    await page.evaluate(() => window.sheetClipboardFixture.delay(true)); await pasteAll()
     await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(1)
     await page.evaluate(value => {
       const fixture = window.sheetClipboardFixture
@@ -259,12 +273,12 @@ test('late reads after sheet, unit, same-ID reopen, studio replacement and new e
 })
 
 test('out-of-order readers and Escape cancellation respect the latest user request', async () => {
-  await page.evaluate(() => window.sheetClipboardFixture.delay(true)); await select('E5'); await pasteButton().click()
-  await select('H9'); await pasteButton().click(); await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(2)
+  await page.evaluate(() => window.sheetClipboardFixture.delay(true)); await select('E5'); await pasteAll()
+  await select('H9'); await pasteAll(); await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(2)
   await page.evaluate(() => window.sheetClipboardFixture.resolveRead(1, { text: 'new request' }))
   await expect.poll(async () => (await cell(8, 7))?.value).toBe('new request')
   await page.evaluate(() => window.sheetClipboardFixture.resolveRead(0, { text: 'old request' })); assert.equal(await cell(4, 4), undefined)
-  await select('E5'); await pasteButton().click(); await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(3)
+  await select('E5'); await pasteAll(); await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.reads())).toBe(3)
   await grid().focus(); await grid().press('Escape'); await page.evaluate(() => window.sheetClipboardFixture.resolveRead(2, { text: 'canceled' }))
   assert.equal(await cell(4, 4), undefined); assert.equal((await history()).undo, 1)
 })
@@ -273,7 +287,7 @@ test('empty and media-only clipboard reads retain copied content without pasting
   await copySelection(); await select('E5')
   for (const content of [{ text: '', html: '' }, { media: true }]) {
     const notices = await page.evaluate(() => window.sheetClipboardFixture.notifications().length)
-    await page.evaluate(value => window.sheetClipboardFixture.setBoard(value), content); await pasteButton().click()
+    await page.evaluate(value => window.sheetClipboardFixture.setBoard(value), content); await pasteAll()
     await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.notifications().length)).toBeGreaterThan(notices)
     assert.equal(await cell(4, 4), undefined); assert.equal((await history()).undo, 0)
   }
@@ -432,11 +446,11 @@ test('explicit exclusive and shape text contexts change clipboard entrances whil
 test('unknown system content can paste plain values after style permission changes but actual HTML still checks style permission', async () => {
   await copySelection(); await select('E5')
   await page.evaluate(() => { window.sheetClipboardFixture.permission('setCellStyle', false); window.sheetClipboardFixture.setBoard({ text: 'external plain' }) })
-  await expect(pasteButton()).toBeEnabled(); await pasteButton().click()
+  await expect(pasteButton()).toBeEnabled(); await pasteAll()
   await expect.poll(async () => (await cell(4, 4))?.value).toBe('external plain'); assert.equal((await history()).undo, 1)
   const before = await snapshot(), depth = await history(), notices = await page.evaluate(() => window.sheetClipboardFixture.notifications().length)
   await page.evaluate(() => window.sheetClipboardFixture.setBoard({ text: 'styled', html: '<table><tr><td style="font-weight:bold">styled</td></tr></table>' }))
-  await expect(pasteButton()).toBeEnabled(); await pasteButton().click()
+  await expect(pasteButton()).toBeEnabled(); await pasteAll()
   await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.notifications().length)).toBeGreaterThan(notices)
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
 })

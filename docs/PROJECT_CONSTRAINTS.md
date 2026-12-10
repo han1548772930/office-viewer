@@ -15,14 +15,14 @@
 
 ## 参考来源与采用范围
 
-Univer 参考仓库为 `../univer`，固定提交 `6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68`。以共享工作台、Ribbon、菜单和各产品源码核对整条功能链路，覆盖页内内容、Canvas 绘制、样式及交互、命令与 Facade 行为。源码未公开的 PDF 和 Pro 部分使用 Univer 公开文档、API 和演示，记录实际可观察行为、适用模式和待核实项。 [Univer PDF 指南](https://docs.univer.ai/guides/pdfs) [Univer PDF 演示](https://univer.ai/demo/pdf)
+Univer 参考仓库为 `../univer-reference`，固定提交 `6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68`。以共享工作台、Ribbon、菜单和各产品源码核对整条功能链路，覆盖页内内容、Canvas 绘制、样式及交互、命令与 Facade 行为。源码未公开的 PDF 和 Pro 部分使用 Univer 公开文档、API 和演示，记录实际可观察行为、适用模式和待核实项。 [Univer PDF 指南](https://docs.univer.ai/guides/pdfs) [Univer PDF 演示](https://univer.ai/demo/pdf)
 
 | 本地参考仓库 | 固定提交 | 职责 |
 | --- | --- | --- |
-| `../univer` | `6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68` | 工作台、Ribbon、菜单、功能行为与状态、Canvas 绘制和交互、Facade 与扩展 |
+| `../univer-reference` | `6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68` | 工作台、Ribbon、菜单、功能行为与状态、Canvas 绘制和交互、Facade 与扩展 |
 | `../onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | ONLYOFFICE 底层数据参考。使用 C++ core、x2t/WASM 和 `core/PdfFile` 中适用于 Rust/WASM 的解析、写出、数据表示和纯计算算法 |
 
-- 参考仓库路径相对 `office-viewer` 仓库根目录。续接时复用已核实的固定提交和来源路径。
+- 参考仓库路径相对 `office-viewer` 仓库根目录。当前检出版本与固定提交不同时，用 `git -C ../univer-reference show <固定提交>:<源码路径>` 核对，不切换参考仓库工作树。
 - ONLYOFFICE 源码用于 Worker/Rust/WASM 数据内核。已确认纳入的补充功能与其他能力共用 Univer 的工作台结构、控件布局、产品和命令行为、Canvas 样式与交互、功能导出和可定制化约定。
 - 用户已授权直接采用有用代码。保留来源路径/提交、原始版权、许可证及要求的声明；在相关源码和 `third_party` 记录依赖、修改和适配。现有许可文件及法律声明保留。
 - C++ 算法可以直接转为 Rust。保持整数/浮点、编码/字节序、数值边界、错误与文件语义，移除全局状态和平台耦合，分别进入 parser/writer/compute/IO 模块。不要只包一层调用就记为 Rust 移植。

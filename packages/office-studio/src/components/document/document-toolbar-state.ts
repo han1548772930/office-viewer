@@ -1,5 +1,6 @@
 import type { DocumentModel, DocumentParagraphStyle } from '../../domain/model'
-import { caretUsesEastAsianFont, hasEastAsianLetters } from '../../features/document/model/document-font'
+import { appendDocumentFontSamples, caretUsesEastAsianFont } from '../../features/document/model/document-font'
+import { documentColorPreview } from '../../features/document/services/document-colors'
 import { blockListPreset, type ListPreset } from '../../features/document/model/document-lists'
 import { blockAtPoint } from '../../features/document/commands/document-commands'
 import { documentStorySelectionFormatting } from '../../features/document/services/document-story-formatting'
@@ -11,7 +12,7 @@ import { documentParagraphHasSpacing } from '../../features/document/model/docum
 import { DOCUMENT_PARAGRAPH_SETTING_FIELDS, documentParagraphSettingsStyle, type DocumentParagraphSettingField } from './document-paragraph-settings-state'
 import {
   DOCUMENT_NAMED_PARAGRAPH_STYLES, applyRunPatch, createRun, marksAtPoint, orderedSelection, runsForTarget, sameTarget, selectedPlainText,
-  selectionCollapsed, textTargets, type DocumentNamedParagraphStyle, type DocumentRun, type DocumentSelection, type RunPatch,
+  selectionCollapsed, textTargets, type DocumentNamedParagraphStyle, type DocumentSelection, type RunPatch,
 } from '../../features/document/model/document-model'
 
 const markKeys = ['bold', 'italic', 'underline', 'strike', 'verticalAlign', 'fontFamily', 'eastAsiaFontFamily', 'fontSize', 'color', 'highlight', 'href'] as const
@@ -20,6 +21,8 @@ export interface DocumentToolbarState {
   marks: RunPatch
   mixedMarks: readonly (keyof RunPatch)[]
   paragraph: Partial<DocumentParagraphStyle>
+  /** Alignment selector follows the paragraph at the ordered range start. */
+  startAlignment?: DocumentParagraphStyle['align']
   /** Add/remove paragraph spacing is based on the first paragraph, even in a mixed range. */
   paragraphSpacing?: { before: boolean; after: boolean }
   mixedParagraph?: readonly DocumentParagraphSettingField[]
@@ -28,6 +31,7 @@ export interface DocumentToolbarState {
   listPreset?: ListPreset
   listPresetMixed?: boolean
   hasSelection: boolean
+  hasTableRange?: boolean
   table?: DocumentTableSelection
 }
 
@@ -43,26 +47,25 @@ export function documentToolbarState(model: DocumentModel, selection: DocumentSe
   const paragraphs: DocumentParagraphStyle[] = []
   const styles: string[] = []
   const namedStyles: DocumentNamedParagraphStyle[] = []
-  const presets: (ListPreset | undefined)[] = []
+  const presets: (ListPreset | 'CHECK_LIST' | 'CHECK_LIST_CHECKED' | undefined)[] = []
   for (const [index, target] of selected.entries()) {
     const runs = runsForTarget(model, target)
     const from = !selection.tableSelection && index === 0 ? start.offset : 0
     const to = !selection.tableSelection && index === selected.length - 1 ? end.offset : Number.POSITIVE_INFINITY
-    const included: DocumentRun[] = []
+    // A range ending at the next paragraph's offset zero does not select that paragraph.
+    if (!collapsed && index > 0 && to === 0) continue
     let offset = 0
     for (const run of runs) {
       if (!collapsed && (run.text.length > 0 && offset < to && offset + run.text.length > from || selection.tableSelection && !run.text.length)) {
-        const eastAsian = run.eastAsiaFontFamily && hasEastAsianLetters(run.text.slice(Math.max(0, from - offset), to - offset))
-        included.push(eastAsian ? { ...run, fontFamily: run.eastAsiaFontFamily! } : run)
+        appendDocumentFontSamples(marks, run, run.text.slice(Math.max(0, from - offset), to - offset))
       }
       offset += run.text.length
     }
-    // A range ending at the next paragraph's offset zero does not select that paragraph.
-    if (!collapsed && index > 0 && to === 0) continue
-    marks.push(...included)
     const block = blockAtPoint(model, target)
     if (block) {
-      presets.push(blockListPreset(block))
+      presets.push(block.type === 'checklist'
+        ? block.checklist?.checked ? 'CHECK_LIST_CHECKED' : 'CHECK_LIST'
+        : blockListPreset(block))
       paragraphs.push(documentParagraphSettingsStyle({ ...block.style, ...documentParagraphPagination(block.style, model) }))
       const namedStyle = block.metadata.namedStyleType
       if (typeof namedStyle === 'string' && Object.hasOwn(DOCUMENT_NAMED_PARAGRAPH_STYLES, namedStyle)) {
@@ -97,16 +100,20 @@ export function documentToolbarState(model: DocumentModel, selection: DocumentSe
     mixedParagraph.push('lineHeight')
     delete paragraph.lineHeight
   }
-  const listPresetMixed = presets.some(preset => preset !== presets[0])
-  return { marks: uniform, mixedMarks, paragraph, mixedParagraph, paragraphSpacing: { before: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'before'), after: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'after') }, blockStyle: styles.every((style) => style === styles[0]) ? styles[0] : undefined,
-    namedStyle: namedStyles[0], listPreset: listPresetMixed ? undefined : presets[0], listPresetMixed, hasSelection: !collapsed, table: documentTableSelection(model, selection) }
+  const firstPreset = presets[0], listPresetMixed = presets.some(preset => preset !== firstPreset)
+  const listPreset = listPresetMixed || firstPreset === 'CHECK_LIST' || firstPreset === 'CHECK_LIST_CHECKED' ? undefined : firstPreset
+  return { marks: uniform, mixedMarks, paragraph, mixedParagraph, startAlignment: paragraphs[0]?.align, paragraphSpacing: { before: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'before'), after: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'after') }, blockStyle: styles.every((style) => style === styles[0]) ? styles[0] : undefined,
+    namedStyle: namedStyles[0], listPreset, listPresetMixed, hasSelection: !collapsed, hasTableRange: !!selection.tableSelection, table: documentTableSelection(model, selection) }
 }
 
 function documentToolbarMarks(styles: readonly RunPatch[]): Pick<DocumentToolbarState, 'marks' | 'mixedMarks'> {
   const marks: RunPatch = {}, mixedMarks: (keyof RunPatch)[] = []
   for (const key of markKeys) {
     const value = styles[0]?.[key]
-    if (styles.every(style => style[key] === value)) Object.assign(marks, { [key]: value })
+    const uniform = key === 'color' || key === 'highlight'
+      ? styles.every(style => style[key] === value || documentColorPreview(key, style[key], '').toLowerCase() === documentColorPreview(key, styles[0]?.[key], '').toLowerCase())
+      : styles.every(style => style[key] === value)
+    if (uniform) Object.assign(marks, { [key]: value })
     else mixedMarks.push(key)
   }
   return { marks, mixedMarks }
@@ -125,7 +132,7 @@ export function documentStoryToolbarState(model: DocumentModel, range: DocumentS
   if (mixedParagraph.includes('spacingRule') && !mixedParagraph.includes('lineHeight')) {
     mixedParagraph.push('lineHeight'); delete paragraph.lineHeight
   }
-  return { ...documentToolbarMarks(selected.styles), paragraph, mixedParagraph,
+  return { ...documentToolbarMarks(selected.styles), paragraph, mixedParagraph, startAlignment: paragraphs[0]?.align,
     paragraphSpacing: { before: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'before'), after: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'after') }, namedStyle: selected.namedStyle, hasSelection: selected.hasSelection }
 }
 

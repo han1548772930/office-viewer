@@ -324,9 +324,14 @@ function sameNumberingSequence(model: DocumentModel, previous: DocumentBlock, bl
   return legacyNumberingTargets(model, previous).some(target => blockAtPoint(model, target) === block)
 }
 
+function assertParagraphTargetsEditable(model: DocumentModel, targets: TextTarget[], context: DocumentPermissionContext) {
+  if (!targets.length || !model.permissionRules?.length) assertDocumentPermission(model.permissionRules ?? [], context, 'edit')
+  for (const target of targets) assertParagraphFormatTarget(model, target, context)
+}
+
 function numberingPermissionsAllowed(model: DocumentModel, targets: TextTarget[], permissionContext?: DocumentPermissionContext): boolean {
   try {
-    assertDocumentPermission(model.permissionRules ?? [], permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' }, 'edit', targets.flatMap(target => permissionTargetsForSelection(model, collapsedSelection({ ...target, offset: 0 }))))
+    assertParagraphTargetsEditable(model, targets, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
     return true
   } catch { return false }
 }
@@ -394,6 +399,34 @@ export function documentListNestingMenuState(model: DocumentModel, selection: Do
   }
 }
 
+// Paragraph-wide edits must check the whole block, not just the caret or selected prefix.
+function assertParagraphFormatTarget(model: DocumentModel, target: TextTarget, context: DocumentPermissionContext) {
+  const block = blockAtPoint(model, target)
+  if (!block || !['paragraph', 'heading', 'quote', 'bullet', 'numbered', 'checklist'].includes(block.type)) throw new TypeError('Paragraph formatting requires a text paragraph')
+  if (!model.permissionRules?.length && !model.contentControls?.length) return
+  const range = { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } }
+  if (model.permissionRules?.length) assertDocumentPermission(model.permissionRules, context, 'edit', permissionTargetsForSelection(model, range))
+  if (model.contentControls?.length) assertDocumentTextSelectionEditable(model, range)
+}
+
+export function canFormatDocumentParagraphs(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext): boolean {
+  try {
+    const targets = selectedTargets(model, selection)
+    assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, selection))
+    for (const target of targets) assertParagraphFormatTarget(model, target, context)
+    return targets.length > 0
+  } catch { return false }
+}
+
+// Imported numbering definitions need not contain all nine levels.
+function adjacentListLevel(block: DocumentBlock, direction: -1 | 1): number | undefined {
+  const { index, maximum } = blockListLevel(block)
+  const levels = blockNumberingDefinition(block)?.levels
+  for (let next = index + direction; next >= 0 && next <= maximum && next <= 8; next += direction) {
+    if (!levels || levels.some(entry => entry.ilvl === next)) return next
+  }
+}
+
 type ParagraphIndentChange = { target: TextTarget; block: DocumentBlock; level?: number; left?: number }
 function paragraphIndentPlan(model: DocumentModel, selection: DocumentSelection, direction: -1 | 1): ParagraphIndentChange[] {
   if (direction !== -1 && direction !== 1) throw new RangeError('Paragraph indentation direction must be -1 or 1')
@@ -401,9 +434,8 @@ function paragraphIndentPlan(model: DocumentModel, selection: DocumentSelection,
     const block = blockAtPoint(model, target)
     if (!block || !['paragraph', 'heading', 'quote', 'bullet', 'numbered', 'checklist'].includes(block.type)) return []
     if (blockHasNumbering(block)) {
-      const { index, maximum } = blockListLevel(block)
-      const level = Math.max(0, Math.min(maximum, index + direction))
-      return level === index ? [] : [{ target, block, level }]
+      const level = adjacentListLevel(block, direction)
+      return level === undefined ? [] : [{ target, block, level }]
     }
     const current = block.style.indentStart ?? block.style.indent * 24
     const left = documentNextParagraphIndent(block.style, direction)
@@ -413,12 +445,7 @@ function paragraphIndentPlan(model: DocumentModel, selection: DocumentSelection,
 
 function prepareDocumentParagraphIndent(model: DocumentModel, selection: DocumentSelection, direction: -1 | 1, context: DocumentPermissionContext) {
   const changes = paragraphIndentPlan(model, selection, direction)
-  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', changes.flatMap(change => permissionTargetsForSelection(model, collapsedSelection({ ...change.target, offset: 0 }))))
-  for (const change of changes) {
-    assertDocumentTextSelectionEditable(model, {
-      anchor: { ...change.target, offset: 0 }, focus: { ...change.target, offset: runText(change.block.runs).length },
-    })
-  }
+  assertParagraphTargetsEditable(model, changes.map(change => change.target), context)
   return changes
 }
 
@@ -699,7 +726,7 @@ function executeDocumentCommandMutation(
       const updates = targets.flatMap((target) => {
         const block = blockAtPoint(model, target)
         if (!block) return []
-        assertDocumentTextSelectionEditable(model, { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } })
+        assertParagraphFormatTarget(model, target, context)
         const prepared = { ...block, style: { ...block.style }, metadata: cloneModel(block.metadata) }
         applyDocumentParagraphStylePatch(prepared, patch, command.id === 'doc.command.toggle-paragraph-spacing')
         return [{ block, style: prepared.style, metadata: prepared.metadata }]
@@ -742,9 +769,10 @@ function executeDocumentCommandMutation(
       const changes = selectedTargets(model, selection).flatMap(target => {
         const block = blockAtPoint(model, target)
         if (!block || !blockHasNumbering(block)) return []
-        const { index, maximum } = blockListLevel(block)
-        const level = Math.max(0, Math.min(maximum, index + command.direction))
-        return level === index ? [] : [{ target, block, level }]
+        const level = adjacentListLevel(block, command.direction)
+        if (level === undefined) return []
+        assertParagraphFormatTarget(model, target, context)
+        return [{ target, block, level }]
       })
       selection = replaceImportedNumberingMarkers(model, changes.map(change => change.target), selection, context)
       for (const change of changes) applyListNestingLevel(change.block, change.level)
@@ -768,8 +796,9 @@ function executeDocumentCommandMutation(
         if (!previous) throw new RangeError('No compatible preceding numbering instance is available')
         if (sameNumberingSequence(model, previous, plan.block)) return selection
         const previousTargets = blockNumberingId(previous) ? [] : legacyNumberingTargets(model, previous)
-        assertDocumentPermission(model.permissionRules ?? [], context, 'edit', [...previousTargets, ...plan.targets].flatMap(target => permissionTargetsForSelection(model, collapsedSelection({ ...target, offset: 0 }))))
-        selection = replaceImportedNumberingMarkers(model, [...previousTargets, ...plan.targets], selection, context)
+        const changedTargets = [...previousTargets, ...plan.targets]
+        assertParagraphTargetsEditable(model, changedTargets, context)
+        selection = replaceImportedNumberingMarkers(model, changedTargets, selection, context)
         if (!blockNumberingId(previous)) {
           const preset = blockListPreset(previous)
           const id = documentId('list')
@@ -795,7 +824,7 @@ function executeDocumentCommandMutation(
         const source = blockNumberingDefinition(plan.block) ?? (preset ? presetNumberingDefinition(preset) : undefined)
         const level = blockNumberingLevelIndex(plan.block)
         if (!source?.levels.some(candidate => candidate.ilvl === level)) throw new RangeError('The imported numbering definition has no editable level for this paragraph')
-        assertDocumentPermission(model.permissionRules ?? [], context, 'edit', plan.targets.flatMap(target => permissionTargetsForSelection(model, collapsedSelection({ ...target, offset: 0 }))))
+        assertParagraphTargetsEditable(model, plan.targets, context)
         selection = replaceImportedNumberingMarkers(model, plan.targets, selection, context)
         const id = documentId('list')
         const instance: Record<string, unknown> = { ...source.instance, levelStartOverrides: { ...numberingRecord(source.instance.levelStartOverrides), [String(level)]: start } }
@@ -823,6 +852,7 @@ function executeDocumentCommandMutation(
       if (type === 'code' || type === 'callout' || type === 'columns') throw new RangeError('结构容器需要使用高级块命令创建。')
       const level = command.id === 'doc.command.set-block-type' ? command.level : undefined
       const isList = type === 'bullet' || type === 'numbered' || type === 'checklist'
+      if (isList) for (const target of targets) assertParagraphFormatTarget(model, target, context)
       const toggleOff = !explicit && isList && targets.length > 0 && targets.every((target) => {
         const block = blockAtPoint(model, target)
         if (type === 'checklist') return block?.type === 'checklist'

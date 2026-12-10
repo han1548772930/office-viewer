@@ -1241,6 +1241,9 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
       { region: region.value, date1904: props.sheet.date1904 }))
   })
   return { ...structure, readOnly: props.readOnly, canEditView: canEditWorksheetProtection(props.sheet, userId), clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
+    canClearFormat: !props.readOnly && !props.sheet.chartSheet && !props.editingKey && !composing.value
+      && !props.selectedDrawingRefs?.length && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'formatCells')
+      && canEditWorksheetProtection(props.sheet, userId) && canEditProtectedRanges(props.sheet, ranges, userId),
     table: table && props.workbookId ? { target: { unitId: props.workbookId, sheetId: props.sheet.id, tableId: table.id,
       expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId, host: 'workbench' },
       ...table.range, firstDataRow: table.range.startRow + Number(table.showHeaderRow), lastDataRow: table.range.endRow - Number(table.showTotalsRow), canEdit: tableEditable,

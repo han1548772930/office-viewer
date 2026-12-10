@@ -7,11 +7,12 @@ import { sheetCommandRangesWithoutFilteredRows, sheetRangeContainsCell, sheetRan
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
 import type { SheetImageObjectClipboard } from '../sheet-images/sheet-image-object-clipboard.ts'
+import { nativeSheetRestriction } from '../../domain/sheet-native-protection.ts'
 import { canNativeWorkbookStructure } from '../sheet-protection/workbook-native-capabilities.ts'
 import type { WorkbookModel } from '../../domain/model.ts'
 
 /** Cells are deliberately absent: entry prediction does not normalize or clone the workbook. */
-export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'id' | 'rangeProtectionRules' | 'rowCount' | 'columnCount'>, SheetWorksheetProtectionState {
+export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'id' | 'rangeProtectionRules' | 'rowCount' | 'columnCount' | 'nativeProtection'>, SheetWorksheetProtectionState {
   visible?: boolean
   mergedRanges?: CellRange[]
   filteredRows?: readonly number[]
@@ -172,6 +173,8 @@ function permissionReason(input: SheetClipboardCapabilitiesInput, sheet: SheetCl
   point: SheetClipboardPermissionPoint, phase: 'source' | 'target', mode?: SheetPasteMode): string | undefined {
   if (point === 'view' && (!canViewWorksheetProtection(sheet, input.userId) || !canViewProtectedRanges(sheet, ranges, input.userId))) return permissionReasons.view
   if (point === 'edit' && (!canEditWorksheetProtection(sheet, input.userId) || !canEditProtectedRanges(sheet, ranges, input.userId))) return permissionReasons.edit
+  if (point === 'setCellStyle' && nativeSheetRestriction(sheet.nativeProtection, 'formatCells')) return permissionReasons.setCellStyle
+  if (point === 'setColumnWidth' && nativeSheetRestriction(sheet.nativeProtection, 'formatColumns')) return permissionReasons.setColumnWidth
   const decision = input.permission?.({ point, phase, workbook: input.workbook, sheet, unitId: input.workbook.id, sheetId: sheet.id, ranges, userId: input.userId, mode })
   if (decision === false || typeof decision === 'object' && !decision.allowed) return typeof decision === 'object' ? decision.reason ?? permissionReasons[point] : permissionReasons[point]
   return undefined

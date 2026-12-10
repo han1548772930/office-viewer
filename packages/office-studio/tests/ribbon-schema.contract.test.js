@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { CLASSIC_RIBBON, GRID_RIBBON, fitRibbonGridGroups, fitRibbonItems, groupRibbonGridOverflowItems, nextRibbonTab, placeRibbonGridItems, resolveRibbonTab, ribbonInvocation, ribbonPlacementKey, simpleRibbonTab, visibleRibbonTabs } from '../src/platform/ribbon/ribbon-schema.ts'
+import { CLASSIC_RIBBON, GRID_RIBBON, fitRibbonGridGroups, fitRibbonItems, groupRibbonGridOverflowItems, nextRibbonTab, placeRibbonGridItems, resolveRibbonTab, ribbonInvocation, ribbonOverflowIdentity, ribbonPlacementKey, simpleRibbonTab, visibleRibbonTabs } from '../src/platform/ribbon/ribbon-schema.ts'
 import { collectFeatureSearchResults, featureSearchRibbonItem } from '../src/platform/ribbon/feature-search.ts'
 
 const button = (id, extra = {}) => ({ id, title: id, type: 'button', commandId: `doc.command.${id}`, ...extra })
@@ -44,6 +44,7 @@ test('context selectors retain their menu key, option command and complete param
     { title: 'Heading 1', contextId: 'context-style', commandId: 'doc.command.set-paragraph-named-style', params: { namedStyle: 'heading1' } },
     { title: 'context-border-all', contextId: 'context-border-all', commandId: 'sheet.command.set-borders', params: { value: 'all', style: 'thin', color: '#008080' } },
   ])
+  assert.deepEqual(results.map(result => result.parentTitle), ['Paragraph style', 'Paragraph style', 'Borders'])
   assert.equal(results[0].path, 'Context menu / Paragraph style')
   assert.equal(JSON.stringify(context), before)
 })
@@ -214,4 +215,12 @@ test('grid density compresses before complete trailing groups move to overflow',
   assert.deepEqual(fitRibbonGridGroups(groups, 138), { visibleCount: 0, compact: true })
   assert.deepEqual(fitRibbonGridGroups(groups, 260), { visibleCount: 3, compact: false })
   assert.deepEqual(fitRibbonGridGroups([], 0), { visibleCount: 0, compact: false })
+})
+
+
+test('More tracks overflow command structure but keeps live selection feedback', () => {
+  const key = (patch) => ribbonOverflowIdentity([{ id: 'edit', items: [{ id: 'color', type: 'select', title: 'Color', ...patch }] }])
+  assert.equal(key({}), key({ disabled: true, activated: true, value: 'red' }))
+  assert.notEqual(key({ commandId: 'one' }), key({ commandId: 'two' }))
+  assert.notEqual(key({ options: [{ value: 1, commandId: 'one' }] }), key({ options: [{ value: 1, commandId: 'two' }] }))
 })

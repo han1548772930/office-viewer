@@ -109,6 +109,7 @@ function clearScope(
   sheet: SpreadsheetSheet | ExcelSheetView, ranges: readonly CellRange[], merges: readonly CellRange[],
   mode: SheetClearMode, userId: string, filteredRows: readonly number[],
 ) {
+  if (mode === 'format' || mode === 'all') assertNativeSheetOperation(sheet, 'formatCells')
   const removedMerges = mode === 'format' || mode === 'all' ? merges.filter(merge => ranges.some(range => sheetRangesIntersect(range, merge))) : []
   // Even a one-cell API request must be authorized for the entire topology it removes.
   assertSheetRangesEditable(sheet, [...ranges, ...removedMerges], userId)

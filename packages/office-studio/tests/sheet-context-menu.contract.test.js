@@ -40,6 +40,13 @@ test('cell context menu exposes clipboard, editing, row/column, freeze and prote
   ])
 })
 
+test('a blocked format write disables clear-format and clear-all without disabling clear-content', () => {
+  const items = flattenItems(createSheetContextMenuItems({ kind: 'cell', row: 0, column: 0, key: 'A1' },
+    { ...options, canClearFormat: false }))
+  for (const id of ['clear-format', 'clear-all']) assert.equal(items.find(item => item.id === id).disabled, true)
+  assert.ok(!items.find(item => item.id === 'clear-content').disabled)
+})
+
 test('row and column headers get axis-specific operations and preserve freeze/protection actions', () => {
   const rowItems = createSheetContextMenuItems({ kind: 'row', row: 4 }, options)
   const columnItems = createSheetContextMenuItems({ kind: 'column', column: 3 }, options)

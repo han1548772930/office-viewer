@@ -33,10 +33,38 @@ function fixture() {
     const records = body.kind === 'paragraph' ? body.blocks : body.kind === 'table' ? body.cells : body.items
     request.resolve(records.map((record, index) => ({ id: record.id, bounds: [0, index / records.length, 1, (index + 1) / records.length] })))
   }
-  return { editor, scope, object, revision, pageId, selected, allowed, locked, requests, resolve, patches, errors, deny: () => { accept = false } }
+  return { editor, scope, pdf, object, revision, pageId, selected, allowed, locked, requests, resolve, patches, errors, deny: () => { accept = false } }
 }
 
 describe('PDF native record input sessions', () => {
+  it('does not cancel the pending first layout to satisfy a concurrent commit', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value)
+      expect(h.editor.commit()).toBe(false)
+      expect(h.requests[0]!.signal.aborted).toBe(false)
+      h.resolve()
+      expect(await opening).toBe(true)
+      expect(h.editor.draft.value?.value).toBe('BeforeAfter')
+    } finally { h.scope.stop() }
+  })
+  it('publishes once even when a synchronous command listener requests another commit', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.change('Committed once')
+      const update = h.pdf.updateContentObject.bind(h.pdf)
+      let nested: boolean | undefined
+      vi.spyOn(h.pdf, 'updateContentObject').mockImplementationOnce((...args) => {
+        nested = h.editor.commit()
+        return update(...args)
+      })
+      expect(h.editor.commit()).toBe(true)
+      expect(nested).toBe(false)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
   it('opens a merged covered cell at its visible anchor and clears only that cell formatting in the draft', async () => {
     const h = fixture()
     try {
@@ -443,14 +471,18 @@ describe('PDF native record input sessions', () => {
     const h = fixture()
     try {
       const opening = h.editor.start(h.object.value); h.resolve(); await opening
-      h.editor.split(6, 6); h.resolve(); await nextTick()
+      expect(h.editor.deleteBoundary('backward', 0)).toBe(false)
+      expect(h.editor.navigate('backward', 0)).toBe(false)
+      expect(h.editor.split(6, 6)).toBe(true)
+      expect(h.editor.navigate('forward', 6)).toBe(false)
+      h.resolve(); await nextTick()
       h.editor.change('Second')
       h.editor.composition(true)
       const requests = h.requests.length
-      h.editor.deleteBoundary('backward', 0)
+      expect(h.editor.deleteBoundary('backward', 0)).toBe(false)
       expect(h.requests).toHaveLength(requests)
       h.editor.composition(false)
-      h.editor.deleteBoundary('backward', 0)
+      expect(h.editor.deleteBoundary('backward', 0)).toBe(true)
       expect(h.editor.commit()).toBe(false)
       h.resolve(); await nextTick()
       expect(h.editor.draft.value).toMatchObject({ value: 'BeforeSecond', recordId: 'first', caret: 6 })

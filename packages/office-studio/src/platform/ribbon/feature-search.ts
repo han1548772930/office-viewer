@@ -19,6 +19,7 @@ export interface FeatureSearchResult extends RibbonInvocation {
   path: string
   keywords: string
   contextId?: string
+  parentTitle?: string
 }
 
 export function collectFeatureSearchResults(tabs: readonly RibbonTab[], ribbonLabel: string, context?: {
@@ -27,26 +28,26 @@ export function collectFeatureSearchResults(tabs: readonly RibbonTab[], ribbonLa
 }): FeatureSearchResult[] {
   const results: FeatureSearchResult[] = []
   const byCommand = new Map<string, RibbonInvocation[]>()
-  function add(id: string, title: string, parents: readonly string[], invocation: RibbonInvocation, tooltip?: string, contextId?: string) {
+  function add(id: string, title: string, parents: readonly string[], invocation: RibbonInvocation, tooltip?: string, contextId?: string, parentTitle?: string) {
     if (invocation.commandId === OPEN_FEATURE_SEARCH) return
     const path = parents.filter(Boolean).join(' / ')
     const seen = byCommand.get(invocation.commandId) ?? []
     if (seen.some(item => equivalentModelData(item.params, invocation.params))) return
     seen.push(invocation)
     byCommand.set(invocation.commandId, seen)
-    results.push({ ...invocation, id, title, path, contextId, keywords: [title, path, tooltip, invocation.commandId].join(' ') })
+    results.push({ ...invocation, id, title, path, contextId, parentTitle, keywords: [title, path, tooltip, invocation.commandId].join(' ') })
   }
-  function visitItems(items: readonly RibbonItem[], parents: string[], keys: string[], isContext = false) {
+  function visitItems(items: readonly RibbonItem[], parents: string[], keys: string[], isContext = false, parentTitle?: string) {
     for (const item of items) {
       if (item.hidden || item.disabled) continue
       const key = [...keys, item.id]
       const invocation = ribbonInvocation(item)
-      if (invocation && !item.inlineComponent) add(JSON.stringify(key), item.title, parents, invocation, item.tooltip, isContext ? item.id : undefined)
+      if (invocation && !item.inlineComponent) add(JSON.stringify(key), item.title, parents, invocation, item.tooltip, isContext ? item.id : undefined, parentTitle)
       for (const option of item.options ?? []) {
         const action = ribbonInvocation(item, option.value)
-        if (action) add(JSON.stringify([...key, option.value]), option.label, [...parents, item.title], action, undefined, isContext ? item.id : undefined)
+        if (action) add(JSON.stringify([...key, option.value]), option.label, [...parents, item.title], action, undefined, isContext ? item.id : undefined, item.title)
       }
-      if (item.children) visitItems(item.children, [...parents, item.title], key, isContext)
+      if (item.children) visitItems(item.children, [...parents, item.title], key, isContext, item.title)
     }
   }
   for (const tab of visibleRibbonTabs(tabs)) {

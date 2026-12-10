@@ -49,3 +49,36 @@ test('PDF find commits the hit index only after accepted navigation and rejects 
     expect(calls).toEqual(['one', 'two', 'two', 'two'])
   } finally { find.open.value = false; scope.stop(); vi.useRealTimers() }
 })
+
+
+test.each(['page', 'document'] as const)('switching page before queued %s replacement only cancels a page-scoped edit', async scopeName => {
+  const scope = effectScope(), pageId = ref('first')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const replaceText = vi.fn(async () => 3)
+  const pdf = { can: () => true, getRevision: () => 2, replaceText } as unknown as FPdf
+  let task: Promise<unknown> | undefined
+  const find = scope.run(() => usePdfFind(() => pdf, ref(2), ref(true), () => 'author', pageId, {
+    run: operation => { const pending = gate.then(operation); task = pending; return pending },
+  }, () => true, ref(true)))!
+  try {
+    find.open.value = true
+    find.replaceOpen.value = true
+    expect(find.replace(scopeName)).toBe(false)
+    find.query.value = 'before'
+    find.replacement.value = 'after'
+    expect(find.replace(scopeName)).toBe(true)
+    expect(find.replace(scopeName)).toBe(false)
+    pageId.value = 'second'
+    release()
+    await task?.catch(() => undefined)
+    if (scopeName === 'document') {
+      expect(replaceText).toHaveBeenCalledOnce()
+      expect(find.replaced.value).toBe(3)
+    } else {
+      expect(replaceText).not.toHaveBeenCalled()
+      expect(find.replaced.value).toBeUndefined()
+      expect(find.replaceError.value).toBe('')
+    }
+  } finally { release(); scope.stop() }
+})

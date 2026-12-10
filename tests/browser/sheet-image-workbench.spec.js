@@ -35,6 +35,7 @@ async function pasteBody() {
     fixture.pasteTarget()
   })
   await page.locator('.spreadsheet-canvas').focus(); await page.getByRole('button', { name: '粘贴', exact: true }).first().click()
+  await page.locator('.ribbon-command-menu:visible [data-ribbon-item="sheet.menu.paste-all"]').click()
   await page.waitForFunction(() => !!window.sheetImageFixture.cell()?.metadata?.publicBody?.drawings)
 }
 
@@ -80,6 +81,7 @@ test('the workbench Paste action reads HTML affine media after the previous Stud
   await page.evaluate(() => window.sheetImageFixture.reopen()); await page.evaluate(() => window.sheetImageFixture.pasteTarget())
   await page.locator('.spreadsheet-canvas').focus()
   await page.getByRole('button', { name: '粘贴', exact: true }).first().click()
+  await page.locator('.ribbon-command-menu:visible [data-ribbon-item="sheet.menu.paste-all"]').click()
   await page.waitForFunction(() => window.sheetImageFixture.images('destination').length === 1)
   const pasted = (await images('destination'))[0]; assert.notEqual(pasted.id, before.id)
   assert.deepEqual(pasted.crop, before.crop); assert.equal(pasted.flipX, before.flipX); assert.equal(pasted.flipY, before.flipY)

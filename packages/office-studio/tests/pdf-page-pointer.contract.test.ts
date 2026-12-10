@@ -25,7 +25,7 @@ function fixture(kind: 'region' | 'text' | 'ink' | 'note' | 'stamp' | 'click' = 
   })
   const stamp = { id: 'stamp', kind: 'stamp', bounds: [.2, .2, .4, .4] } as PdfAnnotation
   const selected = shallowRef<string>()
-  const callbacks = { selectStamp: vi.fn((id: string) => { selected.value = id }),
+  const callbacks = { selectStamp: vi.fn((id: string) => { selected.value = id; return true }),
     placeRegion: vi.fn((_region: import('../src/features/pdf/pdf-link-model.ts').PdfRectangle) => {}),
     moveStamp: vi.fn((_id: string, _bounds: readonly number[], _revision: number) => {}),
     moveText: vi.fn((_point: { x: number; y: number }) => {}), textSettled: vi.fn(),
@@ -81,6 +81,18 @@ describe('PDF page input ownership', () => {
         expect(h.callbacks.moveStamp.mock.calls[0]![2]).toBe(4)
         h.callbacks.moveStamp.mock.calls[0]![1].forEach((value, index) => expect(value).toBeCloseTo([.45, .55, .65, .75][index]!))
       }
+    } finally { h.scope.stop() }
+  })
+
+  it('does not acquire a stamp drag when the selection command refuses an already-selected stamp', () => {
+    const h = fixture('stamp')
+    try {
+      h.selected.value = 'stamp'
+      h.callbacks.selectStamp.mockReturnValueOnce(false)
+      expect(h.start()).toBe(true)
+      expect(h.native.captures.size).toBe(0)
+      expect(h.pointer.end(h.native.event(.8, .8))).toBe(false)
+      expect(h.callbacks.moveStamp).not.toHaveBeenCalled()
     } finally { h.scope.stop() }
   })
 

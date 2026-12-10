@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { canChangeDocumentParagraphIndent, executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+import { canChangeDocumentParagraphIndent, canContinueDocumentNumbering, canFormatDocumentParagraphs, canRestartDocumentNumbering, executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { applyNamedParagraphStyle, createParagraph, createRun, sliceRuns } from '../src/features/document/model/document-model.ts'
 import { numberingDefinitionFromParts } from '../src/features/document/model/document-numbering.ts'
 import { officeNumberingMarkerBaseline } from '../src/features/document/model/document-office-numbering-marker.ts'
@@ -146,6 +146,59 @@ test('story host indentation shares whole-paragraph locks and keeps body and oth
   assert.equal(JSON.stringify(after.blocks[1]), untouched)
   assert.equal(JSON.stringify(model.blocks), bodyBefore)
   assert.equal(model.sectionHeaderFooters.first.footer, 'Other story')
+})
+
+test('Ribbon indent and Tab move between actual imported numbering levels', () => {
+  const definition = numberingDefinitionFromParts({ abstractNumId: 7, levels: [
+    { ilvl: 0, format: 'decimal', text: '%1.' }, { ilvl: 3, format: 'lowerLetter', text: '%4)' },
+  ] }, { numId: 9, abstractNumId: 7 })
+  for (const id of ['doc.command.change-list-nesting-level', 'doc.command.change-paragraph-indent']) {
+    const block = { ...createParagraph('Nested'), type: 'numbered', level: 0, metadata: { numberingDefinition: definition, numberingListId: 'list' } }
+    const model = modelWith([block]), range = selection(block)
+    executeDocumentCommand(model, range, { id, direction: 1 })
+    assert.equal(block.level, 3)
+    assert.equal(canChangeDocumentParagraphIndent(model, range, 1), false)
+    executeDocumentCommand(model, range, { id, direction: -1 })
+    assert.equal(block.level, 0)
+    assert.equal(block.metadata.numberingListId, 'list')
+  }
+})
+
+test('a later locked suffix rejects paragraph and list commands before an earlier paragraph changes', () => {
+  const first = createParagraph('First'), last = createParagraph('Last')
+  for (const block of [first, last]) { block.type = 'numbered'; block.list = { id: 'shared', preset: 'ORDER_LIST' } }
+  const model = modelWith([first, last]), context = { documentId: model.id, userId: 'local-user' }
+  createDocumentContentControl(model, { type: 'text', blockId: last.id, startOffset: 2, endOffset: 4, lock: 'contentLocked' })
+  const range = { anchor: { blockId: first.id, offset: 0 }, focus: { blockId: last.id, offset: 1 } }
+  const before = JSON.stringify(model)
+  assert.equal(canFormatDocumentParagraphs(model, range, context), false)
+  for (const command of [
+    { id: 'doc.command.format-paragraph', patch: { align: 'right' } },
+    { id: 'doc.command.toggle-paragraph-spacing', position: 'after' }, indent(1),
+    { id: 'doc.command.change-list-nesting-level', direction: 1 },
+    { id: 'doc.command.change-list-type', listType: 'BULLET_LIST' },
+    { id: 'doc.command.set-block-type', type: 'checklist' },
+  ]) {
+    assert.throws(() => executeDocumentCommand(model, range, command, context), /locked/)
+    assert.equal(JSON.stringify(model), before)
+  }
+  assert.equal(canFormatDocumentParagraphs(model, { ...range, focus: { ...range.focus, offset: 0 } }, context), true)
+})
+
+test('restart and continue reject a locked downstream list item outside the selection', () => {
+  const numbered = (text, id) => ({ ...createParagraph(text), type: 'numbered', list: { id, preset: 'ORDER_LIST' } })
+  const first = numbered('Before', 'old'), current = numbered('Selected', 'current'), end = numbered('Locked', 'current')
+  const model = modelWith([first, createParagraph('Gap'), current, end]), range = selection(current)
+  assert.equal(canRestartDocumentNumbering(model, range), true)
+  assert.equal(canContinueDocumentNumbering(model, range), true)
+  createDocumentContentControl(model, { type: 'text', blockId: end.id, startOffset: 2, endOffset: 5, lock: 'contentLocked' })
+  const before = JSON.stringify(model)
+  assert.equal(canRestartDocumentNumbering(model, range), false)
+  assert.equal(canContinueDocumentNumbering(model, range), false)
+  for (const id of ['doc.command.restart-list-numbering', 'doc.command.continue-list-numbering']) {
+    assert.throws(() => executeDocumentCommand(model, range, { id }), /locked/)
+    assert.equal(JSON.stringify(model), before)
+  }
 })
 
 test('list level changes retain signed custom offsets relative to their level definitions', () => {

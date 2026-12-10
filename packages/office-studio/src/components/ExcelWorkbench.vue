@@ -287,7 +287,7 @@ import type { SheetFillCommitContext } from '../features/sheet-workbench/sheet-f
 import { registerSheetFilterPanelEditor, SHEET_FILTER_PANEL_COMMANDS } from '../api/sheet-filter-panel-commands.ts'
 import { registerSheetFunctionEditor, SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../api/sheet-function-commands.ts'
 import { isSheetQuickSumShortcut } from './spreadsheet/sheet-function-shortcuts.ts'
-import { canSetSheetHyperlink, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 
 defineOptions({ inheritAttrs: false })
@@ -1798,9 +1798,10 @@ const { painterActive, painterUnavailable, formatPainterCanvas, painterRequest, 
   editing: () => Boolean(editingKey.value) || editComposing.value,
   canStart: () => {
     const sheet = activeSheet.value, source = selectedModelRanges().at(-1)
-    return !!sheet && !!source && canEditWorksheetProtection(sheet, userId.value) && canEditProtectedRanges(sheet, [source], userId.value)
+    return !!sheet && !sheet.chartSheet && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'formatCells')
+      && !!source && canEditWorksheetProtection(sheet, userId.value) && canEditProtectedRanges(sheet, [source], userId.value)
   },
-  hasObjectSelection: () => Boolean(selectedImageId.value || focusedChart.value || slicerControls.value.some(({ model }) => model.id === selectedSlicerId.value)),
+  hasObjectSelection: () => selectedDrawingRefs.value.length > 0 || Boolean(focusedChart.value || selectedImageId.value || slicerControls.value.some(({ model }) => model.id === selectedSlicerId.value)),
   prepareView: prepareAxisWorkbookView, readWorkbookView: readStudioWorkbookView, applyView: applyCommandWorkbook,
   prepareManualWorkerView: (candidate, previous, check) => {
     // The Worker already returned author cells. Keep them as the source while
@@ -2342,9 +2343,10 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   chartTypeTarget: chartSheetTypeTarget.value,
   shapeControl: { editable: shapeUi.editable.value && !shapeUiOpen.value, shape: shapeUi.selectedShape.value, toolbarVisible: shapeUi.toolbarVisible.value },
   clipboardCapabilities: clipboardCapabilities.value,
+  direction: officeDirection.value,
   region: officeRegion.value,
   fontList: menuExtensions.value?.fonts(officeFonts?.value) ?? officeFonts?.value, fontEditable: canFormatSelection.value && !editComposing.value,
-  clearFormatEditable: canQuickFormatSelection.value,
+  clearFormatEditable: canQuickFormatSelection.value && !nativeSheetRestriction(activeSheet.value?.nativeProtection ?? undefined, 'formatCells'),
   clearContentEditable: canQuickFormatSelection.value,
   mergeEditable: canQuickFormatSelection.value,
   numberFormatEditable: canQuickFormatSelection.value,
@@ -3606,7 +3608,7 @@ function handleGridKeydown(event: KeyboardEvent) {
   if (fontCommand) {
     event.preventDefault(); void executeRibbon(fontCommand); return
   }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+  if (!editComposing.value && isSheetHyperlinkShortcut(event)) {
     event.preventDefault()
     void executeRibbon('sheet.operation.insert-hyperlink')
     return

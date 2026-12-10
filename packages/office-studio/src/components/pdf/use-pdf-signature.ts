@@ -22,14 +22,14 @@ export function usePdfSignature(options: {
   editable: Ref<boolean>
   visible: () => boolean
   queue: PdfRasterQueue
-  focus: () => void
+  captureFocus: (action?: () => void) => () => void
   select: (id: string) => void
 }) {
   const request = shallowRef<Context>()
   const busy = ref(false)
   const error = ref('')
   let task: AbortController | undefined
-  let restore: { context: Context; revision: number; created?: string } | undefined
+  let restore: (() => void) | undefined
 
   const enabled = computed(() => options.editable.value && options.visible() && !!options.page() && !options.studio().isDisposed
     && !options.studio().getCommandDisabledReasons(PDF_COMMANDS.addVisualSignature, options.pdf().getId()).length)
@@ -49,19 +49,22 @@ export function usePdfSignature(options: {
       && context.pdf.getRevision() === context.revision
   }
 
-  function open(center: PdfPoint): void {
+  function open(center: PdfPoint): boolean {
     const page = options.page(), studio = options.studio()
-    if (!page || request.value) return
+    if (!page || request.value) return false
     const context = { pdf: options.pdf(), studio, user: studio.currentUserId, page, revision: options.revision.value, center }
-    if (!current(context)) return
+    if (!current(context)) return false
     restore = undefined
     error.value = ''
     request.value = context
+    return true
   }
 
   function close(focus = true, created?: string): void {
     const context = request.value
-    restore = focus && context && samePage(context) ? { context, revision: options.revision.value, created } : undefined
+    restore = focus && context && samePage(context)
+      ? options.captureFocus(created ? () => { if (allowed(context)) options.select(created) } : undefined)
+      : undefined
     const pending = task
     task = undefined
     request.value = undefined
@@ -73,9 +76,7 @@ export function usePdfSignature(options: {
   function closed(): void {
     const after = restore
     restore = undefined
-    if (!after || request.value || after.revision !== options.revision.value || !samePage(after.context)) return
-    if (after.created && allowed(after.context)) options.select(after.created)
-    else options.focus()
+    if (!request.value) after?.()
   }
 
   async function submit(image: PdfSignatureImage): Promise<void> {

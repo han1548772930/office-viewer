@@ -14,13 +14,13 @@ export function usePdfSanitize(options: {
   enabled: Ref<boolean>
   visible: () => boolean
   queue: PdfRasterQueue
-  focus: () => void
+  captureFocus: () => () => void
 }) {
   const request = shallowRef<Context>()
   const busy = ref(false)
   const error = ref('')
   let task: AbortController | undefined
-  let restore: Context | undefined
+  let restore: (() => void) | undefined
 
   function current(context: Context): boolean {
     return options.visible() && !context.studio.isDisposed && context.pdf === options.pdf() && context.studio === options.studio()
@@ -33,19 +33,20 @@ export function usePdfSanitize(options: {
       && !context.studio.getCommandDisabledReasons(PDF_COMMANDS.sanitize, context.pdf.getId()).length
   }
 
-  function open(): void {
-    if (request.value) return
+  function open(): boolean {
+    if (request.value) return false
     const studio = options.studio()
     const context = { studio, pdf: options.pdf(), user: studio.currentUserId, revision: options.revision.value }
-    if (!allowed(context)) return
+    if (!allowed(context)) return false
     restore = undefined
     error.value = ''
     request.value = context
+    return true
   }
 
   function close(focus = true): void {
     const context = request.value, pending = task
-    restore = focus && context && current(context) ? context : undefined
+    restore = focus && context && current(context) ? options.captureFocus() : undefined
     request.value = undefined
     task = undefined
     busy.value = false
@@ -54,9 +55,9 @@ export function usePdfSanitize(options: {
   }
 
   function closed(): void {
-    const context = restore
+    const after = restore
     restore = undefined
-    if (!request.value && context && current(context)) options.focus()
+    if (!request.value) after?.()
   }
 
   async function sanitize(selection: PdfSanitizeSelection): Promise<void> {

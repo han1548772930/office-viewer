@@ -76,10 +76,11 @@ test('the registered add command links the real half-open selection without chan
 })
 
 test('collapsed add, paragraph-only ranges and surrogate interiors reject without content or history changes', () => {
-  const { studio, document } = open({ ...domain.createBlankDocument(), id: 'hyperlink-api', blocks: [paragraph('p', 'A😀B'), paragraph('tail', 'Tail')] })
+  const { studio, document } = open({ ...domain.createBlankDocument(), id: 'hyperlink-api', blocks: [paragraph('p', 'A😀B'), paragraph('empty', ''), paragraph('tail', 'Tail')] })
   const before = copy(document.getModel())
-  assert.equal(hyperlinks.documentHyperlinkSelectionState(document.getModel(), range('p', 0)).available, false)
-  for (const selected of [range('p', 0), range('p', 1, 2), { anchor: { blockId: 'p', offset: 4 }, focus: { blockId: 'tail', offset: 0 } }]) {
+  const caret = range('tail', 2)
+  for (const selected of [range('p', 0), caret, range('p', 1, 2), { anchor: { blockId: 'p', offset: 4 }, focus: { blockId: 'tail', offset: 0 } }]) {
+    assert.equal(hyperlinks.documentHyperlinkSelectionState(document.getModel(), selected).available, false)
     assert.throws(() => document.executeCommand({ id: 'docs.command.add-hyper-link', payload: 'example.org' }, selected))
     assert.deepEqual(document.getModel(), before); assert.equal(history(studio, document.id), 0)
   }

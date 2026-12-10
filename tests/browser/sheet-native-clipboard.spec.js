@@ -93,6 +93,7 @@ test('context-menu copy and asynchronous Ribbon paste read the native browser cl
   await page.locator('.sheet-context-menu').getByRole('button', { name: '复制', exact: true }).click()
   await assertClipboard(page)
   await select(page, 'E5'); await ribbonButton(page, 'sheet.command.paste', '粘贴').click()
+  await page.locator('.ribbon-command-menu:visible [data-ribbon-item="sheet.menu.paste-all"]').click()
   await assertPasted(page, original)
   await assertHistoryAndReopen(page, original)
 })
@@ -177,6 +178,7 @@ test('a denied native clipboard read keeps the range and history unchanged and r
   await context.grantPermissions([], { origin: 'http://127.0.0.1:4193' })
   assert.equal(await page.evaluate(async () => (await navigator.permissions.query({ name: 'clipboard-read' })).state), 'denied')
   await select(page, 'E5'); await ribbonButton(page, 'sheet.command.paste', '粘贴').click()
+  await page.locator('.ribbon-command-menu:visible [data-ribbon-item="sheet.menu.paste-all"]').click()
   await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.notifications().length)).toBeGreaterThan(0)
   const notice = await page.evaluate(() => window.sheetClipboardFixture.notifications().at(-1))
   assert.equal(notice.type, 'error'); assert.match(notice.message, /denied|permission|权限/i)
@@ -192,6 +194,7 @@ test('malformed native portable author data reports failure without falling back
     'text/html': new Blob(['<table data-office-clipboard-id="invalid" data-office-clipboard-model="{}"><tr><td>incomplete</td></tr></table>'], { type: 'text/html' }),
   })]))
   await select(page, 'E5'); await ribbonButton(page, 'sheet.command.paste', '粘贴').click()
+  await page.locator('.ribbon-command-menu:visible [data-ribbon-item="sheet.menu.paste-all"]').click()
   await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.notifications().length)).toBeGreaterThan(0)
   assert.deepEqual((await snapshot(page)).sheets[0].cells, original.sheets[0].cells)
   assert.equal((await history(page)).undo, 0)

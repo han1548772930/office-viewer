@@ -5,7 +5,7 @@ import { pdfPointerFixture } from './helpers/pdf-pointer-fixture.ts'
 
 function fixture() {
   const native = pdfPointerFixture()
-  const focus = vi.fn()
+  const focus = vi.fn(), revealActive = vi.fn()
   Object.assign(native.host, { querySelector: () => ({ focus }) })
   const context = shallowRef<PdfThumbnailNavigationContext>({ owner: {}, revision: 4, currentId: '0',
     pages: Array.from({ length: 24 }, (_, index) => ({ id: String(index), width: 400, height: 500, rotation: 0, sourceIndex: index })) })
@@ -15,10 +15,10 @@ function fixture() {
   const controller = scope.run(() => usePdfThumbnailNavigation({
     context: () => context.value, element: () => native.element,
     revision: () => { if (actual.value === undefined) throw new Error('Unit closed'); return actual.value },
-    disabled: () => !allowed.value, navigate,
+    disabled: () => !allowed.value, revealActive, navigate,
   }))!
   const key = (name: string, init: Partial<KeyboardEvent> = {}) => ({ key: name, preventDefault: vi.fn(), ...init }) as unknown as KeyboardEvent
-  return { native, context, allowed, actual, navigate, focus, scope, controller, key }
+  return { native, context, allowed, actual, navigate, revealActive, focus, scope, controller, key }
 }
 
 describe('PDF thumbnail keyboard navigation and accepted focus', () => {
@@ -50,6 +50,28 @@ describe('PDF thumbnail keyboard navigation and accepted focus', () => {
     } finally { h.scope.stop() }
   })
 
+  it('remounts a virtualized current page after accepting a same-page jump', async () => {
+    const h = fixture()
+    try {
+      let mounted = false
+      Object.assign(h.native.host, { querySelector: () => mounted ? { focus: h.focus } : null })
+      h.revealActive.mockImplementation(() => { mounted = true })
+      await h.controller.key(h.key('Home'), 12)
+      expect(h.revealActive).toHaveBeenCalledOnce()
+      expect(h.focus).toHaveBeenCalledOnce()
+    } finally { h.scope.stop() }
+  })
+
+  it('rechecks the revision between revealing a virtual row and focusing it', async () => {
+    const h = fixture()
+    try {
+      h.revealActive.mockImplementation(() => { h.actual.value = 5 })
+      await h.controller.key(h.key('Home'), 12)
+      expect(h.revealActive).toHaveBeenCalledOnce()
+      expect(h.focus).not.toHaveBeenCalled()
+    } finally { h.scope.stop() }
+  })
+
   it('keeps focus on command refusal even when Home points at the already active page', async () => {
     const h = fixture()
     try {
@@ -58,6 +80,7 @@ describe('PDF thumbnail keyboard navigation and accepted focus', () => {
       await h.controller.key(h.key('ArrowDown'), 0)
       expect(h.focus).not.toHaveBeenCalled()
       expect(h.context.value.currentId).toBe('0')
+      expect(h.revealActive).not.toHaveBeenCalled()
     } finally { h.scope.stop() }
   })
 

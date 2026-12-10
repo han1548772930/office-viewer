@@ -1,7 +1,7 @@
 import './style.css'
 export { OfficeFontListKey, type OfficeFontList } from './platform/ribbon/ribbon-fonts'
 export type { OfficeFontCatalogEntry, OfficeFontCatalogInput } from './platform/ribbon/workbench-font-catalog'
-export { FShortcut, type OfficeShortcut } from './platform/ribbon/workbench-shortcuts'
+export { FShortcut, type OfficeShortcut, type OfficeShortcutDisplay } from './platform/ribbon/workbench-shortcuts'
 export type { OfficeUIPartOptions, OfficeUIContent, OfficeOverlayOptions, OfficeMessageOptions } from './platform/ribbon/workbench-ui-extensions'
 export type { OfficePlugin, OfficePluginContext, OfficeServiceKey } from './api/office-plugins'
 export { OFFICE_DATA_SOURCE_SERVICES } from './api/office-data-source-services.ts'
@@ -59,7 +59,7 @@ export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfP
   PdfBlockTextStyle, PdfTextRun, PdfBlockAlignment, PdfTableCellStroke, PdfStructuredKind, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
   PdfTableContent, PdfTableCell, PdfTableCellStyle, PdfTableCellTextStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions } from './features/pdf/pdf-structured-content.ts'
 export type { PdfContentObjectInsertion, PdfDividerStrokeStyle } from './features/pdf/pdf-content-object-model.ts'
-export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
+export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfObjectNudgeDirection, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
 export type { PdfDestination } from './features/pdf/pdf-destination.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
 export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions, PdfLinkTarget, PdfPageLink, PdfPermissionProvider, PdfRectangle, PdfRenderOptions, PdfSearchOptions, PdfSnapshot, PdfUnitOptions } from './api/pdf-facade.ts'

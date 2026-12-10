@@ -115,7 +115,7 @@ import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
 import { DocumentTextPreparation, type DocumentPreparationProgress, type DocumentTextWorkerFactories } from '../../features/document/layout/document-text-preparation'
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
-import { documentInlineFormatShortcut, documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
+import { documentFontSizeShortcut, documentInlineFormatShortcut, documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
 import { createDocumentCaretBlink } from '../../features/document/controllers/document-caret-blink'
 import { retainDocumentCaretScene } from '../../features/document/rendering/document-caret-scene'
 
@@ -247,6 +247,10 @@ const paragraphShortcutCommands: Partial<Record<string, DocumentCommand>> = {
   Digit7: { id: 'doc.command.set-block-type', type: 'numbered' },
   Digit8: { id: 'doc.command.set-block-type', type: 'bullet' },
 }
+function resolveParagraphShortcut(event: KeyboardEvent) {
+  if (event.ctrlKey === event.metaKey || !event.shiftKey || event.altKey) return undefined
+  return paragraphShortcutCommands[event.code]
+}
 function storyKeys(event: KeyboardEvent) {
   if (!storyEventIsCurrent(event)) return
   if (event.isComposing || event.keyCode === 229) return
@@ -264,7 +268,7 @@ function storyKeys(event: KeyboardEvent) {
     emit('refresh-fields', source, { sectionId: page.sectionId, story: storyKey, ...range })
     return
   }
-  const paragraphShortcut = mod && event.shiftKey && !event.altKey ? paragraphShortcutCommands[event.code] : undefined
+  const paragraphShortcut = resolveParagraphShortcut(event)
   const nonbreaking = documentNonbreakingCharacterShortcut(event)
   if (nonbreaking) {
     if (props.storyReadonly || storyComposing.value || selectedImageIds.value.length || document.activeElement !== storyElement()) return
@@ -284,7 +288,8 @@ function storyKeys(event: KeyboardEvent) {
     emit('command', paragraphShortcut)
     return
   }
-  if (mod && !event.altKey && !event.shiftKey && (event.code === 'BracketLeft' || event.code === 'BracketRight')) {
+  const sizeDirection = documentFontSizeShortcut(event)
+  if (sizeDirection) {
     if (props.storyReadonly || storyComposing.value || selectedImageIds.value.length || document.activeElement !== storyElement()) return
     const source = props.model, location = props.story, page = location && layout.value.pageHeaderFooters[location.page]
     const storyKey = location?.area === 'header' ? page?.headerStory : page?.footerStory, range = storyRange()
@@ -292,7 +297,7 @@ function storyKeys(event: KeyboardEvent) {
     syncStorySelection(event)
     if (!storyEventIsCurrent(event) || source !== props.model) return
     event.preventDefault(); event.stopPropagation()
-    emit('command', { id: 'doc.command.change-font-size', direction: event.code === 'BracketRight' ? 1 : -1,
+    emit('command', { id: 'doc.command.change-font-size', direction: sizeDirection,
       story: { sectionId: page.sectionId, story: storyKey, ...range } })
     return
   }
@@ -2415,7 +2420,7 @@ function keydown(event: KeyboardEvent) {
     && contentControlOverlay.value?.openSelectedValue()) {
     event.preventDefault(); event.stopPropagation(); return
   }
-  const paragraphShortcut = command && event.shiftKey && !event.altKey ? paragraphShortcutCommands[event.code] : undefined
+  const paragraphShortcut = resolveParagraphShortcut(event)
   const nonbreaking = documentNonbreakingCharacterShortcut(event)
   if (nonbreaking) {
     if (selectedImageIds.value.length || selectedDrawings.value.length || canvasShape.value || document.activeElement !== inputElement()) return
@@ -2424,15 +2429,16 @@ function keydown(event: KeyboardEvent) {
     return
   }
   if (paragraphShortcut) {
-    if (selectedImageIds.value.length || document.activeElement !== inputElement()) return
+    if (selectedImageIds.value.length || selectedDrawings.value.length || canvasShape.value || document.activeElement !== inputElement()) return
     event.preventDefault(); event.stopPropagation()
     dispatchCommand(paragraphShortcut)
     return
   }
-  if (command && !event.altKey && !event.shiftKey && (event.code === 'BracketLeft' || event.code === 'BracketRight')) {
+  const sizeDirection = documentFontSizeShortcut(event)
+  if (sizeDirection) {
     if (selectedImageIds.value.length || selectedDrawings.value.length || canvasShape.value || document.activeElement !== inputElement()) return
     event.preventDefault(); event.stopPropagation()
-    dispatchCommand({ id: 'doc.command.change-font-size', direction: event.code === 'BracketRight' ? 1 : -1 })
+    dispatchCommand({ id: 'doc.command.change-font-size', direction: sizeDirection })
     return
   }
   const inlineFormat = documentInlineFormatShortcut(event)

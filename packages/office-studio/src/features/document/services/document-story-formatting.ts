@@ -1,5 +1,5 @@
 import type { DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
-import { hasEastAsianLetters } from '../model/document-font'
+import { appendDocumentFontSamples, hasEastAsianLetters } from '../model/document-font'
 import { applyRunPatch, createRun, DOCUMENT_NAMED_PARAGRAPH_STYLES, type DocumentNamedParagraphStyle, type DocumentRun, type RunPatch } from '../model/document-model'
 import { formatDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
 import { DOCUMENT_STORY_KEYS, documentStoryContent, documentStoryDefaultStyle, documentStoryFieldCache, documentStoryFieldDisplayRuns, documentStoryTextStyle, isDocumentTextBoundary, type DocumentStoryRange } from '../model/document-story'
@@ -93,7 +93,7 @@ export function documentStorySelectionFormatting(model: DocumentModel, request: 
     let offset = 0
     for (const run of content.runs) {
       const a = Math.max(from, offset), b = Math.min(to, offset + run.text.length)
-      if (a < b) styles.push(displayFont(run, run.text.slice(a - offset, b - offset)))
+      if (a < b) appendDocumentFontSamples(styles, run, run.text.slice(a - offset, b - offset))
       offset += run.text.length
     }
     const defaults = documentStoryDefaultStyle(model)
@@ -101,7 +101,7 @@ export function documentStorySelectionFormatting(model: DocumentModel, request: 
       if (position < start || position >= end) continue
       const display = documentStoryFieldDisplayRuns(field, field.cachedResult ?? '', defaults.text)
       const characters = display.filter(run => run.text.length > 0)
-      for (const run of characters) styles.push(displayFont(run, run.text))
+      for (const run of characters) appendDocumentFontSamples(styles, run, run.text)
       if (!characters.length) styles.push(field.textStyle ?? defaults.text)
     }
   }

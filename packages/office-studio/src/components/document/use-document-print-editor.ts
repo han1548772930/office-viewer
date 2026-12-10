@@ -12,14 +12,15 @@ interface Pending { source: DocumentModel; api?: FDocument; revision?: number; h
 export function useDocumentPrintEditor(context: { model(): DocumentModel; api(): FDocument | undefined; permission(): DocumentPermissionContext;
   composing(): boolean; user(): SheetWatermarkUser; instance(): SheetWatermarkModel | null | undefined; pageIndex(): number; pageCount(): number; focus(): void; chartThemes?(): ChartThemeRegistry | undefined }) {
   const pending = shallowRef<Pending>(), busy = ref(false), error = ref(''), progress = ref('')
-  let controller: AbortController | undefined, binding: DocumentPrintEditorHandle | undefined, generation = 0, mounted = false, active = true
+  let controller: AbortController | undefined, binding: DocumentPrintEditorHandle | undefined, generation = 0, mounted = false
+  const active = ref(true)
   let closedOwner: { api?: FDocument; id?: string } | undefined
   const permitted = () => {
     const source = context.model(), permission = context.permission()
     try { context.api()?.assertCanPrint() } catch { return false }
     return resolveDocumentPermission(source.permissionRules ?? [], permission, 'view').allowed && resolveDocumentPermission(source.permissionRules ?? [], permission, 'print').allowed
   }
-  const current = (state: Pending) => pending.value === state && active && state.source === context.model() && state.api === context.api()
+  const current = (state: Pending) => pending.value === state && active.value && state.source === context.model() && state.api === context.api()
     && state.user === context.permission().userId && !context.composing() && permitted()
     && state.chartThemes === context.chartThemes?.() && state.themeRevision === (state.chartThemes?.revision.value ?? 0)
     && (!state.api || state.revision === state.api.getModelRevision() && state.history === state.api.getHistoryGeneration()
@@ -31,10 +32,11 @@ export function useDocumentPrintEditor(context: { model(): DocumentModel; api():
   }
   function closed() {
     const owner = closedOwner; closedOwner = undefined
-    if (active && owner?.api === context.api() && owner?.id === context.model().id && !context.composing() && permitted()) context.focus()
+    if (active.value && owner?.api === context.api() && owner?.id === context.model().id && !context.composing() && permitted()) context.focus()
   }
+  const canOpen = () => active.value && !pending.value && !context.composing() && permitted()
   function open(settings?: Partial<DocumentPrintSettings>): boolean {
-    if (!active || pending.value || context.composing() || !permitted()) return false
+    if (!canOpen()) return false
     if (settings !== undefined) normalizeDocumentPrintSettings(settings)
     const copied = settings === undefined ? undefined : { ...settings }
     const source = context.model(), api = context.api(), chartThemes = context.chartThemes?.(), pageCount = Math.max(1, context.pageCount()), currentPage = Math.min(pageCount, context.pageIndex() + 1)
@@ -58,15 +60,15 @@ export function useDocumentPrintEditor(context: { model(): DocumentModel; api():
     } catch (reason) { if (pending.value === state && !task.signal.aborted) error.value = reason instanceof Error ? reason.message : '文档打印失败。' }
     finally { if (controller === task) { controller = undefined; busy.value = false } }
   }
-  function syncBinding() { binding?.dispose(); binding = mounted && active ? context.api()?.bindPrintEditor({ open, cancel }) : undefined }
+  function syncBinding() { binding?.dispose(); binding = mounted && active.value ? context.api()?.bindPrintEditor({ open, cancel }) : undefined }
   watch(context.api, syncBinding)
   watch([context.model, context.composing, context.permission, context.user, context.instance, () => context.chartThemes?.(), () => context.chartThemes?.()?.revision.value ?? 0], () => {
     if (!pending.value) return
     if (!permitted()) cancel()
     else if (!current(pending.value) || busy.value) controller?.abort()
   }, { deep: true })
-  onMounted(() => { mounted = true; syncBinding() }); onActivated(() => { active = true; syncBinding() })
-  onDeactivated(() => { active = false; binding?.dispose(); binding = undefined; cancel() })
+  onMounted(() => { mounted = true; syncBinding() }); onActivated(() => { active.value = true; syncBinding() })
+  onDeactivated(() => { active.value = false; binding?.dispose(); binding = undefined; cancel() })
   onUnmounted(() => { mounted = false; binding?.dispose(); binding = undefined; cancel() })
-  return { request: computed(() => pending.value?.request ?? null), readonlyReason, busy, error, progress, open, print, cancel, closed }
+  return { canOpen, request: computed(() => pending.value?.request ?? null), readonlyReason, busy, error, progress, open, print, cancel, closed }
 }

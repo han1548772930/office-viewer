@@ -45,6 +45,7 @@ export interface SheetContextMenuContext {
   frozen: boolean
   hasHiddenRows: boolean
   hasHiddenColumns: boolean
+  canClearFormat?: boolean
   canFormat?: boolean
   canConvertText?: boolean
   hasHyperlink?: boolean
@@ -150,8 +151,8 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     },
     { id: 'clear-selection', label: '清除', commandId: '', icon: 'ClearFormatDoubleIcon', children: [
       { id: 'clear-content', label: '清除内容', commandId: 'sheet.command.clear-content' },
-      { id: 'clear-format', label: '清除格式', commandId: 'sheet.command.clear-format' },
-      { id: 'clear-all', label: '清除全部', commandId: 'sheet.command.clear-all' },
+      { id: 'clear-format', label: '清除格式', commandId: 'sheet.command.clear-format', disabled: options.canClearFormat === false },
+      { id: 'clear-all', label: '清除全部', commandId: 'sheet.command.clear-all', disabled: options.canClearFormat === false },
       { id: 'clear-comments', label: '清除批注和评论', commandId: 'sheet.command.clear-comments' },
     ] },
     { id: 'borders', label: '边框', translationKey: 'sheet.items.sheet.menu.borders', commandId: '', icon: 'AllBorderIcon', disabled: options.canFormat === false,

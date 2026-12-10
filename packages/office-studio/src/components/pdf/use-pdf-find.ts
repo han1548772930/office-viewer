@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfSearchMatch } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -45,6 +45,7 @@ export function usePdfFind(
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: AbortController | undefined
+  let replacementPage: string | undefined
   let pendingReplacement: AbortController | undefined
 
   function clear(): void {
@@ -110,6 +111,7 @@ export function usePdfFind(
 
   function stopReplacement(): void {
     pendingReplacement?.abort()
+    replacementPage = undefined
     pendingReplacement = undefined
     replacing.value = false
   }
@@ -119,11 +121,11 @@ export function usePdfFind(
     schedule()
   }
 
-  async function replace(scope: 'page' | 'document'): Promise<void> {
+  function replace(scope: 'page' | 'document'): boolean {
     const pdf = document(), userId = currentUser(), pageId = currentId.value, fromRevision = revision.value
     const text = query.value, nextText = replacement.value
     if (!open.value || !replaceOpen.value || !text.trim() || replacing.value || !canEdit.value || !canView.value
-      || !pdf.can('edit') || !pdf.can('view') || (scope === 'page' && !pageId)) return
+      || !pdf.can('edit') || !pdf.can('view') || (scope === 'page' && !pageId) || pdf.getRevision() !== fromRevision) return false
     clear()
     replaced.value = undefined
     replaceError.value = ''
@@ -131,33 +133,43 @@ export function usePdfFind(
     if (encoder.encode(text).byteLength > 1024 || encoder.encode(nextText).byteLength > 65536 || /[\r\n\u0000]/u.test(nextText)) {
       replaceError.value = '替换文字超出允许的编码长度，或包含不支持的换行字符。'
       schedule()
-      return
+      return false
     }
     const request = new AbortController()
     const { signal } = request
+    replacementPage = scope === 'page' ? pageId : undefined
     pendingReplacement = request
     replacing.value = true
     const owns = () => pendingReplacement === request && !signal.aborted && open.value && replaceOpen.value && canEdit.value && canView.value
       && document() === pdf && currentUser() === userId && pdf.can('edit') && pdf.can('view')
     const options = { pageIds: scope === 'page' ? [pageId] : undefined, matchCase: matchCase.value, wholeWord: wholeWord.value, signal }
-    try {
-      const count = await queue.run(() => {
-        if (!owns() || pdf.getRevision() !== fromRevision) throw new Error('PDF 内容已变化，请重新执行替换。')
-        return pdf.replaceText(text, nextText, options)
-      }, signal, false)
-      if (owns()) replaced.value = count
-    } catch (reason) {
-      if (owns() && !(reason instanceof DOMException && reason.name === 'AbortError')) {
-        replaceError.value = reason instanceof Error ? reason.message : '无法替换 PDF 文字。'
-      }
-    } finally {
-      if (pendingReplacement === request) {
-        pendingReplacement = undefined
-        replacing.value = false
-        schedule()
+    async function run(): Promise<void> {
+      try {
+        const count = await queue.run(() => {
+          if (!owns() || pdf.getRevision() !== fromRevision) throw new Error('PDF 内容已变化，请重新执行替换。')
+          return pdf.replaceText(text, nextText, options)
+        }, signal, false)
+        if (owns()) replaced.value = count
+      } catch (reason) {
+        if (owns() && !(reason instanceof DOMException && reason.name === 'AbortError')) {
+          replaceError.value = reason instanceof Error ? reason.message : '无法替换 PDF 文字。'
+        }
+      } finally {
+        if (pendingReplacement === request) {
+          replacementPage = undefined
+          pendingReplacement = undefined
+          replacing.value = false
+          schedule()
+        }
       }
     }
+    void run()
+    return true
   }
+
+  watch(currentId, page => {
+    if (pendingReplacement && replacementPage !== undefined && replacementPage !== page) cancelReplacement()
+  }, { flush: 'sync' })
 
   watch([open, query, matchCase, wholeWord, revision, canView], () => {
     clear()
@@ -187,7 +199,7 @@ export function usePdfFind(
     clear()
   }, { flush: 'sync' })
 
-  onBeforeUnmount(() => { stopReplacement(); clear() })
+  onScopeDispose(() => { stopReplacement(); clear() })
   return { open, query, matchCase, wholeWord, outcome, index, busy, error, rectangles, step,
     replaceOpen, replacement, replacing, replaced, replaceError, replace, cancelReplacement }
 }

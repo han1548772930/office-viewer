@@ -7,11 +7,11 @@ interface Owner { pdf: FPdf; studio: OfficeStudio; user: string; revision: numbe
 
 export function usePdfInformation(options: {
   pdf: () => FPdf; studio: () => OfficeStudio; revision: Ref<number>; editable: Ref<boolean>
-  visible: () => boolean; queue: PdfRasterQueue; focus: () => void
+  visible: () => boolean; queue: PdfRasterQueue; captureFocus: () => () => void
 }) {
   const open = ref(false), busy = ref(false), error = ref('')
   const information = shallowRef<ReturnType<FPdf['getInformation']>>()
-  let owner: Owner | undefined, restore: Owner | undefined, task: AbortController | undefined
+  let owner: Owner | undefined, restore: (() => void) | undefined, task: AbortController | undefined
 
   function capture(): Owner {
     const studio = options.studio()
@@ -52,7 +52,7 @@ export function usePdfInformation(options: {
 
   function close(shouldRestore = true): void {
     const context = owner
-    restore = shouldRestore && context && sameView(context) ? capture() : undefined
+    restore = shouldRestore && context && sameView(context) ? options.captureFocus() : undefined
     cancelTask()
     error.value = ''
     open.value = false
@@ -61,9 +61,9 @@ export function usePdfInformation(options: {
   }
 
   function closed(): void {
-    const context = restore
+    const after = restore
     restore = undefined
-    if (!open.value && context && sameView(context) && context.revision === options.revision.value) options.focus()
+    if (!open.value) after?.()
   }
 
   function refresh(): void {
@@ -83,11 +83,14 @@ export function usePdfInformation(options: {
     busy.value = true
     error.value = ''
     try {
-      await options.queue.run(() => {
+      const changed = await options.queue.run(() => {
         if (!current(context)) throw new DOMException('PDF 属性状态已变化。', 'AbortError')
         return context.pdf.updateMetadata(patch, { signal })
       }, signal, false)
-      if (task === execution && canEdit(context)) refresh()
+      if (task === execution && canEdit(context)) {
+        if (changed) refresh()
+        else if (current(context)) error.value = '文档属性未更改。'
+      }
     } catch (reason) {
       if (task === execution && current(context) && !(reason instanceof DOMException && reason.name === 'AbortError')) {
         error.value = reason instanceof Error ? reason.message : '无法修改 PDF 属性。'

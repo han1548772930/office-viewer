@@ -47,6 +47,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   annotationSettings: 'pdf.ui.annotation-settings',
   toggleAnnotations: 'pdf.ui.toggle-annotations',
   annotationPanel: 'pdf.ui.annotation-panel',
+  moveStamp: 'pdf.ui.move-stamp',
   annotationScope: 'pdf.ui.annotation-scope',
   selectAnnotation: 'pdf.ui.select-annotation',
   editAnnotation: 'pdf.ui.edit-annotation',
@@ -84,6 +85,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   insertImage: 'pdf.ui.insert-image',
   replaceImage: 'pdf.ui.replace-image',
   objectProperties: 'pdf.ui.object-properties',
+  nudgeObject: 'pdf.ui.nudge-object',
   objectFront: 'pdf.ui.object-front',
   objectBack: 'pdf.ui.object-back',
   objectForward: 'pdf.ui.object-forward',
@@ -160,11 +162,18 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
 
 export type PdfWorkbenchAction = typeof PDF_WORKBENCH_ACTIONS[keyof typeof PDF_WORKBENCH_ACTIONS]
 
+export type PdfObjectNudgeDirection = 'left' | 'right' | 'up' | 'down'
+
 export interface PdfWorkbenchActionParams {
+  /** Keyboard object move in displayed PDF page points (default 1; Shift uses 10). */
+  direction?: PdfObjectNudgeDirection
+  step?: 1 | 10
   unitId: string
   pageId?: string
   /** Selected pages for batch operations; final complete order for reorderPages. */
   pageIds?: readonly string[]
+  /** Select on the active canvas without jumping. Omit for panel navigation. */
+  openPanel?: boolean
   index?: number
   stampName?: string
   value?: string | number

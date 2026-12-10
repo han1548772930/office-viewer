@@ -5,6 +5,7 @@ import { cellKey, parseCellKey, sheetViewCellAt, type ExcelCellView, type ExcelS
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { applySheetViewMergeCommand,
   iterateSheetMergePlan, iterateApplySheetMergePlan, type SheetMergePlan } from './sheet-merge-command.ts'
+import { assertNativeSheetOperation } from '../sheet-protection/sheet-native-capabilities.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect, subtractSheetCommandRange } from './sheet-range-command.ts'
 import { classifySheetNumberFormat, formatSheetValue, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from './sheet-number-format.ts'
 import { assertConditionalFormatPainterSource, captureConditionalFormatPainterSource, createConditionalFormatPainterPlan,
@@ -117,6 +118,7 @@ function collectSource(range: CellRange, merges: readonly CellRange[], cells: It
     merges: merges.filter(merge => sheetRangesIntersect(expanded, merge)).map(merge => ({ ...merge })), ...(conditional ? { conditional } : {}) })
 }
 export function captureSheetFormatPainterSource(sheet: SpreadsheetSheet, range: CellRange, userId = 'local-user', context: SheetStyleContext = {}): SheetFormatPainterSource {
+  assertNativeSheetOperation(sheet, 'formatCells')
   const expanded = expandedSourceRange(range, sheet.mergedRanges)
   assertSheetRangesEditable(sheet, [expanded], userId)
   return collectSource(expanded, sheet.mergedRanges, Object.values(sheet.cells).filter(cell => sheetRangeContainsCell(expanded, cell.row, cell.col))
@@ -132,6 +134,7 @@ function viewMerges(sheet: ExcelSheetView): CellRange[] {
   })
 }
 export function captureSheetViewFormatPainterSource(sheet: ExcelSheetView, range: CellRange, userId = 'local-user'): SheetFormatPainterSource {
+  assertNativeSheetOperation(sheet, 'formatCells')
   const merges = viewMerges(sheet), expanded = expandedSourceRange(range, merges)
   assertSheetRangesEditable(sheet, [expanded], userId)
   const cells = Object.keys(sheet.cells).flatMap(key => {
@@ -292,6 +295,7 @@ export function applySheetFormatPainterCommand(sheet: SpreadsheetSheet, source: 
  * Worker execution. Large edits never retain a second per-cell style map. */
 export function* iterateSheetFormatPainterCommand(sheet: SpreadsheetSheet, source: SheetFormatPainterSource, targets: readonly CellRange[],
   options: SheetFormatPainterOptions = {}, previewOnly = false, preparedPlan?: SheetFormatPainterPlan): Generator<number, SheetFormatPainterResult> {
+  assertNativeSheetOperation(sheet, 'formatCells')
   const plan = preparedPlan ?? (yield* iterateSheetFormatPainterPlan(sheet.mergedRanges, source, targets))
   assertSheetRangesEditable(sheet, plan.permissionRanges, options.userId ?? 'local-user')
   const previewMerge = yield* iterateApplySheetMergePlan(sheet, plan.mergePlan, { ...MERGE_ACTION, defaultMerge: options.mergeConfirmed ?? false }, options.userId ?? 'local-user', true)
@@ -361,6 +365,7 @@ function withViewStyle(current: ExcelCellView | undefined, style: CellStyle, opt
   return next
 }
 export function applySheetViewFormatPainterCommand(sheet: ExcelSheetView, source: SheetFormatPainterSource, targets: readonly CellRange[], options: SheetFormatPainterOptions = {}): SheetFormatPainterResult {
+  assertNativeSheetOperation(sheet, 'formatCells')
   const plan = createSheetFormatPainterPlan(viewMerges(sheet), source, targets)
   assertSheetRangesEditable(sheet, plan.permissionRanges, options.userId ?? 'local-user')
   const candidate: ExcelSheetView = { ...sheet, cells: { ...sheet.cells }, merges: [...(sheet.merges ?? [])] }
