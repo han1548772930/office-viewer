@@ -36,6 +36,7 @@ export interface NativePdfWritePage extends PdfRenderPage {
   textEdits?: readonly PdfTextEdit[]
   formValues?: readonly PdfFormValueSpec[]
   contentObjects?: readonly PdfContentObject[]
+  sourceContentObjectIds?: readonly string[]
 }
 export interface PdfDocumentInformation {
   readonly version: string
@@ -55,6 +56,7 @@ export interface PdfDocumentInformation {
   readonly readerPermissions?: Readonly<Required<PdfFilePermissionSettings>> | null
   readonly pageLabels?: readonly string[]
   readonly ocrPages?: readonly number[]
+  readonly nativeContentImportIncomplete?: boolean
 }
 export interface PdfFilePermissions {
   readonly owner: boolean
@@ -235,7 +237,7 @@ export type NativePdfRequest = (
   } }
   | { type: 'text'; source: Blob | null; page: { sourceIndex: number; rotation: PdfPage['rotation']; plan?: readonly NativePdfWritePage[] } }
   | { type: 'replace'; source: Blob | null; pages: readonly { sourceIndex: number | null; edits: readonly PdfTextEdit[];
-    objects?: readonly { id: string; text: string }[] }[] }
+    objects?: readonly { id: string; text: string }[]; sourceContentObjectIds?: readonly string[] }[] }
 ) & { images?: readonly PdfContentImageAsset[]; sourcePassword?: Uint8Array<ArrayBuffer> }
 
 export interface NativePdfTaskOptions {
@@ -246,6 +248,50 @@ export interface NativePdfTaskOptions {
 
 const nativeModule = () => new URL(import.meta.env.BASE_URL + 'wasm-pdf/office_pdf.js', globalThis.location?.href ?? import.meta.url).href
 let taskSequence = 0
+
+// One idle transport across PDFs. Factories are owned by the document facade;
+// unmarked/custom callers retain the existing one-task transport contract.
+const reusableFactories = new WeakSet<() => Worker>()
+let idleWorker: { factory: () => Worker; worker: Worker; unitId: string; moduleUrl: string; timer: ReturnType<typeof setTimeout> } | undefined
+
+export function createNativePdfWorkerFactory(factory: () => Worker): () => Worker {
+  reusableFactories.add(factory)
+  return factory
+}
+
+function clearIdleWorker(): void {
+  const idle = idleWorker
+  idleWorker = undefined
+  if (!idle) return
+  clearTimeout(idle.timer)
+  idle.worker.onmessage = idle.worker.onerror = idle.worker.onmessageerror = null
+  idle.worker.terminate()
+}
+
+export function disposeNativePdfWorkerFactory(factory: () => Worker): void {
+  reusableFactories.delete(factory)
+  if (idleWorker?.factory === factory) clearIdleWorker()
+}
+
+function acquireNativeWorker(factory: () => Worker, unitId: string, moduleUrl: string): Worker {
+  const idle = idleWorker
+  if (idle && idle.factory === factory && idle.unitId === unitId && idle.moduleUrl === moduleUrl && reusableFactories.has(factory)) {
+    idleWorker = undefined
+    clearTimeout(idle.timer)
+    idle.worker.onmessage = idle.worker.onerror = idle.worker.onmessageerror = null
+    return idle.worker
+  }
+  clearIdleWorker()
+  return factory()
+}
+
+function retainNativeWorker(factory: () => Worker, worker: Worker, unitId: string, moduleUrl: string): void {
+  clearIdleWorker()
+  const discard = () => { if (idleWorker?.worker === worker) clearIdleWorker() }
+  worker.onerror = discard
+  worker.onmessageerror = discard
+  idleWorker = { factory, worker, unitId, moduleUrl, timer: setTimeout(discard, 30_000) }
+}
 
 function pageGeometry(value: unknown): value is PdfGeometry {
   return isWasmRecord(value) && typeof value.width === 'number' && Number.isFinite(value.width) && value.width > 0
@@ -272,6 +318,7 @@ function documentInformation(value: unknown, pageCount: number): value is PdfDoc
     && typeof value.tagged === 'boolean' && typeof value.fastWebView === 'boolean' && typeof value.signed === 'boolean'
     && (value.permissions === null || hasFilePermissions(value.permissions))
     && (value.readerPermissions == null || hasReaderPermissions(value.readerPermissions))
+    && (value.nativeContentImportIncomplete === undefined || typeof value.nativeContentImportIncomplete === 'boolean')
     && pageLabels(value.pageLabels, pageCount)
     && (value.ocrPages === undefined || Array.isArray(value.ocrPages) && value.ocrPages.length <= 4000
       && value.ocrPages.every((index, order, indices) => Number.isSafeInteger(index) && index >= 0 && index < 4000
@@ -567,10 +614,10 @@ function requestNativePdf(
     throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF source exceeds the input budget.')
   }
   const moduleUrl = nativeModule()
-  const worker = createWorker()
+  const worker = acquireNativeWorker(createWorker, unitId, moduleUrl)
   return new Promise((resolve, reject) => {
     let settled = false
-    const finish = (operation: () => void) => {
+    const finish = (operation: () => void, reusable = false) => {
       if (settled) return
       settled = true
       clearTimeout(timeout)
@@ -578,7 +625,10 @@ function requestNativePdf(
       worker.onmessage = null
       worker.onerror = null
       worker.onmessageerror = null
-      try { worker.terminate() } finally { operation() }
+      try {
+        if (reusable && reusableFactories.has(createWorker)) retainNativeWorker(createWorker, worker, unitId, moduleUrl)
+        else worker.terminate()
+      } finally { operation() }
     }
     const fail = (error: unknown) => finish(() => reject(error))
     const abort = () => fail(options.signal?.reason ?? new DOMException('PDF task cancelled.', 'AbortError'))
@@ -847,7 +897,7 @@ function requestNativePdf(
         }
         options.onMetrics?.(data.metrics)
         options.signal?.throwIfAborted()
-        finish(() => resolve(result))
+        finish(() => resolve(result), data.reusable === true)
       } catch (error) { fail(error) }
     }
     try {

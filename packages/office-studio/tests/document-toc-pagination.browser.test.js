@@ -102,6 +102,68 @@ test('real native-context Canvas update keeps title tabs and Hyperlink font rang
   assert.deepEqual(errors, [])
 }, 120_000)
 
+test('cleared native page separators keep the real Canvas default grid through public snapshot reopening', async () => {
+  await page.goto(baseURL + '?nativeClear=1', { waitUntil: 'commit', timeout: 90_000 })
+  await page.waitForFunction(() => window.tocFixture?.ready(), undefined, { timeout: 90_000 })
+  const before = await page.evaluate(() => ({ tabs: window.tocFixture.tabGeometry(), stops: window.tocFixture.nativeTabStops(),
+    history: window.tocFixture.history() }))
+  assert.equal(before.tabs.length, 12)
+  for (const row of before.tabs) {
+    assert.equal(row.tabs.length, 1)
+    const tab = row.tabs[0]
+    assert.equal(row.text[tab.offset], '\t'); assert.equal(tab.end, tab.offset + 1)
+    assert.equal(tab.leader, 'none'); assert.equal(tab.alignment, 'left')
+    assert.ok(tab.width > 0 && tab.position > 0 && tab.position < 320)
+    assert.ok(Math.abs(tab.position / 48 - Math.round(tab.position / 48)) < 1e-6)
+    assert.ok(Math.abs(tab.destination - tab.position) < 1e-6)
+  }
+  assert.ok(before.stops.every(stops => stops.at(-1).alignment === 'clear' && stops.at(-1).positionTwips === 4800))
+  await page.evaluate(() => window.tocFixture.selectToc())
+  assert.deepEqual(await page.evaluate(() => window.tocFixture.history()), before.history)
+  assert.deepEqual(await page.evaluate(() => window.tocFixture.reopen()), before.tabs.map(row => row.text))
+  await page.waitForFunction(() => window.tocFixture.ready(), undefined, { timeout: 90_000 })
+  const after = await page.evaluate(() => ({ tabs: window.tocFixture.tabGeometry(), stops: window.tocFixture.nativeTabStops() }))
+  assert.deepEqual(after.stops, before.stops)
+  const destinations = rows => rows.map(row => [row.text, row.tabs.map(tab => [tab.offset, tab.leader, tab.alignment, tab.position])])
+  assert.deepEqual(destinations(after.tabs), destinations(before.tabs))
+  assert.deepEqual(errors, [])
+}, 120_000)
+
+test.each(['classic', 'grid'])('ordinary %s Canvas tabs preserve an empty native grid through command history and public snapshot reopening', async variant => {
+  await page.goto(baseURL + '?ordinaryTabs=1', { waitUntil: 'commit', timeout: 90_000 })
+  await page.waitForFunction(() => window.tocFixture?.ready(), undefined, { timeout: 90_000 })
+  await page.evaluate(value => window.tocFixture.appearance(value === 'grid', value), variant)
+  await expect.poll(() => page.evaluate(() => window.tocFixture.ready())).toBe(true)
+  const before = await page.evaluate(() => ({ row: window.tocFixture.bodyTabGeometry(), history: window.tocFixture.history() }))
+  const assertGrid = row => {
+    assert.equal(row.tabs.length, 1)
+    const tab = row.tabs[0]
+    assert.equal(row.text[tab.offset], '\t'); assert.equal(tab.end, tab.offset + 1)
+    assert.equal(tab.leader, 'none'); assert.equal(tab.alignment, 'left')
+    assert.ok(tab.width > 0 && tab.position > 0 && tab.position < 320)
+    assert.ok(Math.abs(tab.position / 48 - Math.round(tab.position / 48)) < 1e-6)
+    assert.ok(Math.abs(tab.destination - tab.position) < 1e-6)
+    assert.deepEqual(row.source.details.officeParagraphTabs.stops, [])
+    assert.equal(row.source.details.style.tabStops[0].alignment, 'right')
+  }
+  assert.equal(before.row.text, '😀Alpha\t9'); assert.equal(before.row.tabs[0].offset, 7); assertGrid(before.row)
+  assert.equal(await page.evaluate(() => window.tocFixture.editBody()), true)
+  await expect.poll(() => page.evaluate(() => window.tocFixture.ready())).toBe(true)
+  const edited = await page.evaluate(() => ({ row: window.tocFixture.bodyTabGeometry(), history: window.tocFixture.history() }))
+  assert.equal(edited.row.text, '!😀Alpha\t9'); assert.equal(edited.row.tabs[0].offset, 8); assertGrid(edited.row)
+  assert.deepEqual(edited.history, { undo: before.history.undo + 1, redo: 0 })
+  await page.evaluate(() => window.tocFixture.undo())
+  await expect.poll(() => page.evaluate(() => window.tocFixture.ready())).toBe(true)
+  assert.deepEqual(await page.evaluate(() => window.tocFixture.bodyTabGeometry()), before.row)
+  await page.evaluate(() => window.tocFixture.redo())
+  await expect.poll(() => page.evaluate(() => window.tocFixture.ready())).toBe(true)
+  assert.deepEqual(await page.evaluate(() => window.tocFixture.bodyTabGeometry()), edited.row)
+  assert.equal(await page.evaluate(() => window.tocFixture.reopenBody()), edited.row.text)
+  await page.waitForFunction(() => window.tocFixture.ready(), undefined, { timeout: 90_000 })
+  assert.deepEqual(await page.evaluate(() => window.tocFixture.bodyTabGeometry()), edited.row)
+  assert.deepEqual(errors, [])
+}, 120_000)
+
 test.each(['classic', 'grid'])('the %s automatic TOC menu reflows real page labels in one undo entry', async variant => {
   await page.evaluate(value => window.tocFixture.appearance(value === 'grid', value), variant)
   await page.getByRole('tab', { name: /^插\s*入$/ }).click()

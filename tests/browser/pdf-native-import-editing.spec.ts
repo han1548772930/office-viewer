@@ -1,0 +1,256 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { evaluateWorkbench } from './helpers/workbench-runtime'
+import type { PdfContentObject } from '../../packages/office-studio/src/features/pdf/pdf-content-object-model.ts'
+
+// Unified-validation drafts. These PDFs have native Tj/TJ/Do content and no
+// OfficeViewerObjects. Parsing, rendering and writing use the production Worker.
+declare global {
+  interface Window { pdfNativeImportPermission?: { dispose(): void } }
+}
+
+async function importFixture(page: Page, signatureMarker = false) {
+  test.setTimeout(120_000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const name = signatureMarker ? 'native-import-signature-marker.pdf' : 'native-import.pdf'
+  const buffer = await readFile(new URL(`../fixtures/pdf-native-import-editing/${name}`, import.meta.url))
+  expect(buffer.includes(Buffer.from('OfficeViewerObjects'))).toBe(false)
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台', exact: true }).getByRole('tab', { name: '文档', exact: true }).click()
+  const bridge = page.locator('#document-workspace .document-workbench').getByRole('textbox', { name: '文档文字输入', exact: true })
+  const picker = page.waitForEvent('filechooser')
+  await bridge.press('Control+o')
+  await (await picker).setFiles({ name, mimeType: 'application/pdf', buffer })
+  const workbench = page.locator('#pdf-workspace .pdf-workbench')
+  await expect(page).toHaveURL(/#pdf$/)
+  await expect(workbench).toBeVisible()
+  await expect(page.locator('.file-context-name')).toHaveText(name)
+  await expect(page.locator('.file-context-status')).toHaveText('无未保存更改')
+  return { workbench, viewport: workbench.locator('.pdf-viewport'), errors }
+}
+
+async function currentPaper(page: Page, workbench: Locator, pageIndex: number) {
+  await workbench.getByRole('complementary', { name: '页面缩略图', exact: true })
+    .getByRole('button', { name: `第 ${pageIndex + 1} 页`, exact: true }).click()
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 'fit-page' })
+  })
+  const paper = workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  await expect(paper.locator('[data-render-backend]').first()).toBeVisible()
+  return paper
+}
+
+const model = (page: Page, pageIndex: number) => evaluateWorkbench(page, ({ officeAPI }, index) => {
+  const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(index)!
+  return { revision: pdf.getRevision(), canUndo: pdf.canUndo(), canRedo: pdf.canRedo(),
+    pages: pdf.getPages(), objects: target.getContentObjects() }
+}, pageIndex)
+
+async function objectPosition(paper: Locator, object: PdfContentObject) {
+  const box = await paper.boundingBox()
+  if (!box) throw new Error('The imported PDF paper is not visible')
+  return { x: (object.bounds[0] + object.bounds[2]) / 2 * box.width,
+    y: (object.bounds[1] + object.bounds[3]) / 2 * box.height }
+}
+
+async function editNativeText(paper: Locator, object: PdfContentObject, value: string) {
+  await paper.dblclick({ position: await objectPosition(paper, object) })
+  const input = paper.getByRole('textbox', { name: '编辑页内文字', exact: true })
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue(object.text)
+  await input.fill(value)
+  await input.press('ControlOrMeta+Enter')
+  await expect(input).toBeHidden()
+}
+
+const reopen = (page: Page) => evaluateWorkbench(page, async ({ officeAPI }) => {
+  const original = officeAPI.getActivePdf()!
+  const restored = await officeAPI.openPdf(await original.exportPdf(), { makeCurrent: false })
+  try {
+    return await Promise.all(restored.getPages().map(async (_, index) => {
+      const target = restored.getPageByIndex(index)!
+      return { geometry: target.getGeometry(), objects: target.getContentObjects(),
+        text: (await target.getTextSpans()).map(span => span.text).join(' ') }
+    }))
+  } finally { officeAPI.closePdf(restored.getId()) }
+})
+
+const occurrences = (value: string, query: string) => value.split(query).length - 1
+
+for (const pageIndex of [0, 1]) {
+  for (const operator of ['Tj', 'TJ']) {
+    test(`ordinary PDF ${operator} text is editable by default, with one history and native reopen: page ${pageIndex + 1}`, async ({ page }) => {
+      const { workbench, viewport, errors } = await importFixture(page)
+      const paper = await currentPaper(page, workbench, pageIndex)
+      const before = await model(page, pageIndex)
+      const original = `Native ${operator} page ${pageIndex + 1}`, replacement = `Edited ${operator} page ${pageIndex + 1}`
+      const targets = before.objects.filter(object => object.kind === 'text' && object.text === original)
+      expect(targets).toHaveLength(1)
+      expect(before.objects.filter(object => object.kind === 'image')).toHaveLength(3)
+      expect(before.objects.filter(object => object.text === 'Shared form text')).toHaveLength(2)
+      expect(before.pages.map(({ width, height, rotation }) => [width, height, rotation])).toEqual([[360, 540, 0], [360, 540, 90]])
+      expect([before.revision, before.canUndo, before.canRedo]).toEqual([0, false, false])
+      // No select-object command is issued: an editable imported unit must
+      // already enter the same object-selection mode as a newly created PDF.
+      await paper.click({ position: await objectPosition(paper, targets[0]!) })
+      await expect(paper).toHaveAttribute('data-pdf-selected-object', targets[0]!.id)
+      expect(await model(page, pageIndex)).toEqual(before)
+      await editNativeText(paper, targets[0]!, replacement)
+      const edited = await model(page, pageIndex)
+      expect(edited.revision).toBe(before.revision + 1)
+      expect(edited.objects.filter(object => object.text === replacement)).toHaveLength(1)
+      expect(edited.objects.filter(object => object.text === original)).toHaveLength(0)
+      expect(edited.objects.filter(object => object.id !== targets[0]!.id)).toEqual(before.objects.filter(object => object.id !== targets[0]!.id))
+      await expect(page.locator('.file-context-status')).toHaveText('未保存更改')
+      await viewport.press('ControlOrMeta+z')
+      const undone = await model(page, pageIndex)
+      expect(undone.objects).toEqual(before.objects)
+      expect(undone.canUndo).toBe(false)
+      expect(undone.canRedo).toBe(true)
+      await viewport.press('ControlOrMeta+y')
+      expect((await model(page, pageIndex)).objects).toEqual(edited.objects)
+      const saved = await reopen(page)
+      expect(saved[pageIndex]!.objects.filter(object => object.text === replacement)).toHaveLength(1)
+      expect(occurrences(saved[pageIndex]!.text, replacement)).toBe(1)
+      expect(occurrences(saved[pageIndex]!.text, original)).toBe(0)
+      expect(saved[pageIndex]!.objects.filter(object => object.kind === 'image')).toHaveLength(3)
+      const other = pageIndex === 0 ? 1 : 0
+      expect(occurrences(saved[other]!.text, `Native ${operator} page ${other + 1}`)).toBe(1)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test(`selecting and cancelling ordinary native PDF text preserves model, history and dirty state: page ${pageIndex + 1}`, async ({ page }) => {
+    const { workbench, errors } = await importFixture(page)
+    const paper = await currentPaper(page, workbench, pageIndex), before = await model(page, pageIndex)
+    const target = before.objects.find(object => object.kind === 'text' && object.text === `Native Tj page ${pageIndex + 1}`)
+    expect(target).toBeDefined()
+    await paper.click({ position: await objectPosition(paper, target!) })
+    await expect(paper).toHaveAttribute('data-pdf-selected-object', target!.id)
+    expect(await model(page, pageIndex)).toEqual(before)
+    await paper.dblclick({ position: await objectPosition(paper, target!) })
+    const input = paper.getByRole('textbox', { name: '编辑页内文字', exact: true })
+    await expect(input).toBeFocused()
+    await input.fill('Cancelled native text')
+    await input.press('Escape')
+    await expect(input).toBeHidden()
+    expect(await model(page, pageIndex)).toEqual(before)
+    await expect(page.locator('.file-context-status')).toHaveText('无未保存更改')
+    const saved = await reopen(page)
+    expect(occurrences(saved[pageIndex]!.text, target!.text)).toBe(1)
+    expect(occurrences(saved[pageIndex]!.text, 'Cancelled native text')).toBe(0)
+    expect(errors).toEqual([])
+  })
+
+  test(`editing one repeated Form invocation leaves its sibling and images intact: page ${pageIndex + 1}`, async ({ page }) => {
+    const { workbench, viewport, errors } = await importFixture(page)
+    const paper = await currentPaper(page, workbench, pageIndex), before = await model(page, pageIndex)
+    const forms = before.objects.filter(object => object.kind === 'text' && object.text === 'Shared form text')
+      .sort((a, b) => a.bounds[1] - b.bounds[1] || a.bounds[0] - b.bounds[0])
+    expect(forms).toHaveLength(2)
+    expect(forms[0]!.id).not.toBe(forms[1]!.id)
+    expect(forms[0]!.bounds).not.toEqual(forms[1]!.bounds)
+    await editNativeText(paper, forms[0]!, 'Edited form instance')
+    const edited = await model(page, pageIndex)
+    expect(edited.revision).toBe(before.revision + 1)
+    expect(edited.objects.find(object => object.id === forms[1]!.id)).toEqual(forms[1])
+    expect(edited.objects.filter(object => object.kind === 'image')).toEqual(before.objects.filter(object => object.kind === 'image'))
+    await viewport.press('ControlOrMeta+z')
+    expect((await model(page, pageIndex)).objects).toEqual(before.objects)
+    expect((await model(page, pageIndex)).canUndo).toBe(false)
+    await viewport.press('ControlOrMeta+y')
+    expect((await model(page, pageIndex)).objects).toEqual(edited.objects)
+    const saved = await reopen(page)
+    expect(saved[pageIndex]!.objects.filter(object => object.text === 'Shared form text')).toHaveLength(1)
+    expect(saved[pageIndex]!.objects.filter(object => object.text === 'Edited form instance')).toHaveLength(1)
+    expect(occurrences(saved[pageIndex]!.text, 'Shared form text')).toBe(1)
+    expect(occurrences(saved[pageIndex]!.text, 'Edited form instance')).toBe(1)
+    expect(saved[pageIndex]!.objects.filter(object => object.kind === 'image')).toHaveLength(3)
+    expect(saved[pageIndex === 0 ? 1 : 0]!.objects.filter(object => object.text === 'Shared form text')).toHaveLength(2)
+    expect(errors).toEqual([])
+  })
+}
+
+test('an ordinary native PDF image can be selected and dragged with one reversible edit and native reopen', async ({ page }) => {
+  const { workbench, viewport, errors } = await importFixture(page)
+  const paper = await currentPaper(page, workbench, 0), before = await model(page, 0)
+  const images = before.objects.filter(object => object.kind === 'image')
+    .sort((a, b) => (b.bounds[2] - b.bounds[0]) - (a.bounds[2] - a.bounds[0]))
+  expect(images).toHaveLength(3)
+  const target = images[0]!, position = await objectPosition(paper, target), box = (await paper.boundingBox())!
+  await paper.click({ position })
+  await expect(paper).toHaveAttribute('data-pdf-selected-object', target.id)
+  expect(await model(page, 0)).toEqual(before)
+  await page.mouse.move(box.x + position.x, box.y + position.y)
+  await page.mouse.down()
+  await page.mouse.move(box.x + position.x + 24, box.y + position.y + 16, { steps: 8 })
+  await page.mouse.up()
+  const edited = await model(page, 0), moved = edited.objects.find(object => object.id === target.id)!
+  expect(edited.revision).toBe(before.revision + 1)
+  expect(moved.bounds[0]).toBeCloseTo(target.bounds[0] + 24 / box.width, 3)
+  expect(moved.bounds[1]).toBeCloseTo(target.bounds[1] + 16 / box.height, 3)
+  expect(moved.image).toEqual(target.image)
+  expect(edited.objects.filter(object => object.id !== target.id)).toEqual(before.objects.filter(object => object.id !== target.id))
+  await viewport.press('ControlOrMeta+z')
+  expect((await model(page, 0)).objects).toEqual(before.objects)
+  expect((await model(page, 0)).canUndo).toBe(false)
+  await viewport.press('ControlOrMeta+y')
+  const saved = await reopen(page), savedImages = saved[0]!.objects.filter(object => object.kind === 'image')
+  expect(savedImages).toHaveLength(3)
+  expect(savedImages.filter(object => object.bounds.every((value, index) => Math.abs(value - moved.bounds[index]!) < 1e-5))).toHaveLength(1)
+  expect(savedImages.filter(object => object.bounds.every((value, index) => Math.abs(value - target.bounds[index]!) < 1e-5))).toHaveLength(0)
+  expect(errors).toEqual([])
+})
+
+test('permission denial keeps imported native text unchanged through Canvas and Facade entry points', async ({ page }) => {
+  const { workbench, errors } = await importFixture(page)
+  const paper = await currentPaper(page, workbench, 0), before = await model(page, 0)
+  const target = before.objects.find(object => object.text === 'Native Tj page 1')
+  expect(target).toBeDefined()
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    window.pdfNativeImportPermission = officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'edit')
+  })
+  try {
+    await paper.dblclick({ position: await objectPosition(paper, target!) })
+    await expect(paper.getByRole('textbox', { name: '编辑页内文字', exact: true })).toBeHidden()
+    const result = await evaluateWorkbench(page, ({ officeAPI }, id) => {
+      const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+      let error = ''
+      try { target.updateContentObject(id, { text: 'Forbidden edit' }) }
+      catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
+      return { allowed: pdf.can('edit'), error }
+    }, target!.id)
+    expect(result.allowed).toBe(false)
+    expect(result.error).toMatch(/permission/i)
+    expect(await model(page, 0)).toEqual(before)
+    await expect(page.locator('.file-context-status')).toHaveText('无未保存更改')
+  } finally {
+    await evaluateWorkbench(page, () => { window.pdfNativeImportPermission?.dispose(); delete window.pdfNativeImportPermission })
+  }
+  expect(errors).toEqual([])
+})
+
+test('a native PDF signature marker preserves the existing edit rejection and original model', async ({ page }) => {
+  const { workbench, errors } = await importFixture(page, true)
+  const paper = await currentPaper(page, workbench, 0), before = await model(page, 0)
+  const target = before.objects.find(object => object.text === 'Native Tj page 1')
+  expect(target).toBeDefined()
+  await paper.dblclick({ position: await objectPosition(paper, target!) })
+  await expect(paper.getByRole('textbox', { name: '编辑页内文字', exact: true })).toBeHidden()
+  const result = await evaluateWorkbench(page, ({ officeAPI }, id) => {
+    const pdf = officeAPI.getActivePdf()!
+    let error = ''
+    try { pdf.getPageByIndex(0)!.updateContentObject(id, { text: 'Signature-invalidating edit' }) }
+    catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
+    return { markerDetected: pdf.getInformation().source?.signed, allowed: pdf.can('edit'), error }
+  }, target!.id)
+  expect(result.markerDetected).toBe(true)
+  expect(result.allowed).toBe(false)
+  expect(result.error).toMatch(/digital signature/i)
+  expect(await model(page, 0)).toEqual(before)
+  await expect(page.locator('.file-context-status')).toHaveText('无未保存更改')
+  expect(errors).toEqual([])
+})

@@ -7,7 +7,7 @@ import type { RenderSurface } from '../../rendering/contracts.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
 import { interactionTint } from '../../rendering/interaction-colors.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
-import { pdfInlinePlacement } from './pdf-inline-record.ts'
+import { pdfInlineLineHeight, pdfInlinePlacement } from './pdf-inline-record.ts'
 import { hitPdfInlineCanvas, movePdfInlineCanvasCaret, pdfInlineCanvasCaret, pdfInlineCanvasGeometry,
   pdfInlineCanvasScene, pdfInlineLocalPoint, pdfInlineWord, type PdfInlineCaret } from './pdf-inline-canvas.ts'
 
@@ -29,6 +29,7 @@ const caretVisible = ref(true)
 const selection = shallowRef({ start: 0, end: 0, backward: false })
 const activeCaret = shallowRef<PdfInlineCaret>()
 let active = true
+let renderFrame: number | undefined
 let blinkTimer: ReturnType<typeof setInterval> | undefined
 let emittedSelection: { recordId?: string; start: number; end: number } | undefined
 let retainedRibbonFocus = false
@@ -39,7 +40,9 @@ let preferredAxis: number | undefined
 let press: { pointerId: number; anchor: number; recordId: string | undefined; value: string } | undefined
 const frame = computed(() => pdfInlinePlacement(props.object, props.bounds ?? [0, 0, 1, 1], props.width, props.height, props.pageRotation))
 const geometry = computed(() => pdfInlineCanvasGeometry(props.layout, frame.value.width, frame.value.height, props.object.direction))
-const canvasMode = computed(() => !!geometry.value && !!surface.value && !composing.value)
+// Pending glyphs describe the previous value. Keep Ant's current text and
+// native selection visible until the layout for this exact draft is ready.
+const canvasMode = computed(() => !!props.layoutCurrent && !!geometry.value && !!surface.value && !composing.value && !props.busy)
 const placement = computed<CSSProperties>(() => {
   const { object, scale } = props
   const box = frame.value
@@ -63,7 +66,7 @@ const appearance = computed<CSSProperties>(() => {
     height: `${(textBounds[3]! - textBounds[1]!) / (bounds[3]! - bounds[1]!) * 100}%` } : {}
   return { fontFamily: object.fontName, fontWeight: object.bold ? '700' : '400', fontStyle: object.italic ? 'italic' : 'normal',
     ...nativeArea,
-    lineHeight: `${(block?.style?.lineHeight ?? object.fontSize * 1.2) * props.scale}px`,
+    lineHeight: `${pdfInlineLineHeight(object, props.recordId, props.scale)}px`,
     padding: textBounds ? '0' : props.recordId ? cell ? `${padding.top * props.scale}px ${padding.right * props.scale}px ${padding.bottom * props.scale}px ${padding.left * props.scale}px` : '0' : `${Math.min(.18 * object.fontSize * props.scale, frame.value.width / 4, frame.value.height / 4)}px`,
     textIndent: `${(block?.style?.firstLineIndent ?? 0) * props.scale}px`,
     textDecoration: [object.underline ? 'underline' : '', object.strikeout ? 'line-through' : ''].filter(Boolean).join(' ') || 'none',
@@ -76,7 +79,10 @@ function captureSelection(): void {
   // Ant may still hold a rejected value until its controlled-value microtask.
   // Never send that value's range back into the retained document draft.
   if (!target || target.value !== props.value) return
-  selection.value = { start: target.selectionStart, end: target.selectionEnd, backward: target.selectionDirection === 'backward' }
+  const backward = target.selectionDirection === 'backward', previous = selection.value
+  if (previous.start !== target.selectionStart || previous.end !== target.selectionEnd || previous.backward !== backward) {
+    selection.value = { start: target.selectionStart, end: target.selectionEnd, backward }
+  }
   caretVisible.value = true
   const offset = selection.value.backward ? selection.value.start : selection.value.end
   if (activeCaret.value?.offset !== offset) activeCaret.value = undefined
@@ -250,13 +256,17 @@ function focusInput(): void {
 }
 function render(): void {
   const native = geometry.value, target = surface.value
-  if (!target || !native) return
+  if (!active || !canvasMode.value || !target || !native) return
   const range = selection.value, offset = range.backward ? range.start : range.end
   target.resize(native.width, native.height)
   target.render(pdfInlineCanvasScene(native, props.scale, { start: props.layoutCurrent ? range.start : 0, end: props.layoutCurrent ? range.end : 0,
     caret: pdfInlineCanvasCaret(native, offset, activeCaret.value), visible: focused.value && caretVisible.value && !!props.layoutCurrent && !props.busy },
   { background: props.transparentBacking ? 'transparent' : props.object.fill ? annotationHex(props.object.fill) : '#fff',
     selection: interactionTint(token.value.colorPrimary, .24), caret: token.value.colorText }))
+}
+function scheduleRender(): void {
+  if (renderFrame !== undefined || !active || !canvasMode.value) return
+  renderFrame = requestAnimationFrame(() => { renderFrame = undefined; render() })
 }
 onMounted(() => {
   const ownerDocument = host.value?.ownerDocument
@@ -267,16 +277,17 @@ onMounted(() => {
   const target = canvasHost.value
   if (target) void createRenderSurface(target, { preferredBackend: 'webgpu' }).then(created => {
     if (!active) { created.dispose(); return }
-    surface.value = created; render()
+    surface.value = created; scheduleRender()
   }).catch(() => { if (active) surface.value = undefined })
 })
 watch(() => props.focusVersion, focusInput)
-watch([geometry, selection, activeCaret, focused, caretVisible, () => props.layoutCurrent, () => props.busy, () => props.scale, () => props.object.fill, token], render)
+watch([geometry, selection, activeCaret, focused, caretVisible, canvasMode, () => props.scale, () => props.object.fill, token], scheduleRender, { flush: 'post' })
 watch([() => props.recordId, () => props.value, composing, () => props.busy], clearPress)
 watch(() => props.recordId, () => { inputType = undefined })
 watch(() => props.editorOwner, () => { retainedRibbonFocus = false; pointerOwner = undefined })
 onBeforeUnmount(() => {
   active = false; clearPress(); if (blinkTimer !== undefined) clearInterval(blinkTimer)
+  if (renderFrame !== undefined) cancelAnimationFrame(renderFrame)
   if (pointerOwnerTimer !== undefined) clearTimeout(pointerOwnerTimer)
   const ownerDocument = host.value?.ownerDocument
   ownerDocument?.removeEventListener('pointerdown', documentPointerDown, true)

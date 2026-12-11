@@ -246,6 +246,70 @@ fn native_zip_contains_real_tabs_and_no_writer_only_measurement_sidecar() {
 }
 
 #[test]
+fn cleared_page_stop_keeps_native_clear_and_actual_default_grid_destination() {
+    let mut input = model("😀Alpha\t12");
+    let body =
+        "<w:tabs><w:tab w:val=\"clear\" w:pos=\"4800\"/></w:tabs><w:spacing w:after=\"120\"/>";
+    input["blocks"][0]["metadata"]["source"] = json!({"details":{"sourceFormat":{
+        "version":1,"namespaces":{"w":WORD},
+        "propertiesXml":format!("<w:pPr xmlns:w=\"{WORD}\">{body}</w:pPr>")
+    }}});
+    packet(
+        &mut input,
+        json!([{"offset":7,"positionPx":96,"alignment":"left","leader":"none"}]),
+    );
+    let before = input.clone();
+    let mut metrics = Metrics::new(&input).expect("current default-grid packet");
+    let xml = properties(&mut metrics, &input, body).expect("default grid retains native clear");
+    let root =
+        source_xml::parse_xml(&xml, false).expect("measured paragraph properties remain XML");
+    let stops = root
+        .child("tabs")
+        .expect("clear and measured grid share a native tab owner")
+        .children()
+        .map(|node| {
+            (
+                node.attribute("pos"),
+                node.attribute("val"),
+                node.attribute("leader"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        stops,
+        [
+            (Some("1440"), Some("left"), Some("none")),
+            (Some("4800"), Some("clear"), None)
+        ]
+    );
+    metrics
+        .finish()
+        .expect("current default-grid owner is written");
+    let (bytes, _) = crate::export_docx_bytes(&input.to_string())
+        .expect("cleared directory separator writes a native DOCX");
+    let xml = part(&bytes, "word/document.xml");
+    let document = source_xml::parse_xml(&xml, true).expect("native directory remains XML");
+    let tabs = document
+        .child("body")
+        .and_then(|body| body.child("p"))
+        .and_then(|paragraph| paragraph.child("pPr"))
+        .and_then(|properties| properties.child("tabs"))
+        .expect("native directory has both grid and clear stops");
+    assert_eq!(
+        tabs.children()
+            .map(|node| (node.attribute("pos"), node.attribute("val")))
+            .collect::<Vec<_>>(),
+        [(Some("1440"), Some("left")), (Some("4800"), Some("clear"))]
+    );
+    assert_eq!(xml.matches("<w:tab/>").count(), 1);
+    assert!(
+        xml.contains("😀Alpha"),
+        "native output retains UTF-16 heading text"
+    );
+    assert_eq!(input, before);
+}
+
+#[test]
 fn tracked_paragraph_format_keeps_its_own_previous_stops() {
     let mut input = model("3.\t😀Alpha\t12");
     input["metadata"] = json!({"documentRevisions":{"version":1,"tracking":true,"changes":[],"unresolved":[],"paragraphFormats":[{

@@ -248,10 +248,13 @@ export function previewContentObjectTransform(page: Pick<PdfPage, 'rotation'>, o
 
 /** Stored bounds stay in the page rotation where the object was authored. */
 export function storedContentObjects(page: PdfPage, source: readonly NativePdfContentObject[]): readonly PdfContentObject[] {
-  if (page.contentObjects !== undefined) return page.contentObjects
-  return source.map(({ sourceIndex: _source, rotation, basisRotation, ...object }) => ({
+  if (page.contentObjects !== undefined && page.sourceContentObjectIds !== undefined) return page.contentObjects
+  const objects = source.map(({ sourceIndex: _source, rotation, basisRotation, ...object }) => ({
     ...object, basisRotation: basisRotation ?? rotation,
   }))
+  if (page.contentObjects === undefined) return objects
+  const authored = new Set(page.contentObjects.map(object => object.id))
+  return [...objects.filter(object => object.id.startsWith('native-') && !authored.has(object.id)), ...page.contentObjects]
 }
 
 export function visibleContentObjects(page: PdfPage, source: readonly NativePdfContentObject[]): readonly PdfContentObject[] {
@@ -263,6 +266,11 @@ export function visibleContentObjects(page: PdfPage, source: readonly NativePdfC
 export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
   let count = 0, bytes = 0
   for (const page of pages) {
+    if (page.sourceContentObjectIds !== undefined && (!Array.isArray(page.sourceContentObjectIds)
+      || page.sourceContentObjectIds.length > MAX_PAGE_CONTENT_OBJECTS || !page.sourceContentObjectIds.every(contentObjectId)
+      || new Set(page.sourceContentObjectIds).size !== page.sourceContentObjectIds.length)) {
+      throw new TypeError('Invalid PDF source content identities.')
+    }
     const objects = page.contentObjects
     if (!objects) continue
     count += objects.length

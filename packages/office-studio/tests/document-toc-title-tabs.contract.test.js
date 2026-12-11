@@ -61,6 +61,51 @@ test('every preserved title tab follows the native default grid while marker and
   assert.deepEqual(model, before)
 })
 
+for (const table of [false, true]) test(`a cleared ${table ? 'cell' : 'body'} page separator keeps its native default grid, caret, hit and writer destination`, () => {
+  for (const [twips, expected] of [[720, 96], [450, 60], [undefined, 72]]) for (const typed of [false, true]) {
+    const stops = [{ alignment: 'right', positionTwips: 4800, leader: 'dot' }, { alignment: 'clear', positionTwips: 4800 }]
+    const { model, entry } = fixture('😀Alpha\t9', stops, table)
+    model.metadata.source = twips === undefined ? {} : { defaultTabStopTwips: twips }
+    if (typed) {
+      delete entry.metadata.documentToc.numberingTabContext
+      entry.metadata.source.details.officeParagraphTabs = { version: 1, direction: 'ltr', stops }
+    }
+    const before = structuredClone(model), tabs = documentTocTitleTabs(entry, documentTocDefaultTabStop(model))
+    assert.deepEqual([...tabs.offsets], [7]); assert.deepEqual(tabs.grid.nativeStops, [])
+    const layout = layoutDocument(model, measurer)
+    const line = layout.lines.find(line => (line.target.cellBlockId ?? line.target.blockId) === entry.id)
+    const tab = line.glyphs.find(glyph => glyph.offset === 7), origin = line.x + line.paragraphOriginXOffset
+    assert.equal(tab.end, 8); assert.equal(tab.tab.positionPx, expected); assert.equal(tab.tab.alignment, 'left'); assert.equal(tab.tab.leader, 'none')
+    close(tab.x + tab.width - origin, expected)
+    close(caretRect(layout, { ...line.target, offset: 8 }).x, tab.x + tab.width)
+    const hit = hitTestDocument(layout, tab.x + tab.width * 3 / 4, line.y + line.height / 2)
+    assert.equal(hit.offset, 8); assert.equal(hit.cellBlockId ?? hit.blockId, entry.id)
+    assert.deepEqual(documentTocTabExportEntries(model, layout, budget)[0].stops,
+      [{ offset: 7, positionPx: expected, alignment: 'left', leader: 'none' }])
+    assert.deepEqual(model, before)
+  }
+})
+
+test('a later clear or supported declaration hides unsupported old tab fields while unsupported final fields remain unresolved', () => {
+  const { model, entry } = fixture('Alpha\t9', [{ alignment: 'unsupported', positionTwips: 1200, leader: 'heavy' },
+    { alignment: 'clear', positionTwips: 1200 }])
+  const before = structuredClone(model), cleared = documentTocTitleTabs(entry, 48)
+  assert.deepEqual([...cleared.offsets], [5]); assert.deepEqual(cleared.grid.nativeStops, [])
+  assert.deepEqual(documentTocTabExportEntries(model, layoutDocument(model, measurer), budget)[0].stops,
+    [{ offset: 5, positionPx: 48, alignment: 'left', leader: 'none' }])
+  assert.deepEqual(model, before)
+  entry.metadata.source.details.style.tabStops.push({ alignment: 'left', positionTwips: 1200, leader: 'hyphen' })
+  const restored = structuredClone(model)
+  assert.deepEqual(documentTocTabExportEntries(model, layoutDocument(model, measurer), budget)[0].stops,
+    [{ offset: 5, positionPx: 80, alignment: 'left', leader: 'dashes' }])
+  assert.deepEqual(model, restored)
+  entry.metadata.source.details.style.tabStops.push({ alignment: 'unsupported', positionTwips: 1200 })
+  const unsupported = structuredClone(model)
+  assert.equal(documentTocTitleTabs(entry, 48), undefined)
+  assert.throws(() => documentTocTabExportEntries(model, layoutDocument(model, measurer), budget), error => error.code === 'COMPUTE_TASK_FAILED')
+  assert.deepEqual(model, unsupported)
+})
+
 for (const table of [false, true]) test(`native ${table ? 'cell' : 'body'} title tabs retain center and decimal anchors in the writer packet`, () => {
   const { model, entry } = fixture('3.\tA\tBeta\t12.5\t9', [
     { alignment: 'left', positionTwips: 660 }, { alignment: 'center', positionTwips: 1800, leader: 'dot' },
@@ -119,6 +164,20 @@ test('a fragment after a drawing keeps the column grid and actual page destinati
   const title = line.glyphs.find(glyph => glyph.offset === 4), page = line.glyphs.find(glyph => glyph.offset === 6)
   close(title.x + title.width - left, 144); assert.equal(title.tab.positionPx, 144)
   close(page.x + page.width + 8 - left, 360); assert.equal(page.tab.positionPx, 360)
+  assert.deepEqual(entry, before)
+})
+
+test('a cleared page separator after a drawing continues the physical column default grid', () => {
+  const { entry } = fixture('ABC\t9', [{ alignment: 'right', positionTwips: 4800, leader: 'dot' },
+    { alignment: 'clear', positionTwips: 4800 }]), before = structuredClone(entry), left = 173
+  const bands = [{ x: left + 100, y: 20, width: 260, height: 24 }]
+  const row = measureDocumentImageTextRow(entry, undefined, 360, bands, measurer,
+    { tocDefaultTabStop: 48 }, undefined, 1, 3, 1000, false, left)
+  assert.equal(row.complete, true); assert.equal(row.nextOffset, 5)
+  const line = positionLine(row.fragments[0].raw, { blockId: entry.id }, bands[0].x, 20, 260, row.height, 0, 'left', false)
+  const tab = line.glyphs.find(glyph => glyph.offset === 3)
+  assert.equal(tab.tab.positionPx, 144); assert.equal(tab.tab.alignment, 'left'); assert.equal(tab.tab.leader, 'none')
+  close(tab.x + tab.width - left, 144)
   assert.deepEqual(entry, before)
 })
 

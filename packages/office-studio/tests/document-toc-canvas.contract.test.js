@@ -108,6 +108,50 @@ test('a native cleared tab does not limit a regenerated marker or replace its na
   }
 })
 
+test('page destinations use the last native declaration at one position without reviving cleared or unsupported stops', () => {
+  const cases = [
+    { replacements: [{ alignment: 'clear' }], stops: undefined },
+    { replacements: [{ alignment: 'right', clear: true }], stops: undefined },
+    { replacements: [{ alignment: 'left' }], stops: undefined },
+    { replacements: [{ alignment: 'right', leader: 'unsupported' }], stops: undefined },
+    { replacements: [{ alignment: 'right', leader: 'hyphen' }], stops: [{ right: 320, leader: 'dashes' }] },
+    { replacements: [{ alignment: 'clear' }, { alignment: 'right', leader: 'underscore' }], stops: [{ right: 320, leader: 'underline' }] },
+  ]
+  for (const { replacements, stops } of cases) {
+    const entry = createParagraph('Alpha\t9')
+    entry.metadata.documentToc = { id: 'toc', role: 'entry', options: { ...DEFAULT_DOCUMENT_TOC_OPTIONS } }
+    entry.metadata.source = { details: { style: { tabStops: [{ alignment: 'right', positionTwips: 4800, leader: 'dot' },
+      ...replacements.map(stop => ({ ...stop, positionTwips: 4800 }))] } } }
+    setDocumentTextFields(entry, [{ id: 'page', field: 'PAGEREF', startOffset: 6, endOffset: 7, cachedResult: '9' }])
+    const before = structuredClone(entry)
+    assert.deepEqual(documentTocPageTab(entry), stops && { offset: 5, stops })
+    assert.deepEqual(entry, before)
+  }
+})
+
+test('marker destinations discard a same-position old left stop before applying named-style or replacement destinations', () => {
+  const cases = [
+    { replacements: [{ alignment: 'right' }], right: 64 },
+    { replacements: [{ alignment: 'clear' }], right: 64 },
+    { replacements: [{ alignment: 'left', clear: true }], right: 64 },
+    { replacements: [{ alignment: 'center' }], right: 64 },
+    { replacements: [{ alignment: 'clear' }, { alignment: 'left' }], right: 80 },
+  ]
+  for (const { replacements, right } of cases) {
+    const entry = createParagraph('3.\tAlpha\t9')
+    entry.metadata.documentToc = { id: 'toc', role: 'entry', numberingText: '3.', native: { fieldId: 'native-toc' },
+      options: { ...DEFAULT_DOCUMENT_TOC_OPTIONS }, numberingTabContext: { resetEntryParagraphFormatting: true, resolvedParagraphFormatting: true } }
+    entry.metadata.source = { details: { style: { tabStops: [{ alignment: 'left', positionTwips: 1200 },
+      { alignment: 'right', positionTwips: 4800 }, ...replacements.map(stop => ({ ...stop, positionTwips: 1200 }))] } } }
+    setDocumentTextFields(entry, [{ id: 'page', field: 'PAGEREF', startOffset: 9, endOffset: 10, cachedResult: '9' }])
+    const before = structuredClone(entry)
+    assert.deepEqual(documentTocEntryTab(entry, measurer, 360, { titleTabOffsets: [64] }),
+      { offset: 2, right, leader: 'none', alignment: 'left' })
+    assert.deepEqual(documentTocPageTab(entry), { offset: 8, stops: [{ right: 320, leader: 'none' }] })
+    assert.deepEqual(entry, before)
+  }
+})
+
 test('Canvas reads the current typed native hanging-tab flag before cached entry context', () => {
   const { model, entries } = fixture({ labels: ['Alpha'] }), entry = entries[0]
   entry.runs = [createRun('3.\tAlpha\t9')]
@@ -267,14 +311,26 @@ test('a native right stop uses twips from the column origin, including a retaine
 })
 
 test('unsupported native stop data is retained and does not turn into a configured dot leader', () => {
-  for (const stop of [{ alignment: 'right', leader: 'heavy', positionTwips: 4800 }, { alignment: 'left', leader: 'dot', positionTwips: 4800 },
-    { alignment: 'right', leader: 'dot', positionTwips: -1 }, { alignment: 'right', leader: 'dot', positionTwips: 4800.5 },
-    { alignment: 'right', leader: 'dot', positionTwips: 4800, clear: true }]) {
+  for (const stop of [{ alignment: 'right', leader: 'heavy', positionTwips: 4800 },
+    { alignment: 'right', leader: 'dot', positionTwips: -1 }, { alignment: 'right', leader: 'dot', positionTwips: 4800.5 }]) {
     const { model, entries } = fixture({ labels: ['Alpha'] }), entry = entries[0]
     entry.metadata.source = { details: { style: { tabStops: [stop] }, xml: '<w:tabs/>' } }
     const before = structuredClone(model)
     assert.equal(documentTocPageTab(entry), undefined)
     assert.ok(layoutDocument(model, measurer).lines.filter(line => line.target.blockId === entry.id).flatMap(line => line.glyphs).every(glyph => !glyph.tab))
+    assert.deepEqual(model, before)
+  }
+})
+
+test('a cleared page separator and a retained left stop use the native grid rather than the configured page leader', () => {
+  for (const [stop, position, leader] of [[{ alignment: 'right', leader: 'dot', clear: true }, 72, 'none'],
+    [{ alignment: 'left', leader: 'hyphen' }, 320, 'dashes']]) {
+    const { model, entries } = fixture({ labels: ['Alpha'] }), entry = entries[0]
+    entry.metadata.source = { details: { style: { tabStops: [{ ...stop, positionTwips: 4800 }] } } }
+    const before = structuredClone(model), layout = layoutDocument(model, measurer), { line, glyph } = pageTab(layout, entry)
+    assert.equal(documentTocPageTab(entry), undefined)
+    assert.equal(glyph.tab.alignment, 'left'); assert.equal(glyph.tab.positionPx, position); assert.equal(glyph.tab.leader, leader)
+    close(glyph.x + glyph.width, columnFor(layout, line).x + position)
     assert.deepEqual(model, before)
   }
 })

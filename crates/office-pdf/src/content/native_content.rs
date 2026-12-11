@@ -1,0 +1,1146 @@
+//! Editable targets in ordinary PDF content streams. Source identities include
+//! every painted Form instance; reading-order text spans cannot identify those
+//! operations. Rewriting clones only the selected instance's resource branch.
+use std::collections::{BTreeMap, BTreeSet};
+
+use lopdf::content::{Content, Operation};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use pdf_oxide::fonts::FontInfo;
+
+use crate::content::content_images::{NativeImage, PdfContentImageInfo, PdfContentImageSpec};
+use crate::content::content_objects::{
+    self, LayerChanges, PdfContentAlignment, PdfContentDirection,
+};
+use crate::content::content_objects::{PdfContentObjectKind, PdfContentObjectSpec};
+use crate::content::native_fonts::NativeFonts;
+use crate::content::text_style::PdfTextBaseline;
+use crate::document::page_boxes;
+use crate::document::page_tree::{self, PdfError};
+
+const MAX_FORM_DEPTH: usize = 8;
+const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_OPERATIONS: usize = 262_144;
+const SOURCE_KEY: &[u8] = b"OfficeViewerNativeSource";
+const OPERATIONS_KEY: &[u8] = b"OfficeViewerNativeOperations";
+const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SourcePath {
+    root: String,
+    operations: Vec<u32>,
+}
+
+impl SourcePath {
+    fn child(&self, operation: u32) -> Self {
+        let mut result = self.clone();
+        result.operations.push(operation);
+        result
+    }
+
+    fn id(&self, kind: &str) -> String {
+        let indices = self
+            .operations
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        format!("native-{kind}-{}-{indices}", self.root)
+    }
+
+    fn contains(&self, other: &Self) -> bool {
+        self.root == other.root && other.operations.starts_with(&self.operations)
+    }
+}
+
+pub(super) struct SourceOperation {
+    path: SourcePath,
+    replacement: Vec<Operation>,
+}
+
+pub(super) struct NativeTarget {
+    pub(super) object: PdfContentObjectSpec,
+    pub(super) image: Option<NativeImage>,
+    sources: Vec<SourceOperation>,
+}
+
+/// Only targets that actually changed are promoted into the author layer.
+/// Unchanged targets retain their original font, clipping and paint operations.
+pub(super) fn same_object(left: &PdfContentObjectSpec, right: &PdfContentObjectSpec) -> bool {
+    fn same_value(left: &serde_json::Value, right: &serde_json::Value) -> bool {
+        match (left, right) {
+            (serde_json::Value::Number(left), serde_json::Value::Number(right)) => {
+                match (left.as_f64(), right.as_f64()) {
+                    (Some(left), Some(right)) => {
+                        (left - right).abs() <= 1e-10 * left.abs().max(right.abs()).max(1.0)
+                    }
+                    _ => left == right,
+                }
+            }
+            (serde_json::Value::Array(left), serde_json::Value::Array(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| same_value(left, right))
+            }
+            (serde_json::Value::Object(left), serde_json::Value::Object(right)) => {
+                left.len() == right.len()
+                    && left.iter().all(|(key, left)| {
+                        right.get(key).is_some_and(|right| same_value(left, right))
+                    })
+            }
+            _ => left == right,
+        }
+    }
+    match (serde_json::to_value(left), serde_json::to_value(right)) {
+        (Ok(left), Ok(right)) => same_value(&left, &right),
+        _ => false,
+    }
+}
+
+fn multiply(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+fn point(matrix: [f64; 6], [x, y]: [f64; 2]) -> [f64; 2] {
+    [
+        matrix[0] * x + matrix[2] * y + matrix[4],
+        matrix[1] * x + matrix[3] * y + matrix[5],
+    ]
+}
+
+fn numeric(object: &Object) -> Option<f64> {
+    object
+        .as_float_f64()
+        .ok()
+        .filter(|number| number.is_finite() && number.abs() <= 1e12)
+}
+
+fn matrix(values: &[Object]) -> Option<[f64; 6]> {
+    if values.len() != 6 {
+        return None;
+    }
+    let mut result = [0.0; 6];
+    for (index, value) in values.iter().enumerate() {
+        result[index] = numeric(value)?;
+    }
+    Some(result)
+}
+
+fn child_dictionary<'doc>(
+    document: &'doc Document,
+    owner: &'doc Dictionary,
+    key: &[u8],
+) -> Option<&'doc Dictionary> {
+    owner.get_deref(key, document).ok()?.as_dict().ok()
+}
+
+struct RootStream<'doc> {
+    value: &'doc Object,
+    stream: &'doc Stream,
+    path: SourcePath,
+}
+
+fn roots(document: &Document, page: ObjectId) -> Result<Vec<RootStream<'_>>, PdfError> {
+    let overlay = content_objects::owned_streams(document, page)?;
+    let contents = content_objects::content_list(document, document.get_dictionary(page)?)?;
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut result = Vec::new();
+    for (index, value) in contents.into_iter().enumerate() {
+        let (id, object) = document.dereference(value)?;
+        if id.is_some() && id == overlay {
+            continue;
+        }
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        let token = stream
+            .dict
+            .get(SOURCE_KEY)
+            .and_then(Object::as_str)
+            .ok()
+            .filter(|bytes| bytes.len() <= 64 && bytes.iter().all(u8::is_ascii_alphanumeric))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                id.map_or_else(
+                    || format!("c{index}"),
+                    |(id, generation)| format!("s{id}g{generation}"),
+                )
+            });
+        let count = counts.entry(token.clone()).or_default();
+        let path = SourcePath {
+            root: format!("{token}r{count}"),
+            operations: Vec::new(),
+        };
+        *count += 1;
+        result.push(RootStream {
+            value,
+            stream,
+            path,
+        });
+    }
+    Ok(result)
+}
+
+fn operation_ids(stream: &Stream, count: usize) -> Result<Vec<Option<u32>>, PdfError> {
+    if let Ok(value) = stream.dict.get(OPERATIONS_KEY) {
+        let values = value.as_array()?;
+        if values.len() != count {
+            return Err(PdfError::Invalid(
+                "Invalid native PDF operation identity map",
+            ));
+        }
+        return values
+            .iter()
+            .map(|value| match value.as_i64()? {
+                -1 => Ok(None),
+                value => u32::try_from(value)
+                    .map(Some)
+                    .map_err(|_| PdfError::Invalid("Invalid native PDF operation identity")),
+            })
+            .collect();
+    }
+    (0..count)
+        .map(|index| u32::try_from(index).map(Some).map_err(|_| PdfError::Limit))
+        .collect()
+}
+
+fn decode(stream: &Stream, remaining: &mut usize) -> Result<Content, PdfError> {
+    let bytes = stream.decompressed_content_with_limit(*remaining)?;
+    *remaining = remaining.checked_sub(bytes.len()).ok_or(PdfError::Limit)?;
+    let content = Content::decode(&bytes)?;
+    if content.operations.len() > MAX_OPERATIONS {
+        return Err(PdfError::Limit);
+    }
+    *remaining = remaining
+        .checked_sub(content.operations.len().saturating_mul(64))
+        .ok_or(PdfError::Limit)?;
+    Ok(content)
+}
+
+#[derive(Clone)]
+struct GraphicsState {
+    transform: [f64; 6],
+    font: Vec<u8>,
+    font_size: f64,
+    char_spacing: f64,
+    word_spacing: f64,
+    scale: f64,
+    leading: f64,
+    rise: f64,
+    render_mode: i64,
+    color: [f64; 3],
+    editable: bool,
+}
+
+impl Default for GraphicsState {
+    fn default() -> Self {
+        Self {
+            transform: IDENTITY,
+            font: Vec::new(),
+            font_size: 0.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            scale: 100.0,
+            leading: 0.0,
+            rise: 0.0,
+            render_mode: 0,
+            color: [0.0; 3],
+            editable: true,
+        }
+    }
+}
+
+struct TextMatrices {
+    current: [f64; 6],
+    line: [f64; 6],
+    active: bool,
+    known: bool,
+}
+
+impl Default for TextMatrices {
+    fn default() -> Self {
+        Self {
+            current: IDENTITY,
+            line: IDENTITY,
+            active: false,
+            known: true,
+        }
+    }
+}
+
+impl TextMatrices {
+    fn next_line(&mut self, x: f64, y: f64) {
+        self.line = multiply(self.line, [1.0, 0.0, 0.0, 1.0, x, y]);
+        self.current = self.line;
+        self.known = true;
+    }
+}
+
+struct DecodedText {
+    text: String,
+    advance: f64,
+    ascent: f64,
+    descent: f64,
+    name: String,
+    bold: bool,
+    italic: bool,
+}
+
+fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Option<DecodedText> {
+    if font.wmode != 0 || !font.best_mapping_provenance().is_from_file() {
+        return None;
+    }
+    let composite = font.subtype == "Type0";
+    let mut text = String::new();
+    let mut advance = 0.0;
+    for item in items {
+        if let Some(value) = numeric(item) {
+            advance -= value * state.font_size * state.scale / 100_000.0;
+            continue;
+        }
+        let bytes = item.as_str().ok()?;
+        if composite && bytes.len() % 2 != 0 {
+            return None;
+        }
+        for chunk in bytes.chunks(if composite { 2 } else { 1 }) {
+            let code = if composite {
+                u16::from_be_bytes([chunk[0], chunk[1]])
+            } else {
+                u16::from(chunk[0])
+            };
+            let decoded = if composite {
+                // A Type0 source code is not Unicode. An exact ToUnicode entry
+                // is required until a source CID/CMap adapter is available.
+                font.to_unicode
+                    .as_ref()?
+                    .get()?
+                    .get(&u32::from(code))?
+                    .into_owned()
+            } else {
+                font.char_to_unicode(u32::from(code))?
+            };
+            if decoded.contains('\u{fffd}') || decoded.chars().any(|ch| ch.is_control()) {
+                return None;
+            }
+            text.push_str(&decoded);
+            // The PDF default /DW is 1000. The extractor's fallback heuristic
+            // cannot be used to suppress source text with an exact advance.
+            let width = if composite {
+                font.cid_widths
+                    .as_ref()
+                    .and_then(|widths| widths.get(&code))
+                    .copied()
+                    .unwrap_or(if font.has_explicit_dw {
+                        font.cid_default_width
+                    } else {
+                        1000.0
+                    })
+            } else {
+                font.get_glyph_width(code)
+            };
+            advance += (f64::from(width) * f64::from(font.font_matrix_a) * state.font_size
+                + state.char_spacing
+                + if chunk.len() == 1 && chunk[0] == 32 {
+                    state.word_spacing
+                } else {
+                    0.0
+                })
+                * state.scale
+                / 100.0;
+        }
+    }
+    if text.len() > 65_536 || !advance.is_finite() {
+        return None;
+    }
+    let lower = font.base_font.to_ascii_lowercase();
+    Some(DecodedText {
+        text,
+        advance,
+        ascent: f64::from(font.ascent),
+        descent: f64::from(font.descent),
+        name: font.base_font.clone(),
+        bold: font.font_weight.is_some_and(|value| value >= 700) || lower.contains("bold"),
+        italic: font.flags.is_some_and(|flags| flags & 64 != 0)
+            || lower.contains("italic")
+            || lower.contains("oblique"),
+    })
+}
+
+struct PageReader<'doc, 'fonts> {
+    document: &'doc Document,
+    fonts: &'fonts mut NativeFonts,
+    box_: [f64; 4],
+    rotation: i32,
+    unit: f64,
+    remaining: usize,
+    targets: Vec<NativeTarget>,
+    incomplete: bool,
+    active_forms: BTreeSet<ObjectId>,
+}
+
+impl PageReader<'_, '_> {
+    fn object(
+        &self,
+        kind: PdfContentObjectKind,
+        path: &SourcePath,
+        transform: [f64; 6],
+        rect: [f64; 4],
+    ) -> Option<PdfContentObjectSpec> {
+        let [left, bottom, right, top] = rect;
+        let center = page_boxes::screen_point(
+            self.box_,
+            self.rotation,
+            point(transform, [(left + right) / 2.0, (bottom + top) / 2.0]),
+        );
+        let x_length = transform[0].hypot(transform[1]);
+        let y_length = transform[2].hypot(transform[3]);
+        if x_length <= 1e-9
+            || y_length <= 1e-9
+            || (transform[0] * transform[2] + transform[1] * transform[3]).abs()
+                > x_length * y_length * 1e-5
+        {
+            return None;
+        }
+        let raw_w = self.box_[2] - self.box_[0];
+        let raw_h = self.box_[3] - self.box_[1];
+        let (display_w, display_h) = if self.rotation % 180 == 90 {
+            (raw_h, raw_w)
+        } else {
+            (raw_w, raw_h)
+        };
+        let width = (right - left).abs() * x_length;
+        let height = (top - bottom).abs() * y_length;
+        let origin =
+            page_boxes::screen_point(self.box_, self.rotation, point(transform, [0.0, 0.0]));
+        let baseline =
+            page_boxes::screen_point(self.box_, self.rotation, point(transform, [1.0, 0.0]));
+        let angle = ((baseline[1] - origin[1]) * display_h)
+            .atan2((baseline[0] - origin[0]) * display_w)
+            .to_degrees()
+            .rem_euclid(360.0);
+        let bounds = [
+            center[0] - width / display_w / 2.0,
+            center[1] - height / display_h / 2.0,
+            center[0] + width / display_w / 2.0,
+            center[1] + height / display_h / 2.0,
+        ];
+        if width <= 1e-8
+            || height <= 1e-8
+            || !bounds
+                .iter()
+                .all(|value| value.is_finite() && value.abs() <= 1e6)
+        {
+            return None;
+        }
+        Some(PdfContentObjectSpec {
+            id: path.id(if kind == PdfContentObjectKind::Image {
+                "image"
+            } else {
+                "text"
+            }),
+            kind,
+            bounds,
+            angle,
+            fill: None,
+            stroke: None,
+            line_width: 1.0,
+            text: String::new(),
+            font_name: "Helvetica".into(),
+            font_size: 12.0,
+            auto_fit: None,
+            auto_fit_min_height: None,
+            horizontal_scale: None,
+            char_spacing: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikeout: false,
+            baseline: PdfTextBaseline::Normal,
+            text_background_color: None,
+            text_color: [0.0; 3],
+            alignment: PdfContentAlignment::Left,
+            wrap: false,
+            direction: PdfContentDirection::Ltr,
+            flip_x: false,
+            flip_y: false,
+            basis_rotation: Some(self.rotation),
+            image: None,
+            divider_style: None,
+            body: None,
+            word_art: None,
+            chart: None,
+        })
+    }
+
+    fn add(&mut self, target: NativeTarget) -> Result<(), PdfError> {
+        if let Some(previous) = self.targets.last_mut() {
+            let a = &previous.object;
+            let b = &target.object;
+            let first = &previous.sources[0].path;
+            let last = &target.sources[0].path;
+            let width = if self.rotation % 180 == 90 {
+                self.box_[3] - self.box_[1]
+            } else {
+                self.box_[2] - self.box_[0]
+            } * self.unit;
+            let height = if self.rotation % 180 == 90 {
+                self.box_[2] - self.box_[0]
+            } else {
+                self.box_[3] - self.box_[1]
+            } * self.unit;
+            let gap = (b.bounds[0] - a.bounds[2]) * width;
+            if a.kind == PdfContentObjectKind::Text
+                && b.kind == a.kind
+                && a.angle.abs() < 1e-5
+                && b.angle.abs() < 1e-5
+                && a.font_name == b.font_name
+                && a.font_size == b.font_size
+                && a.bold == b.bold
+                && a.italic == b.italic
+                && a.text_color == b.text_color
+                && a.horizontal_scale == b.horizontal_scale
+                && a.char_spacing == b.char_spacing
+                && first.root == last.root
+                && first.operations[..first.operations.len() - 1]
+                    == last.operations[..last.operations.len() - 1]
+                && (a.bounds[1] - b.bounds[1]).abs() * height < a.font_size * 0.1
+                && gap >= -a.font_size * 0.1
+                && gap < a.font_size * 0.6
+                && a.text.len() + b.text.len() + 1 <= 65_536
+            {
+                if gap > a.font_size * 0.2
+                    && !previous.object.text.ends_with(' ')
+                    && !b.text.starts_with(' ')
+                {
+                    previous.object.text.push(' ');
+                }
+                previous.object.text.push_str(&b.text);
+                previous.object.bounds[2] = previous.object.bounds[2].max(b.bounds[2]);
+                previous.object.bounds[3] = previous.object.bounds[3].max(b.bounds[3]);
+                previous.sources.extend(target.sources);
+                return Ok(());
+            }
+        }
+        if self.targets.len() >= 8192 {
+            // The source remains readable and authoritative after the editable
+            // inventory fills. A later edit must not discard the unlisted tail.
+            self.incomplete = true;
+            return Ok(());
+        }
+        self.targets.push(target);
+        Ok(())
+    }
+
+    fn show(
+        &mut self,
+        operation: &Operation,
+        path: Option<SourcePath>,
+        resources: &Dictionary,
+        state: &mut GraphicsState,
+        text: &mut TextMatrices,
+    ) -> Result<(), PdfError> {
+        let operands = &operation.operands;
+        let mut prefix = Vec::new();
+        if operation.operator == "\"" {
+            let [word, character, _] = operands.as_slice() else {
+                text.known = false;
+                return Ok(());
+            };
+            let (Some(word), Some(character)) = (numeric(word), numeric(character)) else {
+                text.known = false;
+                return Ok(());
+            };
+            state.word_spacing = word;
+            state.char_spacing = character;
+            prefix.push(Operation::new("Tw", vec![word.into()]));
+            prefix.push(Operation::new("Tc", vec![character.into()]));
+        }
+        if matches!(operation.operator.as_str(), "'" | "\"") {
+            text.next_line(0.0, -state.leading);
+            prefix.push(Operation::new("T*", Vec::new()));
+        }
+        let Some(font) = child_dictionary(self.document, resources, b"Font")
+            .and_then(|fonts| fonts.get_deref(&state.font, self.document).ok())
+            .and_then(|font| font.as_dict().ok())
+        else {
+            self.incomplete = true;
+            text.known = false;
+            return Ok(());
+        };
+        let items = if operation.operator == "TJ" {
+            operands
+                .first()
+                .and_then(|value| value.as_array().ok())
+                .map(Vec::as_slice)
+        } else {
+            operands
+                .get(if operation.operator == "\"" { 2 } else { 0 })
+                .map(std::slice::from_ref)
+        };
+        let decoded = match (self.fonts.get(self.document, font)?, items) {
+            (Some(font), Some(items)) => decode_text(font, state, items),
+            _ => None,
+        };
+        let Some(decoded) = decoded else {
+            self.incomplete = true;
+            text.known = false;
+            return Ok(());
+        };
+        let visible_text = text.active && state.render_mode != 3 && !decoded.text.trim().is_empty();
+        let mut emitted = false;
+        if text.active
+            && text.known
+            && state.editable
+            && state.render_mode == 0
+            && state.scale > 0.0
+            && decoded.advance > 0.0
+            && !decoded.text.trim().is_empty()
+            && let Some(path) = path
+        {
+            let transform = multiply(state.transform, text.current);
+            let font_size = state.font_size * transform[2].hypot(transform[3]) * self.unit;
+            if (1.0..=288.0).contains(&font_size)
+                && let Some(mut object) = self.object(
+                    PdfContentObjectKind::Text,
+                    &path,
+                    transform,
+                    [
+                        0.0,
+                        decoded.descent * state.font_size + state.rise,
+                        decoded.advance,
+                        decoded.ascent * state.font_size + state.rise,
+                    ],
+                )
+            {
+                let x_scale = transform[0].hypot(transform[1]);
+                let y_scale = transform[2].hypot(transform[3]);
+                object.text = decoded.text;
+                object.font_name = decoded.name;
+                object.font_size = font_size;
+                object.horizontal_scale = Some(state.scale * x_scale / y_scale);
+                object.char_spacing = Some(state.char_spacing * y_scale * self.unit);
+                object.bold = decoded.bold;
+                object.italic = decoded.italic;
+                object.text_color = state.color;
+                // Numeric-only TJ removes source text while preserving the exact
+                // text-matrix advance, including kerning and word/char spacing.
+                let shift = -decoded.advance * 100_000.0 / state.font_size / state.scale;
+                prefix.push(Operation::new(
+                    "TJ",
+                    vec![Object::Array(vec![shift.into()])],
+                ));
+                self.add(NativeTarget {
+                    object,
+                    image: None,
+                    sources: vec![SourceOperation {
+                        path,
+                        replacement: prefix,
+                    }],
+                })?;
+                emitted = true;
+            }
+        }
+        if visible_text && !emitted {
+            self.incomplete = true;
+        }
+        text.current = multiply(text.current, [1.0, 0.0, 0.0, 1.0, decoded.advance, 0.0]);
+        Ok(())
+    }
+
+    fn walk(
+        &mut self,
+        stream: &Stream,
+        path: &SourcePath,
+        resources: &Dictionary,
+        state: &mut GraphicsState,
+        text: &mut TextMatrices,
+        stack: &mut Vec<GraphicsState>,
+        depth: usize,
+    ) -> Result<(), PdfError> {
+        let content = decode(stream, &mut self.remaining)?;
+        let identities = operation_ids(stream, content.operations.len())?;
+        for (operation, identity) in content.operations.iter().zip(identities) {
+            let current = identity.map(|identity| path.child(identity));
+            let args = &operation.operands;
+            let first = args.first().and_then(numeric);
+            match operation.operator.as_str() {
+                "q" => {
+                    if stack.len() == 256 {
+                        return Err(PdfError::Limit);
+                    }
+                    stack.push(state.clone());
+                }
+                "Q" => {
+                    if let Some(previous) = stack.pop() {
+                        *state = previous;
+                    }
+                }
+                "cm" => {
+                    if let Some(matrix) = matrix(args) {
+                        state.transform = multiply(state.transform, matrix);
+                    } else {
+                        state.editable = false;
+                    }
+                }
+                "BT" => {
+                    *text = TextMatrices {
+                        active: true,
+                        ..TextMatrices::default()
+                    };
+                }
+                "ET" => text.active = false,
+                "Tm" => {
+                    if let Some(matrix) = matrix(args) {
+                        text.current = matrix;
+                        text.line = matrix;
+                        text.known = true;
+                    } else {
+                        text.known = false;
+                    }
+                }
+                "Td" | "TD" => {
+                    if let [x, y] = args.as_slice()
+                        && let (Some(x), Some(y)) = (numeric(x), numeric(y))
+                    {
+                        if operation.operator == "TD" {
+                            state.leading = -y;
+                        }
+                        text.next_line(x, y);
+                    }
+                }
+                "T*" => text.next_line(0.0, -state.leading),
+                "Tf" => {
+                    if let [name, size] = args.as_slice()
+                        && let (Ok(name), Some(size)) = (name.as_name(), numeric(size))
+                    {
+                        state.font = name.to_vec();
+                        state.font_size = size;
+                    }
+                }
+                "Tc" => {
+                    if let Some(value) = first {
+                        state.char_spacing = value;
+                    }
+                }
+                "Tw" => {
+                    if let Some(value) = first {
+                        state.word_spacing = value;
+                    }
+                }
+                "Tz" => {
+                    if let Some(value) = first {
+                        state.scale = value;
+                    }
+                }
+                "TL" => {
+                    if let Some(value) = first {
+                        state.leading = value;
+                    }
+                }
+                "Ts" => {
+                    if let Some(value) = first {
+                        state.rise = value;
+                    }
+                }
+                "Tr" => {
+                    if let Some(value) = args.first().and_then(|value| value.as_i64().ok()) {
+                        state.render_mode = value;
+                    }
+                }
+                "g" => {
+                    if let Some(value) = first {
+                        state.color = [value.clamp(0.0, 1.0); 3];
+                    }
+                }
+                "rg" => {
+                    if args.len() == 3 && args.iter().all(|value| numeric(value).is_some()) {
+                        state.color = [
+                            numeric(&args[0]).unwrap_or(0.0),
+                            numeric(&args[1]).unwrap_or(0.0),
+                            numeric(&args[2]).unwrap_or(0.0),
+                        ]
+                        .map(|value| value.clamp(0.0, 1.0));
+                    }
+                }
+                "k" => {
+                    if args.len() == 4
+                        && let Some(black) = numeric(&args[3])
+                    {
+                        state.color = [0, 1, 2].map(|index| {
+                            (1.0 - numeric(&args[index]).unwrap_or(0.0) - black).clamp(0.0, 1.0)
+                        });
+                    }
+                }
+                "cs" | "sc" | "scn" => state.editable = false,
+                "gs" => {
+                    if let Some(settings) = args
+                        .first()
+                        .and_then(|value| value.as_name().ok())
+                        .and_then(|name| {
+                            child_dictionary(self.document, resources, b"ExtGState")?
+                                .get_deref(name, self.document)
+                                .ok()
+                        })
+                        .and_then(|value| value.as_dict().ok())
+                    {
+                        if settings
+                            .get_deref(b"SMask", self.document)
+                            .is_ok_and(|value| value.as_name().ok() != Some(b"None"))
+                            || settings.get_deref(b"BM", self.document).is_ok_and(|value| {
+                                !matches!(value.as_name().ok(), Some(b"Normal" | b"Compatible"))
+                            })
+                            || settings
+                                .get_deref(b"ca", self.document)
+                                .ok()
+                                .and_then(numeric)
+                                .is_some_and(|value| value != 1.0)
+                        {
+                            state.editable = false;
+                        }
+                        // An ExtGState font has no resource alias. Until its
+                        // direct-font adapter is available, a later Tf must
+                        // establish the actual font instead of reusing an old one.
+                        if settings.has(b"Font") {
+                            state.font.clear();
+                        }
+                    }
+                }
+                "Tj" | "TJ" | "'" | "\"" => {
+                    self.show(operation, current, resources, state, text)?
+                }
+                "Do" => {
+                    let Some((id, object)) = args
+                        .first()
+                        .and_then(|value| value.as_name().ok())
+                        .and_then(|name| {
+                            child_dictionary(self.document, resources, b"XObject")?
+                                .get(name)
+                                .ok()
+                        })
+                        .and_then(|value| self.document.dereference(value).ok())
+                    else {
+                        continue;
+                    };
+                    let (Some(id), Object::Stream(child), Some(current)) = (id, object, current)
+                    else {
+                        continue;
+                    };
+                    match child
+                        .dict
+                        .get_deref(b"Subtype", self.document)
+                        .and_then(Object::as_name)
+                        .ok()
+                    {
+                        Some(b"Form") if depth < MAX_FORM_DEPTH && self.active_forms.insert(id) => {
+                            let resources =
+                                child_dictionary(self.document, &child.dict, b"Resources")
+                                    .unwrap_or(resources);
+                            let mut child_state = state.clone();
+                            if let Some(transform) = child
+                                .dict
+                                .get_deref(b"Matrix", self.document)
+                                .ok()
+                                .and_then(|value| value.as_array().ok())
+                                .and_then(|values| matrix(values))
+                            {
+                                child_state.transform = multiply(child_state.transform, transform);
+                            }
+                            self.walk(
+                                child,
+                                &current,
+                                resources,
+                                &mut child_state,
+                                &mut TextMatrices::default(),
+                                &mut Vec::new(),
+                                depth + 1,
+                            )?;
+                            self.active_forms.remove(&id);
+                        }
+                        Some(b"Image") if state.editable => {
+                            let extent = |key| {
+                                child
+                                    .dict
+                                    .get_deref(key, self.document)
+                                    .ok()?
+                                    .as_i64()
+                                    .ok()
+                                    .and_then(|value| u32::try_from(value).ok())
+                            };
+                            let (Some(width), Some(height)) = (extent(b"Width"), extent(b"Height"))
+                            else {
+                                self.incomplete = true;
+                                continue;
+                            };
+                            if width == 0
+                                || height == 0
+                                || u64::from(width) * u64::from(height) > 8_000_000
+                            {
+                                self.incomplete = true;
+                                continue;
+                            }
+                            if let Some(mut object) = self.object(
+                                PdfContentObjectKind::Image,
+                                &current,
+                                state.transform,
+                                [0.0, 0.0, 1.0, 1.0],
+                            ) {
+                                object.flip_y = state.transform[0] * state.transform[3]
+                                    - state.transform[1] * state.transform[2]
+                                    < 0.0;
+                                object.image = Some(PdfContentImageSpec {
+                                    asset_id: format!("native-image-{}g{}", id.0, id.1),
+                                    crop: [0.0, 0.0, 1.0, 1.0],
+                                    width: Some(width),
+                                    height: Some(height),
+                                    visual_signature: None,
+                                });
+                                self.add(NativeTarget {
+                                    object,
+                                    image: Some(NativeImage {
+                                        id,
+                                        info: PdfContentImageInfo { width, height },
+                                        orientation: 1,
+                                    }),
+                                    sources: vec![SourceOperation {
+                                        path: current,
+                                        replacement: Vec::new(),
+                                    }],
+                                })?;
+                            } else {
+                                self.incomplete = true;
+                            }
+                        }
+                        Some(b"Form" | b"Image") => self.incomplete = true,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn read_page(
+    document: &Document,
+    page: ObjectId,
+    rotation: Option<i32>,
+    working_bytes: usize,
+    fonts: &mut NativeFonts,
+) -> Result<Vec<NativeTarget>, PdfError> {
+    read_page_inventory(document, page, rotation, working_bytes, fonts).map(|(targets, _)| targets)
+}
+
+pub(super) fn read_page_inventory(
+    document: &Document,
+    page: ObjectId,
+    rotation: Option<i32>,
+    working_bytes: usize,
+    fonts: &mut NativeFonts,
+) -> Result<(Vec<NativeTarget>, bool), PdfError> {
+    let box_ = page_tree::visible_page_box(document, page)?;
+    let geometry = page_tree::page_geometry(document, page)?;
+    let empty = Dictionary::new();
+    let resources = content_objects::resources(document, page)?.unwrap_or(&empty);
+    let mut reader = PageReader {
+        document,
+        fonts,
+        box_,
+        rotation: rotation.unwrap_or(geometry.rotation),
+        unit: geometry.width / (box_[2] - box_[0]),
+        remaining: MAX_PAGE_BYTES.min(working_bytes / 4),
+        targets: Vec::new(),
+        incomplete: false,
+        active_forms: BTreeSet::new(),
+    };
+    let mut state = GraphicsState::default();
+    let mut text = TextMatrices::default();
+    let mut stack = Vec::new();
+    for root in roots(document, page)? {
+        reader.walk(
+            root.stream,
+            &root.path,
+            resources,
+            &mut state,
+            &mut text,
+            &mut stack,
+            0,
+        )?;
+    }
+    Ok((reader.targets, reader.incomplete))
+}
+
+struct SourceWriter<'doc, 'changes> {
+    document: &'doc Document,
+    changes: &'changes mut LayerChanges,
+    replacements: BTreeMap<SourcePath, Vec<Operation>>,
+    remaining: usize,
+}
+
+impl SourceWriter<'_, '_> {
+    fn affected(&self, path: &SourcePath) -> bool {
+        self.replacements
+            .keys()
+            .any(|candidate| path.contains(candidate))
+    }
+
+    fn rewrite(
+        &mut self,
+        stream: &Stream,
+        path: &SourcePath,
+        resources: &mut Dictionary,
+        depth: usize,
+    ) -> Result<Stream, PdfError> {
+        if depth > MAX_FORM_DEPTH {
+            return Err(PdfError::Limit);
+        }
+        let content = decode(stream, &mut self.remaining)?;
+        let identities = operation_ids(stream, content.operations.len())?;
+        let mut operations = Vec::new();
+        let mut output_ids = Vec::<Object>::new();
+        for (mut operation, identity) in content.operations.into_iter().zip(identities) {
+            let current = identity.map(|identity| path.child(identity));
+            if let Some(replacement) = current
+                .as_ref()
+                .and_then(|path| self.replacements.get(path))
+            {
+                for (index, item) in replacement.iter().enumerate() {
+                    operations.push(item.clone());
+                    output_ids.push(if index + 1 == replacement.len() {
+                        Object::Integer(i64::from(identity.unwrap_or(0)))
+                    } else {
+                        Object::Integer(-1)
+                    });
+                }
+                continue;
+            }
+            if operation.operator == "Do"
+                && let Some(current) = current
+                && self.affected(&current)
+            {
+                let name = operation
+                    .operands
+                    .first()
+                    .ok_or(PdfError::Invalid("Missing native PDF Form operand"))?
+                    .as_name()?;
+                let xobjects = child_dictionary(self.document, resources, b"XObject")
+                    .ok_or(PdfError::Invalid("Missing native PDF Form resources"))?;
+                let (_, child) = self.document.dereference(xobjects.get(name)?)?;
+                let child = child.as_stream()?;
+                if child.dict.get_deref(b"Subtype", self.document)?.as_name()? != b"Form" {
+                    return Err(PdfError::Invalid(
+                        "Native PDF source path no longer names a Form",
+                    ));
+                }
+                let child_resources =
+                    child_dictionary(self.document, &child.dict, b"Resources").unwrap_or(resources);
+                let mut child_resources = self.changes.copy_dictionary(child_resources, None)?;
+                let mut replacement =
+                    self.rewrite(child, &current, &mut child_resources, depth + 1)?;
+                replacement.dict.set("Resources", child_resources);
+                let id = self.changes.add_stream(replacement)?;
+                let mut xobjects = self.changes.copy_dictionary(xobjects, None)?;
+                let mut index = 0usize;
+                let name = loop {
+                    if index > 32_000 {
+                        return Err(PdfError::Limit);
+                    }
+                    let name = format!("OfficeViewerNativeForm{index}").into_bytes();
+                    if !xobjects.has(&name) {
+                        break name;
+                    }
+                    index += 1;
+                };
+                xobjects.set(name.clone(), id);
+                resources.set("XObject", xobjects);
+                operation.operands = vec![Object::Name(name)];
+            }
+            operations.push(operation);
+            output_ids.push(Object::Integer(identity.map_or(-1, i64::from)));
+        }
+        let bytes = Content { operations }.encode()?;
+        if bytes.len() > MAX_PAGE_BYTES {
+            return Err(PdfError::Limit);
+        }
+        let mut dictionary = self.changes.copy_dictionary(&stream.dict, None)?;
+        dictionary.remove(b"Filter");
+        dictionary.remove(b"DecodeParms");
+        dictionary.remove(b"Length");
+        dictionary.set(OPERATIONS_KEY.to_vec(), output_ids);
+        Ok(Stream::new(dictionary, bytes))
+    }
+}
+
+/// Replace a page-local source stream and each affected nested Form. Shared
+/// streams and resource dictionaries remain untouched for all other instances.
+pub(super) fn stage_source(
+    document: &Document,
+    page: ObjectId,
+    targets: &[NativeTarget],
+    promoted: &BTreeSet<&str>,
+    resources: &mut Dictionary,
+    changes: &mut LayerChanges,
+    working_bytes: usize,
+) -> Result<Option<Vec<Object>>, PdfError> {
+    let mut replacements = BTreeMap::new();
+    for target in targets {
+        if promoted.contains(target.object.id.as_str()) {
+            for source in &target.sources {
+                replacements.insert(source.path.clone(), source.replacement.clone());
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return Ok(None);
+    }
+    let mut writer = SourceWriter {
+        document,
+        changes,
+        replacements,
+        remaining: MAX_PAGE_BYTES.min(working_bytes / 4),
+    };
+    let mut changed = BTreeMap::<usize, Object>::new();
+    for root in roots(document, page)? {
+        if writer.affected(&root.path) {
+            let mut stream = writer.rewrite(root.stream, &root.path, resources, 0)?;
+            // Strip only the occurrence suffix; reuse on one page is counted by
+            // roots() again after export, without depending on new object IDs.
+            let token = root
+                .path
+                .root
+                .rsplit_once('r')
+                .map_or(root.path.root.as_str(), |(token, _)| token);
+            stream
+                .dict
+                .set(SOURCE_KEY.to_vec(), Object::string_literal(token));
+            let id = writer.changes.add_stream(stream)?;
+            changed.insert(
+                std::ptr::from_ref(root.value) as usize,
+                Object::Reference(id),
+            );
+        }
+    }
+    let original = content_objects::content_list(document, document.get_dictionary(page)?)?;
+    let mut result = Vec::with_capacity(original.len());
+    for value in original {
+        result.push(
+            changed
+                .remove(&(std::ptr::from_ref(value) as usize))
+                .unwrap_or_else(|| value.clone()),
+        );
+    }
+    Ok(Some(result))
+}
+
+#[cfg(test)]
+#[path = "native_content_tests.rs"]
+mod tests;

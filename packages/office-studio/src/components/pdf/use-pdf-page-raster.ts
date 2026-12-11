@@ -1,14 +1,15 @@
-import { onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import type { PdfAnnotationBounds } from '../../features/pdf/pdf-annotation-model.ts'
+import { pdfContentBodyBackdrop } from '../../features/pdf/pdf-content-text-preview.ts'
 
 export interface PdfPageRasterFrame { readonly canvas: HTMLCanvasElement; readonly version: number; readonly editingTextBoxId?: string; readonly editingContentObjectId?: string }
 interface FrameOwner {
   pdf: FPdf; page: PdfPage; owner: unknown; revision: number; dpi: number; includeAnnotations: boolean
-  editingTextBoxId?: string; editingContentObjectId?: string; editingContentObjectBody?: PdfStructuredContent; editingContentObjectBounds?: PdfAnnotationBounds; queue: PdfRasterQueue; document: Document
+  editingTextBoxId?: string; editingContentObjectId?: string; editingContentObjectBody?: PdfStructuredContent; editingBodyKey?: string; editingContentObjectBounds?: PdfAnnotationBounds; editingBoundsKey?: string; queue: PdfRasterQueue; document: Document
 }
 
 /** A page edit keeps the last visible frame until its replacement is complete. */
@@ -21,6 +22,14 @@ export function usePdfPageRaster(options: {
 }) {
   const frame = shallowRef<PdfPageRasterFrame>()
   const loading = ref(false), error = ref('')
+  const editingBodyKey = computed(() => {
+    const body = options.editingContentObjectBody?.()
+    return body === undefined ? undefined : JSON.stringify(pdfContentBodyBackdrop(body))
+  })
+  const editingBoundsKey = computed(() => {
+    const bounds = options.editingContentObjectBounds?.()
+    return bounds === undefined ? undefined : JSON.stringify(bounds)
+  })
   let canvas: HTMLCanvasElement | undefined, displayed: FrameOwner | undefined, rendered: FrameOwner | undefined
   let pending: AbortController | undefined, version = 0, disposed = false
 
@@ -37,7 +46,9 @@ export function usePdfPageRaster(options: {
     return { pdf: options.pdf(), page: options.page(), owner: options.owner(), revision: options.revision(),
       dpi: options.dpi(), editingTextBoxId: options.editingTextBoxId?.(), editingContentObjectId: options.editingContentObjectId?.(),
       editingContentObjectBody: options.editingContentObjectBody?.(),
+      editingBodyKey: editingBodyKey.value,
       editingContentObjectBounds: options.editingContentObjectBounds?.(),
+      editingBoundsKey: editingBoundsKey.value,
       includeAnnotations: options.includeAnnotations(), queue: options.queue(), document }
   }
 
@@ -45,8 +56,8 @@ export function usePdfPageRaster(options: {
     return !disposed && options.enabled() && context.pdf === options.pdf() && context.owner === options.owner()
       && context.editingTextBoxId === options.editingTextBoxId?.() && context.page === options.page() && context.revision === options.revision() && context.dpi === options.dpi()
       && context.editingContentObjectId === options.editingContentObjectId?.()
-      && context.editingContentObjectBody === options.editingContentObjectBody?.()
-      && context.editingContentObjectBounds === options.editingContentObjectBounds?.()
+      && context.editingBodyKey === editingBodyKey.value
+      && context.editingBoundsKey === editingBoundsKey.value
       && context.includeAnnotations === options.includeAnnotations() && context.queue === options.queue()
       && context.document === options.ownerDocument()
   }
@@ -76,14 +87,14 @@ export function usePdfPageRaster(options: {
 
   watch([options.pdf, options.page, options.owner, options.revision, options.dpi,
     options.includeAnnotations, options.queue, options.enabled, options.ownerDocument, () => options.editingTextBoxId?.(), () => options.editingContentObjectId?.(),
-    () => options.editingContentObjectBody?.(), () => options.editingContentObjectBounds?.()], (_value, _previous, cleanup) => {
+    () => editingBodyKey.value, () => editingBoundsKey.value], (_value, _previous, cleanup) => {
     const context = capture()
     if (!context || !owns(context)) { clear(); loading.value = false; error.value = ''; return }
     if (!compatible(context)) clear()
     // Unaffected immutable pages can reuse their frame across another page's edit.
     if (frame.value && rendered?.page === context.page && rendered.dpi === context.dpi && rendered.editingTextBoxId === context.editingTextBoxId
-      && rendered.editingContentObjectId === context.editingContentObjectId && rendered.editingContentObjectBody === context.editingContentObjectBody
-      && rendered.editingContentObjectBounds === context.editingContentObjectBounds) { loading.value = false; return }
+      && rendered.editingContentObjectId === context.editingContentObjectId && rendered.editingBodyKey === context.editingBodyKey
+      && rendered.editingBoundsKey === context.editingBoundsKey) { loading.value = false; return }
     const controller = new AbortController()
     const { signal } = controller
     pending = controller

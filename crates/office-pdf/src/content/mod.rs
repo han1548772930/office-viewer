@@ -6,6 +6,8 @@ pub(crate) mod content_image_extract;
 pub(crate) mod content_images;
 pub(crate) mod content_objects;
 pub(crate) mod divider;
+mod native_content;
+mod native_fonts;
 pub(crate) mod ocr;
 mod paragraph_spacing;
 pub(crate) mod search;

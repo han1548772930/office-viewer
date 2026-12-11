@@ -33,6 +33,9 @@ pub struct PdfDocumentInfo {
     pub permissions: Option<PdfFilePermissions>,
     pub reader_permissions: Option<PdfPermissionSettings>,
     pub ocr_pages: Vec<usize>,
+    /// Native content remains present when its editable inventory exceeds a
+    /// budget or contains a font that cannot be decoded faithfully.
+    pub native_content_import_incomplete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_labels: Option<Vec<String>>,
 }
@@ -113,6 +116,7 @@ fn information(
         permissions,
         reader_permissions: protection::reader_permissions(document),
         ocr_pages,
+        native_content_import_incomplete: false,
         page_labels,
     })
 }
@@ -135,7 +139,8 @@ pub fn inspect_pdf_document_with_password(
     let links = links::read_links(&document, &ids)?;
     let annotations = annotation::read_annotations(&document, &ids)?;
     let (fields, form_submission) = form::inspect_forms(&document, &ids)?;
-    let content_objects = content_objects::read_content_objects(&document, &ids)?;
+    let (content_objects, native_content_import_incomplete) =
+        content_objects::read_editable_content_objects(&document, &ids, working_bytes)?;
     let ocr_pages = ids
         .iter()
         .enumerate()
@@ -147,6 +152,8 @@ pub fn inspect_pdf_document_with_password(
         .into_iter()
         .map(|page| page_tree::page_geometry(&document, page))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut information = information(&document, bytes.len(), permissions, ocr_pages, page_labels)?;
+    information.native_content_import_incomplete = native_content_import_incomplete;
     Ok(PdfInspection {
         pages,
         outline,
@@ -155,6 +162,6 @@ pub fn inspect_pdf_document_with_password(
         fields,
         form_submission,
         content_objects,
-        information: information(&document, bytes.len(), permissions, ocr_pages, page_labels)?,
+        information,
     })
 }

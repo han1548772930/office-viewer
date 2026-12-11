@@ -1,0 +1,60 @@
+import type { DocumentBlock } from '../../../domain/model'
+import type { DocumentCodeNativeTabStop, DocumentCodeTabGrid } from '../code-blocks/document-code-tabs'
+import { documentCodeDecimalFormat } from '../code-blocks/document-code-decimal'
+import { runText } from '../model/document-model'
+import { documentParagraphDirection } from './document-bidi-line'
+
+const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+
+export interface DocumentParagraphTabs {
+  grid: DocumentCodeTabGrid
+  offsets: ReadonlySet<number>
+}
+
+export interface DocumentParagraphTabOptions {
+  defaultStepPx?: number
+  noTabHangIndent?: boolean
+  locale?: string
+  excludedOffsets?: ReadonlySet<number>
+  /** Regenerated paragraphs can replace their old resolved native source. */
+  sourceStops?: readonly unknown[]
+}
+
+/** Native and ordinary tabs share the physical column/cell grid and the existing
+ * text engine. Unsupported active declarations remain unresolved author data. */
+export function documentParagraphTabs(block: DocumentBlock, options: DocumentParagraphTabOptions = {}): DocumentParagraphTabs | undefined {
+  if (documentParagraphDirection(block) === 'rtl') return undefined
+  const offsets = new Set([...runText(block.runs).matchAll(/\t/g)].map(match => match.index)
+    .filter(offset => !options.excludedOffsets?.has(offset)))
+  if (!offsets.size) return undefined
+  const defaultStepPx = options.defaultStepPx ?? 36
+  if (!Number.isFinite(defaultStepPx) || defaultStepPx <= 0) throw new RangeError('段落的默认制表网格无效。')
+  const details = record(record(block.metadata.source).details), native = record(details.officeParagraphTabs)
+  // An explicit empty typed source has cleared inherited stops; legacy cached
+  // properties must not restore them after the parser resolves the style chain.
+  const raw = options.sourceStops ?? (native.version === 1 && Array.isArray(native.stops) ? native.stops : record(details.style).tabStops)
+  const declarations = new Map<number, Record<string, unknown>>()
+  for (const value of Array.isArray(raw) ? raw : []) {
+    const stop = record(value)
+    if (typeof stop.positionTwips !== 'number' || !Number.isSafeInteger(stop.positionTwips) || stop.positionTwips < 0) return undefined
+    declarations.set(stop.positionTwips / 15, stop)
+  }
+  const stops = new Map<number, DocumentCodeNativeTabStop>(), bars = new Set<number>()
+  for (const [positionPx, stop] of declarations) {
+    if (stop.clear === true || stop.alignment === 'clear') continue
+    if (stop.alignment === 'bar') { bars.add(positionPx); continue }
+    const alignment = stop.alignment === undefined || stop.alignment === 'start' ? 'left' : stop.alignment === 'end' ? 'right' : stop.alignment
+    const leader = stop.leader === undefined || stop.leader === 'none' ? 'none' : stop.leader === 'dot' ? 'dots'
+      : stop.leader === 'hyphen' ? 'dashes' : stop.leader === 'underscore' ? 'underline' : stop.leader === 'middleDot' ? 'middleDots' : undefined
+    if (!['left', 'center', 'right', 'decimal'].includes(String(alignment)) || leader === undefined) return undefined
+    stops.set(positionPx, { positionPx, alignment: alignment as DocumentCodeNativeTabStop['alignment'], leader })
+  }
+  const start = block.style.indentStart ?? block.style.indent * 24
+  // Fixed getParagraphTabStops adds a hanging stop without changing the model.
+  if ((block.style.hanging ?? 0) > 0 && options.noTabHangIndent !== true && !stops.has(start))
+    stops.set(start, { positionPx: start, alignment: 'left', leader: 'none' })
+  const nativeStops = [...stops.values()].sort((a, b) => a.positionPx - b.positionPx)
+  return { offsets, grid: { stepPx: defaultStepPx, defaultStepPx, direction: 'ltr', nativeStops,
+    ...(bars.size ? { barsPx: [...bars].sort((a, b) => a - b) } : {}),
+    ...(nativeStops.some(stop => stop.alignment === 'decimal') ? { decimal: documentCodeDecimalFormat(options.locale) } : {}) } }
+}

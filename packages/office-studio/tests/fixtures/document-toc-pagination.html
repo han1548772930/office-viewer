@@ -18,20 +18,31 @@ initial.page = { ...initial.page, width: 420, height: 380, marginTop: 30, margin
 initial.blocks = [{ ...createParagraph('正文输入位置'), id: 'body' }, ...Array.from({ length: 12 }, (_, index) => ({
   ...createParagraph('章节标题 ' + (index + 1)), id: 'heading-' + index, type: 'heading', level: index % 3 + 1,
 }))]
+if (new URLSearchParams(window.location.search).has('ordinaryTabs')) {
+  initial.blocks[0].runs[0].text = '😀Alpha\t9'
+  initial.blocks[0].metadata.source = { details: {
+    style: { tabStops: [{ alignment: 'right', positionTwips: 4800, leader: 'dot' }] },
+    officeParagraphTabs: { version: 1, direction: 'ltr', directionSpecified: false, stops: [] },
+  } }
+  initial.metadata.source = { defaultTabStopTwips: 720 }
+}
 if (new URLSearchParams(window.location.search).has('numbered')) {
   for (const block of initial.blocks.slice(1, 3)) block.metadata = { numberingListId: 'browser-numbering', numberingLevel: 0,
     numberingDefinition: { abstract: { abstractNumId: 7, levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] },
       instance: { numId: 9, abstractNumId: 7 }, levels: [{ ilvl: 0, start: 3, format: 'decimal', text: '%1.', suffix: 'tab' }] } }
 }
-if (new URLSearchParams(window.location.search).has('nativeFont')) {
-  initial.blocks[1].runs[0].text += '\t子标题'
+const nativeClear = new URLSearchParams(window.location.search).has('nativeClear')
+if (new URLSearchParams(window.location.search).has('nativeFont') || nativeClear) {
+  if (!nativeClear) initial.blocks[1].runs[0].text += '\t子标题'
   for (const heading of initial.blocks.slice(1)) heading.metadata.source = { details: { bookmarks: [{ name: heading.id, childIndex: 0 }] } }
   const labels = Object.fromEntries(initial.blocks.slice(1).map(heading => [heading.id, 9]))
   const cached = buildDocumentTocBlocks(initial, { ...DEFAULT_DOCUMENT_TOC_OPTIONS, preserveTabs: true }, labels, 'native-font-toc', [], '', false)
   for (const row of cached) {
     const level = row.metadata.documentToc.level
     delete row.metadata.documentToc
-    row.metadata.source = { details: { styleId: 'TOC' + level, style: { tabStops: [] } } }
+    row.metadata.source = { details: { styleId: 'TOC' + level, style: { tabStops: nativeClear ? [
+      { alignment: 'right', positionTwips: 4800, leader: 'dot' }, { alignment: 'clear', positionTwips: 4800 },
+    ] : [] } } }
     for (const run of row.runs) run.fontFamily = 'Arial'
   }
   initial.metadata.source = { defaultTabStopTwips: 720, paragraphStyles: Array.from({ length: 3 }, (_, index) => ({
@@ -62,10 +73,24 @@ window.tocFixture = {
   runFonts: () => api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => ({
     text: runText(block.runs), runs: block.runs.map(run => ({ text: run.text, family: run.fontFamily, size: run.fontSize, color: run.color })),
   })),
+  nativeTabStops: () => api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry')
+    .map(block => block.metadata.source?.details?.style?.tabStops),
+  bodyTabGeometry: () => { const body = api.getModel().blocks.find(block => block.id === 'body'), layout = state()?.tocLayoutPublication?.layout;
+    return { text: runText(body.runs), source: body.metadata.source,
+      tabs: layout?.lines.filter(line => line.target.blockId === body.id).flatMap(line => line.glyphs.filter(glyph => glyph.text === '\t')
+        .map(glyph => ({ offset: glyph.offset, end: glyph.end, width: glyph.width, leader: glyph.tab?.leader,
+          alignment: glyph.tab?.alignment, position: glyph.tab?.positionPx,
+          destination: glyph.x + glyph.width - line.x - line.paragraphOriginXOffset }))) ?? [] } },
+  editBody: () => { const selection = { anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } };
+    api.setInputSelection(selection); return api.executeCommand({ id: 'doc.command.insert-text', text: '!' }, selection) },
+  reopenBody: () => { const snapshot = api.save(); studio.disposeUnit(api.id); studio.createDocument(snapshot); studio.activateDocument(api.id);
+    api.setInputSelection({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } });
+    return runText(api.getModel().blocks.find(block => block.id === 'body').runs) },
   tabGeometry: () => { const layout = state()?.tocLayoutPublication?.layout;
     return api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => ({ id: block.id, text: runText(block.runs),
       tabs: layout?.lines.filter(line => line.target.blockId === block.id).flatMap(line => line.glyphs.filter(glyph => glyph.text === '\t').map(glyph => ({
         offset: glyph.offset, end: glyph.end, x: glyph.x, width: glyph.width, leader: glyph.tab?.leader,
+        alignment: glyph.tab?.alignment, position: glyph.tab?.positionPx,
         destination: glyph.x + glyph.width - line.x - line.paragraphOriginXOffset }))) ?? [] })) },
   reopen: () => { const snapshot = api.save(); studio.disposeUnit(api.id); studio.createDocument(snapshot); studio.activateDocument(api.id);
     const entry = api.getModel().blocks.find(block => block.metadata.documentToc?.role === 'entry');

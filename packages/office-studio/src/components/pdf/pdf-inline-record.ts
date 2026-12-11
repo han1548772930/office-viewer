@@ -60,6 +60,18 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
     textColor: style?.fill ? pdfStructuredRgb(style.fill) : object.textColor }
 }
 
+/** The host scale already includes CSS px per PDF point and viewport zoom.
+ * Multiple spacing follows the active font; legacy/exact spacing stays in pt. */
+export function pdfInlineLineHeight(object: PdfContentObject, recordId: string | undefined, scale: number): number {
+  const body = object.body
+  const record = body?.kind === 'paragraph' ? body.blocks.find(block => block.id === recordId)
+    : body?.kind === 'list' ? body.items.find(item => item.id === recordId) : undefined
+  const style = record?.style
+  const points = style?.lineHeightMode === 'multiple' ? object.fontSize * (style.lineHeight ?? 1.2)
+    : style?.lineHeight ?? object.fontSize * 1.2
+  return points * scale
+}
+
 /** Projects the native layout into CSS pixels, including page and object rotation. */
 export function pdfInlinePlacement(object: PdfContentObject, bounds: readonly number[], width: number, height: number, rotation: number) {
   const [left, top, right, bottom] = object.bounds

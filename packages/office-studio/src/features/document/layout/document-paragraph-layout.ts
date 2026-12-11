@@ -8,6 +8,7 @@ import type { DocumentParagraphDestinationFrame, DocumentParagraphTailRequiremen
 import { paragraphLineHeight, positionLine, runFont, wrapRunSteps, type RawLine } from './document-text-layout'
 import { documentTocEntryTab, documentTocPageTab } from '../toc/document-toc-layout'
 import { documentTocTitleTabs } from '../toc/document-toc-title-tabs'
+import { documentParagraphTabs, type DocumentParagraphTabs } from './document-paragraph-tabs'
 import { planDocumentParagraphFragment } from './document-pagination-rules'
 import { appendDocumentInlineImages, type DocumentImageObstacle } from './document-image-layout'
 import { bindDocumentFloatingShapeOrigins, type DocumentFloatingShape } from './document-shape-layout'
@@ -81,6 +82,14 @@ export interface DocumentImageTextRow {
 /** Physical fragment offset within its owning column or cell. */
 export interface DocumentParagraphTabFrame { offsetPx: number; widthPx: number }
 
+/** TOC marker/page ownership remains ahead of the shared paragraph grid. */
+export function documentParagraphTextTabs(block: DocumentBlock, display?: DocumentTextLayoutDisplay): DocumentParagraphTabs | undefined {
+  const toc = block.metadata.documentToc
+  if (toc && typeof toc === 'object' && !Array.isArray(toc) && (toc as Record<string, unknown>).role === 'entry')
+    return documentTocTitleTabs(block, display?.tocDefaultTabStop, display?.tocNoTabHangIndent)
+  return documentParagraphTabs(block, { defaultStepPx: display?.tocDefaultTabStop, noTabHangIndent: display?.tocNoTabHangIndent })
+}
+
 /** Each fragment consumes the same source suffix once; all share one baseline. */
 export function measureDocumentImageTextRow(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   bands: readonly LayoutRect[], measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
@@ -134,18 +143,18 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
   const code = parentCode ?? (codeData ? { language: codeData.language, showLineNumbers: codeData.lineNumbers, tabSize: codeData.tabSize ?? 4, wrap: codeData.wrap ?? true } : undefined)
   const codeTabGrid = code ? documentCodeTabGrid(block, code.tabSize,
     measurer.measure(' '.repeat(code.tabSize), runFont(documentCodeTabRun(documentCodeTabFont(block)))), undefined, nativeTable) : undefined
-  const titleTabs = code ? undefined : documentTocTitleTabs(block, display?.tocDefaultTabStop, display?.tocNoTabHangIndent)
-  if (titleTabs && tabFrame && (!Number.isFinite(tabFrame.offsetPx) || !Number.isFinite(tabFrame.widthPx) || tabFrame.widthPx <= 0))
-    throw new RangeError('目录制表网格缺少有效的物理段落坐标。')
-  const tabOrigin = (index: number) => (index + lineIndex === 0 ? geometry.firstIndent : geometry.indent) + (titleTabs ? tabFrame?.offsetPx ?? 0 : 0)
+  const paragraphTabs = code ? undefined : documentParagraphTextTabs(block, display)
+  if (paragraphTabs && tabFrame && (!Number.isFinite(tabFrame.offsetPx) || !Number.isFinite(tabFrame.widthPx) || tabFrame.widthPx <= 0))
+    throw new RangeError('段落制表网格缺少有效的物理段落坐标。')
+  const tabOrigin = (index: number) => (index + lineIndex === 0 ? geometry.firstIndent : geometry.indent) + (paragraphTabs ? tabFrame?.offsetPx ?? 0 : 0)
   const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize,
-    codeTabGrid } : {}), ...(titleTabs ? { paragraphTabGrid: titleTabs.grid,
-    paragraphTabOffsets: new Set([...titleTabs.offsets].filter(offset => offset >= baseOffset).map(offset => offset - baseOffset)) } : {}),
-    ...(code || titleTabs ? { tabOriginPx: tabOrigin } : {}), maximumImageHeight,
+    codeTabGrid } : {}), ...(paragraphTabs ? { paragraphTabGrid: paragraphTabs.grid,
+    paragraphTabOffsets: new Set([...paragraphTabs.offsets].filter(offset => offset >= baseOffset).map(offset => offset - baseOffset)) } : {}),
+    ...(code || paragraphTabs ? { tabOriginPx: tabOrigin } : {}), maximumImageHeight,
     direction: documentParagraphDirection(block), paragraphRuns: block.runs, sourceOffset: baseOffset,
     combControls: display?.combControls?.get(block.id) }
   const pageTab = documentTocPageTab(block)
-  const entryTab = documentTocEntryTab(block, measurer, (titleTabs ? tabFrame?.widthPx ?? available : available) - geometry.rightIndent,
+  const entryTab = documentTocEntryTab(block, measurer, (paragraphTabs ? tabFrame?.widthPx ?? available : available) - geometry.rightIndent,
     { titleTabOffsets: display?.tocTitleTabOffsets, noTabHangIndent: display?.tocNoTabHangIndent })
   const tabs = [...(entryTab ? [entryTab] : []), ...(pageTab ? pageTab.stops.map(stop => ({ ...stop, offset: pageTab.offset })) : [])]
   const rightTabs = (index: number) => tabs.filter(stop => stop.offset >= baseOffset).map(stop => ({ ...stop,
@@ -259,7 +268,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       return height + openingDifference + (includesTail ? tailHeight(contentHeight + openingDifference) - tail : 0)
     })
   }
-  const hasTitleTabs = !codeData && !parentCode && !!documentTocTitleTabs(block, display?.tocDefaultTabStop, display?.tocNoTabHangIndent)
+  const hasParagraphTabs = !codeData && !parentCode && !!documentParagraphTextTabs(block, display)
   let available = flow.column.width, measuredTabOffset = 0, measuredTabWidth = flow.column.width
   let measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
     flow.fullPageContentHeight, parentCode !== undefined, openingHeight)
@@ -414,8 +423,8 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
     if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
     if (actualBands.length > 1) continue
     const measurementWidth = imageBand.width + wholeIndent + wholeGeometry.rightIndent
-    const tabOffset = hasTitleTabs ? imageBand.x - flow.column.x - wholeIndent : 0
-    if (Math.abs(available - measurementWidth) > 1e-6 || hasTitleTabs
+    const tabOffset = hasParagraphTabs ? imageBand.x - flow.column.x - wholeIndent : 0
+    if (Math.abs(available - measurementWidth) > 1e-6 || hasParagraphTabs
       && (Math.abs(measuredTabOffset - tabOffset) > 1e-6 || Math.abs(measuredTabWidth - flow.column.width) > 1e-6)) {
       // A continuous section can retain the old page's margins until overflow.
       // Rewrap only the unplaced suffix, with its original UTF-16 positions.
@@ -424,7 +433,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       measuredTabOffset = tabOffset; measuredTabWidth = flow.column.width
       measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
         flow.fullPageContentHeight, parentCode !== undefined, openingHeight,
-        hasTitleTabs ? { offsetPx: tabOffset, widthPx: flow.column.width } : undefined)
+        hasParagraphTabs ? { offsetPx: tabOffset, widthPx: flow.column.width } : undefined)
       geometry = measured.geometry; lines = measured.lines; rawIndex = 0; fragmentEnd = -1
       continue
     }

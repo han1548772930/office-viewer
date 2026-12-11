@@ -15,6 +15,8 @@ use crate::content::content_images::{
     PdfVisualSignatureMethod,
 };
 use crate::content::divider::PdfDividerStrokeStyle;
+use crate::content::native_content::{self, NativeTarget};
+use crate::content::native_fonts::NativeFonts;
 use crate::content::structured_content::{MAX_BODY_BYTES, PdfStructuredContent};
 use crate::content::structured_layout;
 use crate::content::text_style::{PdfTextAutoFit, PdfTextBaseline, PdfTextSpacing};
@@ -396,7 +398,10 @@ fn dictionary<'doc>(
     owner.get_deref(key, document).ok()?.as_dict().ok()
 }
 
-fn resources(document: &Document, mut page: ObjectId) -> Result<Option<&Dictionary>, PdfError> {
+pub(super) fn resources(
+    document: &Document,
+    mut page: ObjectId,
+) -> Result<Option<&Dictionary>, PdfError> {
     let mut seen = BTreeSet::new();
     for _ in 0..64 {
         if !seen.insert(page) {
@@ -420,7 +425,7 @@ fn resources(document: &Document, mut page: ObjectId) -> Result<Option<&Dictiona
     Err(PdfError::Limit)
 }
 
-fn content_list<'doc>(
+pub(super) fn content_list<'doc>(
     document: &'doc Document,
     page: &'doc Dictionary,
 ) -> Result<Vec<&'doc Object>, PdfError> {
@@ -752,8 +757,27 @@ pub fn read_authored_pdf_image(
     let page = pages
         .get(source_index)
         .ok_or(PdfError::Invalid("Missing PDF image source page"))?;
-    let layer = read_layer(&document, *page)?
-        .ok_or(PdfError::Invalid("Missing authored PDF image layer"))?;
+    let layer = read_layer(&document, *page)?;
+    if layer.is_none() || object_id.starts_with("native-image-") {
+        let mut fonts = NativeFonts::new(working_bytes);
+        if let Some(image) =
+            native_content::read_page(&document, *page, None, working_bytes, &mut fonts)?
+                .into_iter()
+                .find(|target| target.object.id == object_id)
+                .and_then(|target| target.image)
+        {
+            return content_image_extract::extract(
+                &document,
+                image,
+                working_bytes.saturating_sub(source.len()),
+                output_bytes,
+            );
+        }
+        if layer.is_none() {
+            return Err(PdfError::Invalid("Missing native PDF image target"));
+        }
+    }
+    let layer = layer.ok_or(PdfError::Invalid("Missing authored PDF image layer"))?;
     let mut owner = None;
     for value in layer.objects {
         let candidate = document.dereference(value)?.1.as_dict()?;
@@ -897,6 +921,147 @@ pub(crate) fn read_content_objects(
         }
     }
     Ok(result)
+}
+
+/// Import-time source targets share the existing editable object model. Their
+/// opaque IDs retain the complete operation path, including painted Form reuse.
+/// The original raster remains authoritative until an object actually changes.
+pub(crate) fn read_editable_content_objects(
+    document: &Document,
+    pages: &[ObjectId],
+    working_bytes: usize,
+) -> Result<(Vec<PdfNativeContentObject>, bool), PdfError> {
+    let authored = read_content_objects(document, pages)?;
+    let mut result = Vec::new();
+    let mut fonts = NativeFonts::new(working_bytes);
+    let mut budget = MAX_TOTAL_TEXT_BYTES;
+    for entry in &authored {
+        validate(&entry.object, &mut budget)?;
+    }
+    let mut reserved = authored.len();
+    let mut authored = authored.into_iter().peekable();
+    let mut incomplete = false;
+    for (source_index, &page) in pages.iter().enumerate() {
+        let rotation = page_tree::page_geometry(document, page)?.rotation;
+        let mut ids = BTreeSet::new();
+        let mut page_authored = Vec::new();
+        while authored
+            .peek()
+            .is_some_and(|entry| entry.source_index == source_index)
+        {
+            let Some(entry) = authored.next() else {
+                break;
+            };
+            page_authored.push(entry);
+        }
+        let targets = match native_content::read_page_inventory(
+            document,
+            page,
+            None,
+            working_bytes,
+            &mut fonts,
+        ) {
+            Ok((targets, page_incomplete)) => {
+                incomplete |= page_incomplete;
+                targets
+            }
+            // Native target inventory must not make a previously readable PDF
+            // fail to open. Source bytes remain the authority for skipped pages.
+            Err(_) => {
+                incomplete = true;
+                Vec::new()
+            }
+        };
+        for target in targets {
+            if ids.len() + page_authored.len() >= MAX_PAGE_OBJECTS
+                || result.len() + reserved >= MAX_OBJECTS
+            {
+                incomplete = true;
+                break;
+            }
+            let mut next_budget = budget;
+            if validate(&target.object, &mut next_budget).is_err() {
+                incomplete = true;
+                continue;
+            }
+            budget = next_budget;
+            if !ids.insert(target.object.id.clone()) {
+                return Err(PdfError::Invalid("Duplicate native PDF content object ID"));
+            }
+            result.push(PdfNativeContentObject {
+                source_index,
+                rotation,
+                object: target.object,
+            });
+        }
+        for entry in page_authored {
+            reserved -= 1;
+            if !ids.insert(entry.object.id.clone()) {
+                return Err(PdfError::Invalid(
+                    "Duplicate native and authored PDF object ID",
+                ));
+            }
+            if result.len() == MAX_OBJECTS {
+                return Err(PdfError::Limit);
+            }
+            result.push(entry);
+        }
+    }
+    Ok((result, incomplete || fonts.incomplete()))
+}
+
+/// Object replacement validation must not count source text a second time.
+/// This changes only its temporary document, and retains the author layer.
+pub(crate) fn exclude_native_text_sources(
+    document: &mut Document,
+    page: ObjectId,
+    ids: &[String],
+    working_bytes: usize,
+) -> Result<(), PdfError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    if ids.len() > MAX_PAGE_OBJECTS
+        || ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES)
+        || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
+    {
+        return Err(PdfError::Invalid(
+            "Invalid PDF replacement source identities",
+        ));
+    }
+    let mut fonts = NativeFonts::new(working_bytes);
+    let native = native_content::read_page(document, page, None, working_bytes, &mut fonts)?;
+    let requested: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+    let excluded = native
+        .iter()
+        .filter(|target| {
+            target.object.kind == PdfContentObjectKind::Text
+                && requested.contains(target.object.id.as_str())
+        })
+        .map(|target| target.object.id.as_str())
+        .collect();
+    let mut resources = resources(document, page)?.cloned().unwrap_or_default();
+    let mut changes = LayerChanges::new(document);
+    let contents = native_content::stage_source(
+        document,
+        page,
+        &native,
+        &excluded,
+        &mut resources,
+        &mut changes,
+        working_bytes,
+    )?;
+    let Some(contents) = contents else {
+        return Ok(());
+    };
+    document.max_id = changes.next_id;
+    document.objects.extend(changes.objects);
+    let page = document.get_dictionary_mut(page)?;
+    page.set("Resources", resources);
+    page.set("Contents", contents);
+    Ok(())
 }
 
 /// Update editable bounds after a page-frame change. Native Form matrices and
@@ -1654,7 +1819,7 @@ fn object_form(
     ))
 }
 
-struct LayerChanges {
+pub(super) struct LayerChanges {
     objects: BTreeMap<ObjectId, Object>,
     next_id: u32,
     output_budget: usize,
@@ -1673,7 +1838,7 @@ impl LayerChanges {
         }
     }
 
-    fn add_stream(&mut self, stream: Stream) -> Result<ObjectId, PdfError> {
+    pub(super) fn add_stream(&mut self, stream: Stream) -> Result<ObjectId, PdfError> {
         charge(&mut self.output_budget, stream.content.len())?;
         self.next_id = self.next_id.checked_add(1).ok_or(PdfError::Limit)?;
         let id = (self.next_id, 0);
@@ -1710,7 +1875,7 @@ impl LayerChanges {
         Ok(())
     }
 
-    fn copy_dictionary(
+    pub(super) fn copy_dictionary(
         &mut self,
         original: &Dictionary,
         skip: Option<&[u8]>,
@@ -1753,6 +1918,18 @@ fn add_native<K: Ord>(lookup: &mut BTreeMap<K, Option<NativeImage>>, key: K, ima
 }
 
 impl EmbeddedImages {
+    fn add_targets(&mut self, page: ObjectId, targets: &[NativeTarget]) {
+        for target in targets {
+            if let (Some(image), Some(spec)) = (target.image, target.object.image.as_ref()) {
+                let asset = spec.asset_id.clone();
+                self.objects
+                    .insert((page, target.object.id.clone()), (asset.clone(), image));
+                add_native(&mut self.pages, (page, asset.clone()), image);
+                add_native(&mut self.assets, asset, image);
+            }
+        }
+    }
+
     fn add_page(
         &mut self,
         document: &Document,
@@ -1937,11 +2114,70 @@ fn stage_page(
     page_id: ObjectId,
     previous: Option<OwnedLayer<'_>>,
     specs: &[PdfContentObjectSpec],
+    native: &[NativeTarget],
+    source_ids: Option<&[String]>,
     images: &mut LayerImages<'_>,
     changes: &mut LayerChanges,
+    working_bytes: usize,
 ) -> Result<Option<PageLayerWrite>, PdfError> {
     let page = document.get_dictionary(page_id)?;
-    if previous.is_none() && specs.is_empty() {
+    let by_id: BTreeMap<_, _> = specs.iter().map(|spec| (spec.id.as_str(), spec)).collect();
+    if source_ids.is_some_and(|ids| {
+        ids.len() > MAX_PAGE_OBJECTS
+            || ids
+                .iter()
+                .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES)
+            || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
+    }) {
+        return Err(PdfError::Invalid("Invalid PDF source content identities"));
+    }
+    let has_native_specs = specs.iter().any(|spec| spec.id.starts_with("native-"));
+    let mut promoted: BTreeSet<_> = native
+        .iter()
+        .filter(|target| {
+            by_id.get(target.object.id.as_str()).map_or_else(
+                || source_ids.map_or(has_native_specs, |ids| ids.contains(&target.object.id)),
+                |spec| !native_content::same_object(&target.object, spec),
+            )
+        })
+        .map(|target| target.object.id.as_str())
+        .collect();
+    let native_ids: BTreeSet<_> = native
+        .iter()
+        .map(|target| target.object.id.as_str())
+        .collect();
+    let retained_order: Vec<_> = native
+        .iter()
+        .filter(|target| by_id.contains_key(target.object.id.as_str()))
+        .map(|target| target.object.id.as_str())
+        .collect();
+    let requested_order: Vec<_> = specs
+        .iter()
+        .filter(|spec| native_ids.contains(spec.id.as_str()))
+        .map(|spec| spec.id.as_str())
+        .collect();
+    // A deliberate layer move must also materialize otherwise unchanged native
+    // objects, so the author layer can express the requested order.
+    let authored_before_native = specs.iter().any(|spec| {
+        !native_ids.contains(spec.id.as_str())
+            && specs
+                .iter()
+                .skip_while(|candidate| candidate.id != spec.id)
+                .skip(1)
+                .any(|candidate| native_ids.contains(candidate.id.as_str()))
+    });
+    if has_native_specs && (retained_order != requested_order || authored_before_native) {
+        promoted.extend(requested_order.iter().copied());
+    }
+    let author_specs: Vec<_> = specs
+        .iter()
+        .filter(|spec| {
+            !native_ids.contains(spec.id.as_str()) || promoted.contains(spec.id.as_str())
+        })
+        .cloned()
+        .collect();
+    let specs = author_specs.as_slice();
+    if previous.is_none() && specs.is_empty() && promoted.is_empty() {
         return Ok(None);
     }
     if previous.is_none() && page.has(PRIVATE_KEY) {
@@ -1954,7 +2190,7 @@ fn stage_page(
         .map(|resources| changes.copy_dictionary(resources, Some(b"XObject")))
         .transpose()?
         .unwrap_or_default();
-    let mut xobjects = original_resources
+    let xobjects = original_resources
         .and_then(|resources| dictionary(document, resources, b"XObject"))
         .map(|dictionary| {
             changes.copy_dictionary(
@@ -1970,6 +2206,20 @@ fn stage_page(
     {
         return Err(PdfError::Invalid("Invalid PDF page XObject resources"));
     }
+    page_resources.set("XObject", xobjects);
+    let source_contents = native_content::stage_source(
+        document,
+        page_id,
+        native,
+        &promoted,
+        &mut page_resources,
+        changes,
+        working_bytes,
+    )?;
+    let mut xobjects = match page_resources.remove(b"XObject") {
+        Some(Object::Dictionary(xobjects)) => xobjects,
+        _ => Dictionary::new(),
+    };
     let old_overlay = previous.as_ref().map(|layer| layer.overlay);
     let (metadata, overlay) = if specs.is_empty() {
         (None, None)
@@ -1987,7 +2237,8 @@ fn stage_page(
         page_resources.set("XObject", xobjects);
     }
 
-    let original = content_list(document, page)?;
+    let original =
+        source_contents.unwrap_or(content_list(document, page)?.into_iter().cloned().collect());
     let mut contents = Vec::new();
     if old_overlay.is_none() && !original.is_empty() && overlay.is_some() {
         // Original content streams have one combined graphics state. A save
@@ -1997,14 +2248,14 @@ fn stage_page(
         contents.push(Object::Reference(guard));
     }
     for value in original {
-        if old_overlay.is_some() && reference(document, value) == old_overlay {
+        if old_overlay.is_some() && reference(document, &value) == old_overlay {
             if let Some(overlay) = overlay {
                 contents.push(Object::Reference(overlay));
             }
             continue;
         }
-        link_write::charge_inline(value, &mut changes.copy_budget, 0)?;
-        contents.push(value.clone());
+        link_write::charge_inline(&value, &mut changes.copy_budget, 0)?;
+        contents.push(value);
     }
     if old_overlay.is_none()
         && let Some(overlay) = overlay
@@ -2066,6 +2317,7 @@ pub(crate) fn write_content_objects_with_images(
     }
     let mut remaining_objects = MAX_OBJECTS;
     let mut remaining = MAX_TOTAL_TEXT_BYTES;
+    let mut fonts = NativeFonts::new(working_bytes);
     let mut changes = LayerChanges::new(document);
     let mut pages = Vec::new();
     for ((&page, plan), previous) in page_ids.iter().zip(plans).zip(previous) {
@@ -2081,9 +2333,35 @@ pub(crate) fn write_content_objects_with_images(
                     return Err(PdfError::Invalid("Duplicate PDF content object ID"));
                 }
             }
-            if let Some(change) =
-                stage_page(document, page, previous, specs, &mut images, &mut changes)?
-            {
+            let rotation = specs
+                .iter()
+                .find(|spec| spec.id.starts_with("native-"))
+                .and_then(|spec| spec.basis_rotation);
+            // Author-only plans do not need a source inventory. In particular,
+            // an unreadable font or a very large source stream must not break
+            // existing shape/annotation edits on an otherwise readable PDF.
+            let manages_native = specs.iter().any(|spec| spec.id.starts_with("native-"))
+                || plan
+                    .source_content_object_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.iter().any(|id| id.starts_with("native-")));
+            let native = if manages_native {
+                native_content::read_page(document, page, rotation, working_bytes, &mut fonts)?
+            } else {
+                Vec::new()
+            };
+            images.embedded.add_targets(page, &native);
+            if let Some(change) = stage_page(
+                document,
+                page,
+                previous,
+                specs,
+                &native,
+                plan.source_content_object_ids.as_deref(),
+                &mut images,
+                &mut changes,
+                working_bytes,
+            )? {
                 pages.push(change);
             }
         } else if let Some(previous) = previous {

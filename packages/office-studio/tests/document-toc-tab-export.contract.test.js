@@ -42,6 +42,42 @@ for (const table of [false, true]) test(`actual ${table ? 'cell' : 'body'} geome
   if (table) assert.equal(row.target.cellBlockId, entry.id)
 })
 
+test('Canvas and detached writer packets share replaced page leaders and a cleared marker stop', () => {
+  const { model, entry } = fixture()
+  entry.metadata.documentToc.numberingTabContext = { resetEntryParagraphFormatting: true, resolvedParagraphFormatting: true }
+  entry.metadata.source = { details: { style: { tabStops: [{ alignment: 'left', positionTwips: 1200 },
+    { alignment: 'right', positionTwips: 4800, leader: 'dot' }, { alignment: 'clear', positionTwips: 1200 },
+    { alignment: 'right', positionTwips: 4800, leader: 'hyphen' }] } } }
+  const before = structuredClone(model), layout = layoutDocument(model, measurer)
+  const packet = documentTocTabExportEntries(model, layout, budget)[0]
+  assert.deepEqual(packet.stops, [{ offset: 2, positionPx: 44, alignment: 'left', leader: 'none' },
+    { offset: 10, positionPx: 320, alignment: 'right', leader: 'dashes' }])
+  const line = layout.lines.find(row => row.target.blockId === entry.id)
+  const marker = line.glyphs.find(glyph => glyph.offset === 2), page = line.glyphs.find(glyph => glyph.offset === 10)
+  assert.equal(marker.tab.positionPx, packet.stops[0].positionPx)
+  assert.equal(page.tab.leader, packet.stops[1].leader)
+  assert.deepEqual(model, before)
+})
+
+test('a cleared native page stop exports its actual default grid until a later declaration reestablishes the right destination', () => {
+  const { model, entry } = fixture({ numbered: false })
+  model.metadata.source = { defaultTabStopTwips: 720 }
+  entry.metadata.source = { details: { style: { tabStops: [{ alignment: 'right', positionTwips: 4800, leader: 'dot' },
+    { alignment: 'clear', positionTwips: 4800 }] } } }
+  const before = structuredClone(model), layout = layoutDocument(model, measurer)
+  const field = documentTextFields(entry).find(item => item.field === 'PAGEREF')
+  const tab = layout.lines.filter(line => line.target.blockId === entry.id).flatMap(line => line.glyphs)
+    .find(glyph => glyph.offset === field.startOffset - 1)
+  assert.equal(tab.tab.positionPx, 96); assert.equal(tab.tab.alignment, 'left'); assert.equal(tab.tab.leader, 'none')
+  assert.deepEqual(documentTocTabExportEntries(model, layout, budget)[0].stops,
+    [{ offset: field.startOffset - 1, positionPx: 96, alignment: 'left', leader: 'none' }])
+  assert.deepEqual(model, before)
+  entry.metadata.source.details.style.tabStops.push({ alignment: 'right', positionTwips: 4800, leader: 'underscore' })
+  const restored = structuredClone(model), packet = documentTocTabExportEntries(model, layoutDocument(model, measurer), budget)[0]
+  assert.deepEqual(packet.stops, [{ offset: field.startOffset - 1, positionPx: 320, alignment: 'right', leader: 'underline' }])
+  assert.deepEqual(model, restored)
+})
+
 test('relative paragraph origins survive page/cell translations and active native list geometry', () => {
   const { model, entry } = fixture({ table: true }), layout = layoutDocument(model, measurer)
   const original = documentTocTabExportEntries(model, layout, budget)

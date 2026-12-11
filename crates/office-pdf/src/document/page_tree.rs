@@ -93,6 +93,10 @@ pub struct PdfPageSpec {
     pub form_values: Vec<PdfFormValueSpec>,
     #[serde(default)]
     pub content_objects: Option<Vec<PdfContentObjectSpec>>,
+    /// Import-time identities managed by this edit plan. Absence preserves
+    /// ordinary source objects for legacy author-layer-only callers.
+    #[serde(default)]
+    pub source_content_object_ids: Option<Vec<String>>,
 }
 
 impl PdfPageSpec {
@@ -110,6 +114,7 @@ impl PdfPageSpec {
             text_edits: Vec::new(),
             form_values: Vec::new(),
             content_objects: None,
+            source_content_object_ids: None,
         }
     }
 }
@@ -600,7 +605,11 @@ pub(crate) fn write_pdf_with_images(
     annotation::write_annotations(&mut document, &children, pages)?;
     form::write_forms(&mut document, &children, pages)?;
     for (page, plan) in children.iter().zip(pages) {
-        text_edit::apply_text_edits(&mut document, *page, &plan.text_edits, working_bytes)?;
+        // Legacy author-only plans keep their original ordering. Full native
+        // object plans must suppress promoted source instances before raw edits.
+        if plan.source_content_object_ids.is_none() {
+            text_edit::apply_text_edits(&mut document, *page, &plan.text_edits, working_bytes)?;
+        }
     }
     content_objects::write_content_objects_with_images(
         &mut document,
@@ -610,6 +619,11 @@ pub(crate) fn write_pdf_with_images(
         images.bytes,
         working_bytes,
     )?;
+    for (page, plan) in children.iter().zip(pages) {
+        if plan.source_content_object_ids.is_some() {
+            text_edit::apply_text_edits(&mut document, *page, &plan.text_edits, working_bytes)?;
+        }
+    }
     for (page, plan) in children.iter().zip(pages) {
         if plan.remove_link_ordinals.is_empty() {
             continue;

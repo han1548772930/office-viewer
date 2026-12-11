@@ -4,7 +4,7 @@ import type { OfficeStudio } from './office-studio.ts'
 import { getPdfDividers, insertPdfDivider, type FPdfDivider, type PdfDividerInsertOptions } from './pdf-divider.ts'
 import { changePdfPages, normalizePdfTextEdit, validatePdfTextEdits } from '../features/pdf/pdf-page-plan.ts'
 import type { PdfPage, PdfPageChange } from '../features/pdf/pdf-page-plan.ts'
-import { runNativePdf } from '../features/pdf/pdf-native-client.ts'
+import { createNativePdfWorkerFactory, disposeNativePdfWorkerFactory, runNativePdf } from '../features/pdf/pdf-native-client.ts'
 import type {
   NativePdfLink, NativePdfOutlineEntry, NativePdfTaskOptions, NativePdfWritePage, PdfDocumentInformation,
   NativePdfPageFrameEdit, NativePdfRedactionPage, PdfFilePermissionSettings, PdfInspection, PdfMetadataPatch, PdfOutlineEntry,
@@ -362,10 +362,11 @@ function annotationPlan(page: PdfPage, native: readonly NativePdfAnnotation[]): 
 }
 
 function textPagePlan(page: PdfPage): NativePdfWritePage {
-  const { sourceIndex, width, height, rotation, textEdits, contentObjects, blankFrameSourceIndex } = page
+  const { sourceIndex, width, height, rotation, textEdits, contentObjects, sourceContentObjectIds, blankFrameSourceIndex } = page
   return { sourceIndex, width, height, rotation,
     ...(blankFrameSourceIndex !== undefined ? { blankFrameSourceIndex } : {}),
-    ...(textEdits?.length ? { textEdits } : {}), ...(contentObjects === undefined ? {} : { contentObjects }) }
+    ...(textEdits?.length ? { textEdits } : {}), ...(contentObjects === undefined ? {} : { contentObjects }),
+    ...(sourceContentObjectIds === undefined ? {} : { sourceContentObjectIds }) }
 }
 
 function pagePlan(pages: readonly PdfPage[], sourceLinks: PdfUnit['links'], sourceAnnotations: PdfUnit['annotations']): NativePdfWritePage[] {
@@ -731,6 +732,8 @@ export class FPdf {
 export class PdfUnits {
   private readonly units = new Map<string, PdfUnit>()
   private readonly opening = new Map<string, AbortController>()
+  private readonly nativeWorkers = new Map<string, () => Worker>()
+  private readonly visibleObjects = new WeakMap<PdfPage, { source: readonly NativePdfContentObject[]; objects: readonly PdfContentObject[] }>()
   private readonly asyncTargets = new WeakMap<object, { unit: PdfUnit; revision: number; userId: string; assertCurrent?: () => void }>()
   private readonly formSubmissions = new WeakMap<PdfUnit, Set<string>>()
   private readonly credentials = new WeakMap<PdfUnit, Uint8Array<ArrayBuffer>>()
@@ -740,6 +743,15 @@ export class PdfUnits {
 
   readonly commands: OfficeStudio
   readonly workbench = new PdfWorkbenchHosts()
+
+  private nativeWorker(id: string): () => Worker {
+    let factory = this.nativeWorkers.get(id)
+    if (!factory) {
+      factory = createNativePdfWorkerFactory(() => this.commands.createAuxiliaryWorker('pdfNative', id))
+      this.nativeWorkers.set(id, factory)
+    }
+    return factory
+  }
 
   constructor(commands: OfficeStudio) {
     this.commands = commands
@@ -984,7 +996,7 @@ export class PdfUnits {
     const name = nameValue(options.name ?? snapshot.name)
     let linksCount = 0
     const sourcePages: readonly PdfPage[] = snapshot.pages
-    let pages: PdfPage[] = sourcePages.map(({ id, sourceIndex, width, height, rotation, blankFrameSourceIndex, links, removedLinks, annotations, removedAnnotations, textEdits, formValues, contentObjects }) => {
+    let pages: PdfPage[] = sourcePages.map(({ id, sourceIndex, width, height, rotation, blankFrameSourceIndex, links, removedLinks, annotations, removedAnnotations, textEdits, formValues, contentObjects, sourceContentObjectIds }) => {
       if ((links !== undefined && (!Array.isArray(links) || links.length > MAX_AUTHORED_LINKS))
         || (removedLinks !== undefined && (!Array.isArray(removedLinks) || removedLinks.length > MAX_AUTHORED_LINKS))) {
         throw new TypeError('Invalid PDF snapshot link list.')
@@ -1031,6 +1043,10 @@ export class PdfUnits {
       if (contentObjects !== undefined && (!Array.isArray(contentObjects) || contentObjects.length > MAX_PAGE_CONTENT_OBJECTS)) {
         throw new TypeError('Invalid PDF snapshot content objects.')
       }
+      if (sourceContentObjectIds !== undefined && (!Array.isArray(sourceContentObjectIds) || sourceContentObjectIds.length > MAX_PAGE_CONTENT_OBJECTS
+        || !sourceContentObjectIds.every(contentObjectId) || new Set(sourceContentObjectIds).size !== sourceContentObjectIds.length)) {
+        throw new TypeError('Invalid PDF snapshot source content identities.')
+      }
       const authoredObjects = contentObjects?.map((object: PdfContentObject) => {
         if (!object || !contentObjectId(object.id) || ![0, 90, 180, 270].includes(object.basisRotation)) {
           throw new TypeError('Invalid PDF snapshot content object.')
@@ -1048,7 +1064,8 @@ export class PdfUnits {
         ...(removedAnnotations?.length ? { removedAnnotations: Object.freeze([...removedAnnotations]) } : {}),
         ...(replacements?.length ? { textEdits: Object.freeze(replacements) } : {}),
         ...(fields?.length ? { formValues: Object.freeze(fields) } : {}),
-        ...(authoredObjects ? { contentObjects: Object.freeze(authoredObjects) } : {}) }
+        ...(authoredObjects ? { contentObjects: Object.freeze(authoredObjects) } : {}),
+        ...(sourceContentObjectIds === undefined ? {} : { sourceContentObjectIds: Object.freeze([...sourceContentObjectIds]) }) }
     })
     validateAnnotationEdits(pages)
     validatePdfTextEdits(pages)
@@ -1136,7 +1153,8 @@ export class PdfUnits {
       retained.add(page.sourceIndex)
     }
     const edits = pages.flatMap(page => page.sourceIndex !== null && page.textEdits?.length
-      ? [{ sourceIndex: page.sourceIndex, edits: page.textEdits }] : [])
+      ? [{ sourceIndex: page.sourceIndex, edits: page.textEdits,
+        ...(page.sourceContentObjectIds === undefined ? {} : { sourceContentObjectIds: page.sourceContentObjectIds }) }] : [])
     if (source && edits.length) {
       const userId = this.commands.currentUserId
       const controller = new AbortController()
@@ -1146,7 +1164,7 @@ export class PdfUnits {
       try {
         const password = inspected?.information.permissions ? pdfPassword(options.password ?? '') : undefined
         try {
-          await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', id), id, 0,
+          await runNativePdf(this.nativeWorker(id), id, 0,
             { type: 'replace', source, pages: edits, sourcePassword: password }, { ...options, signal })
         } finally { password?.fill(0) }
         signal.throwIfAborted()
@@ -1595,7 +1613,7 @@ export class PdfUnits {
     const revision = unit.revision, user = this.commands.currentUserId
     unit.tasks.add(controller)
     try {
-      const reports = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+      const reports = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
         { type: 'signatures', source: unit.source, sourcePassword: this.credentials.get(unit) }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'view')
@@ -1720,6 +1738,8 @@ export class PdfUnits {
     const opening = this.opening.get(id)
     opening?.abort(cancelPdfTask())
     if (opening) this.opening.delete(id)
+    const worker = this.nativeWorkers.get(id)
+    if (worker) { disposeNativePdfWorkerFactory(worker); this.nativeWorkers.delete(id) }
     const unit = this.units.get(id)
     if (!unit) return !!opening
     this.units.delete(id)
@@ -2082,7 +2102,12 @@ export class PdfUnits {
     this.assert(unit, 'view')
     const page = unit.pages.find(candidate => candidate.id === pageId)
     if (!page) return []
-    return visibleContentObjects(page, this.nativeContentObjects(unit, page))
+    const source = this.nativeContentObjects(unit, page)
+    const cached = this.visibleObjects.get(page)
+    if (cached?.source === source) return cached.objects
+    const objects = Object.freeze(visibleContentObjects(page, source))
+    this.visibleObjects.set(page, { source, objects })
+    return objects
   }
 
   private nativeContentObjects(unit: PdfUnit, page: PdfPage): readonly NativePdfContentObject[] {
@@ -2107,7 +2132,7 @@ export class PdfUnits {
       const revision = unit.revision, user = this.commands.currentUserId
       unit.tasks.add(controller)
       try {
-        const result = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+        const result = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
           { type: 'readObjectImage', source: unit.source, sourceIndex: page.sourceIndex, objectId: original.id,
             sourcePassword: this.credentials.get(unit) }, { ...options, signal })
         signal.throwIfAborted()
@@ -2138,7 +2163,8 @@ export class PdfUnits {
   private commitContentObjects(unit: PdfUnit, page: PdfPage, objects: readonly PdfContentObject[], revision: number,
     imageAssets = unit.imageAssets, beforePublish?: () => void): void {
     const pages = unit.pages.map(candidate => candidate === page
-      ? { ...page, contentObjects: Object.freeze(objects) } : candidate)
+      ? { ...page, contentObjects: Object.freeze(objects), sourceContentObjectIds: page.sourceContentObjectIds
+          ?? Object.freeze(this.nativeContentObjects(unit, page).filter(object => object.id.startsWith('native-')).map(object => object.id)) } : candidate)
     validateContentObjectEdits(pages)
     const retained = contentImageAssets(pages, imageAssets)
     this.assert(unit, 'edit')
@@ -2256,7 +2282,7 @@ export class PdfUnits {
       check()
       const format = detectPdfImageFormat(signature)
       if (!format) throw new TypeError('PDF image must be AVIF, BMP, GIF, JPEG, PNG or WebP.')
-      const { width, height } = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id),
+      const { width, height } = await runNativePdf(this.nativeWorker(unit.id),
         unit.id, revision, { type: 'inspectImage', source: file, format }, { ...options, signal })
       check()
       if (clipboardObject && (clipboardObject.image?.width !== width || clipboardObject.image?.height !== height)) {
@@ -2335,6 +2361,8 @@ export class PdfUnits {
         const candidate = body === box.body && bounds === box.bounds ? box : { ...box, ...normalizeContentObject({ ...box, bounds, body }) }
         renderPage = { ...page, contentObjects: objects.map(object => object === box ? pdfContentTextBackdrop(candidate) : object) }
       }
+      renderPage = { ...renderPage, sourceContentObjectIds: page.sourceContentObjectIds
+        ?? this.nativeContentObjects(unit, page).filter(object => object.id.startsWith('native-')).map(object => object.id) }
     }
     const controller = new AbortController()
     unit.tasks.add(controller)
@@ -2348,7 +2376,7 @@ export class PdfUnits {
         ...(page.formValues?.length ? { formValues: page.formValues } : {}),
         ...annotationPlan(page, this.nativeAnnotations(unit, page)) }
       if (!usesSource) delete plan.blankFrameSourceIndex
-      const image = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+      const image = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
         { type: 'render', source: usesSource ? unit.source : null, sourcePassword: usesSource ? this.credentials.get(unit) : undefined,
           input: { page: plan, dpi, includeAnnotations }, images: contentImageAssets([renderPage], unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
@@ -2441,7 +2469,7 @@ export class PdfUnits {
     try {
       this.commands.assertContentReadAllowed(unitId)
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-      const { pages, information, outline, links, annotations, fields, formSubmission, contentObjects } = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unitId), unitId, 0,
+      const { pages, information, outline, links, annotations, fields, formSubmission, contentObjects } = await runNativePdf(this.nativeWorker(unitId), unitId, 0,
         { type: 'inspect', source, sourcePassword: password }, { ...options, signal })
       signal.throwIfAborted()
       this.commands.assertContentReadAllowed(unitId)
@@ -2579,7 +2607,7 @@ export class PdfUnits {
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
-      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+      const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
         { type: 'write', source: unit.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(pages, unit.links, unit.annotations), extraction: options.pageIds !== undefined,
           images: contentImageAssets(pages, unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
@@ -2603,7 +2631,7 @@ export class PdfUnits {
     const controller = new AbortController()
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-    const worker = () => this.commands.createAuxiliaryWorker('pdfNative', unit.id)
+    const worker = this.nativeWorker(unit.id)
     const check = () => {
       signal.throwIfAborted()
       this.assert(unit, 'assemble')
@@ -2659,7 +2687,7 @@ export class PdfUnits {
       this.assertCommandAvailable(PDF_COMMANDS.copyPage, unit.id)
       if (unit.revision !== revision || unit.pages !== base.pages || this.commands.currentUserId !== userId) throw cancelPdfTask()
     }
-    const worker = () => this.commands.createAuxiliaryWorker('pdfNative', unit.id)
+    const worker = this.nativeWorker(unit.id)
     try {
       check()
       const { bytes, warnings } = await runNativePdf(worker, unit.id, revision, {
@@ -2698,7 +2726,7 @@ export class PdfUnits {
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
-      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision, {
+      const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision, {
         type: 'sanitize', source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
         images: contentImageAssets(base.pages, base.imageAssets), flags: { metadata, annotations, attachments, forms },
       }, { ...options, signal })
@@ -2730,7 +2758,7 @@ export class PdfUnits {
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
     }
     try {
-      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision, {
+      const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision, {
         type: 'download', source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
         images: contentImageAssets(base.pages, base.imageAssets),
         output: format === 'docx' || format === 'pdfa' ? { ...output, title: requested.replace(/\.(?:docx|pdf)$/i, '') || 'PDF' } : output,
@@ -2775,7 +2803,7 @@ export class PdfUnits {
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
-      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision, {
+      const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision, {
         type: 'protection', remove: !secrets, permissions, source: base.source, sourcePassword: this.credentials.get(unit),
         openingCredential: secrets?.opening, ownerCredential: secrets?.owner,
         plan: pagePlan(base.pages, base.links, base.annotations), images: contentImageAssets(base.pages, base.imageAssets),
@@ -2903,7 +2931,7 @@ export class PdfUnits {
     return this.withRecognizedPages(unit, 'export', options, async ({ base, recognized, selection, revision, signal }) => {
       if (!recognized.some(page => page.spans.length)) return false
       const pages = editablePdfPagesFromOcr(base.pages, selection, recognized)
-      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+      const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
         { type: 'write', source: null, plan: pagePlan(pages, new Map(), new Map()) }, { ...options, signal })
       const requested = nameValue(options.fileName ?? `${unit.name.replace(/\.pdf$/i, '')}-可编辑.pdf`).replace(/[\\/:*?"<>|]/g, '_')
       return new File([bytes], /\.pdf$/i.test(requested) ? requested : `${requested}.pdf`, { type: 'application/pdf' })
@@ -2946,7 +2974,7 @@ export class PdfUnits {
       try {
         for (const [index, page] of pages.entries()) {
           check()
-          const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+          const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
             { type: 'download', source: base.source, sourcePassword: this.credentials.get(unit), plan, images,
               output: { format: 'png', pages: [page], dpi, includeAnnotations: false } }, { ...options, signal })
           check()
@@ -2975,7 +3003,7 @@ export class PdfUnits {
     const controller = new AbortController()
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-    const worker = () => this.commands.createAuxiliaryWorker('pdfNative', unit.id)
+    const worker = this.nativeWorker(unit.id)
     const check = () => {
       signal.throwIfAborted()
       additionalCheck?.()
@@ -3043,7 +3071,7 @@ export class PdfUnits {
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
-      const result = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+      const result = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
         { type: 'search', source: unit.source, sourcePassword: this.credentials.get(unit), images: modified ? contentImageAssets(unit.pages, unit.imageAssets) : [],
           input: { query, matchCase: options.matchCase ?? false,
           wholeWord: options.wholeWord ?? false, pages: pages.map(({ sourceIndex, rotation }) => ({ sourceIndex, rotation })),
@@ -3084,10 +3112,12 @@ export class PdfUnits {
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
-      const replacements = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+      const replacements = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
         { type: 'replace', source: unit.source, sourcePassword: this.credentials.get(unit), pages: candidates.map(({ page, targets }) => ({
           sourceIndex: page.sourceIndex, edits: [...(page.textEdits ?? []), edit],
           objects: targets,
+          ...(edit.occurrence === undefined ? { sourceContentObjectIds: this.nativeContentObjects(unit, page)
+            .filter(object => object.id.startsWith('native-') && object.kind === 'text').map(object => object.id) } : {}),
         })) }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'edit')
@@ -3103,7 +3133,9 @@ export class PdfUnits {
         const objects = new Map(result.objects.map(object => [object.id, object]))
         return { ...page,
           ...(result.count ? { textEdits: Object.freeze([...(page.textEdits ?? []), Object.freeze({ ...edit, expectedCount: result.count })]) } : {}),
-          ...(objects.size ? { contentObjects: applyPdfObjectReplacements(candidate.objects, objects) } : {}),
+          ...(objects.size ? { contentObjects: applyPdfObjectReplacements(candidate.objects, objects),
+            sourceContentObjectIds: page.sourceContentObjectIds ?? Object.freeze(this.nativeContentObjects(unit, page)
+              .filter(object => object.id.startsWith('native-')).map(object => object.id)) } : {}),
         }
       })
       validateContentObjectEdits(next)
@@ -3145,7 +3177,7 @@ export class PdfUnits {
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     unit.tasks.add(controller)
     try {
-      const createWorker = () => this.commands.createAuxiliaryWorker('pdfNative', unit.id)
+      const createWorker = this.nativeWorker(unit.id)
       let result: readonly PdfContentRecordLayout[] | PdfContentAutoFitLayout
       if (mode === 'resizeShape') {
         const authorBounds = rotateContentBounds(object.bounds, page.rotation, object.basisRotation)
@@ -3178,7 +3210,7 @@ export class PdfUnits {
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
-      const spans = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+      const spans = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
         { type: 'text', source: unit.source, sourcePassword: this.credentials.get(unit), images: materialized ? contentImageAssets([page], unit.imageAssets) : [],
           page: materialized
           ? { sourceIndex: 0, rotation, plan: [textPagePlan(page)] }

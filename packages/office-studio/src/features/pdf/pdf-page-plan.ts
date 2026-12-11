@@ -25,6 +25,8 @@ export interface PdfPage {
   readonly formValues?: readonly PdfFormValueSpec[]
   /** When present, the whole authored content-object layer, in back-to-front order. */
   readonly contentObjects?: readonly PdfContentObject[]
+  /** Import-time source targets managed by this layer; absence is a legacy author-only plan. */
+  readonly sourceContentObjectIds?: readonly string[]
 }
 
 export interface PdfTextEdit {

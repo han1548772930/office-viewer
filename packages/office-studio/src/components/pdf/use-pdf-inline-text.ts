@@ -40,14 +40,27 @@ export function usePdfInlineText(host: {
   let reflowTask: AbortController | undefined
   let reflowTimer: ReturnType<typeof setTimeout> | undefined
   let pendingCommit: { owner: NonNullable<typeof origin>; body: PdfStructuredContent; focus: boolean } | undefined
+  function ownsView(owner: NonNullable<typeof origin>): boolean {
+    return !owner.studio.isDisposed && owner.pdf === host.pdf() && owner.studio === host.studio()
+      && owner.pageId === host.pageId() && owner.userId === owner.studio.currentUserId
+      && (!host.selectedId || host.selectedId() === owner.objectId)
+  }
   function owned(): boolean {
-    return !!origin && !origin.studio.isDisposed && origin.pdf === host.pdf() && origin.studio === host.studio()
-      && origin.pageId === host.pageId() && origin.userId === origin.studio.currentUserId
-      && (!host.selectedId || host.selectedId() === origin.objectId)
-      && host.allowed() && origin.pdf.can('edit') && origin.pdf.getRevision() === origin.revision
+    const owner = origin
+    // Permission providers can synchronously change the active user or target.
+    // Keep their return value tied to the session that requested authorization.
+    return !!owner && ownsView(owner) && host.allowed() && origin === owner && ownsView(owner)
+      && owner.pdf.can('edit') && origin === owner && ownsView(owner)
+      && owner.pdf.getRevision() === owner.revision && origin === owner && ownsView(owner)
+      && host.allowed() && origin === owner && ownsView(owner)
   }
   const locked = computed(() => !!host.studio().getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, host.pdf().getId()).length)
-  function current(): boolean { return owned() && !locked.value }
+  function current(): boolean {
+    const owner = origin
+    return !!owner && owned() && !locked.value && origin === owner && ownsView(owner) && host.allowed()
+      && origin === owner && ownsView(owner) && owner.pdf.getRevision() === owner.revision
+      && origin === owner && ownsView(owner)
+  }
   function abortReflow(): void {
     if (reflowTimer !== undefined) clearTimeout(reflowTimer)
     reflowTimer = undefined
@@ -55,15 +68,23 @@ export function usePdfInlineText(host: {
   }
   function abort(): void { abortReflow(); task?.abort(); task = undefined; busy.value = false }
   function clear(): void { abort(); origin = undefined; draft.value = undefined; pendingStyle.value = undefined; pendingCommit = undefined }
-  function cancel(): void { clear(); host.focus() }
+  function cancel(): void {
+    const owner = origin
+    clear()
+    if (owner && ownsView(owner) && host.allowed() && ownsView(owner)) host.focus()
+  }
   function commit(focus = false): boolean {
     const editing = draft.value, owner = origin
     // Publication can synchronously notify command listeners which try to
     // commit again (or dispose this editor). Never publish a second patch.
     if (publishing || busy.value) return false
     if (!editing || !owner) return true
-    if (!owned()) { clear(); return true }
+    if (!owned()) { if (origin === owner) clear(); return !origin }
     if (editing.composing || locked.value) return false
+    // A command-lock resolver is also an extension callback. Revalidate after
+    // it runs, before using the captured body or publishing a content patch.
+    if (!owned()) { if (origin === owner) clear(); return !origin }
+    if (origin !== owner || draft.value !== editing) return false
     publishing = true
     try {
       let patch: Partial<Pick<PdfContentObject, 'body' | 'text' | 'bounds'>> | undefined
@@ -88,9 +109,7 @@ export function usePdfInlineText(host: {
       // view ownership, not the pre-commit model revision.
       if (origin !== owner || draft.value !== editing) return false
       clear()
-      if (owner.pdf !== host.pdf() || owner.studio !== host.studio() || owner.studio.isDisposed
-        || owner.userId !== owner.studio.currentUserId || owner.pageId !== host.pageId()
-        || host.selectedId && host.selectedId() !== owner.objectId || !host.allowed()) return false
+      if (!ownsView(owner) || !host.allowed() || !ownsView(owner)) return false
       if (focus) host.focus()
       return true
     } catch (reason) { host.report(reason); return false }
@@ -278,9 +297,12 @@ export function usePdfInlineText(host: {
     if (!composing) scheduleReflow()
   }
   function scheduleReflow(): void {
-    abortReflow()
-    if (!draft.value?.body || draft.value.composing || busy.value || !current()) return
-    // Coalesce typing; input remains available while the native layout is pending.
+    if (reflowTimer !== undefined) clearTimeout(reflowTimer)
+    reflowTimer = undefined
+    if (!draft.value?.body || draft.value.body === draft.value.layoutBody || draft.value.composing || busy.value || !current()) return
+    // Keep one native layout in flight. Restarting its Worker on each keystroke
+    // repeatedly discards initialization and parsing; the latest body is queued
+    // instead, and an older result can never replace the current input draft.
     reflowTimer = setTimeout(() => { reflowTimer = undefined; void reflow() }, 100)
   }
   function autoFits(object: PdfContentObject, body: PdfStructuredContent): boolean {
@@ -297,7 +319,7 @@ export function usePdfInlineText(host: {
   }
   async function reflow(): Promise<void> {
     const editing = draft.value, owner = origin, body = editing?.body
-    if (!editing || !owner || !body || editing.composing || busy.value || !current()) return
+    if (!editing || !owner || !body || reflowTask || editing.composing || busy.value || !current()) return
     const controller = new AbortController()
     reflowTask = controller
     try {
@@ -311,8 +333,19 @@ export function usePdfInlineText(host: {
           commit(requested.focus)
         }
       }
-    } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
-    finally { if (reflowTask === controller) reflowTask = undefined }
+    } catch (reason) {
+      if (!controller.signal.aborted && origin === owner && current() && draft.value?.body === body
+        && !draft.value.composing) host.report(reason)
+    } finally {
+      if (reflowTask === controller) {
+        reflowTask = undefined
+        const latest = draft.value
+        // A trailing timer owns the debounce while typing. If it already fired
+        // during this request (or commit flushed it), dispatch the newest body.
+        if (origin === owner && latest?.body && latest.body !== body && latest.body !== latest.layoutBody
+          && reflowTimer === undefined && !latest.composing && !busy.value && current()) void reflow()
+      }
+    }
   }
   async function transition(body: PdfStructuredContent, id: string, caret?: number, carryStyle?: PdfBlockTextStyle): Promise<void> {
     const editing = draft.value, owner = origin
@@ -411,14 +444,15 @@ export function usePdfInlineText(host: {
   const appearance = computed(() => {
     const editing = draft.value
     if (!editing) return undefined
-    const base = pdfInlineAppearance(editing.object, editing.body, editing.recordId, recordLayout.value, editing.selection), pending = insertionStyle.value
-    return pending ? { ...base, fontName: pending.fontFamily ?? editing.object.fontName, fontSize: pending.fontSize ?? editing.object.fontSize,
-      bold: pending.bold ?? editing.object.bold, italic: pending.italic ?? editing.object.italic,
-      underline: pending.underline ?? editing.object.underline, strikeout: pending.strikeout ?? editing.object.strikeout,
-      baseline: pending.baseline ?? editing.object.baseline,
-      textBackgroundColor: pending.textBackgroundColor === undefined ? editing.object.textBackgroundColor
+    const base = pdfInlineAppearance(editing.object, editing.body, editing.recordId,
+      layoutCurrent.value ? recordLayout.value : undefined, editing.selection), pending = insertionStyle.value
+    return pending ? { ...base, fontName: pending.fontFamily ?? base.fontName, fontSize: pending.fontSize ?? base.fontSize,
+      bold: pending.bold ?? base.bold, italic: pending.italic ?? base.italic,
+      underline: pending.underline ?? base.underline, strikeout: pending.strikeout ?? base.strikeout,
+      baseline: pending.baseline ?? base.baseline,
+      textBackgroundColor: pending.textBackgroundColor === undefined ? base.textBackgroundColor
         : pending.textBackgroundColor === null ? null : pdfStructuredRgb(pending.textBackgroundColor),
-      textColor: pending.fill ? pdfStructuredRgb(pending.fill) : editing.object.textColor } : base
+      textColor: pending.fill ? pdfStructuredRgb(pending.fill) : base.textColor } : base
   })
   const bounds = computed(() => recordLayout.value?.editorBounds ?? recordLayout.value?.bounds)
   const textBounds = computed(() => recordLayout.value?.textBounds)

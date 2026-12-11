@@ -16,6 +16,20 @@ function nativeLeader(value: unknown): LayoutTabLeader | undefined {
     : value === 'underscore' ? 'underline' : value === 'middleDot' ? 'middleDots' : undefined
 }
 
+/** Fixed paragraph-style inheritance replaces stops by position before clear
+ * declarations hide inherited stops. Marker and page destinations share it. */
+function effectiveNativeTocTabStops(values: readonly unknown[]) {
+  const stops = new Map<number, Record<string, unknown>>()
+  for (const value of values) {
+    const stop = record(value)
+    if (typeof stop.positionTwips !== 'number' || !Number.isSafeInteger(stop.positionTwips) || stop.positionTwips < 0) continue
+    stops.set(stop.positionTwips, stop)
+  }
+  return [...stops].flatMap(([positionTwips, stop]) => stop.clear === true || stop.alignment === 'clear'
+    ? [] : [{ positionTwips, alignment: stop.alignment, leader: stop.leader }])
+    .sort((a, b) => a.positionTwips - b.positionTwips)
+}
+
 export interface DocumentTocPageTab {
   /** UTF-16 position of the actual tab immediately before a PAGEREF result. */
   offset: number
@@ -32,12 +46,11 @@ export function documentTocPageTab(block: DocumentBlock): DocumentTocPageTab | u
   if (!page) return undefined
   const source = record(block.metadata.source), details = record(source.details), style = record(details.style)
   const sourceStops = Array.isArray(style.tabStops) ? style.tabStops : []
-  const nativeStops = sourceStops.flatMap(value => {
-    const stop = record(value), leader = nativeLeader(stop.leader)
-    if (stop.alignment !== 'right' || stop.clear === true || leader === undefined || typeof stop.positionTwips !== 'number'
-      || !Number.isSafeInteger(stop.positionTwips) || stop.positionTwips < 0) return []
+  const nativeStops = effectiveNativeTocTabStops(sourceStops).flatMap(stop => {
+    const leader = nativeLeader(stop.leader)
+    if (stop.alignment !== 'right' || leader === undefined) return []
     return [{ right: stop.positionTwips / 15, leader }]
-  }).sort((a, b) => a.right - b.right)
+  })
   // The retained result and its actual paragraph stops can differ from the TOC
   // instruction. Use a supported source stop even when the instruction says \p.
   if (nativeStops.length) return { offset: page.startOffset - 1, stops: nativeStops }
@@ -67,12 +80,10 @@ export function documentTocEntryTab(block: DocumentBlock, measurer: LayoutMeasur
   const style = record(record(record(block.metadata.source).details).style)
   const resetNumberedEntry = numbered && record(metadata.numberingTabContext).resetEntryParagraphFormatting === true
     && record(metadata.numberingTabContext).resolvedParagraphFormatting !== true
-  const stops = (Array.isArray(style.tabStops) ? style.tabStops : []).flatMap(value => {
-    const stop = record(value)
-    return stop.clear === true || stop.alignment === 'clear' || resetNumberedEntry && stop.alignment !== 'right'
-      || typeof stop.positionTwips !== 'number' || !Number.isSafeInteger(stop.positionTwips) || stop.positionTwips < 0
+  const stops = effectiveNativeTocTabStops(Array.isArray(style.tabStops) ? style.tabStops : []).flatMap(stop => {
+    return resetNumberedEntry && stop.alignment !== 'right'
       ? [] : [{ position: stop.positionTwips / 15, alignment: stop.alignment }]
-  }).sort((a, b) => a.position - b.position)
+  })
   const next = stops.find(stop => stop.position > numberEnd)
   if (next && (next.alignment === 'left' || next.alignment === undefined) && next.position < available)
     return { offset: prefix.length, right: next.position, leader: 'none', alignment: 'left' }

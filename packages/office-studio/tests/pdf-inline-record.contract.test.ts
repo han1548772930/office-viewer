@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeContentObject, rotateContentBounds, type PdfContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { newPdfTable } from '../src/features/pdf/pdf-structured-content.ts'
-import { changePdfInlineRecord, pdfInlineAppearance, pdfInlinePlacement, pdfInlineRecordAtPoint } from '../src/components/pdf/pdf-inline-record.ts'
+import { changePdfInlineRecord, pdfInlineAppearance, pdfInlineLineHeight, pdfInlinePlacement, pdfInlineRecordAtPoint } from '../src/components/pdf/pdf-inline-record.ts'
 
 describe('native PDF record input geometry and retained text', () => {
   const source: PdfContentObject = { ...normalizeContentObject({ kind: 'table', bounds: [.1, .2, .7, .6], body: newPdfTable(2, 2) }), id: 'table', basisRotation: 0 }
@@ -45,5 +45,28 @@ describe('native PDF record input geometry and retained text', () => {
       { start: 0, end: 4, textStyle: { bold: true } }, { start: 4, end: 11, textStyle: { italic: true } },
     ] }, body.blocks[1]] })
     expect(body.blocks[0]!.text).toBe('BoldItalic')
+  })
+  // Drafts for unified validation. CSS scale includes point conversion and zoom.
+  it.each([.5, 1, 2])('uses local 20 pt text and 1.5 multiple spacing at %s zoom', zoom => {
+    const object: PdfContentObject = { ...normalizeContentObject({ kind: 'paragraph', bounds: [.1, .1, .7, .5], fontSize: 12,
+      body: { kind: 'paragraph', blocks: [{ id: 'local', text: 'Local font', textStyle: { fontSize: 20 },
+        style: { lineHeightMode: 'multiple', lineHeight: 1.5 } }] } }), id: 'paragraph', basisRotation: 0 }
+    const appearance = pdfInlineAppearance(object, object.body, 'local', undefined, { start: 2, end: 2 })
+    expect(appearance.fontSize).toBe(20)
+    expect(pdfInlineLineHeight(appearance, 'local', 4 / 3 * zoom)).toBeCloseTo(40 * zoom)
+  })
+  it('keeps exact and legacy spacing in physical points when the font size changes', () => {
+    for (const lineHeightMode of [undefined, 'exact'] as const) {
+      const object: PdfContentObject = { ...normalizeContentObject({ kind: 'paragraph', bounds: [.1, .1, .7, .5], fontSize: 12,
+        body: { kind: 'paragraph', blocks: [{ id: 'local', text: 'Exact height', style: { lineHeightMode, lineHeight: 18 } }] } }), id: 'paragraph', basisRotation: 0 }
+      expect(pdfInlineLineHeight(object, 'local', 4 / 3)).toBe(24)
+      expect(pdfInlineLineHeight({ ...object, fontSize: 28 }, 'local', 4 / 3)).toBe(24)
+    }
+  })
+  it('retains 1.2 fallback spacing and applies the point-to-CSS scale once', () => {
+    const object: PdfContentObject = { ...normalizeContentObject({ kind: 'text', bounds: [.1, .1, .7, .5], text: 'Native Tj', fontSize: 18 }), id: 'native', basisRotation: 0 }
+    expect(pdfInlineLineHeight(object, undefined, 4 / 3)).toBeCloseTo(28.8)
+    expect(pdfInlineLineHeight(object, undefined, 8 / 3)).toBeCloseTo(57.6)
+    expect(object.fontSize).toBe(18)
   })
 })

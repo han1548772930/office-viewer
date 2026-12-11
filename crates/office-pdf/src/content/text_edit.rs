@@ -410,6 +410,9 @@ pub(crate) struct PageTextEditRequest {
     pub edits: Vec<PdfTextEdit>,
     #[serde(default)]
     pub objects: Vec<ObjectText>,
+    /// Ordinary native targets already represented by the object records.
+    #[serde(default)]
+    pub source_content_object_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -519,7 +522,7 @@ pub(crate) fn validate_text_edits(
     if pages.is_empty() || pages.len() > 4000 {
         return Err(PdfError::Invalid("Invalid PDF replacement page selection"));
     }
-    let document = source
+    let mut document = source
         .map(|bytes| page_tree::load_pdf(bytes, working_bytes))
         .transpose()?;
     let ids = if let Some(document) = &document {
@@ -551,8 +554,22 @@ pub(crate) fn validate_text_edits(
                     .get(index)
                     .ok_or(PdfError::Invalid("Unknown PDF replacement page"))?;
                 let document = document
-                    .as_ref()
+                    .as_mut()
                     .ok_or(PdfError::Invalid("Missing PDF replacement source"))?;
+                // Explicit occurrence remains relative to the original native
+                // showing order; only whole-page object replacement excludes it.
+                if page
+                    .edits
+                    .last()
+                    .is_some_and(|edit| edit.occurrence.is_none())
+                {
+                    content_objects::exclude_native_text_sources(
+                        document,
+                        id,
+                        &page.source_content_object_ids,
+                        working_bytes,
+                    )?;
+                }
                 let (counts, _bytes) =
                     prepare_text_edits(document, id, &page.edits, working_bytes)?;
                 *counts

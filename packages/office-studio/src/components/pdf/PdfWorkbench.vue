@@ -761,7 +761,7 @@ watch([layout, scrollRequest], () => {
   setScrollTop(frame ? Math.max(0, frame.top - PDF_PAGE_PADDING) : 0, frame ? undefined : 0)
 }, { flush: 'post' })
 
-function onScroll(): void {
+function updateScroll(): void {
   const element = viewport.value
   if (!element) return
   const previousTop = scrollTop.value
@@ -784,6 +784,27 @@ function onScroll(): void {
     }
   }
 }
+
+let scrollFrame: number | undefined
+let scrollWindow: Window | null | undefined
+function onScroll(): void {
+  if (scrollFrame !== undefined) return
+  const owner = viewport.value?.ownerDocument.defaultView
+  if (!owner) { updateScroll(); return }
+  scrollWindow = owner
+  scrollFrame = owner.requestAnimationFrame(() => {
+    scrollFrame = undefined
+    scrollWindow = undefined
+    updateScroll()
+  })
+}
+function cancelScrollFrame(): void {
+  if (scrollFrame !== undefined) scrollWindow?.cancelAnimationFrame(scrollFrame)
+  scrollFrame = undefined
+  scrollWindow = undefined
+}
+watch(canvasInteractionOwner, cancelScrollFrame, { flush: 'sync' })
+onBeforeUnmount(cancelScrollFrame)
 
 watch(grabbing, (active, previous) => { if (previous && !active) onScroll() }, { flush: 'post' })
 

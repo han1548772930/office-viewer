@@ -38,6 +38,17 @@ interface NativePdfWasm {
   validate_native_pdf_text_edits(context: WasmTaskControl, bytes: Uint8Array | undefined, pages: unknown, password?: Uint8Array): Promise<unknown>
 }
 
+let busy = false
+let session: { moduleUrl: string; wasm: NativePdfWasm; memory: WebAssembly.Memory } | undefined
+
+async function nativeSession(moduleUrl: string): Promise<NonNullable<typeof session>> {
+  if (session?.moduleUrl === moduleUrl) return session
+  const wasm = await import(/* @vite-ignore */ moduleUrl) as NativePdfWasm
+  const memory = requireWasmMemory(await wasm.default())
+  session = { moduleUrl, wasm, memory }
+  return session
+}
+
 function passwordInput(value: unknown): Uint8Array | undefined {
   if (value === undefined) return undefined
   if (!(value instanceof Uint8Array) || !(value.buffer instanceof ArrayBuffer) || value.byteOffset !== 0
@@ -71,8 +82,15 @@ function imageInputs(value: unknown): readonly InputImage[] {
 }
 
 scope.onmessage = ({ data }) => {
-  // One input and one WASM result per transport. Termination cancels the whole job.
-  scope.onmessage = null
+  // Admission remains serial. Termination cancels the complete native job;
+  // a successful reply explicitly permits a bounded idle session to be reused.
+  if (busy) {
+    scope.postMessage({ context: isWasmRecord(data) ? data.context : undefined,
+      error: serializeWasmError(new WasmProtocolError('PDF_WORKER_BUSY', 'PDF Worker already has an active task.'),
+        { code: 'PDF_WORKER_BUSY', message: 'PDF Worker already has an active task.' }) })
+    return
+  }
+  busy = true
   let context: WasmTaskControl | undefined
   const secrets: Uint8Array[] = []
   void (async () => {
@@ -156,7 +174,7 @@ scope.onmessage = ({ data }) => {
     }
     const nativeInputBytes = (nativeSource?.size ?? 0) + (additions as Blob[]).reduce((bytes, file) => bytes + file.size, 0) + nativeImageBytes
     if (nativeInputBytes > inputLimit) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'Prepared PDF inputs exceed the job budget.')
-    const wasm = await import(/* @vite-ignore */ data.moduleUrl) as NativePdfWasm
+    const { wasm, memory } = await nativeSession(data.moduleUrl)
     if (typeof wasm.inspect_native_pdf !== 'function' || typeof wasm.inspect_native_pdf_image !== 'function'
       || typeof wasm.write_native_pdf !== 'function' || typeof wasm.merge_native_pdf !== 'function'
       || typeof wasm.copy_native_pdf !== 'function'
@@ -171,7 +189,6 @@ scope.onmessage = ({ data }) => {
     if ((data.type === 'contentLayout' || data.type === 'contentAutoFitLayout') && typeof wasm.layout_native_pdf_content !== 'function') {
       throw new WasmProtocolError('WASM_API_MISSING', 'The PDF content layout module is incompatible.')
     }
-    const memory = requireWasmMemory(await wasm.default())
     const sourceBytes = nativeSource === null ? undefined : new Uint8Array(await nativeSource.arrayBuffer())
     if (sourceBytes) { imagePreparation.nativeBufferReads++; imagePreparation.nativeBufferReadBytes += sourceBytes.byteLength }
     const addedBytes: Uint8Array[] = []
@@ -245,7 +262,7 @@ scope.onmessage = ({ data }) => {
     const metrics = {
       elapsedMs: performance.now() - started,
       boundary,
-      ...(imagePreparation.browserDecodes ? { imagePreparation } : {}),
+      ...(imagePreparation.browserDecodes || imagePreparation.nativeBufferReads ? { imagePreparation } : {}),
       // A Blob reference crosses the input boundary. Only the output has a byte transfer.
       transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: buffer ? 1 : 0,
         outputBytes: buffer?.byteLength ?? 0, structuredResultMessages: 1 },
@@ -253,8 +270,9 @@ scope.onmessage = ({ data }) => {
     scope.postMessage({ context, pages: reply.pages, information: reply.information, outline: reply.outline, links: reply.links,
       annotations: reply.annotations, fields: reply.fields, formSubmission: reply.formSubmission, contentObjects: reply.contentObjects, search: reply.search,
       spans: reply.spans, records: reply.records, autoFit: reply.autoFit, replacements: reply.replacements, warnings: reply.warnings, bytes: signatures ? undefined : output, signatures: signatureReports,
-      width: reply.width, height: reply.height, format: reply.format, metrics }, buffer ? [buffer] : [])
+      width: reply.width, height: reply.height, format: reply.format, metrics,
+      reusable: memory.buffer.byteLength <= Math.min(request.budget.maxWorkingBytes, 256 * 1024 * 1024) }, buffer ? [buffer] : [])
   })().catch(error => {
     scope.postMessage({ context, error: serializeWasmError(error, { code: 'PDF_FAILED', message: 'PDF processing failed.' }) })
-  }).finally(() => { for (const secret of secrets) secret.fill(0) })
+  }).finally(() => { for (const secret of secrets) secret.fill(0); busy = false })
 }
