@@ -31,6 +31,8 @@ export interface RibbonItem {
   showLabel?: boolean
   shortcut?: string
   swatch?: string
+  /** Present a flat menu of color commands as a palette. Mixed plugin menus keep their labels. */
+  swatchColumns?: number
   value?: string | number | null
   options?: RibbonOption[]
   edit?: { kind: 'font' } | { kind: 'number'; min: number; max: number }

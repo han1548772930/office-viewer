@@ -184,7 +184,8 @@ export function hitTestDocument(layout: DocumentLayout, x: number, y: number): D
   let cell: LayoutCell | undefined
   for (const candidate of pageCells) {
     const visible = candidate.clip ? intersectTableRect(candidate, candidate.clip) : candidate
-    if (!(x >= visible.x && x <= visible.x + visible.width && y >= visible.y && y <= visible.y + visible.height)) continue
+    if (!(visible.width > 0 && visible.height > 0 && x >= visible.x && x <= visible.x + visible.width
+      && y >= visible.y && y <= visible.y + visible.height)) continue
     // Preserve the nested-cell, smaller-area and stable source-order priorities
     // without building and sorting the intersecting-cell array on every move.
     if (!cell || ((cell.depth ?? 0) - (candidate.depth ?? 0)

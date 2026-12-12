@@ -1,3 +1,4 @@
+import { pdfObjectInteractive } from '../../features/pdf/pdf-content-object-model.ts'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { insertPdfDivider } from '../../api/pdf-divider.ts'
@@ -42,7 +43,7 @@ export function usePdfContentObjects(options: {
     if (!options.visible() || !page || !pdf.can('view')) return []
     try { return pdf.getContentObjects(page.id) } catch { return [] }
   })
-  const selected = computed(() => objects.value.find(object => object.id === selectedId.value))
+  const selected = computed(() => objects.value.find(object => object.id === selectedId.value && pdfObjectInteractive(object)))
   const selectedCell = computed<PdfTableCellPosition | undefined>(() => {
     const table = selected.value?.body
     if (table?.kind !== 'table') return
@@ -117,7 +118,7 @@ export function usePdfContentObjects(options: {
   function select(id: string, openPanel = false, cell?: PdfTableCellPosition): boolean {
     const owner = capture()
     if (!owner || !owns(owner)) return false
-    if (id && !objects.value.some(object => object.id === id)) return false
+    if (id && !objects.value.some(object => object.id === id && pdfObjectInteractive(object))) return false
     mode.value = 'select-object'
     if (id) {
       if (id !== selectedId.value) selectedCellId.value = ''
@@ -227,7 +228,7 @@ export function usePdfContentObjects(options: {
 
   function patch(id: string, patch: Partial<PdfContentObjectInput>, revision = options.revision.value, focus = false): boolean {
     const owner = capture()
-    if (!owner || !owns(owner, revision) || !objects.value.some(object => object.id === id)) return false
+    if (!owner || !owns(owner, revision) || !objects.value.some(object => object.id === id && pdfObjectInteractive(object))) return false
     try {
       const changed = owner.pdf.updateContentObject(owner.pageId, id, patch)
       if (focus && sameView(owner)) restoreSoon()

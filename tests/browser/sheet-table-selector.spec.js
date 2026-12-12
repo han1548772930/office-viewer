@@ -174,3 +174,22 @@ for (const variant of ['classic', 'grid']) {
     assert.equal((await snapshot()).tables?.length ?? 0, 0)
   })
 }
+
+test('a one-range dialog cancels independently and only returns a draft to create table', async () => {
+  await select('A1:B3'); await open()
+  const oldHistory = await history(), before = await snapshot()
+  const picker = page.getByRole('dialog', { name: '选择一个数据范围', exact: true })
+  const openPicker = () => dialog().locator('button[aria-pressed]').click()
+  await openPicker()
+  await expect(picker.getByRole('textbox')).toHaveValue('A1:B3')
+  await picker.getByRole('textbox').fill('D4:E6')
+  await picker.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(rangeInput()).toHaveValue('A1:B3')
+  await openPicker()
+  await picker.getByRole('textbox').fill('C4:D7')
+  await picker.getByRole('button', { name: /^确\s*认$/ }).click()
+  await expect(picker).toBeHidden(); await expect(rangeInput()).toHaveValue('C4:D7')
+  assert.deepEqual(await history(), oldHistory); assert.deepEqual(await snapshot(), before)
+  await dialog().getByRole('button', { name: /^确\s*认$/ }).click()
+  assert.equal((await history()).undo, oldHistory.undo + 1)
+})

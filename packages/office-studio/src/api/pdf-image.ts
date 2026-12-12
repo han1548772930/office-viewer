@@ -1,5 +1,6 @@
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
 import { contentObjectId, MAX_PDF_IMAGE_BYTES, type PdfContentImage, type PdfContentObject } from '../features/pdf/pdf-content-object-model.ts'
+import { pdfImageSourceType, type PdfImageSourceOptions, type PdfImageSourceType } from '../features/pdf/pdf-image-source.ts'
 import type { NativePdfTaskOptions } from '../features/pdf/pdf-native-client.ts'
 import { pdfImageCropFractions, type PdfImageCropPoints } from '../features/pdf/pdf-image-insertion.ts'
 import type { FPdfPage } from './pdf-facade.ts'
@@ -18,6 +19,8 @@ export class FPdfImage extends FPdfEditableElement<PdfImageContentObject> {
     return object as PdfImageContentObject
   }
 
+  /** Untyped Blob inputs and native images without source metadata have no known provenance. */
+  getImageSourceType(): PdfImageSourceType | undefined { return this.getData().image.imageSourceType }
   getAssetId(): string { return this.getData().image.assetId }
   getOpacity(): number { return this.getData().image.opacity ?? 1 }
 
@@ -70,18 +73,20 @@ export class FPdfImage extends FPdfEditableElement<PdfImageContentObject> {
     const source = await this.getSource(options)
     options?.signal?.throwIfAborted()
     if (!this.imagePage.can('copy') || this.imagePage.getRevision() !== revision || JSON.stringify(before) !== JSON.stringify(this.getData())) throw new Error('PDF image changed while creating its builder.')
-    const builder = this.imagePage.newImage(this.getId()).setSource(source)
+    const builder = this.imagePage.newImage(this.getId()).setSource(source, before.image.imageSourceType)
       .setAbsolutePosition(transform.left, transform.top).setSize(transform.width, transform.height).setRotation(transform.rotation).setFlip(transform.flipX, transform.flipY)
     if (crop) builder.setCrop(crop)
     if (before.image.opacity !== undefined) builder.setOpacity(before.image.opacity)
     return builder
   }
 
-  setSource(source: Blob | string, options?: NativePdfTaskOptions): Promise<this> {
-    return this.replaceSource(source, options)
+  setSource(source: Blob | string, options?: PdfImageSourceOptions): Promise<this>
+  setSource(source: Blob | string, imageSourceType: PdfImageSourceType, options?: NativePdfTaskOptions): Promise<this>
+  setSource(source: Blob | string, typeOrOptions?: PdfImageSourceType | PdfImageSourceOptions, options?: NativePdfTaskOptions): Promise<this> {
+    return this.replaceSource(source, typeof typeOrOptions === 'string' ? { ...options, imageSourceType: typeOrOptions } : typeOrOptions)
   }
 
-  async replaceSource(source: Blob | string, options?: NativePdfTaskOptions): Promise<this> {
+  async replaceSource(source: Blob | string, options?: PdfImageSourceOptions): Promise<this> {
     this.getData()
     if (!await this.imagePage.replaceImage(this.getId(), source, options)) throw new Error('PDF image replacement was not accepted.')
     return this
@@ -94,6 +99,7 @@ export interface PdfImageBuilderInfo {
   readonly element: {
     readonly id: string
     readonly source: Blob | string
+    readonly imageSourceType?: PdfImageSourceType
     readonly transform: PdfElementTransformInput
     readonly crop?: PdfImageCropPoints
     readonly opacity?: number
@@ -103,6 +109,7 @@ export interface PdfImageBuilderInfo {
 /** A detached placement. The original Blob is immutable and remains available for Worker inspection. */
 export class FPdfImageBuilder {
   private source?: Blob | string
+  private imageSourceType?: PdfImageSourceType
   private transform = { left: 0, top: 0, width: 288, height: 162, rotation: 0, flipX: false, flipY: false }
   private crop?: PdfImageCropPoints
   private opacity?: number
@@ -111,10 +118,11 @@ export class FPdfImageBuilder {
     if (!contentObjectId(id)) throw new TypeError('Invalid PDF image ID.')
   }
 
-  setSource(source: Blob | string): this {
+  setSource(source: Blob | string, imageSourceType?: PdfImageSourceType): this {
     if (typeof source === 'string' ? !source.trim() : !(source instanceof Blob) || !source.size || source.size > MAX_PDF_IMAGE_BYTES) {
       throw new TypeError('Invalid PDF image source.')
     }
+    this.imageSourceType = pdfImageSourceType(source, imageSourceType)
     this.source = source
     return this
   }
@@ -161,6 +169,7 @@ export class FPdfImageBuilder {
     if (!this.source) throw new TypeError('PDF image source is required.')
     if (this.crop) pdfImageCropFractions(this.crop, this.transform.width, this.transform.height)
     return { unitId: this.unitId, pageId: this.pageId, element: { id: this.id, source: this.source,
+      ...(this.imageSourceType && { imageSourceType: this.imageSourceType }),
       transform: { ...this.transform }, ...(this.crop && { crop: { ...this.crop } }), opacity: this.opacity } }
   }
 }

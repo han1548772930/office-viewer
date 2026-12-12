@@ -28,7 +28,11 @@ export function completeDocumentLayout<T>(steps: Generator<DocumentPaginationPro
 
 export interface LayoutRect { x: number; y: number; width: number; height: number }
 export type DocumentPageLayoutType = 'vertical' | 'horizontal'
-export interface LayoutFlowLocation { sectionId: string; sectionFragment: number; column: number }
+export interface LayoutFlowLocation {
+  sectionId: string; sectionFragment: number; column: number
+  /** Body table owning this strip, including nested content. Layout-only. */
+  tableRootId?: string
+}
 export type LayoutTabLeader = 'none' | 'dots' | 'dashes' | 'underline' | 'middleDots'
 /** A transient destination in wrapped text; right is CSS px from the line's text origin.
  * Omitted alignment retains the existing right-aligned page-tab contract. */

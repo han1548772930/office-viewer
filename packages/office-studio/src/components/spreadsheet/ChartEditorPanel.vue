@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Drawer, Form, Tabs } from 'antdv-next'
-import type { ChartModel } from '../../domain/model'
+import { sheetSingleRangeLocales } from '../../i18n/sheets/locales/single-range.ts'
+import type { CellRange, ChartModel } from '../../domain/model'
 import type { ChartData } from '../../features/charts/chart-engine'
-import { createChartSettingsDraft, chartSettingsPatch, type ChartSettingsDraft, type ChartSettingsSourceSheet } from '../../features/charts/chart-settings-draft'
+import { chartRangeNotation, createChartSettingsDraft, chartSettingsPatch, type ChartSettingsDraft, type ChartSettingsSourceSheet } from '../../features/charts/chart-settings-draft'
 import type { ChartSettingsProvidedData, ChartSettingsSourceLoader, ChartSettingsSourceRevision, ChartSettingsStatisticsLoader } from '../../features/charts/chart-settings-data'
 import { useChartSettingsSource } from '../../features/charts/views/use-chart-settings-source'
 import ChartSettingsFields from '../../features/charts/views/ChartSettingsFields.vue'
 import { normalizeChartEditPanelRoute, planChartEditPanelRoute, type ChartEditPanelNavigation, type ChartEditPanelRoute, type ChartEditPanelTab } from '../../features/charts/chart-edit-panel-route'
 
 type ChartPatch = Partial<Omit<ChartModel, 'id' | 'sheetId' | 'revision'>>
-const props = defineProps<{ open: boolean; chart: ChartModel | null; sheet?: ChartSettingsSourceSheet; sheets?: ChartSettingsSourceSheet[]; data?: ChartData | ChartSettingsProvidedData; date1904?: boolean; sourceRevision?: ChartSettingsSourceRevision; loadSource?: ChartSettingsSourceLoader; loadStatistics?: ChartSettingsStatisticsLoader; route?: ChartEditPanelRoute; routeKey?: number; navigationCurrent?: () => boolean; busy?: boolean; error?: string }>()
-const emit = defineEmits<{ 'update:open': [value: boolean]; apply: [patch: ChartPatch]; closed: [] }>()
+const props = defineProps<{ open: boolean; picking?: boolean; locale?: string; chart: ChartModel | null; sheet?: ChartSettingsSourceSheet; sheets?: ChartSettingsSourceSheet[]; data?: ChartData | ChartSettingsProvidedData; date1904?: boolean; sourceRevision?: ChartSettingsSourceRevision; loadSource?: ChartSettingsSourceLoader; loadStatistics?: ChartSettingsStatisticsLoader; route?: ChartEditPanelRoute; routeKey?: number; navigationCurrent?: () => boolean; busy?: boolean; error?: string }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; apply: [patch: ChartPatch]; closed: []; pick: [sourceId: string, text: string, accept: (sheetId: string, range: CellRange) => void] }>()
 const draft = ref<ChartSettingsDraft>()
 const imageSession = ref(0), imageLoading = ref(false)
 const localError = ref('')
@@ -52,8 +53,21 @@ watch([() => props.open, () => props.chart?.id, () => props.routeKey, () => prop
   }
 }, { immediate: true, flush: 'post' })
 
+const pickLabel = computed(() => (sheetSingleRangeLocales[props.locale ?? ''] ?? sheetSingleRangeLocales['en-US']!).buttonTooltip)
+const blocked = computed(() => props.busy || props.picking || composing.value || imageLoading.value || sourceLoading.value || props.navigationCurrent?.() === false)
+function pickSource(): void {
+  const source = draft.value, chart = props.chart
+  if (!source || !chart || source.config.pivotTableId || blocked.value || activeTab.value !== 'data') return
+  emit('pick', source.config.source.sheetId ?? chart.sheetId, source.sourceText, (sheetId, range) => {
+    if (!props.open || props.busy || props.navigationCurrent?.() === false || draft.value !== source || props.chart?.id !== chart.id) return
+    draft.value = { ...source, sourceText: chartRangeNotation(range), config: {
+      ...source.config, source: { ...source.config.source, sheetId, range: { ...range } },
+    } }
+    localError.value = ''
+  })
+}
 function apply(): void {
-  if (!props.chart || !draft.value || props.busy || imageLoading.value) return
+  if (!props.chart || !draft.value || blocked.value) return
   try {
     const patch = chartSettingsPatch(draft.value)
     assertReady()
@@ -61,19 +75,20 @@ function apply(): void {
     emit('apply', patch)
   } catch (error) { localError.value = error instanceof Error ? error.message : String(error) }
 }
-function close(): void { if (!props.busy) emit('update:open', false) }
+function close(): void { if (!props.busy && !props.picking && !composing.value) emit('update:open', false) }
 function opened(value: boolean): void {
-  drawerReady.value = value && props.open
+  drawerReady.value = value && props.open && !props.picking
   if (!value && !props.open) emit('closed')
 }
 </script>
 
 <template>
-  <Drawer :open="open" title="图表设置" placement="right" :size="560" :footer="null" :mask-closable="!busy" :keyboard="!busy" :closable="{ disabled: busy }" :after-open-change="opened" @close="close">
+  <Drawer :open="open && !picking" title="图表设置" placement="right" :size="560" :footer="null" :mask-closable="!busy" :keyboard="!busy && !composing && !picking" :closable="{ disabled: busy }" :after-open-change="opened" @close="close">
     <Form v-if="draft" layout="vertical" class="chart-editor-form" @submit.prevent="apply" @compositionstart.capture="composing = true" @compositionend.capture="composing = false">
       <Tabs v-model:active-key="activeTab" :items="tabs" :animated="false" destroy-on-hidden aria-label="图表设置标签页">
         <template #contentRender="{ item }">
-          <ChartSettingsFields v-if="item.key === activeTab" :key="activeTab" v-model:draft="draft" :sheets="sourceSheets" :host-sheet-id="chart?.sheetId" :projection="projection" :date1904="date1904 ?? projection.data?.date1904" :active="open" :session-key="imageSession" :panel-tab="activeTab" :navigation="navigation" :navigation-key="navigationKey" :navigation-ready="drawerReady" :navigation-current="navigationCurrent" :disabled="busy" @resource-loading="imageLoading = $event" />
+          <Button v-if="item.key === 'data' && activeTab === 'data' && !draft.config.pivotTableId" :disabled="blocked" @click="pickSource">{{ pickLabel }}</Button>
+          <ChartSettingsFields v-if="item.key === activeTab" :key="activeTab" v-model:draft="draft" :sheets="sourceSheets" :host-sheet-id="chart?.sheetId" :projection="projection" :date1904="date1904 ?? projection.data?.date1904" :active="open" :session-key="imageSession" :panel-tab="activeTab" :navigation="navigation" :navigation-key="navigationKey" :navigation-ready="drawerReady && !picking" :navigation-current="navigationCurrent" :disabled="busy" @resource-loading="imageLoading = $event" />
         </template>
       </Tabs>
       <Alert v-if="sourceLoading" type="info" message="正在读取图表数据源…" show-icon role="status" />
@@ -81,7 +96,7 @@ function opened(value: boolean): void {
       <Alert v-if="localError || routeError || error" type="error" :message="localError || routeError || error" show-icon />
       <div class="chart-editor-actions">
         <Button :disabled="busy" aria-label="关闭" @click="close">关闭</Button>
-        <Button type="primary" :loading="busy" :disabled="sourceLoading || imageLoading" aria-label="应用" @click="apply">应用</Button>
+        <Button type="primary" :loading="busy" :disabled="blocked" aria-label="应用" @click="apply">应用</Button>
       </div>
     </Form>
   </Drawer>

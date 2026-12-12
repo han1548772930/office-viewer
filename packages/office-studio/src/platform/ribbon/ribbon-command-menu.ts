@@ -48,7 +48,7 @@ export function createRibbonMenuModel(items: readonly RibbonItem[], renderItem?:
         'data-ribbon-item': item.id,
         popupClassName: 'office-command-submenu',
         disabled,
-        icon: item.swatch ? h('span', { 'aria-hidden': true, style: { display: 'inline-block', width: '14px', height: '14px', borderRadius: '2px', border: '1px solid var(--ribbon-border)', backgroundColor: item.swatch } }) : icon ? h(icon, { size: 16, style: { color: item.iconColor } }) : undefined,
+        icon: item.swatch ? h('span', { 'aria-hidden': true, class: 'ribbon-menu-swatch', style: { display: 'inline-block', width: 'var(--ribbon-swatch-size, 14px)', height: 'var(--ribbon-swatch-size, 14px)', borderRadius: 'var(--ribbon-swatch-radius, 2px)', border: '1px solid var(--ribbon-border)', backgroundColor: item.swatch } }) : icon ? h(icon, { size: 16, style: { color: item.iconColor } }) : undefined,
         title: item.disabledReason && item.disabled ? `${item.title}: ${item.disabledReason}` : item.title,
       }
 
@@ -101,4 +101,22 @@ export function ribbonMenuInvocation(model: RibbonMenuModel, key: string): Ribbo
     if (item.hidden || item.disabled || (index > 0 && !action.path[index - 1]?.children?.includes(item))) return undefined
   }
   return ribbonInvocation(action.item, action.value)
+}
+
+export function ribbonSwatchColumns(columns: number | undefined, entries: readonly RibbonItem[]): number {
+  if (!columns || !Number.isSafeInteger(columns) || columns < 1 || !entries.length) return 0
+  return entries.every(item => item.type === 'button' && item.swatch && item.commandId && !item.separator && !item.children?.length)
+    ? Math.min(columns, entries.length) : 0
+}
+
+/** Keep the current column for vertical navigation, including disabled slots. */
+export function ribbonSwatchTarget(index: number, key: string, columns: number, rtl: boolean, disabled: readonly boolean[]): number {
+  if (index < 0 || index >= disabled.length || columns < 1 || !Number.isSafeInteger(columns)) return index
+  const step = key === 'ArrowDown' ? columns : key === 'ArrowUp' ? -columns
+    : key === 'ArrowRight' ? (rtl ? -1 : 1) : key === 'ArrowLeft' ? (rtl ? 1 : -1) : 0
+  if (!step) return index
+  for (let next = index + step; next >= 0 && next < disabled.length; next += step) {
+    if (!disabled[next]) return next
+  }
+  return index
 }

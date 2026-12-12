@@ -3,6 +3,7 @@ import type { OfficeParserClient } from '../services/wasmAdapter.ts'
 import type { OfficeWriterClient } from '../services/exportService.ts'
 import type { ComputeWorkerPort } from '../compute/client.ts'
 import type { OfficeSignatureClient } from '../features/signatures/office-signature-types.ts'
+import type { PdfImageResolver } from '../features/pdf/pdf-image-source.ts'
 import type { PdfOcrServiceFactory } from '../features/pdf/pdf-ocr-model.ts'
 import type { PdfFormSubmissionService } from '../features/pdf/pdf-form-submission.ts'
 
@@ -28,6 +29,7 @@ export const OFFICE_PLATFORM_SERVICES = Object.freeze({
   writer: Symbol('office.platform.writer') as OfficeServiceKey<OfficeWriterFactory>,
   computeWorker: Symbol('office.platform.compute-worker') as OfficeServiceKey<OfficeComputeWorkerFactory>,
   signatures: Symbol('office.platform.signatures') as OfficeServiceKey<OfficeSignatureFactory>,
+  pdfImageResolver: Symbol('office.platform.pdf-image-resolver') as OfficeServiceKey<PdfImageResolver>,
   pdfOcr: Symbol('office.platform.pdf-ocr') as OfficeServiceKey<PdfOcrServiceFactory>,
   pdfFormSubmission: Symbol('office.platform.pdf-form-submission') as OfficeServiceKey<PdfFormSubmissionService>,
   auxiliaryWorker: Symbol('office.platform.auxiliary-worker') as OfficeServiceKey<OfficeAuxiliaryWorkerFactory>,
@@ -40,6 +42,7 @@ export function assertOfficePlatformService(key: OfficeServiceKey, value: unknow
       throw new TypeError('Invalid PDF form submission service.')
     }
   }
+  if (key === OFFICE_PLATFORM_SERVICES.pdfImageResolver && typeof value !== 'function') throw new TypeError('Invalid PDF image resolver.')
   if (key === OFFICE_PLATFORM_SERVICES.pdfOcr && typeof value !== 'function') throw new TypeError('Invalid PDF OCR service factory.')
   if (key === OFFICE_PLATFORM_SERVICES.parser && typeof value !== 'function') throw new TypeError('办公解析服务必须提供独立解析器工厂。')
   if (key === OFFICE_PLATFORM_SERVICES.writer && typeof value !== 'function') throw new TypeError('办公写出服务必须提供独立写出器工厂。')

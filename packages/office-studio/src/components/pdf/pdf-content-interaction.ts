@@ -1,3 +1,4 @@
+import { pdfObjectInteractive } from '../../features/pdf/pdf-content-object-model.ts'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { pdfTableCellAtOffset, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { hitPdfWordArt } from '../../features/pdf/pdf-word-art.ts'
@@ -63,7 +64,7 @@ function reflectFraction(point: PdfPagePoint, object: PdfContentObject): PdfPage
 
 export function tableCellAtPoint(object: PdfContentObject, point: PdfPagePoint, width: number, height: number, pageRotation: number): PdfTableCellPosition | undefined {
   const table = object.body
-  if (table?.kind !== 'table') return
+  if (table?.kind !== 'table' || !pdfObjectInteractive(object)) return
   const { x, y } = rotatedPoint(point, object.bounds, -object.angle, width, height)
   const [left, top, right, bottom] = object.bounds
   if (x < left || x > right || y < top || y > bottom) return
@@ -186,6 +187,7 @@ export function movedObjectBounds(bounds: PdfObjectBounds, dx: number, dy: numbe
 export function hitContentObject(objects: readonly PdfContentObject[], point: PdfPagePoint, width: number, height: number, pageRotation: number): PdfContentObject | undefined {
   for (let index = objects.length - 1; index >= 0; index--) {
     const object = objects[index]!
+    if (!pdfObjectInteractive(object)) continue
     const [left, top, right, bottom] = object.bounds
     const local = rotatedPoint(point, object.bounds, -object.angle, width, height)
     const tolerance = object.kind === 'line' || object.kind === 'divider' ? 5 : 2

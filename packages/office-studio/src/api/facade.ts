@@ -311,7 +311,7 @@ import { FSparkline, FSparklineGroup, sparklineApiRangeReference, sparklineGroup
 import { sparklineCellAddress } from '../features/sparkline/sparkline-reference.ts'
 import { getSheetDimensionOutlines, sheetOutlinePublicAddRange, sheetOutlineScope } from '../features/sheet-outline/sheet-outline-resources.ts'
 import { DimensionOutlineAxis, isIgnoredOutlineAddError, type IDimensionOutline } from '../features/sheet-outline/sheet-outline-types.ts'
-import { parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetHyperlinkTargetIncludesSelection, parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
 import { formatProtectionRange } from '../features/sheet-protection/range-protection.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
@@ -333,7 +333,7 @@ import { SheetBorderTypes, SheetBorderStyleTypes, type SheetBorderType, type She
 import { SHEET_LAYOUT_FORMAT_COMMANDS, sheetCellTextRotation, sheetCellWrapStrategy, type SheetTextRotation, type SheetWrapStrategy } from '../features/sheet-workbench/sheet-layout-format-command.ts'
 import { SHEET_MERGE_COMMANDS, type SheetMergeMode, type SheetMergeOptions } from '../features/sheet-workbench/sheet-merge-command.ts'
 import { SHEET_CLEAR_COMMANDS, type SheetClearOptions } from '../features/sheet-workbench/sheet-clear-command.ts'
-import { sheetRangesEqual, sheetRangesIntersect } from '../features/sheet-workbench/sheet-range-command.ts'
+import { expandSheetMergedCommandRange, sheetRangesEqual, sheetRangesIntersect } from '../features/sheet-workbench/sheet-range-command.ts'
 import { normalizeSheetSelection, type SheetSelectionOptions } from '../features/sheet-workbench/sheet-selection.ts'
 import { nextSheetSelectionCell, SheetSelectionDirections, type SheetSelectionDirection } from '../features/sheet-workbench/sheet-selection-navigation.ts'
 import { formatSheetValue } from '../features/sheet-workbench/sheet-number-format.ts'
@@ -1220,20 +1220,37 @@ export class FWorkbook {
     return new FWorksheet(this.api, this.id, id)
   }
   navigateToSheetHyperlink(hyperlink: string): this {
-    const target = parseSheetHyperlinkTarget(hyperlink, this.model(), id => this.api.getWorkbookModel(id))
+    const user = this.api.currentUserId
+    const resolve = () => parseSheetHyperlinkTarget(hyperlink, this.model(), id => this.api.getWorkbookModel(id))
+    const target = resolve()
     if (!target || target.type !== 'internal') throw new Error('Invalid internal worksheet hyperlink')
     const destinationId = target.unitId ?? this.id
     const destination = destinationId === this.id ? this : new FWorkbook(this.api, destinationId)
-    const sheet = destination.model().sheets.find((candidate) => candidate.id === target.sheetId)
-    if (!sheet || sheet.visible === false) throw new Error('Worksheet hyperlink target is unavailable')
-    this.api.assertCanViewRange(destinationId, sheet.id, target.range)
-    destination.setActiveSheet(sheet.id)
-    this.api.setSelection(destinationId, sheet.id, {
-      startRow: target.range.startRow,
-      startColumn: target.range.startCol,
-      endRow: target.range.endRow,
-      endColumn: target.range.endCol,
-    })
+    const select = sheetHyperlinkTargetIncludesSelection(hyperlink)
+    const captureRange = () => {
+      const sheet = destination.model().sheets.find(candidate => candidate.id === target.sheetId)
+      if (!sheet || sheet.visible === false || this.api.currentUserId !== user) throw new Error('Worksheet hyperlink target is unavailable')
+      this.api.assertCanViewWorksheet(destinationId, sheet.id)
+      if (!select) return
+      const range = expandSheetMergedCommandRange(sheet, target.range)
+      this.api.assertCanViewRange(destinationId, sheet.id, range)
+      return range
+    }
+    const before = captureRange()
+    destination.setActiveSheet(target.sheetId)
+    const current = resolve()
+    if (this.api.activeWorkbookId !== destinationId || destination.model().activeSheetId !== target.sheetId
+      || current?.type !== 'internal' || (current.unitId ?? this.id) !== destinationId || current.sheetId !== target.sheetId
+      || current.definedNameId !== target.definedNameId || !sheetRangesEqual(current.range, target.range)) {
+      throw new Error('Worksheet hyperlink target changed during navigation')
+    }
+    const range = captureRange()
+    if (range && before) {
+      if (!sheetRangesEqual(range, before)) throw new Error('Worksheet hyperlink merge changed during navigation')
+      this.api.setSelection(destinationId, target.sheetId, {
+        startRow: range.startRow, startColumn: range.startCol, endRow: range.endRow, endColumn: range.endCol,
+      })
+    }
     return this
   }
   getUrlOfDefineName(name: string): string {

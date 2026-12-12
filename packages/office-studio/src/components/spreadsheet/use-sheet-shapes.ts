@@ -29,6 +29,7 @@ import { finishSheetDrawingHostEdit } from './sheet-drawing-command-host.ts'
 
 interface Context {
   readModel?(): WorkbookModel
+  layerAccess?(frame: import('../../domain/drawing-affine.ts').DrawingAffineGeometry): 'hidden' | 'view' | 'edit' 
   studio(): OfficeStudio | undefined; workbook(): ExcelWorkbookView; sheetId(): string; userId(): string; active(): boolean
   revision?(): number; historyGeneration?(): number
   selected(): readonly SheetDrawingRef[]; select(refs: readonly SheetDrawingRef[]): void; finishEdit(): boolean
@@ -56,7 +57,20 @@ export function useSheetShapes(context: Context) {
     shape = computed(() => { const sheet = context.workbook().sheets.find(sheet => sheet.id === context.sheetId()); return sheet?.shapes?.find(shape => shape.id === targetId.value) }),
     selectedShape = computed(() => context.selected().length === 1 && context.selected()[0]?.kind === 'shape' ? context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.shapes?.find(shape => shape.id === context.selected()[0]!.id) : undefined),
     shapes = computed(() => context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.shapes ?? []),
-    objects = computed(() => { const workbook = model(), sheetId = context.sheetId(); return workbook.sheets.some(sheet => sheet.id === sheetId) ? sheetDrawingObjectEntries(workbook, sheetId, createSheetDrawingScene(workbook, sheetId)) : [] }),
+    objects = computed(() => {
+      if (!objectListOpen.value || !context.active()) return []
+      const workbook = model(), sheetId = context.sheetId(), sheet = workbook.sheets.find(item => item.id === sheetId)
+      if (!sheet || !canViewWorksheetProtection(sheet, context.userId())) return []
+      const scene = createSheetDrawingScene(workbook, sheetId)
+      const frames = new Map(scene.objects.map(item => [JSON.stringify([item.ref.kind, item.ref.id]), item.geometry] as const))
+      for (const group of scene.state.groups) frames.set(JSON.stringify(['group', group.id]), group.frame)
+      return sheetDrawingObjectEntries(workbook, sheetId, scene).flatMap(entry => {
+        const frame = frames.get(JSON.stringify([entry.ref.kind, entry.ref.id]))
+        if (!frame) return []
+        const access = context.layerAccess?.(frame)
+        return access === 'hidden' ? [] : [{ ...entry, available: entry.available && access !== 'view' }]
+      })
+    }),
     modalOpen = computed(() => textOpen.value || smartArtOpen.value || busy.value), editable = computed(() => { const current = model(), sheet = current.sheets.find(sheet => sheet.id === context.sheetId()); return !!sheet && context.active() && canViewWorksheetProtection(sheet, context.userId()) && canEditWorksheetProtection(sheet, context.userId()) })
   function currentInput(input: SheetShapeCommandInput = {}): SheetShapeCommandInput {
     const api = context.studio(), unitId = context.workbook().id
@@ -229,8 +243,18 @@ export function useSheetShapes(context: Context) {
   }
   function placement(kind: SheetShapePlacement['kind']): void { const current = shape.value, workbook = model(), sheet = workbook.sheets.find(sheet => sheet.id === context.sheetId()); if (current && sheet) { const axes = sheetClipboardObjectAxes(workbook, sheet); patch({ placement: sheetShapePlacementFromGeometry(sheetShapeDrawingGeometry(current, axes), kind, axes) }) } }
   function patch(value: SheetShapePatch): boolean { return run(SHEET_SHAPE_COMMANDS.update, { shapeId: targetId.value || selectedShape.value?.id, patch: value }) }
+  function captureLayerEdit() {
+    const api = context.studio(), unit = context.workbook().id, sheet = context.sheetId(), user = context.userId(), owner = lifetime
+    const revision = api && unit && !api.isDisposed ? api.getWorkbookRevision(unit) : context.revision?.()
+    return () => !disposed && owner === lifetime && objectListOpen.value && context.active() && context.userId() === user
+      && context.studio() === api && context.workbook().id === unit && context.sheetId() === sheet && !api?.isDisposed
+      && (api && unit ? api.getWorkbookRevision(unit) : context.revision?.()) === revision
+  }
   function patchObject(ref: SheetDrawingRef, properties: SheetDrawingPropertiesPatch): boolean {
-    if (disposed || !editable.value || !context.active() || !finishEdit()) return false
+    return patchObjects([ref], properties)
+  }
+  function patchObjects(refs: readonly SheetDrawingRef[], properties: SheetDrawingPropertiesPatch): boolean {
+    if (!refs.length || disposed || !editable.value || !context.active() || !finishEdit()) return false
     const host = captureSheetAxisCommandHost(context), api = host.studio, unitId = host.view.id, sheetId = host.sheetId, userId = context.userId(),
       ownerLifetime = lifetime, signature = JSON.stringify(host.view),
       revision = api && unitId ? api.getWorkbookRevision(unitId) : undefined,
@@ -241,12 +265,12 @@ export function useSheetShapes(context: Context) {
     try {
       let changed = false
       if (api && unitId) {
-        changed = api.executeCommandSync(SHEET_DRAWING_PROPERTIES_COMMAND, { unitId, sheetId, selection: [ref], properties, expectedRevision: revision, expectedHistoryGeneration: generation, host: { unitId, sheetId } }) === true
+        changed = api.executeCommandSync(SHEET_DRAWING_PROPERTIES_COMMAND, { unitId, sheetId, selection: refs.map(ref => ({ ...ref })), properties, expectedRevision: revision, expectedHistoryGeneration: generation, host: { unitId, sheetId } }) === true
         if (changed && published()) context.applyView(toExcelWorkbookView(api.getWorkbookModel(unitId)!))
       } else {
-        const workbook = cloneModel(model()), sheet = workbook.sheets.find(sheet => sheet.id === sheetId)!, ranges = sheetDrawingRefAffectedRanges(workbook, sheetId, [ref]), before = JSON.stringify(workbook)
+        const workbook = cloneModel(model()), sheet = workbook.sheets.find(sheet => sheet.id === sheetId)!, ranges = sheetDrawingRefAffectedRanges(workbook, sheetId, refs), before = JSON.stringify(workbook)
         if (!canViewProtectedRanges(sheet, ranges, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('没有设置绘图完整范围属性的权限。')
-        patchSheetDrawingProperties(workbook, sheetId, [ref], properties); changed = before !== JSON.stringify(workbook)
+        patchSheetDrawingProperties(workbook, sheetId, refs, properties); changed = before !== JSON.stringify(workbook)
         if (!sameHost() || JSON.stringify(context.workbook()) !== signature) throw new Error('绘图属性宿主已更改。')
         if (changed) { const view = toExcelWorkbookView(workbook); if (!unitId) delete view.id; context.applyView(view) }
       }
@@ -291,5 +315,5 @@ export function useSheetShapes(context: Context) {
   }], () => { lifetime++; closeCurrent = undefined; controller?.abort(); busy.value = false; panelOpen.value = objectListOpen.value = smartArtOpen.value = false; smartArtOwner.value = undefined; closeText(); targetId.value = ''; error.value = '' }, { flush: 'sync' })
   onScopeDispose(() => { disposed = true; lifetime++; closeCurrent = undefined; controller?.abort(); smartArtCompute.dispose() })
   return { panelOpen, objectListOpen, smartArtOpen, smartArtCurrent, textOpen, textDraft, toolbarVisible, selectedShape, targetId, shape, shapes, objects, modalOpen, editable, error, busy,
-    run, patch, patchObject, picture, placement, openText, confirmText, closeText, openSmartArt, smartArtOperation, convertSmartArt, afterClose }
+    run, patch, patchObject, patchObjects, captureLayerEdit, picture, placement, openText, confirmText, closeText, openSmartArt, smartArtOperation, convertSmartArt, afterClose }
 }

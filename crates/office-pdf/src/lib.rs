@@ -18,7 +18,7 @@ pub use content::chart::{PdfChartKind, PdfChartSeries, PdfChartSpec};
 pub use content::content_image_extract::PdfContentImageData;
 pub use content::content_images::{
     PdfContentImageAssetSpec, PdfContentImageFormat, PdfContentImageInfo, PdfContentImageSpec,
-    PdfVisualSignatureMethod, inspect_content_image,
+    PdfImageSourceType, PdfVisualSignatureMethod, inspect_content_image,
 };
 pub use content::content_objects::{
     PdfContentAlignment, PdfContentDirection, PdfContentObjectKind, PdfContentObjectSpec,

@@ -6,7 +6,8 @@ import { FOffice } from '../src/api/facade.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, createTable, tableForBlock } from '../src/features/document/model/document-model.ts'
-import { DOCUMENT_TABLE_UI_COMMANDS as UI, clearDocumentTableEditors,
+import { DOCUMENT_TABLE_UI_COMMANDS as UI, DOCUMENT_TABLE_VIEWPORT_COMMANDS as VIEWPORT, clearDocumentTableEditors,
+  bindDocumentTableViewport, getDocumentTableHorizontalViewport,
   resolveDocumentTableUiProperties } from '../src/api/document-table-ui-commands.ts'
 import { createDocumentTableRibbon, documentTableExtraContextItems } from '../src/components/document/document-table-ribbon.ts'
 import { bindWorkbookCommandGuard } from '../src/api/workbook-command-guards.ts'
@@ -233,4 +234,52 @@ test('the 17 table Ribbon roots use the upstream preference ID and reflect UI an
   assert.equal(inserts.filter(item => item.commandId === 'doc.command.table-insert-column').every(item => !item.disabled), true)
   assert.equal(documentTableExtraContextItems(context).every(item => item.disabled), true)
   assert.equal(tableForBlock(model.blocks[0]).rows.length, 3)
+})
+
+function viewportOwner(state) {
+  const calls = [], viewport = { tableId: 'table', page: 1, viewportLeft: 60, viewportWidth: 260,
+    leadingInsetLeft: 0, contentWidth: 500, maxScrollLeft: 240, scrollLeft: 0, isDraggingScrollbar: false }
+  const handle = bindDocumentTableViewport(state.studio, state.current(), {
+    read: id => id === 'table' ? viewport : null,
+    apply(id, change) {
+      calls.push({ id, change })
+      if ('scrollLeft' in change) viewport.scrollLeft = change.scrollLeft
+      return true
+    },
+  })
+  onTestFinished(() => handle.dispose())
+  return { calls, handle, read: () => getDocumentTableHorizontalViewport(state.studio, state.document.id, 'table') }
+}
+
+test('table viewport operations bind independently of dialogs and isolate same-ID documents', () => {
+  const state = fixture(), other = fixture(), table = state.document.getTables()[0], input = cloneModel(state.document.getInputState())
+  assert.equal(table.setScrollLeft(80), false)
+  const old = viewportOwner(state), current = viewportOwner(state), second = viewportOwner(other)
+  old.handle.dispose()
+  assert.equal(table.setScrollLeft(80), true)
+  assert.equal(table.ensureColumnRangeVisible(1, 2), true)
+  assert.equal(table.getCell(0, 1).ensureColumnsVisible(), true)
+  assert.deepEqual(current.calls, [{ id: 'table', change: { scrollLeft: 80 } },
+    { id: 'table', change: { startColumn: 1, endColumn: 2 } }, { id: 'table', change: { startColumn: 1, endColumn: 1 } }])
+  const detached = current.read(); detached.scrollLeft = 100
+  assert.equal(current.read().scrollLeft, 80); assert.equal(second.read().scrollLeft, 0)
+  assert.deepEqual(state.document.getInputState(), input); assert.equal(state.history(), 0)
+  clearDocumentTableEditors(state.studio, state.document.id)
+  assert.equal(current.read(), null); assert.equal(table.ensureColumnRangeVisible(1), false)
+})
+
+test('viewport commands reject mismatched payloads and a replacement between preflight and dispatch', () => {
+  const state = fixture(), previous = viewportOwner(state), dialogs = owner(state), table = state.document.getTables()[0]
+  assert.throws(() => table.setScrollLeft(Infinity))
+  assert.throws(() => table.ensureColumnRangeVisible(2, 1))
+  assert.throws(() => table.ensureColumnRangeVisible(0, 3))
+  assert.throws(() => state.invoke(VIEWPORT.ensureColumns, { tableId: 'table', scrollLeft: 9 }))
+  let replacement
+  const listener = state.studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === VIEWPORT.setScrollLeft) replacement = viewportOwner(state)
+  })
+  onTestFinished(() => listener.dispose())
+  assert.throws(() => table.setScrollLeft(90))
+  assert.deepEqual(previous.calls, []); assert.deepEqual(replacement.calls, [])
+  assert.deepEqual(dialogs.requests, []); assert.equal(state.history(), 0)
 })

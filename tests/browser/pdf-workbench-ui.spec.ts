@@ -3861,3 +3861,106 @@ test('PDF OCR passes the selected languages to a registered recognizer and cance
   expect(await pdfSanitizeState(page)).toEqual(before)
   expect(await pdfPagesText(page)).toEqual(['', ''])
 })
+
+
+test('PDF object state survives saving and can be restored through page properties', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    first.insertTextBox({ id: 'recover-me', index: 0, text: 'recoverable', width: 110, height: 32 })
+    studio.executeCommandSync('pdf.ui.object-properties', { unitId: pdf.getId(), value: 'open' })
+  })
+  const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
+  const visible = panel.getByRole('checkbox', { name: '显示对象' })
+  const locked = panel.getByRole('checkbox', { name: '锁定对象' })
+  await visible.uncheck()
+  await locked.check()
+  const state = () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const item = officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects().find(item => item.id === 'recover-me')!
+    return [item.visible, item.locked, item.text]
+  })
+  await expect.poll(state).toEqual([false, true, 'recoverable'])
+  await panel.getByRole('button', { name: '关闭对象属性' }).click()
+  await saveAndReopenPdf(page, viewport)
+  await expect.poll(state).toEqual([false, true, 'recoverable'])
+  const ordinal = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    studio.executeCommandSync('pdf.ui.object-properties', { unitId: pdf.getId(), value: 'open' })
+    return pdf.getPageByIndex(0)!.getContentObjects().findIndex(item => item.id === 'recover-me') + 1
+  })
+  await panel.getByRole('combobox', { name: '本页对象' }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText(`${ordinal}. 文本框 · 已隐藏 · 已锁定`, { exact: true }).click()
+  await locked.uncheck()
+  await visible.check()
+  await expect.poll(state).toEqual([true, false, 'recoverable'])
+})
+
+test('a hidden locked PDF note can be recovered from the panel after native save and reopen', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  const showPanel = () => evaluateWorkbench(page, ({ officeAPI, studio }) =>
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: officeAPI.getActivePdf()!.getId(), value: 'open' }))
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.addAnnotation({
+    kind: 'text', bounds: [.1, .1, .2, .2], content: 'recoverable-note',
+  }))
+  await showPanel()
+  const article = page.locator('.pdf-annotation-panel article').filter({ hasText: 'recoverable-note' })
+  const action = (name: string) => article.getByRole('button', { name, exact: true })
+  await action('锁定批注').click()
+  await action('隐藏批注').click()
+  await expect(action('编辑批注')).toBeDisabled()
+  await saveAndReopenPdf(page, viewport)
+  await showPanel()
+  await expect(action('删除批注')).toBeDisabled()
+  await action('显示批注').click()
+  await expect(action('回复便签')).toBeDisabled()
+  await action('解锁批注').click()
+  await expect(action('编辑批注')).toBeEnabled()
+  await saveAndReopenPdf(page, viewport)
+  await showPanel()
+  await expect(action('隐藏批注')).toBeEnabled()
+  await expect(action('锁定批注')).toBeEnabled()
+})
+
+test('a raw base64 image retains its type, pixels and crop after a native PDF round trip', async ({ page }) => {
+  await openSource(page)
+  const source = (await pngPdfFixture(page, 16, 12)).toString('base64')
+  await evaluateWorkbench(page, async ({ officeAPI }, source) => {
+    const target = officeAPI.getActivePdf()!.getPageByIndex(0)!
+    const info = target.newImage('raw-embedded').setSource(source).setSize(120, 90)
+      .setCrop({ left: 30, top: 0, right: 90, bottom: 90 }).build()
+    await target.insertImage(info)
+  }, source)
+  await saveAndReopenPdf(page, page.locator('.pdf-workbench .pdf-viewport'))
+  expect(await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const image = officeAPI.getActivePdf()!.getPageByIndex(0)!.getImages().find(item => item.getId() === 'raw-embedded')!
+    const bitmap = await createImageBitmap(await image.getSource())
+    try { return { width: bitmap.width, height: bitmap.height, crop: image.getCrop(), sourceType: image.getImageSourceType() } }
+    finally { bitmap.close() }
+  })).toEqual({ width: 16, height: 12, crop: [.25, 0, .75, 1], sourceType: 'BASE64' })
+})
+
+test('annotation ordering survives a native round trip with a later insertion below imported notes', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    for (const content of ['layer-first', 'layer-last']) target.addAnnotation({ kind: 'text', bounds: [.1, .1, .2, .2], content })
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: pdf.getId() })
+  })
+  const row = page.locator('.pdf-annotation-panel article').filter({ hasText: 'layer-first' })
+  await row.getByRole('button', { name: '批注层序' }).click()
+  await page.getByRole('menuitem', { name: '置于顶层' }).click()
+  const order = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!
+    .getAnnotations().map(item => item.content))
+  await expect.poll(order).toEqual(['layer-last', 'layer-first'])
+  await saveAndReopenPdf(page, viewport)
+  await expect.poll(order).toEqual(['layer-last', 'layer-first'])
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const target = officeAPI.getActivePdf()!.getPageByIndex(0)!
+    target.addAnnotation({ kind: 'text', bounds: [.1, .1, .2, .2], content: 'layer-new' }, { index: 0 })
+  })
+  await saveAndReopenPdf(page, viewport)
+  await expect.poll(order).toEqual(['layer-new', 'layer-last', 'layer-first'])
+})

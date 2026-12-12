@@ -107,6 +107,7 @@ export function changePdfPageNumbers(pages: readonly PdfPage[], change: PdfPageN
   const updated = new Map<string, PdfPage>()
   for (const [index, page] of selected.entries()) {
     const objects = storedContentObjects(page, page.sourceIndex === null ? [] : nativeObjectsBySource.get(page.sourceIndex) ?? [])
+    if (objects.some(object => isPdfPageNumberObject(object) && object.locked)) throw new Error('请先解锁目标页面上的页码。')
     const numberIndex = objects.findIndex(isPdfPageNumberObject)
     if (change.type === 'remove') {
       if (numberIndex < 0) continue
@@ -119,7 +120,7 @@ export function changePdfPageNumbers(pages: readonly PdfPage[], change: PdfPageN
     if (!id) {
       do { id = 'office-page-number-' + crypto.randomUUID() } while (objects.some(object => object.id === id))
     }
-    const field: PdfContentObject = Object.freeze({ ...appearance(page, result, change.settings), id, basisRotation: page.rotation })
+    const field: PdfContentObject = Object.freeze({ ...appearance(page, result, change.settings), ...(previous?.visible === false ? { visible: false } : {}), id, basisRotation: page.rotation })
     if (previous && sameObject(previous, field)) continue
     const next = [...objects]
     next.splice(previous ? numberIndex : next.length, previous ? 1 : 0, field)

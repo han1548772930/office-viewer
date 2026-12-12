@@ -608,6 +608,8 @@ impl PageReader<'_, '_> {
             direction: PdfContentDirection::Ltr,
             flip_x: false,
             flip_y: false,
+            visible: true,
+            locked: false,
             basis_rotation: Some(self.rotation),
             image: None,
             divider_style: None,
@@ -1050,6 +1052,7 @@ impl PageReader<'_, '_> {
                                     < 0.0;
                                 object.image = Some(PdfContentImageSpec {
                                     asset_id: format!("native-image-{}g{}", id.0, id.1),
+                                    image_source_type: None,
                                     crop: [0.0, 0.0, 1.0, 1.0],
                                     width: Some(width),
                                     height: Some(height),

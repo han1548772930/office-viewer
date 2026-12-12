@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Button, Drawer, Menu, Tabs, theme } from 'antdv-next'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Palette } from 'lucide-vue-next'
+import type { DocumentTablePanelSurface } from './document-table-panel-viewport'
 import type { DocumentModel } from '../../domain/model'
 import type { DocumentCommand } from '../../features/document/commands/document-commands'
 import type { DocumentTableActionState } from '../../features/document/commands/table-commands'
@@ -29,7 +30,7 @@ const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; 
   fontFamily: RibbonItem; fontSize: RibbonItem; commandLocked?: (id: string) => boolean;
   commandState: (command: DocumentTableCommand) => DocumentTableActionState; popupContainer: () => HTMLElement }>()
 const emit = defineEmits<{ command: [command: DocumentCommand, restoreFocus: boolean]; 'font-family': [value: string | number];
-  'font-size': [value: string | number]; focus: [] }>()
+  'font-size': [value: string | number]; focus: []; panel: [surface?: DocumentTablePanelSurface] }>()
 const id = useId()
 const { token } = theme.useToken()
 const drawer = ref<'style' | 'layout'>()
@@ -91,6 +92,12 @@ const heightUnit = globalThis.CSS?.supports('height', '1dvh') ? 'dvh' : 'vh'
 const drawerSize = computed(() => `${draggingPercent.value ?? tableDrawerPercent(snap.value)}${heightUnit}`)
 let drag: { pointer: number; y: number; current: number; time: number; height: number; moved: boolean } | undefined
 let suppressClick = false
+const panelMarker = ref<HTMLElement>()
+watch([drawer, panelMarker, draggingPercent], () => {
+  const element = drawer.value && panelMarker.value?.closest<HTMLElement>('.ant-drawer-content-wrapper')
+  emit('panel', element ? { element, dragging: draggingPercent.value !== undefined } : undefined)
+}, { flush: 'post' })
+onBeforeUnmount(() => emit('panel', undefined))
 function beginResize(event: PointerEvent) {
   const button = event.currentTarget as HTMLElement
   const view = button.ownerDocument.defaultView
@@ -165,8 +172,8 @@ function close(restoreFocus: boolean) {
   if (!restoreFocus) activeStyle.value = 'text'
   if (restoreFocus) emit('focus')
 }
-watch([() => props.model.id, () => props.permission.userId, () => props.tableId, () => props.range.startRow, () => props.range.endRow,
-  () => props.range.startColumn, () => props.range.endColumn], () => close(false))
+watch([() => props.model.id, () => props.permission.userId, () => props.tableId], () => close(false))
+watch(() => JSON.stringify(props.range), () => { popup.value = undefined })
 watch(branch, current => { if (!current) branchId.value = undefined })
 watch(activeStyle, () => { popup.value = undefined; colorKey.value = undefined })
 watch(() => palette.value?.enabled, enabled => { if (colorKey.value && !enabled) backToStyle() })
@@ -179,6 +186,7 @@ watch(() => palette.value?.enabled, enabled => { if (colorKey.value && !enabled)
   <Drawer :open="!!drawer" :title="palette?.title ?? branch?.title ?? (drawer === 'layout' ? '表格布局' : '表格样式')" placement="bottom" :size="drawerSize"
     :mask="false" :get-container="popupContainer" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="close(true)">
     <template #extra>
+      <span ref="panelMarker" hidden aria-hidden="true" />
       <Button v-if="branch" type="text" aria-label="返回表格布局" @click="branchId = undefined"><ChevronLeft :size="18" /></Button>
       <Button v-if="palette" type="text" aria-label="返回表格样式" @click="backToStyle"><ChevronLeft :size="18" /></Button>
       <Button type="text" class="document-table-mobile-handle" :aria-expanded="snap === 'expanded'" :aria-label="snap === 'expanded' ? '收起表格面板' : '展开表格面板'"

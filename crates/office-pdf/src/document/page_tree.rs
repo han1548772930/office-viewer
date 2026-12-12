@@ -87,6 +87,9 @@ pub struct PdfPageSpec {
     pub annotations: Vec<PdfAnnotationSpec>,
     #[serde(default)]
     pub remove_annotation_ordinals: Vec<usize>,
+    /// IDs of materialized annotations in back-to-front order. Other Annots slots stay put.
+    #[serde(default)]
+    pub annotation_order: Vec<String>,
     #[serde(default)]
     pub text_edits: Vec<PdfTextEdit>,
     /// Prefix replayed against the source before applying its object plan.
@@ -114,6 +117,7 @@ impl PdfPageSpec {
             remove_link_ordinals: Vec::new(),
             annotations: Vec::new(),
             remove_annotation_ordinals: Vec::new(),
+            annotation_order: Vec::new(),
             text_edits: Vec::new(),
             text_edits_before_objects: None,
             form_values: Vec::new(),
@@ -538,6 +542,7 @@ pub(crate) fn write_pdf_with_images(
             && page.remove_link_ordinals.is_empty()
             && page.annotations.is_empty()
             && page.remove_annotation_ordinals.is_empty()
+            && page.annotation_order.is_empty()
             && page.text_edits.is_empty()
             && page.form_values.is_empty()
             && page.content_objects.is_none();

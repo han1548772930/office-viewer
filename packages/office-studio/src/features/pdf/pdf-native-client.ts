@@ -33,6 +33,7 @@ export interface NativePdfWritePage extends PdfRenderPage {
   removeLinkOrdinals?: readonly number[]
   annotations?: readonly NativePdfAnnotationEdit[]
   removeAnnotationOrdinals?: readonly number[]
+  annotationOrder?: readonly string[]
   textEdits?: readonly PdfTextEdit[]
   textEditsBeforeObjects?: number
   formValues?: readonly PdfFormValueSpec[]
@@ -239,7 +240,7 @@ export type NativePdfRequest = (
   } }
   | { type: 'text'; source: Blob | null; page: { sourceIndex: number; rotation: PdfPage['rotation']; plan?: readonly NativePdfWritePage[] } }
   | { type: 'replace'; source: Blob | null; pages: readonly { sourceIndex: number | null; edits: readonly PdfTextEdit[];
-    objects?: readonly PdfObjectReplacementTarget[]; sourceContentObjectIds?: readonly string[];
+    objects?: readonly PdfObjectReplacementTarget[]; sourceContentObjectIds?: readonly string[]; protectedSourceIds?: readonly string[];
     textEditsBeforeObjects?: number; includeSourceContentObjects?: boolean }[] }
 ) & { images?: readonly PdfContentImageAsset[]; sourcePassword?: Uint8Array<ArrayBuffer> }
 
@@ -395,6 +396,7 @@ function nativeAnnotations(value: unknown, pageCount: number): value is NativePd
       || annotation.parentOrdinal != null && (typeof annotation.parentOrdinal !== 'number'
         || !Number.isSafeInteger(annotation.parentOrdinal) || annotation.parentOrdinal < 0 || annotation.parentOrdinal === annotation.ordinal)
       || typeof annotation.content !== 'string' || typeof annotation.author !== 'string'
+      || annotation.readOnly !== undefined && typeof annotation.readOnly !== 'boolean'
       || annotation.resolved !== undefined && typeof annotation.resolved !== 'boolean'
       || !Array.isArray(annotation.color) || !Array.isArray(annotation.quads) || !Array.isArray(annotation.strokes)
       || typeof annotation.opacity !== 'number' || typeof annotation.lineWidth !== 'number') return false

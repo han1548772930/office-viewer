@@ -1,8 +1,8 @@
 ﻿import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { SpreadsheetGeometry } from '../src/rendering/spreadsheet/layout.ts'
-import { sheetHyperlinkAnchor, sheetRichLinkHits, sheetLinkSelectionAnchor } from '../src/rendering/spreadsheet/hyperlink-anchor.ts'
-import { hyperlinkEditorKind, hyperlinkEditorOptions, hyperlinkRangeTarget } from '../src/features/sheet-workbench/sheet-hyperlink-editor.ts'
+import { sheetLinkDestination, sheetLinkRevealAddress, sheetHyperlinkAnchor, sheetRichLinkHits, sheetLinkSelectionAnchor } from '../src/rendering/spreadsheet/hyperlink-anchor.ts'
+import { hyperlinkRangeLabel, hyperlinkEditorKind, hyperlinkEditorOptions, hyperlinkRangeTarget } from '../src/features/sheet-workbench/sheet-hyperlink-editor.ts'
 import { normalizeSheetHyperlinkTarget, sheetHyperlinkTargetIncludesSelection } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
 
 const viewport = { width: 720, height: 420, scrollLeft: 0, scrollTop: 0, zoom: 1.5 }
@@ -98,4 +98,28 @@ test('worksheet-only targets activate without fabricating an A1 selection', () =
   assert.equal(sheetHyperlinkTargetIncludesSelection('#gid=a&range=B2%3AC4'), true)
   assert.equal(sheetHyperlinkTargetIncludesSelection('#rangeid=name'), true)
   assert.equal(sheetHyperlinkTargetIncludesSelection('#Two!C3'), true)
+})
+
+test('worksheet links survive storage and area links rehydrate an editable quoted label', () => {
+  const workbook = { id: 'book', activeSheetId: 'a', sheets: [{ id: 'a', name: "O'Brien = 2", rowCount: 100, columnCount: 12 }] }
+  const sheets = hyperlinkEditorOptions(workbook, () => true).worksheet
+  assert.equal(normalizeSheetHyperlinkTarget('#gid=a', workbook), '#gid=a')
+  assert.equal(normalizeSheetHyperlinkTarget('#gid=a&range=', workbook), undefined)
+  const uri = '#gid=a&range=B2%3AD6'
+  const label = hyperlinkRangeLabel(uri, sheets)
+  assert.equal(label, "'O''Brien = 2'!B2:D6")
+  assert.equal(normalizeSheetHyperlinkTarget(hyperlinkRangeTarget(label, 'a'), workbook), uri)
+  assert.equal(hyperlinkRangeLabel(uri, []), uri)
+  assert.equal(sheetHyperlinkTargetIncludesSelection('#Sales'), true)
+})
+
+test('navigation checks the full merged selection and chooses the reveal edge for each axis', () => {
+  const geometry = grid({ merges: ['C3:D4', 'E4:G6'] })
+  const { selection, key, permissionRange } = sheetLinkDestination(geometry, { startRow: 2, endRow: 2, startCol: 3, endCol: 4 })
+  assert.equal(key, 'C3')
+  assert.deepEqual(selection, { startRow: 2, endRow: 5, startColumn: 2, endColumn: 6 })
+  assert.deepEqual(permissionRange, { startRow: 2, endRow: 5, startCol: 2, endCol: 6 })
+  assert.equal(sheetLinkRevealAddress(geometry, viewport, selection), 'G6')
+  assert.equal(sheetLinkRevealAddress(geometry, { ...viewport, scrollTop: 330 }, selection), 'G3')
+  assert.equal(sheetLinkRevealAddress(geometry, { ...viewport, scrollLeft: 960 }, selection), 'C6')
 })

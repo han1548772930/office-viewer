@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pdfObjectInteractive } from '../../features/pdf/pdf-content-object-model.ts'
 import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, ConfigProvider, Spin, Tooltip, theme } from 'antdv-next'
 import { ArrowLeftRight, ArrowUpDown } from 'lucide-vue-next'
@@ -1233,7 +1234,7 @@ function submitForm(actionId: string, pageId?: string): boolean {
 }
 
 function requestObjectEditor(id: string, point?: { x: number; y: number }): boolean {
-  const object = contentObjects.value.find(candidate => candidate.id === id)
+  const object = contentObjects.value.find(candidate => pdfObjectInteractive(candidate) && candidate.id === id)
   if (!object) return false
   return execute(object.chart ? actions.editChart : actions.editTextBox, {
     pageId: currentId.value, value: id, ...(point ? { at: [point.x, point.y] } : {}),
@@ -1244,7 +1245,7 @@ function openInlineText(id: string, at?: readonly [number, number]): boolean {
   const owner = canvasInteractionOwner.value, page = currentId.value, selection = selectedObject.value?.id
   const permitted = () => owner === canvasInteractionOwner.value && currentId.value === page && !modalOpen.value
     && !actionLocked(actions.editTextBox) && canEditContent.value
-  const target = () => contentObjects.value.find(candidate => candidate.id === id && (candidate.kind === 'text' || candidate.body))
+  const target = () => contentObjects.value.find(candidate => pdfObjectInteractive(candidate) && candidate.id === id && (candidate.kind === 'text' || candidate.body))
   if (!permitted() || !target() || !prepareCurrentInput() || !permitted() || selectedObject.value?.id !== selection) return false
   const object = target()
   if (!object || !content.select(id, false) || !permitted() || selectedObject.value?.id !== id) return false
@@ -1258,7 +1259,7 @@ function openChart(objectId?: string, pageId = currentId.value): boolean {
   const owner = canvasInteractionOwner.value, selectedId = selectedObject.value?.id
   const permitted = () => owner === canvasInteractionOwner.value && !modalOpen.value && pageId === currentId.value
     && !!selected.value && canEditContent.value && selectedObject.value?.id === selectedId
-    && (!objectId || contentObjects.value.some(object => object.id === objectId && object.chart))
+    && (!objectId || contentObjects.value.some(object => object.id === objectId && pdfObjectInteractive(object) && object.chart))
     && !actionLocked(objectId ? actions.editChart : actions.insertChart)
   if (!permitted() || !prepareCurrentInput() || !permitted()) return false
   const chart = objectId && contentObjects.value.find(object => object.id === objectId)?.chart
@@ -1371,7 +1372,7 @@ function selectCanvasObject(id: string, openPanel: boolean, cell?: PdfTableCellP
     || content.selectedCell.value?.column !== cell.column)) && !prepareCurrentInput()) return false
   const session = formatPainter.value
   if (session?.task) return false
-  const target = session && contentObjects.value.find(object => object.id === id)
+  const target = session && contentObjects.value.find(object => object.id === id && pdfObjectInteractive(object))
   const targetCell = target?.body?.kind === 'table' && cell ? pdfTableRangeAtCell(target.body, cell) : undefined
   const recordId = target?.body?.kind === 'table' ? target.body.cells[targetCell ? targetCell.top * target.body.columnCount + targetCell.left : 0]?.id : undefined
   if (session?.format && target && (session.sourceId !== id || session.sourcePage !== currentId.value || session.sourceRecordId !== recordId)
@@ -1799,7 +1800,7 @@ function annotationPanelAction(action: PdfWorkbenchAction, pageId: string, id: s
     if (fillMode.value || modalOpen.value || owner !== canvasInteractionOwner.value || !canView.value || actionLocked(action)) return false
     if (pageId !== currentId.value && actionLocked(actions.goToPage)) return false
     const item = props.pdf.getAnnotations(pageId).find(entry => entry.id === id)
-    return !!item && (action === actions.selectAnnotation || canEditAnnotations.value)
+    return !!item && item.visible !== false && !item.locked && !item.readOnly && (action === actions.selectAnnotation || canEditAnnotations.value)
       && (action !== actions.replyAnnotation || item.kind === 'text')
       && (action !== actions.resolveAnnotation || !item.parentId && annotation.canResolve.value)
   }
@@ -1905,7 +1906,7 @@ function leaveFormWidget(): void {
 function objectMenu(id: string, action: string): void {
   const owner = canvasInteractionOwner.value, page = currentId.value, previous = selectedObject.value?.id
   const entry = () => {
-    const object = contentObjects.value.find(candidate => candidate.id === id)
+    const object = contentObjects.value.find(candidate => pdfObjectInteractive(candidate) && candidate.id === id)
     if (!object || owner !== canvasInteractionOwner.value || page !== currentId.value) return
     return visibleObjectMenu(object).find(item => item.id === action && !item.disabled)
   }
@@ -2135,12 +2136,34 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       const { width, height } = pageSize.value
       return annotation.moveStamp(stamp.id, movedObjectBounds(stamp.bounds, at[0] - stamp.bounds[0], at[1] - stamp.bounds[1], width, height), revision.value)
     }
-    case actions.annotationPanel:
-      if (fillMode.value || !prepareCurrentInput()) return false
-      if (!annotationPanelOpen.value) content.stop()
-      annotationPanelOpen.value = !annotationPanelOpen.value
-      if (!annotationPanelOpen.value) void nextTick(captureWorkbenchFocus())
+    case actions.annotationOrder: {
+      const { pageId, objectId, value } = params
+      if (!pageId || !objectId || typeof value !== 'string' || !['front', 'forward', 'back', 'backward'].includes(value)) return false
+      if (!prepareTool(command, () => canEditAnnotations.value && !fillMode.value && pages.value.some(page => page.id === pageId)
+        && props.pdf.getAnnotations(pageId).some(item => item.id === objectId && !item.readOnly && !item.locked))) return false
+      const entries = props.pdf.getAnnotations(pageId), from = entries.findIndex(item => item.id === objectId)
+      if (from < 0) return false
+      const to = value === 'front' ? entries.length - 1 : value === 'back' ? 0 : from + (value === 'forward' ? 1 : -1)
+      return props.pdf.moveAnnotation(pageId, objectId, to)
+    }
+    case actions.annotationState: {
+      const { pageId, objectId, value } = params
+      if (!pageId || !objectId || (value !== 'hide' && value !== 'show' && value !== 'lock' && value !== 'unlock')) return false
+      if (!prepareTool(command, () => canEditAnnotations.value && !fillMode.value && pages.value.some(page => page.id === pageId)
+        && props.pdf.getAnnotations(pageId).some(item => item.id === objectId && !item.readOnly))) return false
+      return props.pdf.updateAnnotation(pageId, objectId, value === 'show' || value === 'hide'
+        ? { visible: value === 'show' } : { locked: value === 'lock' })
+    }
+    case actions.annotationPanel: {
+      if (fillMode.value || !canView.value || params.value !== undefined && params.value !== 'open' && params.value !== 'close') return false
+      const open = params.value === undefined ? !annotationPanelOpen.value : params.value === 'open'
+      if (open === annotationPanelOpen.value) return true
+      if (!prepareCurrentInput()) return false
+      if (open) content.stop()
+      annotationPanelOpen.value = open
+      if (!open) void nextTick(captureWorkbenchFocus())
       return true
+    }
     case actions.cropImage: {
       const target = selectedObject.value
       if (!target?.image || params.value !== undefined && params.value !== target.id || params.objectId !== undefined && params.objectId !== target.id
@@ -2152,6 +2175,15 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       contentPanelOpen.value = true
       imageCrop.value = createImageCrop(selected.value, object, object.image.crop, object.image.assetId)
       return true
+    }
+    case actions.objectState: {
+      const { objectId, value, pageId } = params
+      if (!objectId || pageId !== currentId.value || (value !== 'show' && value !== 'hide' && value !== 'lock' && value !== 'unlock')) return false
+      const available = () => canEditContent.value && !fillMode.value && !annotationPanelOpen.value && !imageCrop.value
+        && currentId.value === pageId && contentObjects.value.some(item => item.id === objectId)
+      if (!prepareTool(command, available)) return false
+      const patch = value === 'show' || value === 'hide' ? { visible: value === 'show' } : { locked: value === 'lock' }
+      return props.pdf.updateContentObject(pageId, objectId, patch)
     }
     case actions.objectProperties:
       if (!prepareTool(command, () => canView.value && !!selected.value && !fillMode.value
@@ -2648,6 +2680,8 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.protect]: PDF_COMMANDS.protect, [actions.removeProtection]: PDF_COMMANDS.removeProtection, [actions.sanitizePdf]: PDF_COMMANDS.sanitize,
   [actions.annotationHighlight]: PDF_COMMANDS.addAnnotation, [actions.annotationUnderline]: PDF_COMMANDS.addAnnotation,
   [actions.annotationStrikeout]: PDF_COMMANDS.addAnnotation, [actions.annotationSquiggly]: PDF_COMMANDS.addAnnotation,
+  [actions.annotationOrder]: PDF_COMMANDS.moveAnnotation,
+  [actions.annotationState]: PDF_COMMANDS.updateAnnotation,
   [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
   [actions.inkColor]: PDF_COMMANDS.addAnnotation, [actions.clearInk]: PDF_COMMANDS.clearInk,
   [actions.annotationStamp]: PDF_COMMANDS.addAnnotation, [actions.visualSignature]: PDF_COMMANDS.addVisualSignature,
@@ -2663,6 +2697,7 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject, [actions.textAlign]: PDF_COMMANDS.updateContentObject,
   [actions.textUnderline]: PDF_COMMANDS.updateContentObject, [actions.textStrikeout]: PDF_COMMANDS.updateContentObject, [actions.textColor]: PDF_COMMANDS.updateContentObject,
   [actions.tableTheme]: PDF_COMMANDS.updateContentObject, [actions.tableVerticalAlign]: PDF_COMMANDS.updateContentObject, [actions.tableCellFill]: PDF_COMMANDS.updateContentObject,
+  [actions.objectState]: PDF_COMMANDS.updateContentObject,
   [actions.cropImage]: PDF_COMMANDS.cropImage,
   [actions.rotateImageLeft]: PDF_COMMANDS.updateContentObject, [actions.rotateImageRight]: PDF_COMMANDS.updateContentObject,
   [actions.flipImageHorizontal]: PDF_COMMANDS.updateContentObject, [actions.flipImageVertical]: PDF_COMMANDS.updateContentObject,
@@ -3304,11 +3339,13 @@ defineExpose({ save, saveCopy, focus })
           :editable="canEditAnnotations" :resolvable="annotation.canResolve.value && !actionLocked(actions.resolveAnnotation)"
           :close-disabled="actionLocked(actions.annotationPanel)" :scope-disabled="actionLocked(actions.annotationScope)"
           :select-disabled="actionLocked(actions.selectAnnotation)" :navigation-disabled="actionLocked(actions.goToPage)"
+          :order-disabled="actionLocked(actions.annotationOrder)" @order="(item, value) => execute(actions.annotationOrder, { pageId: item.pageId, objectId: item.id, value })"
+          :state-disabled="actionLocked(actions.annotationState)" @state="(item, value) => execute(actions.annotationState, { pageId: item.pageId, objectId: item.id, value })"
           :update-disabled="actionLocked(actions.editAnnotation)" :remove-disabled="actionLocked(actions.removeAnnotation)" :reply-disabled="actionLocked(actions.replyAnnotation)"
           @scope="value => execute(actions.annotationScope, { value })" @select="item => panelAnnotationCommand(actions.selectAnnotation, item)"
           @edit="item => panelAnnotationCommand(actions.editAnnotation, item)" @remove="item => panelAnnotationCommand(actions.removeAnnotation, item)"
           @reply="item => panelAnnotationCommand(actions.replyAnnotation, item)" @resolve="item => panelAnnotationCommand(actions.resolveAnnotation, item)"
-          @close="execute(actions.annotationPanel)" />
+          @close="execute(actions.annotationPanel, { value: 'close' })" />
         <PdfRedactionPanel v-if="redactionPanelOpen && !fillMode && !annotationPanelOpen" :marks="redactionMarks" :pages="pages"
           :interaction-owner="canvasInteractionOwner" :revision="revision" :interaction-current="canvasInteractionCurrent"
           :selected="selectedRedactionMark?.id" :busy="redactionBusy" :close-disabled="actionLocked(actions.redactList)"
@@ -3324,6 +3361,7 @@ defineExpose({ save, saveCopy, focus })
         <PdfContentObjectPanel v-else-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" :key="contentPropertyGeneration" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
           :font-list="pdfFontList"
           :interaction-owner="canvasInteractionOwner" :interaction-current="canvasInteractionCurrent"
+          :objects="contentObjects" @object-state="(pageId, objectId, value) => execute(actions.objectState, { pageId, objectId, value })"
           :index="selectedObjectIndex" :count="contentObjects.length" :focus-text="contentFocusText" :table-cell="content.selectedCell.value"
           :editable="canEditContent" :page-geometry-disabled="!frameEnabled" :apply-patch="content.patch" :is-action-disabled="actionLocked" @select-table-cell="content.selectCell"
           @insert-text="execute(actions.insertTextBox, { value: 'horizontal-tb' })" @page-geometry="execute(actions.pageSize)"

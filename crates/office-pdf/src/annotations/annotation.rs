@@ -100,6 +100,12 @@ impl PdfAnnotationReviewState {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PdfNativeAnnotation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
     pub id: String,
     pub source_index: usize,
     pub ordinal: usize,
@@ -128,6 +134,12 @@ pub struct PdfNativeAnnotation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PdfAnnotationSpec {
+    #[serde(default)]
+    pub visible: Option<bool>,
+    #[serde(default)]
+    pub locked: Option<bool>,
+    #[serde(default)]
+    pub state_only: bool,
     pub id: String,
     pub kind: PdfAnnotationKind,
     pub color: [f64; 3],
@@ -517,7 +529,9 @@ pub(crate) fn read_annotations(
                 .get_deref(b"F", document)
                 .and_then(Object::as_i64)
                 .unwrap_or(0);
-            if flags & (1 | 2 | 32) != 0 {
+            // Exclude NoView auxiliary records and legacy invisible records.
+            // Review-state replies have already been consumed above.
+            if flags & (1 | 32) != 0 {
                 continue;
             }
             let Ok(raw) = annotation
@@ -570,6 +584,9 @@ pub(crate) fn read_annotations(
             let parent_ordinal =
                 ref_id(document, annotation, b"IRT").and_then(|id| refs.get(&id).copied());
             output.push(PdfNativeAnnotation {
+                visible: (flags & HIDDEN != 0).then_some(false),
+                locked: (flags & LOCKED != 0).then_some(true),
+                read_only: (flags & (READ_ONLY | LOCKED_CONTENTS) != 0).then_some(true),
                 id,
                 source_index,
                 ordinal,
@@ -909,6 +926,38 @@ fn copy_dictionary(original: &Dictionary, budget: &mut usize) -> Result<Dictiona
         copy.set(key.clone(), value.clone());
     }
     Ok(copy)
+}
+
+// ISO 32000-1, 12.5.3, Table 165. Preserve independent print, rotation,
+// zoom, NoView, read-only and contents-lock flags, including indirect values.
+const HIDDEN: i64 = 1 << 1;
+const READ_ONLY: i64 = 1 << 6;
+const LOCKED: i64 = 1 << 7;
+const LOCKED_CONTENTS: i64 = 1 << 9;
+
+fn update_annotation_flags(
+    document: &Document,
+    dictionary: &mut Dictionary,
+    spec: &PdfAnnotationSpec,
+) -> Result<(), PdfError> {
+    if spec.visible.is_none() && spec.locked.is_none() {
+        return Ok(());
+    }
+    let mut flags = if dictionary.has(b"F") {
+        dictionary.get_deref(b"F", document)?.as_i64()?
+    } else if spec.replace_ordinal.is_some() {
+        0
+    } else {
+        4
+    };
+    if let Some(visible) = spec.visible {
+        flags = if visible { flags & !HIDDEN } else { flags | HIDDEN };
+    }
+    if let Some(locked) = spec.locked {
+        flags = if locked { flags | LOCKED } else { flags & !LOCKED };
+    }
+    dictionary.set("F", flags);
+    Ok(())
 }
 
 fn set_annotation(
@@ -1263,6 +1312,7 @@ struct AnnotationPage {
     removed: BTreeSet<usize>,
     replaced: BTreeMap<usize, ObjectId>,
     additions: Vec<ObjectId>,
+    order: Vec<usize>,
     copied: Option<Vec<Object>>,
 }
 
@@ -1368,6 +1418,7 @@ fn plan_page(
         removed,
         replaced: BTreeMap::new(),
         additions: Vec::new(),
+        order: Vec::new(),
         copied: None,
     };
     let mut ids = BTreeMap::new();
@@ -1438,6 +1489,26 @@ fn plan_page(
     if ids.len() > MAX_PAGE_ANNOTATIONS {
         return Err(PdfError::Limit);
     }
+    if !plan.annotation_order.is_empty() {
+        let mut slots = BTreeMap::new();
+        for (&ordinal, name) in &names {
+            if !page.removed.contains(&ordinal) {
+                slots.insert(name.as_str(), ordinal);
+            }
+        }
+        let additions = plan.annotations.iter().filter(|spec| spec.replace_ordinal.is_none());
+        for (index, spec) in additions.enumerate() {
+            if spec.review_state.is_none() {
+                slots.insert(spec.id.as_str(), annotations.len() + index);
+            }
+        }
+        for id in &plan.annotation_order {
+            let slot = slots.remove(id.as_str()).ok_or(PdfError::Invalid(
+                "Unknown or repeated PDF annotation order entry",
+            ))?;
+            page.order.push(slot);
+        }
+    }
     let mut reply_ids = Vec::new();
     // Build all identities before resolving replies, allowing order-independent
     // insertion of notes and replies in one page transaction.
@@ -1448,8 +1519,7 @@ fn plan_page(
     };
     for (id, spec) in assigned {
         let frame = frame.ok_or(PdfError::Invalid("Missing PDF annotation frame"))?;
-        let geometry = annotation_geometry(frame, spec, &mut budget.point_count)?;
-        let original = if let Some(ordinal) = spec.replace_ordinal {
+        let mut original = if let Some(ordinal) = spec.replace_ordinal {
             copy_dictionary(
                 dictionary_at(document, annotations, ordinal)?,
                 &mut budget.copy_bytes,
@@ -1457,6 +1527,17 @@ fn plan_page(
         } else {
             Dictionary::new()
         };
+        update_annotation_flags(document, &mut original, spec)?;
+        if spec.state_only {
+            if spec.replace_ordinal.is_none() || spec.review_state.is_some()
+                || (spec.visible.is_none() && spec.locked.is_none())
+            {
+                return Err(PdfError::Invalid("Invalid PDF annotation flags update"));
+            }
+            original.set("P", page_id);
+            objects.insert(id, original.into());
+            continue;
+        }
         let stamp_update = if spec.kind == PdfAnnotationKind::Stamp {
             resolve_stamp_update(document, &original, spec)?
         } else {
@@ -1554,7 +1635,12 @@ pub(crate) fn write_annotations(
         ));
     }
     let mut remaining = MAX_ANNOTATIONS;
+    let mut remaining_order = MAX_ANNOTATIONS;
     for plan in plans {
+        if plan.annotation_order.len() > MAX_PAGE_ANNOTATIONS {
+            return Err(PdfError::Limit);
+        }
+        charge(&mut remaining_order, plan.annotation_order.len())?;
         let count = plan
             .annotations
             .len()
@@ -1564,7 +1650,7 @@ pub(crate) fn write_annotations(
         }
         charge(&mut remaining, count)?;
     }
-    if remaining == MAX_ANNOTATIONS {
+    if remaining == MAX_ANNOTATIONS && remaining_order == MAX_ANNOTATIONS {
         return Ok(());
     }
     let graph = AnnotationGraph::new(document, page_ids)?;
@@ -1596,7 +1682,7 @@ pub(crate) fn write_annotations(
     for (page_index, ((&page_id, plan), removed)) in
         page_ids.iter().zip(plans).zip(removed).enumerate()
     {
-        if removed.is_empty() && plan.annotations.is_empty() {
+        if removed.is_empty() && plan.annotations.is_empty() && plan.annotation_order.is_empty() {
             continue;
         }
         pages.push(plan_page(
@@ -1621,6 +1707,14 @@ pub(crate) fn write_annotations(
                 .map_err(|_| PdfError::Limit)?;
         }
     }
+    if plans.iter().flat_map(|plan| &plan.annotations).any(|spec| spec.locked == Some(true)) {
+        let version = document.version.split_once('.').and_then(|(major, minor)| {
+            Some((major.parse::<u8>().ok()?, minor.parse::<u8>().ok()?))
+        });
+        if version.is_none_or(|version| version < (1, 4)) {
+            document.version = "1.4".into();
+        }
+    }
     document.max_id = budget.objects;
     document.objects.extend(objects);
     for page in pages {
@@ -1637,6 +1731,17 @@ pub(crate) fn write_annotations(
             annotations[ordinal] = Object::Reference(id);
         }
         annotations.extend(page.additions.into_iter().map(Object::Reference));
+        if !page.order.is_empty() {
+            // Resolve before compacting. Move owned entries, including direct dictionaries, exactly once.
+            let ordered: Vec<_> = page.order.iter()
+                .map(|&slot| mem::replace(&mut annotations[slot], Object::Null))
+                .collect();
+            let mut destinations = page.order;
+            destinations.sort_unstable();
+            for (slot, object) in destinations.into_iter().zip(ordered) {
+                annotations[slot] = object;
+            }
+        }
         annotations.retain(|annotation| !matches!(annotation, Object::Null));
         dictionary.set("Annots", annotations);
     }
@@ -1740,6 +1845,9 @@ mod tests {
     fn spec(id: &str, kind: PdfAnnotationKind) -> PdfAnnotationSpec {
         let bounds = [0.2, 0.25, 0.5, 0.4];
         PdfAnnotationSpec {
+            visible: None,
+            locked: None,
+            state_only: false,
             id: id.into(),
             kind,
             color: [0.25, 0.5, 0.75],
@@ -1785,6 +1893,25 @@ mod tests {
             .iter()
             .map(|entry| entry.as_reference().expect("native annotation references"))
             .collect()
+    }
+
+    #[test]
+    fn native_order_moves_only_requested_slots_and_keeps_reply_and_popup_identity() {
+        let Fixture { mut document, pages, parent, reply, popup, widget, square, .. } = fixture();
+        let before = native_ids(&document, pages[0]);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        first.annotation_order = vec!["reply".into(), "reply".into()];
+        assert!(write_annotations(&mut document, &pages, &[first.clone(), second.clone()]).is_err());
+        assert_eq!(native_ids(&document, pages[0]), before);
+        first.annotation_order[1] = "imported-note".into();
+        write_annotations(&mut document, &pages, &[first, second]).expect("reorder native notes");
+        let saved = Document::load_mem(&pdf_bytes(&mut document)).expect("reopen the reordered page");
+        assert_eq!(native_ids(&saved, pages[0]), [before[0], reply, popup, parent, widget, square]);
+        let annotations = read_annotations(&saved, &pages).expect("read reply before parent");
+        let child = annotations.iter().find(|item| item.id == "reply").expect("reply");
+        assert_eq!(child.parent_ordinal, Some(3));
+        assert_eq!(child.ordinal, 1);
     }
 
     #[test]
@@ -2062,6 +2189,34 @@ mod tests {
             .find(|item| item.id == "office-annotation-reply")
             .expect("authored reply");
         assert_eq!(new_reply.parent_ordinal, Some(new_parent.ordinal));
+    }
+
+    #[test]
+    fn flag_only_edits_keep_native_note_properties_and_recover_after_reopen() {
+        let Fixture { mut document, pages, parent, .. } = fixture();
+        let flags = document.add_object(Object::Integer(4 | 8 | 16));
+        document.get_dictionary_mut(parent).unwrap().set("F", flags);
+        let mut source = pdf_bytes(&mut document);
+        for (visible, locked, expected) in [(false, true, 158), (true, false, 28)] {
+            let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+            let mut note = spec("imported-note", PdfAnnotationKind::Text);
+            note.replace_ordinal = Some(1);
+            note.visible = Some(visible);
+            note.locked = Some(locked);
+            note.state_only = true;
+            first.annotations.push(note);
+            let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+            source = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+            let saved = Document::load_mem(&source).unwrap();
+            let original = saved.get_dictionary(parent).unwrap();
+            assert_eq!(original.get(b"F").unwrap().as_i64().unwrap(), expected);
+            assert!(original.has(b"Popup") && original.has(b"VendorExtension"));
+            let annotations = read_annotations(&saved, &pages).unwrap();
+            let note = annotations.iter().find(|entry| entry.id == "imported-note").unwrap();
+            assert_eq!(note.content, "original");
+            assert_eq!(note.visible.unwrap_or(true), visible);
+            assert_eq!(note.locked.unwrap_or(false), locked);
+        }
     }
 
     #[test]

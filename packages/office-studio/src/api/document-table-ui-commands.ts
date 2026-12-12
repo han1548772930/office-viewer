@@ -20,12 +20,22 @@ export const DOCUMENT_TABLE_UI_COMMANDS = Object.freeze({
   floatingToolbar: 'docs-table-ui.operation.toggle-floating-toolbar',
   legacyFloatingToolbar: 'doc.operation.toggle-table-floating-toolbar',
 })
-export type DocumentTableUiCommandId = typeof DOCUMENT_TABLE_UI_COMMANDS[keyof typeof DOCUMENT_TABLE_UI_COMMANDS]
+/** Project operations for the horizontal viewport service. No upstream command IDs are implied. */
+export const DOCUMENT_TABLE_VIEWPORT_COMMANDS = Object.freeze({
+  setScrollLeft: 'doc.operation.set-table-scroll-left',
+  ensureColumns: 'doc.operation.ensure-table-columns-visible',
+})
+export type DocumentTableViewportCommandId = typeof DOCUMENT_TABLE_VIEWPORT_COMMANDS[keyof typeof DOCUMENT_TABLE_VIEWPORT_COMMANDS]
+export type DocumentTableUiCommandId = typeof DOCUMENT_TABLE_UI_COMMANDS[keyof typeof DOCUMENT_TABLE_UI_COMMANDS] | DocumentTableViewportCommandId
+const tableOperations = [...Object.values(DOCUMENT_TABLE_UI_COMMANDS), ...Object.values(DOCUMENT_TABLE_VIEWPORT_COMMANDS)]
 export type DocumentTableUiPropertiesKind = 'table' | 'row' | 'column' | 'cell' | 'header' | 'type' | 'move' | 'background' | 'border'
 export interface DocumentTableUiInput {
   unitId?: string
   tableId?: string
   range?: DocumentTableCellRange
+  scrollLeft?: number
+  startColumn?: number
+  endColumn?: number
   kind?: DocumentTableUiPropertiesKind
   type?: DocumentTableColumnTypeConfig['type']
   host?: DocumentAuxiliaryBlockHost
@@ -50,6 +60,65 @@ export interface DocumentTableUiRequest {
   columnType?: DocumentTableColumnTypeConfig['type']
   assertCurrent(): void
 }
+/** Detached view data in document units. No Canvas, controller or layout references. */
+export interface DocumentTableHorizontalViewport {
+  readonly tableId: string
+  readonly page: number
+  readonly viewportLeft: number
+  readonly viewportWidth: number
+  readonly leadingInsetLeft: number
+  readonly contentWidth: number
+  readonly scrollLeft: number
+  readonly maxScrollLeft: number
+  readonly isDraggingScrollbar: boolean
+}
+type TableViewportChange = { scrollLeft: number } | { startColumn: number; endColumn: number }
+export function documentTableViewportChange(id: DocumentTableViewportCommandId, input: DocumentTableUiInput): TableViewportChange {
+  if (!input.tableId || input.host || input.range || input.kind || input.type
+    || (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft
+      ? input.scrollLeft === undefined || input.startColumn !== undefined || input.endColumn !== undefined
+      : input.scrollLeft !== undefined || input.startColumn === undefined || (input.endColumn ?? input.startColumn) < input.startColumn)) {
+    throw new TypeError('正文表格定位需要表格标识和对应的位置或列范围。')
+  }
+  return id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft ? { scrollLeft: input.scrollLeft! }
+    : { startColumn: input.startColumn!, endColumn: input.endColumn ?? input.startColumn! }
+}
+interface TableViewportOwner {
+  read(tableId: string): DocumentTableHorizontalViewport | null
+  apply(tableId: string, change: TableViewportChange): boolean
+}
+const viewports = new WeakMap<OfficeStudio, Map<string, TableViewportOwner>>()
+export function bindDocumentTableViewport(api: OfficeStudio, source: DocumentModel, controller: TableViewportOwner): Disposable {
+  const unitId = source.id
+  if (!unitId || api.isDisposed || api.getDocumentModel(unitId) !== source) return { dispose() {} }
+  const history = api.editor.history.units[unitId]
+  const units = viewports.get(api) ?? new Map<string, TableViewportOwner>()
+  const live = () => !api.isDisposed && api.activeDocumentId === unitId && api.editor.state.activeKind === 'document'
+    && api.getDocumentModel(unitId) === source && api.editor.history.units[unitId] === history
+  const owner: TableViewportOwner = {
+    read: tableId => live() ? controller.read(tableId) : null,
+    apply: (tableId, change) => live() && controller.apply(tableId, change),
+  }
+  viewports.set(api, units)
+  units.set(unitId, owner)
+  return { dispose() {
+    if (units.get(unitId) === owner) units.delete(unitId)
+    if (!units.size && viewports.get(api) === units) viewports.delete(api)
+  } }
+}
+export function getDocumentTableHorizontalViewport(api: OfficeStudio, unitId: string, tableId: string): DocumentTableHorizontalViewport | null {
+  const owner = viewports.get(api)?.get(unitId)
+  if (!owner || api.isDisposed || api.activeDocumentId !== unitId || api.editor.state.activeKind !== 'document') return null
+  const model = api.getDocumentModel(unitId)
+  if (!model) return null
+  const context = { documentId: unitId, userId: api.currentUserId }
+  assertDocumentPermission(model.permissionRules ?? [], context, 'view')
+  const block = findDocumentBlock(model, tableId)
+  if (!block || !tableForBlock(block)) return null
+  assertDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForBlock(model, tableId))
+  const state = owner.read(tableId)
+  return state ? { ...state } : null
+}
 type DocumentTableEditor = (request: DocumentTableUiRequest) => boolean
 const editors = new WeakMap<OfficeStudio, Map<string, DocumentTableEditor>>()
 export function bindDocumentTableEditor(api: OfficeStudio, unitId: string, open: DocumentTableEditor): Disposable {
@@ -61,14 +130,17 @@ export function bindDocumentTableEditor(api: OfficeStudio, unitId: string, open:
   } }
 }
 export function clearDocumentTableEditors(api: OfficeStudio, unitId?: string): void {
-  if (unitId === undefined) editors.delete(api)
+  if (unitId === undefined) { editors.delete(api); viewports.delete(api) }
   else {
+    const windows = viewports.get(api)
+    windows?.delete(unitId)
+    if (!windows?.size) viewports.delete(api)
     const units = editors.get(api); units?.delete(unitId)
     if (!units?.size) editors.delete(api)
   }
 }
 export function isDocumentTableUiCommand(id: string): id is DocumentTableUiCommandId {
-  return Object.values(DOCUMENT_TABLE_UI_COMMANDS).some(command => command === id)
+  return tableOperations.some(command => command === id)
 }
 export function documentTableUiInput(raw: unknown): DocumentTableUiInput {
   assertDocumentTableRequestData(raw ?? {})
@@ -77,9 +149,10 @@ export function documentTableUiInput(raw: unknown): DocumentTableUiInput {
   for (const key of ['unitId', 'tableId', 'expectedUserId'] as const) {
     if (input[key] !== undefined && (typeof input[key] !== 'string' || !input[key]!.trim())) throw new TypeError(`表格界面 ${key} 参数无效。`)
   }
-  for (const key of ['expectedRevision', 'expectedHistoryGeneration', 'inputGeneration'] as const) {
+  for (const key of ['expectedRevision', 'expectedHistoryGeneration', 'inputGeneration', 'startColumn', 'endColumn'] as const) {
     if (input[key] !== undefined && (!Number.isSafeInteger(input[key]) || input[key]! < 0)) throw new TypeError(`表格界面 ${key} 参数无效。`)
   }
+  if (input.scrollLeft !== undefined && !Number.isFinite(input.scrollLeft)) throw new TypeError('表格横向位置必须是有限数值。')
   if (input.kind !== undefined && !['table', 'row', 'column', 'cell', 'header', 'type', 'move', 'background', 'border'].includes(input.kind)) {
     throw new TypeError('表格属性类型无效。')
   }
@@ -109,9 +182,12 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
   if (!isDocumentTableUiCommand(id)) return undefined
   const input = documentTableUiInput(raw), unitId = input.unitId ?? api.activeDocumentId, source = unitId && api.getDocumentModel(unitId)
   if (!source) return undefined
+  const positioning = id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns
+  const viewport = positioning ? viewports.get(api)?.get(unitId) : undefined
+  const change = positioning ? documentTableViewportChange(id, input) : undefined
   const revision = api.getDocumentRevision(unitId), history = api.editor.history.units[unitId], historyGeneration = api.editor.history.captureSavepoint(unitId).generation
   const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state), userId = api.currentUserId
-  const host = Object.hasOwn(input, 'host') ? input.host : session?.location.kind === 'body' ? session.location.host : undefined
+  const host = positioning ? undefined : Object.hasOwn(input, 'host') ? input.host : session?.location.kind === 'body' ? session.location.host : undefined
   const scoped = host ? documentModelForBlockHost(source, host) : source
   const owner = editors.get(api)?.get(unitId), signature = workbookCommandParamsSignature(raw), activeId = api.activeDocumentId, activeKind = api.editor.state.activeKind
   if (input.expectedRevision !== undefined && input.expectedRevision !== revision
@@ -121,12 +197,12 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
       || session.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, host))) {
     throw new RangeError('表格界面命令的文档、用户、历史或输入位置已改变。')
   }
-  return { unitId, input, source, scoped, revision, historyGeneration, session, userId, host, owner, assertCurrent() {
+  return { unitId, input, source, scoped, revision, historyGeneration, session, userId, host, owner, viewport, change, assertCurrent() {
     documentTableUiInput(raw)
     const latest = api.getDocumentInputState(unitId)
     if (api.isDisposed || api.getDocumentModel(unitId) !== source || api.getDocumentRevision(unitId) !== revision
       || api.currentUserId !== userId || api.editor.history.units[unitId] !== history
-      || api.editor.history.captureSavepoint(unitId).generation !== historyGeneration || editors.get(api)?.get(unitId) !== owner
+      || api.editor.history.captureSavepoint(unitId).generation !== historyGeneration || (positioning ? viewports.get(api)?.get(unitId) !== viewport : editors.get(api)?.get(unitId) !== owner)
       || api.activeDocumentId !== activeId || api.editor.state.activeKind !== activeKind || workbookCommandParamsSignature(raw) !== signature
       || (!session ? !!latest : !latest || session.valid !== latest.valid || session.generation !== latest.generation
         || session.modelRevision !== latest.modelRevision || !sameDocumentInputLocation(session.location, latest.location))) {
@@ -140,12 +216,24 @@ export function captureDocumentTableUiCommandTarget(api: OfficeStudio, id: strin
 }
 /** UI opens retain the same table, selection and history owner; edits use the existing table commands. */
 export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
-  const owners = Object.values(DOCUMENT_TABLE_UI_COMMANDS).map(id => api.registerCommand<unknown, boolean>(id, raw => {
+  const owners = tableOperations.map(id => api.registerCommand<unknown, boolean>(id, raw => {
     const target = captureTableUiTarget(api, id, raw)
-    if (!target?.owner || api.activeDocumentId !== target.unitId || api.editor.state.activeKind !== 'document') return false
+    if (!target || api.activeDocumentId !== target.unitId || api.editor.state.activeKind !== 'document') return false
     target.assertCurrent()
     const { source, scoped, unitId, input, session, host } = target, permission = { documentId: unitId, userId: target.userId }
     assertDocumentPermission(source.permissionRules ?? [], permission, 'view')
+    if (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns) {
+      if (!target.viewport || !input.tableId) return false
+      const block = findDocumentBlock(source, input.tableId), table = block && tableForBlock(block)
+      if (!table) return false
+      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(source, input.tableId))
+      const change = target.change
+      if (!change) return false
+      if ('endColumn' in change && change.endColumn >= documentTableGrid(table).columnCount) throw new RangeError('表格列范围越界。')
+      target.assertCurrent()
+      return target.viewport.apply(input.tableId, change)
+    }
+    if (!target.owner) return false
     const selection = session?.valid && session.modelRevision === target.revision && session.location.kind === 'body'
       && sameDocumentBlockHost(session.location.host, host) ? session.location.selection : undefined
     const request: DocumentTableUiRequest = { kind: id === DOCUMENT_TABLE_UI_COMMANDS.properties ? 'properties' : 'toggle-toolbar',

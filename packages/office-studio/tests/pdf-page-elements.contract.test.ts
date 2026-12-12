@@ -1,3 +1,5 @@
+import { hitContentObject } from '../src/components/pdf/pdf-content-interaction.ts'
+import { pdfObjectReplacementTargets, applyPdfObjectReplacements } from '../src/features/pdf/pdf-content-replacement.ts'
 import { expect, test } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
@@ -112,4 +114,117 @@ test('annotations reserve their IDs against content insertion and reject unsuppo
   expect(() => mark.setRotation(15)).toThrow(RangeError)
   expect(mark.getTransform()).toEqual(placement)
   expect(pdf.getRevision()).toBe(revision)
+})
+
+
+test('locked and hidden objects retain their layer, are skipped by selection and cannot leak through replace', context => {
+  const { pdf, page, studio, units } = fixture(context.onTestFinished)
+  const first = page.insertTextBox({ id: 'under', text: 'first', left: 0, top: 0, width: 100, height: 100 })
+  const top = page.insertTextBox({ id: 'over', text: 'second', left: 0, top: 0, width: 100, height: 100 })
+  const hit = () => hitContentObject(page.getContentObjects(), { x: .2, y: .1 }, 200, 400, 0)?.id
+  expect(hit()).toBe('over')
+  const before = pdf.getRevision()
+  top.setLocked(false).setVisible(true).setLocked(true).setLocked(true)
+  expect(pdf.getRevision()).toBe(before + 1)
+  expect(hit()).toBe('under')
+  expect(page.updateContentObject('over', { locked: false, text: 'bypass' })).toBe(false)
+  expect(page.moveContentObject('over', 0)).toBe(false)
+  expect(page.removeContentObject('over')).toBe(false)
+  expect(() => top.setRotation(90)).toThrow()
+  expect(pdfObjectReplacementTargets(page.getContentObjects())).toEqual([{ id: '1', text: 'first' }])
+  expect(applyPdfObjectReplacements(page.getContentObjects(), new Map([['1', 'new'], ['2', 'ignored']])).map(item => item.text)).toEqual(['new', 'second'])
+  top.setVisible(false).setLocked(false)
+  expect(page.getElementById('over')?.getId()).toBe('over')
+  expect(page.getElements().map(item => item.getId())).toEqual(['under', 'over'])
+  expect(hit()).toBe('under')
+  expect(pdf.undo()).toBe(true)
+  expect(top.isLocked()).toBe(true)
+  expect(top.isVisible()).toBe(false)
+  expect(pdf.redo()).toBe(true)
+  const lock = studio.acquireCommandLock([PDF_COMMANDS.updateContentObject], { id: 'state', message: 'blocked' }, { unitId: pdf.getId() })
+  try { expect(() => top.setVisible(true)).toThrow() } finally { lock.dispose() }
+  const deny = units.providePermission(pdf.getId(), ({ action }) => action !== 'edit')
+  try { expect(() => first.setLocked(true)).toThrow() } finally { deny.dispose() }
+  top.setVisible(true)
+  expect(hit()).toBe('over')
+  expect(() => top.setVisible(null as unknown as boolean)).toThrow(TypeError)
+})
+
+test('annotation flags are independent, reversible and cannot bypass command or thread locks', context => {
+  const { page, pdf, units, studio } = fixture(context.onTestFinished)
+  const bounds = [.2, .2, .3, .3] as const
+  const root = page.addAnnotation({ kind: 'text', bounds, content: 'parent' })!
+  const id = page.addAnnotation({ kind: 'text', bounds, content: 'protected reply', parentId: root })!
+  const reply = page.getAnnotationElements().find(item => item.getId() === id)!
+  reply.setLocked(true).setVisible(false)
+  const revision = pdf.getRevision()
+  expect(reply.isVisible()).toBe(false)
+  expect(reply.isLocked()).toBe(true)
+  expect(page.getAnnotations().map(item => item.id)).toEqual([root, id])
+  expect(page.removeAnnotation(root)).toBe(false)
+  expect(page.updateAnnotation(id, { locked: false, content: 'changed' })).toBe(false)
+  expect(() => reply.remove()).toThrow()
+  expect(() => reply.setStyle({ opacity: .5 })).toThrow()
+  expect(() => page.addAnnotation({ kind: 'text', bounds, parentId: id })).toThrow()
+  const deny = units.providePermission(pdf.getId(), ({ action }) => action !== 'annotate')
+  try { expect(() => reply.setLocked(false)).toThrow() } finally { deny.dispose() }
+  const lock = studio.acquireCommandLock([PDF_COMMANDS.updateAnnotation], { id: 'flags', message: 'locked' }, { unitId: pdf.getId() })
+  try { expect(() => reply.setVisible(true)).toThrow() } finally { lock.dispose() }
+  reply.setLocked(true).setVisible(false)
+  expect(pdf.getRevision()).toBe(revision)
+  expect(pdf.undo()).toBe(true)
+  expect(reply.isVisible()).toBe(true)
+  expect(reply.isLocked()).toBe(true)
+  expect(pdf.redo()).toBe(true)
+  expect(reply.isVisible()).toBe(false)
+  reply.setLocked(false).setVisible(true)
+  expect(reply.getData().content).toBe('protected reply')
+  expect(page.removeAnnotation(root)).toBe(true)
+  expect(page.getAnnotations()).toEqual([])
+})
+
+test('clear ink retains hidden and locked strokes, including across undo', context => {
+  const { page, pdf } = fixture(context.onTestFinished)
+  const ink = () => page.insertAnnotation({ annotationType: 'ink', left: 0, top: 0, width: 50, height: 50,
+    ink: { paths: [[[1, 1], [49, 49]]] } })
+  const hidden = ink().setVisible(false), locked = ink().setLocked(true), free = ink()
+  expect(page.clearInk()).toBe(true)
+  expect(page.canClearInk()).toBe(false)
+  expect(page.getAnnotations().map(item => item.id)).toEqual([hidden.getId(), locked.getId()])
+  expect(pdf.undo()).toBe(true)
+  expect(free.getInk()?.paths).toHaveLength(1)
+  expect(hidden.isVisible()).toBe(false)
+  expect(locked.isLocked()).toBe(true)
+})
+
+test('annotation layer operations keep identities, ignore review records and share permission and history', context => {
+  const { page, pdf, studio } = fixture(context.onTestFinished)
+  const first = page.insertAnnotation({ id: 'first', annotationType: 'highlight' })
+  const second = page.insertAnnotation({ id: 'second', annotationType: 'underline' })
+  const last = page.insertAnnotation({ id: 'last', annotationType: 'strikeout' })
+  const review = page.addAnnotation({ kind: 'text', bounds: [.1, .1, .2, .2], parentId: 'first', reviewState: 'completed' })
+  expect(review).toBeTruthy()
+  const ids = () => page.getAnnotations().map(item => item.id)
+  expect(ids()).not.toContain(review)
+  expect(page.getAnnotations().find(item => item.id === 'first')?.resolved).toBe(true)
+  first.bringToFront()
+  expect(ids()).toEqual(['second', 'last', 'first'])
+  const revision = pdf.getRevision()
+  first.bringForward()
+  expect(pdf.getRevision()).toBe(revision)
+  expect(pdf.undo()).toBe(true)
+  expect(ids()).toEqual(['first', 'second', 'last'])
+  expect(pdf.redo()).toBe(true)
+  last.sendBackward()
+  second.bringForward()
+  first.sendToBack()
+  expect(ids()).toEqual(['first', 'last', 'second'])
+  const lock = studio.acquireCommandLock([PDF_COMMANDS.moveAnnotation], { id: 'order', message: 'locked' }, { unitId: pdf.getId() })
+  try { expect(() => last.bringToFront()).toThrow() } finally { lock.dispose() }
+  second.setLocked(true)
+  expect(() => second.sendToBack()).toThrow()
+  last.remove()
+  expect(ids()).toEqual(['first', 'second'])
+  expect(pdf.save().pages[0]?.annotationOrder).toEqual(ids())
+  expect(page.moveAnnotation('first', 3)).toBe(false)
 })

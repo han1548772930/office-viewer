@@ -187,6 +187,8 @@ mod tests {
             direction: PdfContentDirection::Ltr,
             flip_x: false,
             flip_y: false,
+            visible: true,
+            locked: false,
             basis_rotation: Some(90),
             image: None,
         }]);

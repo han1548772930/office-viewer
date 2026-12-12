@@ -180,3 +180,28 @@ test('same-ID model replacement during UI refresh closes the obsolete request wi
     h.controller.afterClose(); await nextTick(); assert.deepEqual(h.focused, [])
   } finally { h.dispose() }
 })
+
+test('auxiliary table picks have isolated drafts, reject stale gestures and never publish the creation command', () => {
+  const h = host(), ui = h.controller
+  try {
+    ui.openSelector(); ui.beginPick()
+    const inline = ui.rangeCanvas.value
+    const next = { startRow: 3, endRow: 6, startColumn: 2, endColumn: 3 }
+    ui.openAuxiliary()
+    const popup = ui.rangeCanvas.value
+    assert.equal(inline.canSelect(next), false)
+    popup.onPreview(next)
+    assert.equal(ui.draft.value, 'A1:B3'); assert.equal(ui.auxiliary.value, 'C4:D7')
+    assert.equal(ui.confirm('A1:B3'), false)
+    ui.closeAuxiliary(false)
+    assert.equal(ui.draft.value, 'A1:B3')
+    ui.openAuxiliary(); ui.pickRange(popup.owner, next)
+    assert.equal(ui.auxiliary.value, 'A1:B3')
+    ui.updateDraft('Other!A1:B3'); ui.closeAuxiliary(true)
+    assert.ok(ui.auxiliaryError.value)
+    ui.pickRange(ui.rangeCanvas.value.owner, next); ui.closeAuxiliary(true)
+    assert.equal(ui.draft.value, 'C4:D7'); assert.equal(ui.auxiliary.value, undefined)
+    assert.equal(h.history(), 0); assert.equal(ui.open.value, true)
+    assert.equal(ui.confirm(ui.draft.value), true); assert.equal(h.history(), 1)
+  } finally { h.dispose() }
+})

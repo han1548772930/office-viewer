@@ -30,6 +30,7 @@ import DocumentColorControl from './DocumentColorControl.vue'
 import DocumentTableColorControl from './DocumentTableColorControl.vue'
 import DocumentTableFloatingBorderPanel from './DocumentTableFloatingBorderPanel.vue'
 import DocumentTableFloatingTextPanel from './DocumentTableFloatingTextPanel.vue'
+import type { DocumentTablePanelSurface } from './document-table-panel-viewport'
 import DocumentTableMobileToolbar from './DocumentTableMobileToolbar.vue'
 import { documentTableDisplayFragments } from '../../features/document/layout/document-table-touch-slice'
 import { usesCompactTableTools } from '../../features/document/layout/document-table-touch'
@@ -39,7 +40,7 @@ import { documentTableCellBlocks } from '../../features/document/model/document-
 const props = defineProps<{ model: DocumentModel; layout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   permission?: DocumentPermissionContext; hover?: DocumentTableHit; mobileFocused?: boolean; mobileTableSliceKey?: string; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
   commandLocked?: (id: string) => boolean; fontList?: OfficeFontList; locale?: string; translate?: OfficeTranslator }>()
-const emit = defineEmits<{ selection: [selection: DocumentSelection]; command: [command: DocumentCommand, restoreFocus?: boolean]; operation: [id: string, params?: unknown];
+const emit = defineEmits<{ panel: [surface?: DocumentTablePanelSurface]; selection: [selection: DocumentSelection]; command: [command: DocumentCommand, restoreFocus?: boolean]; operation: [id: string, params?: unknown];
   preview: [preview?: DocumentTableGesturePreview]; 'drag-pointer': [pointer?: DocumentTableDragPointer];
   'context-menu': [selection: DocumentSelection, event: MouseEvent]; 'delete-preview': [headers?: readonly LayoutRect[]]; focus: []; notify: [message: string] }>()
 const { token } = theme.useToken()
@@ -49,6 +50,11 @@ const floatingPortal = ref<HTMLDivElement>()
 const floatingPortalTarget = computed(() => root.value?.ownerDocument.body)
 const floatingSize = shallowRef<{ width: number; height: number }>()
 const floatingDismissed = ref(false)
+const panelOpen = ref(false)
+function panelChanged(surface?: DocumentTablePanelSurface) {
+  panelOpen.value = !!surface
+  emit('panel', surface)
+}
 const deleteHovered = ref(false)
 const overlayId = useId()
 const popup = ref<string>()
@@ -95,9 +101,13 @@ const floatingAnchor = computed(() => {
     { x: -origin.x / k, y: -origin.y / k, width: props.viewport.width / k, height: props.viewport.height / k })
   return anchor && { x: origin.x + anchor.x * k, y: origin.y + anchor.y * k, width: anchor.width * k, height: anchor.height * k }
 })
+// The table's clipped bounds remain valid as its selection scrolls under a
+// drawer. Keep the portal mounted while the canvas is resized and revealed.
+const keepPanel = computed(() => mobile.value && panelOpen.value && floatingAllowed.value && !floatingDismissed.value
+  && !!target.value && !!props.selection.tableSelection)
 const toolbarStyle = computed(() => {
   const maxWidth = `${Math.max(0, props.viewport.width - 16)}px`
-  if (!floatingAnchor.value || !floatingSize.value) return { maxWidth, visibility: 'hidden' as const }
+  if (!floatingAnchor.value || !floatingSize.value || keepPanel.value) return { maxWidth, visibility: 'hidden' as const }
   const position = documentTableFloatingPosition(floatingAnchor.value, floatingSize.value, props.viewport)
   return { maxWidth, left: `${position.left}px`, top: `${position.top}px` }
 })
@@ -653,15 +663,15 @@ function setParagraphType(value: unknown) {
         <Select :id="`${overlayId}-${control.key}`" class="table-cell-choice-action" variant="borderless" size="small" :value="control.option?.id" :options="control.choiceOptions" :popup-match-select-width="160" :open="popup === control.key" :disabled="disabled || !control.choiceOptions.some(option => !option.disabled)" @open-change="value => setPopup(control.key, value)" @change="value => typedValue(control, value)" />
       </template>
     </div>
-    <Teleport v-if="floatingPortalTarget && floatingAnchor" :to="floatingPortalTarget">
+    <Teleport v-if="floatingPortalTarget && (floatingAnchor || keepPanel)" :to="floatingPortalTarget">
       <div ref="floatingPortal" class="document-table-floating-popup-host" @keydown="escape" />
     </Teleport>
-    <ConfigProvider v-if="floatingAnchor && target" :get-popup-container="floatingPopupContainer">
+    <ConfigProvider v-if="(floatingAnchor || keepPanel) && target" :get-popup-container="floatingPopupContainer">
     <div ref="floatingElement" class="document-table-floating-toolbar" :style="toolbarStyle" role="toolbar" aria-label="表格浮动工具栏" @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop>
       <DocumentTableMobileToolbar v-if="mobile" :model="model" :selection="selection" :permission="context" :table-id="target.tableId" :range="target.range"
         :marks="marks" :align="firstParagraph?.style.align" :vertical="vertical" :border="border" :background="background" :default-text-color="defaultTextColor"
         :text-available="textState.available" :font-family="fontFamilyItem" :font-size="fontSizeItem" :command-locked="commandLocked" :command-state="state"
-        :popup-container="floatingPopupContainer" @command="commit" @font-family="value => setTableFontFamily(value, false)" @font-size="value => setTableFontSize(value, false)" @focus="emit('focus')" />
+        :popup-container="floatingPopupContainer" @panel="panelChanged" @command="commit" @font-family="value => setTableFontFamily(value, false)" @font-size="value => setTableFontSize(value, false)" @focus="emit('focus')" />
       <template v-else>
       <div class="table-floating-group">
         <Select size="small" class="table-floating-style" placeholder="文字样式" :value="activeParagraphStyle" :options="paragraphStyleOptions" :open="popup === 'named-style'"

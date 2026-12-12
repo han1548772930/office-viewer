@@ -223,3 +223,21 @@ test('a hover inside a styled link resolves all runs of that ID and cannot remov
   assert.deepEqual(cell.richText, [runs[0], { text: 't', bold: true }, { text: 'wo', italic: true }])
   assert.equal(sheetHyperlinkHitSpan(hit, text, cell.richText), undefined)
 })
+
+test('editing a repeated label updates only its ID and permits explicit tooltip removal', () => {
+  const model = createBlankWorkbook(), sheet = model.sheets[0]
+  const cell = () => sheet.cells['0:0']
+  sheet.cells['0:0'] = createCell(0, 0, 'LinkLink')
+  for (const start of [0, 4]) setSheetCellHyperlink(model, sheet, 0, 0, { display: 'Link', target: 'https://example.test/shared',
+    tooltip: 'old', span: { start, end: start + 4 } })
+  const links = () => sheetRichTextHyperlinks(cell().richText, cell().value)
+  const [left, right] = links()
+  const span = { start: 4, end: 8, linkId: right.id, expectedText: 'LinkLink' }
+  const edit = () => setSheetCellHyperlink(model, sheet, 0, 0, { target: `#gid=${sheet.id}`, display: 'New', tooltip: '', span })
+  edit()
+  assert.deepEqual(links()[0], left)
+  assert.equal(links()[1].id, right.id)
+  assert.equal(links()[1].tooltip, undefined)
+  assert.equal(cell().value, 'LinkNew')
+  assert.throws(edit, /选区/)
+})

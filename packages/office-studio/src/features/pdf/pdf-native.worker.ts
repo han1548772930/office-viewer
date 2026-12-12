@@ -66,7 +66,7 @@ function canRetainRenderSource(input: unknown): boolean {
   const page = input.page
   const hasEdits = (value: unknown) => Array.isArray(value) && value.length > 0
   return typeof page.sourceIndex === 'number' && page.contentObjects === undefined && !hasEdits(page.textEdits)
-    && (input.includeAnnotations === false || !hasEdits(page.annotations) && !hasEdits(page.removeAnnotationOrdinals) && !hasEdits(page.formValues))
+    && (input.includeAnnotations === false || !hasEdits(page.annotations) && !hasEdits(page.removeAnnotationOrdinals) && !hasEdits(page.annotationOrder) && !hasEdits(page.formValues))
 }
 
 function passwordInput(value: unknown): Uint8Array | undefined {

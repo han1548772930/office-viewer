@@ -62,6 +62,7 @@ export function officePdfAuthorFields(snapshot: PdfSnapshot) {
     links: page.links ?? [],
     removedLinks: (page.removedLinks ?? []).map(id => ({ id })),
     annotations: page.annotations ?? [],
+    ...(page.annotationOrder?.length && { annotationOrder: page.annotationOrder.map(id => ({ id })) }),
     removedAnnotations: (page.removedAnnotations ?? []).map(id => ({ id })),
     formValues: (page.formValues ?? []).map(field => ({ id: field.fieldId, ...field })),
   }))
@@ -78,7 +79,7 @@ function modelFromSnapshot(snapshot: PdfSnapshot, source: OfficeOleAttachmentRef
 
 export function officePdfSnapshotPage(value: unknown): PdfSnapshot['pages'][number] {
   syncRecord(value, '服务端 PDF 页')
-  const { annotations, links, removedAnnotations, removedLinks, formValues, ...page } = value
+  const { annotations, links, removedAnnotations, annotationOrder, removedLinks, formValues, ...page } = value
   const items = (values: unknown): unknown[] => {
     if (values === undefined) return []
     if (!Array.isArray(values)) throw new OfficeServerError('PROTOCOL_INVALID', '服务端 PDF 页的元素集合无效。')
@@ -93,10 +94,12 @@ export function officePdfSnapshotPage(value: unknown): PdfSnapshot['pages'][numb
     if (syncIdentity(item.id) !== item.fieldId) throw new OfficeServerError('PROTOCOL_INVALID', 'PDF 表单字段身份不一致。')
     return { fieldId: item.fieldId, value: item.value, ...(item.reset === undefined ? {} : { reset: item.reset }) }
   })
+  const order = identifiers(annotationOrder)
   const removedLinkIds = identifiers(removedLinks), removedAnnotationIds = identifiers(removedAnnotations)
   return { ...page,
     ...(items(annotations).length ? { annotations } : {}),
     ...(items(links).length ? { links } : {}),
+    ...(order.length ? { annotationOrder: order } : {}),
     ...(removedAnnotationIds.length ? { removedAnnotations: removedAnnotationIds } : {}),
     ...(removedLinkIds.length ? { removedLinks: removedLinkIds } : {}),
     ...(fields.length ? { formValues: fields } : {}),

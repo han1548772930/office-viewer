@@ -38,12 +38,43 @@ pub struct PdfContentImageAssetSpec {
     pub length: usize,
 }
 
+/// Preserve provenance without embedding the original URL, UUID or a second copy of the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+#[non_exhaustive]
+pub enum PdfImageSourceType {
+    Url,
+    Base64,
+    Uuid,
+}
+
+impl PdfImageSourceType {
+    pub(crate) fn pdf_name(self) -> &'static str {
+        match self {
+            Self::Url => "URL",
+            Self::Base64 => "BASE64",
+            Self::Uuid => "UUID",
+        }
+    }
+
+    pub(crate) fn from_pdf_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"URL" => Some(Self::Url),
+            b"BASE64" => Some(Self::Base64),
+            b"UUID" => Some(Self::Uuid),
+            _ => None,
+        }
+    }
+}
+
 /// Crop boundaries in the oriented image's normalized top-left coordinates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PdfContentImageSpec {
     pub asset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_source_type: Option<PdfImageSourceType>,
     pub crop: [f64; 4],
     #[serde(default)]
     pub width: Option<u32>,

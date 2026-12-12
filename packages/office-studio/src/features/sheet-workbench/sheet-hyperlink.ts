@@ -26,13 +26,14 @@ export interface SheetHyperlinkAccess {
 
 /** Fixed Univer navigation selects a range only when the hyperlink carries one. */
 export function sheetHyperlinkTargetIncludesSelection(target: string): boolean {
+  target = target.trim()
   if (!target.startsWith('#')) return false
   const query = target.slice(1)
-  if (query.includes('=')) {
+  if (/^(gid|range|rangeid|unitid)=/.test(query) || query.includes('=') && !query.includes('!')) {
     const params = new URLSearchParams(query)
-    return params.has('range') || params.has('rangeid')
+    return !!params.get('range') || !!params.get('rangeid') || !params.get('gid')
   }
-  return query.includes('!')
+  return !!query // A bare defined name can also resolve to a range.
 }
 
 /** Resolve the exact rich range again before acting. Adjacent runs can share a URL. */
@@ -105,24 +106,27 @@ export function normalizeExternalSheetHyperlink(value: string): string | undefin
 }
 
 export function normalizeSheetHyperlinkTarget(value: string, workbook: SheetHyperlinkWorkbook, resolveWorkbook?: SheetHyperlinkWorkbookResolver): string | undefined {
+  value = value.trim()
   const external = normalizeExternalSheetHyperlink(value)
   if (external) return external
   const internal = parseSheetHyperlinkTarget(value, workbook, resolveWorkbook)
   if (!internal || internal.type !== 'internal') return undefined
   const unit = internal.unitId && internal.unitId !== workbook.id ? `&unitid=${encodeURIComponent(internal.unitId)}` : ''
   if (internal.definedNameId) return `#rangeid=${encodeURIComponent(internal.definedNameId)}${internal.definedNameScopeId ? `&gid=${encodeURIComponent(internal.definedNameScopeId)}` : ''}${unit}`
+  if (!sheetHyperlinkTargetIncludesSelection(value)) return `#gid=${encodeURIComponent(internal.sheetId)}${unit}`
   const range = internal.range
   const address = `${columnLabel(range.startCol)}${range.startRow + 1}${range.startRow === range.endRow && range.startCol === range.endCol ? '' : `:${columnLabel(range.endCol)}${range.endRow + 1}`}`
   return `#gid=${encodeURIComponent(internal.sheetId)}&range=${encodeURIComponent(address)}${unit}`
 }
 
 export function parseSheetHyperlinkTarget(value: string, workbook: SheetHyperlinkWorkbook, resolveWorkbook?: SheetHyperlinkWorkbookResolver): SheetHyperlinkTarget | undefined {
+  value = value.trim()
   const external = normalizeExternalSheetHyperlink(value)
   if (external) return { type: 'external', url: external }
   if (!value.startsWith('#')) return undefined
 
   const query = value.slice(1)
-  if (query.includes('=')) {
+  if (/^(gid|range|rangeid|unitid)=/.test(query) || query.includes('=') && !query.includes('!')) {
     const params = new URLSearchParams(query)
     const unitId = params.get('unitid') || undefined
     if (unitId && unitId !== workbook.id) {
@@ -131,6 +135,7 @@ export function parseSheetHyperlinkTarget(value: string, workbook: SheetHyperlin
       workbook = destination
     }
     const sheetId = params.get('gid')
+    if (!sheetId && !params.get('range') && !params.get('rangeid') || params.has('range') && !params.get('range')) return undefined
     const sheet = workbook.sheets.find(candidate => candidate.id === (sheetId || workbook.activeSheetId)) ?? (!sheetId ? workbook.sheets[0] : undefined)
     const definedNameId = params.get('rangeid')
     if (!params.get('range') && definedNameId) {

@@ -1,5 +1,5 @@
 import type { RenderRect } from '../contracts.ts'
-import { cellAddress, parseAddress, type GridViewport, type SpreadsheetGeometry } from './layout.ts'
+import { cellAddress, parseAddress, type GridRange, type GridViewport, type SpreadsheetGeometry } from './layout.ts'
 import { hitsSheetCellTextHyperlink, type SheetCellTextHyperlinkHit } from './cell-text.ts'
 import type { SheetRichTextEditorScene } from './rich-text-editor.ts'
 import { sheetCellTextRotation } from '../../features/sheet-workbench/sheet-cell-layout.ts'
@@ -92,7 +92,8 @@ export function sheetRichLinkHits(geometry: SpreadsheetGeometry, viewport: GridV
       .map(link => ({ key: owner, offset: link.start, end: link.end, linkId: link.id, tooltip: link.tooltip, target: link.target, display: link.display }))
   }
   const owner = sourceCell(geometry, viewport, key)
-  if (!direct && owner && sheetCellTextRotation(geometry.sheet.cells[owner.key]) && readable(parseAddress(owner.key)!)) {
+  const angle = owner && sheetCellTextRotation(geometry.sheet.cells[owner.key])
+  if (!direct && owner && typeof angle === 'number' && angle !== 0 && readable(parseAddress(owner.key)!)) {
     const visible = intersect(owner.rect, owner.pane)
     if (visible && point.x >= visible.x && point.x < visible.x + visible.width && point.y >= visible.y && point.y < visible.y + visible.height) {
       const links = linksFor(owner.key)
@@ -109,4 +110,20 @@ export function sheetRichLinkHits(geometry: SpreadsheetGeometry, viewport: GridV
     return link ? [link] : []
   }
   return []
+}
+
+/** Model ranges use startCol, while the selection renderer uses startColumn. */
+export function sheetLinkDestination(geometry: SpreadsheetGeometry, range: { startRow: number; endRow: number; startCol: number; endCol: number }) {
+  const selection = geometry.expandMergedRange({ startRow: range.startRow, endRow: range.endRow,
+    startColumn: range.startCol, endColumn: range.endCol })
+  return { selection, key: cellAddress(selection.startRow, selection.startColumn),
+    permissionRange: { startRow: selection.startRow, endRow: selection.endRow, startCol: selection.startColumn, endCol: selection.endColumn } }
+}
+
+/** ScrollToRange chooses each edge independently against the scrollable pane. */
+export function sheetLinkRevealAddress(geometry: SpreadsheetGeometry, viewport: GridViewport, range: GridRange): string {
+  const main = geometry.panes(viewport)[0]
+  const row = main?.rows[0], col = main?.columns[0]
+  return cellAddress(row === undefined || row > range.endRow ? range.startRow : range.endRow,
+    col === undefined || col > range.endColumn ? range.startColumn : range.endColumn)
 }

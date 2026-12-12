@@ -1,13 +1,12 @@
 import type { GridRange } from '../../rendering/spreadsheet/layout'
 import { parseColor } from '../../rendering/geometry.ts'
 
-// Fixed v1.6.0 default theme orders two intensities of the same eight slots.
-// Resolve swatches from the active workbench's Antdv theme, not sheet content.
+// v1.6.3 themes/src/default.ts. Standalone viewers may supply only control colors.
 const CROSSHAIR_SWATCHES = [
-  ['purple', '紫色', '#8d63c9'], ['colorError', '红色', '#dc4b4b'],
-  ['colorWarning', '橙色', '#eb8037'], ['colorSuccess', '绿色', '#41a060'],
-  ['colorInfo', '蓝色', '#5b8def'], ['colorPrimary', '主题色', '#1890ff'],
-  ['magenta', '粉色', '#e55c9c'], ['colorTextSecondary', '灰色', '#69778c'],
+  ['purple', '紫色', '#9061F9'], ['colorError', '红色', '#F05252'],
+  ['colorWarning', '橙色', '#FF8A4C'], ['colorSuccess', '绿色', '#31C48D'],
+  ['colorInfo', '蓝色', '#3F83F8'], ['colorPrimary', '主题色', '#466AF7'],
+  ['magenta', '粉色', '#E74694'], ['colorTextSecondary', '灰色', '#7D8698'],
 ] as const
 export const DEFAULT_CROSSHAIR_COLOR_TOKEN = 'highlight.background.1'
 export interface SheetCrosshairSwatch { token: string; label: string; color: string }
@@ -26,18 +25,22 @@ export const DEFAULT_SHEET_CROSSHAIR_STATE: SheetCrosshairState = Object.freeze(
 export function applySheetCrosshairOperation(state: SheetCrosshairState, id: SheetCrosshairOperation, token?: unknown): SheetCrosshairState {
   if (id === SHEET_CROSSHAIR_OPERATIONS.setColor) {
     if (typeof token !== 'string' || !/^highlight\.background\.(?:[1-9]|1[0-6])$/.test(token)) return state
-    return token === state.token && state.enabled ? state : { enabled: true, token }
+    return { enabled: true, token }
   }
+  if (id !== SHEET_CROSSHAIR_OPERATIONS.toggle && id !== SHEET_CROSSHAIR_OPERATIONS.enable && id !== SHEET_CROSSHAIR_OPERATIONS.disable) return state
   const enabled = id === SHEET_CROSSHAIR_OPERATIONS.toggle ? !state.enabled : id === SHEET_CROSSHAIR_OPERATIONS.enable
   return enabled === state.enabled ? state : { ...state, enabled }
 }
 
 type CrosshairTheme = Partial<Record<(typeof CROSSHAIR_SWATCHES)[number][0], string>>
-export function sheetCrosshairPalette(theme: CrosshairTheme = {}): SheetCrosshairSwatch[] {
+export function sheetCrosshairPalette(theme: CrosshairTheme = {}, named?: Readonly<Record<string, string>>): SheetCrosshairSwatch[] {
   return [0.3, 0.15].flatMap((alpha, intensity) => CROSSHAIR_SWATCHES.map(([themeKey, label, fallback], index) => {
+    const token = `highlight.background.${index + 1 + intensity * CROSSHAIR_SWATCHES.length}`
+    const caption = intensity ? `浅${label}` : label
+    const resolved = named?.[token]
+    if (resolved) return { token, label: caption, color: resolved }
     const [red, green, blue] = parseColor(theme[themeKey] ?? fallback).map(channel => Math.round(channel * 255))
-    return { token: `highlight.background.${index + 1 + intensity * CROSSHAIR_SWATCHES.length}`,
-      label: intensity ? `浅${label}` : label, color: `rgba(${red}, ${green}, ${blue}, ${alpha})` }
+    return { token, label: caption, color: `rgba(${red}, ${green}, ${blue}, ${alpha})` }
   }))
 }
 

@@ -250,7 +250,8 @@ fn check_write_plan(
                 || !page.remove_link_ordinals.is_empty()
                 || page.content_objects.is_some())
             || !permissions.annotate
-                && (!page.annotations.is_empty() || !page.remove_annotation_ordinals.is_empty())
+                && (!page.annotations.is_empty() || !page.remove_annotation_ordinals.is_empty()
+                    || !page.annotation_order.is_empty())
             || !permissions.fill && !page.form_values.is_empty()
     }) {
         return Err(PdfError::PermissionDenied);

@@ -341,8 +341,12 @@ test.describe('touch table tools', () => {
     await page.touchscreen.tap(repeated.x, repeated.headerY)
     await page.touchscreen.tap(repeated.x, repeated.headerY)
     await expect(input(page)).not.toBeFocused()
-    expect((await bodySelection(page))?.tableSelection).toMatchObject({ kind: 'cell', pageAffinity: start.page,
-      range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 } })
+    await expect.poll(async () => ((await snapshot(page)).input as { valid: boolean }).valid).toBe(false)
+    await expect(tableToolbar(page)).toBeHidden()
+    await input(page).evaluate(element => element.focus())
+    await expect(input(page)).not.toBeFocused()
+    await page.keyboard.type('stale')
+    expect((await snapshot(page)).model).toEqual(before.model)
     await expect.poll(continuation).not.toBeNull()
     const body = (await continuation())!
     await page.touchscreen.tap(body.x, body.bodyY)
@@ -354,6 +358,36 @@ test.describe('touch table tools', () => {
     expect(caret?.anchor).toEqual(caret?.focus)
     expect(after.undo).toBe(before.undo)
     expect(after.model).toEqual(before.model)
+  })
+
+  test('physical table drawer resizes this canvas, retains selection through insertion and restores it on close', async ({ page }) => {
+    await seed(page, 'grid')
+    await page.setViewportSize({ width: 560, height: 850 })
+    await expect.poll(() => firstCellCenter(page)).not.toBeNull()
+    const before = await snapshot(page), first = (await firstCellCenter(page))!
+    await page.touchscreen.tap(first.x, first.y)
+    const viewport = page.locator('.document-scroll').first()
+    const height = () => viewport.evaluate(node => node.clientHeight)
+    const full = await height()
+    await tableToolbar(page).getByRole('button', { name: '表格布局', exact: true }).tap()
+    const layout = page.getByRole('dialog', { name: '表格布局', exact: true })
+    await expect(layout).toBeVisible()
+    await expect.poll(height).toBeLessThan(full)
+    await layout.getByRole('button', { name: '展开表格面板' }).tap()
+    await expect.poll(async () => {
+      const box = await viewport.boundingBox(), sheet = await layout.boundingBox()
+      return !!box && !!sheet && box.height >= full * 0.4 - 1 && box.y + box.height <= sheet.y + 1
+    }).toBe(true)
+    await layout.getByRole('menuitem', { name: '插入', exact: true }).tap()
+    const insert = page.getByRole('dialog', { name: '插入', exact: true })
+    await insert.getByRole('menuitem', { name: '在下方插入行', exact: true }).tap()
+    await expect.poll(async () => (await bodySelection(page))?.tableSelection).toMatchObject({
+      tableId: 'table-ui-browser', pageAffinity: 0, kind: 'table', range: { startRow: 0, endRow: 2 },
+    })
+    await expect(insert).toBeVisible()
+    await insert.getByRole('button', { name: '收起表格面板' }).press('Escape')
+    await expect.poll(height).toBe(full)
+    expect((await snapshot(page)).undo).toBe(before.undo + 1)
   })
 
   test('drawer snap and palette navigation keep the cell target and only applying the fill changes history', async ({ page }) => {
@@ -627,4 +661,63 @@ test('closing the owning document releases its old properties window and callbac
   await expect(dialog(page)).toBeHidden()
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   expect((await snapshot(page)).undo).toBe(0)
+})
+
+
+test('wide table wheel projects body and hit cells together without changing author data or native scroll', async ({ page }) => {
+  await seed(page, 'grid')
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const table = officeAPI.getActiveDocument()!.getTables()[0]!
+    for (const column of [0, 1, 2]) table.setColumnWidth(column, 800)
+  })
+  const probe = () => page.locator('.document-scroll').first().evaluate(element => {
+    let component = element.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentCanvasViewport') component = component.parent
+    const state = component?.setupState as { editingLayout?: DocumentLayout; viewport?: DocumentViewport } | undefined
+    const layout = state?.editingLayout, viewport = state?.viewport
+    if (!layout || !viewport) return null
+    const cell = layout.cells.find(item => item.tableId === 'table-ui-browser' && item.row === 0 && item.columnIndex === 0)
+    if (!cell?.clip || cell.width < 700) return null
+    const scale = viewport.zoom / 100, box = element.getBoundingClientRect()
+    const origin = viewport.pageAlign === 'start' ? (viewport.pagePaddingX ?? 0) - (layout.pages[0]?.x ?? 0) * scale
+      : Math.max(0, (element.clientWidth - layout.width * scale) / 2)
+    const line = layout.lines.find(item => item.tableCellId === cell.cellId)
+    if (!line) return null
+    return { x: box.left + origin + (cell.x + 55) * scale - element.scrollLeft,
+      y: box.top + (cell.y + cell.height / 2) * scale - element.scrollTop, left: element.scrollLeft, top: element.scrollTop,
+      text: line.x * scale, clip: cell.clip.x, cell: cell.x * scale }
+  })
+  await expect.poll(probe).not.toBeNull()
+  const start = (await probe())!, before = await snapshot(page)
+  await page.mouse.move(start.x, start.y)
+  await page.mouse.wheel(100, 0)
+  await expect.poll(async () => (await probe())?.cell).toBeCloseTo(start.cell - 100, 1)
+  const after = (await probe())!
+  expect(after.text).toBeCloseTo(start.text - 100, 1)
+  expect(after.clip).toBe(start.clip)
+  expect(after.left).toBe(start.left)
+  expect(after.top).toBe(start.top)
+  expect(await snapshot(page)).toEqual(before)
+})
+
+test('Docs Facade reveals the last cell, clamps negative positions and keeps selection and history intact', async ({ page }) => {
+  await seed(page, 'grid')
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const table = officeAPI.getActiveDocument()!.getTables()[0]!
+    for (const column of [0, 1, 2]) table.setColumnWidth(column, 800)
+  })
+  const offset = () => page.locator('.document-scroll').first().evaluate(element => {
+    let component = element.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentCanvasViewport') component = component.parent
+    const state = component?.setupState as { tableWindows?: Map<string, { tableId: string; maxScroll: number; scrollLeft: number }> } | undefined
+    const region = [...(state?.tableWindows?.values() ?? [])].find(item => item.tableId === 'table-ui-browser')
+    return region && { left: region.scrollLeft, max: region.maxScroll }
+  })
+  await expect.poll(async () => (await offset())?.max ?? 0).toBeGreaterThan(0)
+  const before = await snapshot(page)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.getCell(1, 2)!.ensureColumnsVisible())).toBe(true)
+  await expect.poll(async () => (await offset())?.left).toBeCloseTo((await offset())!.max, 2)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.setScrollLeft(-12))).toBe(true)
+  await expect.poll(async () => (await offset())?.left).toBe(0)
+  expect(await snapshot(page)).toEqual(before)
 })

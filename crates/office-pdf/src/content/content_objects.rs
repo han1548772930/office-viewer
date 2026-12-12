@@ -140,6 +140,10 @@ impl PdfContentDirection {
     }
 }
 
+fn default_visibility() -> bool {
+    true
+}
+
 /// One authored object. Bounds are normalized screen coordinates in the
 /// page rotation recorded by basisRotation. Angle is clockwise about center.
 /// Font and line sizes are physical PDF points, including UserUnit.
@@ -184,9 +188,13 @@ pub struct PdfContentObjectSpec {
     pub direction: PdfContentDirection,
     #[serde(default)]
     pub flip_x: bool,
-    /// Reflect image content in its local vertical axis, independently of page rotation.
+    /// Reflect object content in its local vertical axis, independently of page rotation.
     #[serde(default)]
     pub flip_y: bool,
+    #[serde(default = "default_visibility")]
+    pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
     #[serde(default)]
     pub basis_rotation: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -623,6 +631,11 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         let native = read_native_image(document, owner)?;
         Some(PdfContentImageSpec {
             asset_id: embedded_string(document, owner, b"ImageID", MAX_ID_BYTES)?,
+            image_source_type: owner
+                .get_deref(b"ImageSourceType", document)
+                .and_then(Object::as_name)
+                .ok()
+                .and_then(content_images::PdfImageSourceType::from_pdf_name),
             crop: numeric_array(document, owner, b"Crop")?,
             width: Some(native.info.width),
             height: Some(native.info.height),
@@ -683,6 +696,8 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         direction: PdfContentDirection::parse(name(b"Direction")?).ok_or_else(invalid)?,
         flip_x: boolean(b"FlipX")?,
         flip_y: owner.has(b"FlipY") && boolean(b"FlipY")?,
+        visible: !owner.has(b"Visible") || boolean(b"Visible")?,
+        locked: owner.has(b"Locked") && boolean(b"Locked")?,
         basis_rotation: Some(rotation),
         image,
         divider_style: PdfDividerStrokeStyle::read(document, owner)?,
@@ -820,6 +835,7 @@ fn write_spec(
         "Bold" => spec.bold, "Italic" => spec.italic, "Underline" => spec.underline, "Strikeout" => spec.strikeout,
         "TextColor" => numbers(spec.text_color), "Alignment" => spec.alignment.name(),
         "Wrap" => spec.wrap, "Direction" => spec.direction.name(), "FlipX" => spec.flip_x, "FlipY" => spec.flip_y, "BasisRotation" => basis_rotation,
+        "Visible" => spec.visible, "Locked" => spec.locked,
         "Form" => object,
     };
     if let Some(fill) = spec.fill {
@@ -883,6 +899,9 @@ fn write_spec(
     }
     if let Some(image) = &spec.image {
         metadata.set("ImageID", lopdf::text_string(&image.asset_id));
+        if let Some(source_type) = image.image_source_type {
+            metadata.set("ImageSourceType", source_type.pdf_name());
+        }
         metadata.set("Crop", numbers(image.crop));
         if let Some(alpha) = image.opacity {
             metadata.set("ImageOpacity", alpha);
@@ -2073,12 +2092,16 @@ fn build_layer(
         let id = changes.add_stream(form)?;
         let name = format!("Obj{index}");
         resources.set(name.as_bytes().to_vec(), id);
-        let [a, b, c, d, e, f] = placement.matrix;
-        writeln!(
-            &mut content,
-            "q {a:.9} {b:.9} {c:.9} {d:.9} {e:.9} {f:.9} cm /{name} Do Q"
-        )
-        .expect("writing a String cannot fail");
+        // Keep the Form and its record for a later reveal. Hiding is reversible,
+        // so it must never be used as a substitute for redaction.
+        if spec.visible {
+            let [a, b, c, d, e, f] = placement.matrix;
+            writeln!(
+                &mut content,
+                "q {a:.9} {b:.9} {c:.9} {d:.9} {e:.9} {f:.9} cm /{name} Do Q"
+            )
+            .expect("writing a String cannot fail");
+        }
         records.push(Object::Dictionary(write_spec(
             spec,
             placement.basis_rotation,
@@ -2528,6 +2551,8 @@ mod tests {
             direction: PdfContentDirection::Ltr,
             flip_x: false,
             flip_y: false,
+            visible: true,
+            locked: false,
             basis_rotation: None,
             image: None,
             divider_style: None,
@@ -3173,6 +3198,36 @@ mod tests {
     }
 
     #[test]
+    fn hidden_forms_round_trip_without_a_paint_operation_and_legacy_records_stay_visible() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let source = bytes(&mut document);
+        let mut hidden = spec("hidden", PdfContentObjectKind::Rectangle);
+        hidden.visible = false;
+        hidden.locked = true;
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 0);
+        first.content_objects = Some(vec![hidden, spec("painted", PdfContentObjectKind::Rectangle)]);
+        let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+        let bytes = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let reopened = Document::load_mem(&bytes).unwrap();
+        let objects = read_content_objects(&reopened, &pages).unwrap();
+        assert!(!objects[0].object.visible && objects[0].object.locked);
+        assert!(objects[1].object.visible && !objects[1].object.locked);
+        let metadata = layer(&reopened, pages[0]);
+        let stream = metadata.get_deref(b"Layer", &reopened).unwrap().as_stream().unwrap();
+        let content = content_operations(stream);
+        let paints: Vec<_> = content.operations.iter().filter(|op| op.operator == "Do")
+            .map(|op| op.operands[0].as_name().unwrap()).collect();
+        assert_eq!(paints, vec![b"Obj1".as_slice()]);
+        let records = metadata.get_deref(b"Objects", &reopened).unwrap().as_array().unwrap();
+        let mut legacy = records[0].as_dict().unwrap().clone();
+        assert!(legacy.get_deref(b"Form", &reopened).unwrap().as_stream().is_ok());
+        legacy.remove(b"Visible");
+        legacy.remove(b"Locked");
+        let old = read_spec(&reopened, &legacy).unwrap();
+        assert!(old.visible && !old.locked);
+    }
+
+    #[test]
     fn divider_round_trips_its_vector_stroke_in_a_rotated_page() {
         let Fixture {
             mut document,
@@ -3708,6 +3763,7 @@ mod tests {
         let mut photo = spec("photo", PdfContentObjectKind::Image);
         photo.image = Some(PdfContentImageSpec {
             asset_id: asset.id.clone(),
+            image_source_type: Some(crate::PdfImageSourceType::Uuid),
             crop: [0.2, 0.1, 0.8, 0.9],
             width: Some(2),
             height: Some(1),
@@ -3807,6 +3863,7 @@ mod tests {
             .expect("reopened image metadata");
         assert_eq!((image.width, image.height), (Some(2), Some(1)));
         assert_eq!(image.opacity, Some(0.5));
+        assert_eq!(image.image_source_type, Some(crate::PdfImageSourceType::Uuid));
         assert_eq!(
             image.visual_signature,
             Some(PdfVisualSignatureMethod::Drawn)
@@ -3815,6 +3872,7 @@ mod tests {
         let jpeg = include_bytes!("../../../office-writer/tests/fixtures/pdf-page.jpg");
         descriptors[1].image = Some(PdfContentImageSpec {
             asset_id: "replacement-jpeg".into(),
+            image_source_type: None,
             crop: [0.0, 0.0, 1.0, 1.0],
             width: None,
             height: None,
@@ -3906,6 +3964,7 @@ mod tests {
             let mut object = spec(&asset.id, PdfContentObjectKind::Image);
             object.image = Some(PdfContentImageSpec {
                 asset_id: asset.id.clone(),
+                image_source_type: None,
                 crop: [0.2, 0.1, 0.8, 0.9],
                 width: None,
                 height: None,

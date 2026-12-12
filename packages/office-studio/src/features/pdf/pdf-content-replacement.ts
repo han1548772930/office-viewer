@@ -53,6 +53,7 @@ function visitEditableText(objects: readonly PdfContentObject[], visit: (id: str
     return text !== record.text ? { ...record, text } : record
   }
   return objects.map(object => {
+    if (object.visible === false || object.locked) return object
     const { body } = object
     if (!body) return object.kind === 'text' ? record(object, object.id.startsWith('native-text-') ? object.id : undefined) : object
     if (body.kind === 'paragraph') {

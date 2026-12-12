@@ -139,3 +139,39 @@ test('formula references replace normal crosshair input without replacing the ed
   assert.ok(picked.some(command => command.kind === 'rect' && command.stroke === outline && command.clip && command.pixelSnap))
   assert.deepEqual(overlays(draw([{ ...selected, rangeType: 1 }])), [])
 })
+
+test('crosshair resolves named highlight paths before control colors and honors both opacity rows independently', async () => {
+  const { workbenchThemeColorTokens } = await import('../src/platform/workbench-theme-colors.ts')
+  const { defaultWorkbenchTheme } = await import('../src/platform/workbench-theme-model.ts')
+  const first = defaultWorkbenchTheme(), second = defaultWorkbenchTheme()
+  first.highlight.background[1] = { color: 'purple.500', alpha: 0.42 }
+  first.highlight.background[9] = { color: '#1e1f20', alpha: 0 }
+  first.purple[500] = '#112233'
+  const a = sheetCrosshairPalette({ purple: '#ffffff' }, workbenchThemeColorTokens(first))
+  assert.equal(a[0].color, 'rgba(17, 34, 51, 0.42)')
+  assert.equal(a[8].color, 'rgba(30, 31, 32, 0)')
+  assert.equal(sheetCrosshairPalette({}, workbenchThemeColorTokens(second))[0].color, 'rgba(144, 97, 249, 0.3)')
+  assert.deepEqual(sheetCrosshairPalette(), sheetCrosshairPalette({}, workbenchThemeColorTokens(second)))
+})
+
+test('frozen nonzero origins and hidden axes clip the theme tint to the four panes, excluding the merged selection', () => {
+  const geometry = new SpreadsheetGeometry({ id: 'merged', name: 'Merged', rowCount: 40, columnCount: 30, cells: {},
+    defaultColumnWidth: 62, defaultRowHeight: 24, freeze: { rows: 2, columns: 2, firstRow: 2, firstColumn: 2 },
+    hiddenRows: [6], hiddenColumns: [5], merges: ['D4:E5'] })
+  const viewport = { width: 700, height: 400, scrollLeft: 11, scrollTop: 7, zoom: 1.25 }
+  const color = 'rgba(17, 34, 51, 0.42)'
+  const scene = createSpreadsheetScene(geometry, viewport, { activeCell: 'D4', selectedCells: [],
+    crosshairHighlight: { enabled: true, color } })
+  const fills = scene.commands.filter(command => command.kind === 'rect' && command.fill === color)
+  assert.ok(fills.length)
+  for (const pane of geometry.panes(viewport)) {
+    for (const row of pane.rows) for (const column of pane.columns) {
+      const cell = geometry.cellRect(row, column, viewport, false)
+      const x = cell.x + cell.width / 2, y = cell.y + cell.height / 2
+      const inside = box => x >= box.x && y >= box.y && x < box.x + box.width && y < box.y + box.height
+      if (!cell.width || !cell.height || !inside(pane.clip)) continue
+      const inRow = row === 3 || row === 4, inColumn = column === 3 || column === 4
+      assert.equal(fills.filter(item => inside(item) && inside(item.clip)).length, Number(inRow !== inColumn), `${row}:${column}`)
+    }
+  }
+})

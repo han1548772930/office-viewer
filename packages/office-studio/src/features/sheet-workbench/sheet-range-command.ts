@@ -58,6 +58,24 @@ export function sheetRangesEqual(left: CellRange, right: CellRange): boolean {
   return left.startRow === right.startRow && left.endRow === right.endRow && left.startCol === right.startCol && left.endCol === right.endCol
 }
 
+/** A merged cell can extend either edge into another merge on a different row or column. */
+export function expandSheetMergedCommandRange(sheet: Pick<SpreadsheetSheet, 'mergedRanges'>, input: SheetCommandRange): CellRange {
+  const range = normalizeSheetCommandRange(input)
+  let changed: boolean
+  do {
+    changed = false
+    for (const merge of sheet.mergedRanges) {
+      if (!sheetRangesIntersect(merge, range)) continue
+      if (merge.startRow < range.startRow) { range.startRow = merge.startRow; changed = true }
+      if (merge.endRow > range.endRow) { range.endRow = merge.endRow; changed = true }
+      if (merge.startCol < range.startCol) { range.startCol = merge.startCol; changed = true }
+      if (merge.endCol > range.endCol) { range.endCol = merge.endCol; changed = true }
+    }
+  } while (changed)
+  assertSheetCommandRanges([range])
+  return range
+}
+
 /** Four disjoint rectangles preserve the part of a resource outside the cleared range. */
 export function subtractSheetCommandRange(source: CellRange, removed: CellRange): CellRange[] {
   if (!sheetRangesIntersect(source, removed)) return [{ ...source }]

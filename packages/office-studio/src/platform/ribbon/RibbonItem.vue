@@ -7,7 +7,7 @@ import { CLASSIC_RIBBON, GRID_RIBBON, ribbonInvocation, visibleRibbonItems, type
 import { OfficeTranslatorKey } from '../../i18n/office-i18n'
 import { provideRibbonPopupScope, RibbonPopupScopeKey, RibbonEditorFocusScopeKey } from './ribbon-popup-scope'
 import { useRibbonTheme } from './ribbon-theme'
-import { createRibbonMenuModel, ribbonMenuInvocation } from './ribbon-command-menu'
+import { createRibbonMenuModel, ribbonMenuInvocation, ribbonSwatchColumns, ribbonSwatchTarget } from './ribbon-command-menu'
 import RibbonEditableSelect from './RibbonEditableSelect.vue'
 import './office-menu-popup.css'
 
@@ -40,6 +40,7 @@ const open = computed({
 })
 const classicStyle = { '--ribbon-button-height': `${CLASSIC_RIBBON.buttonHeight}px`, '--ribbon-selector-height': `${CLASSIC_RIBBON.selectorHeight}px` }
 const children = computed(() => visibleRibbonItems(props.item.children ?? []))
+const paletteColumns = computed(() => ribbonSwatchColumns(props.item.swatchColumns, children.value))
 const menuModel = computed(() => createRibbonMenuModel(children.value))
 const showLabel = computed(() => {
   if (props.grid && props.large && props.item.type !== 'menu') return true
@@ -95,6 +96,21 @@ async function openMenu(event: KeyboardEvent, last = false) {
   if (target) target.focus()
   else if (menuRef.value) menuRef.value.focus()
   else panel.value?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]')?.focus()
+}
+
+function onPaletteKeydown(event: KeyboardEvent) {
+  if (!paletteColumns.value || !open.value || event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !event.key.startsWith('Arrow')) return
+  const list = menuRef.value?.menu?.list
+  if (!list || !(event.target instanceof HTMLElement)) return
+  const controls = Array.from(list.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+  const index = controls.findIndex(control => control.contains(event.target as Node))
+  if (index < 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  const next = ribbonSwatchTarget(index, event.key, paletteColumns.value, direction.value === 'rtl',
+    controls.map(control => control.getAttribute('aria-disabled') === 'true' || control.classList.contains('ant-menu-item-disabled')))
+  controls[next]?.focus()
 }
 
 function closeMenu() {
@@ -155,8 +171,9 @@ onBeforeUnmount(() => { open.value = false })
             <div v-if="item.popupComponent" :id="popupId" ref="panel" class="ribbon-component-popup" role="dialog" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" :aria-label="item.title" @keydown="onPanelKeydown">
               <component :is="item.popupComponent" v-bind="item.popupProps" :disabled="item.disabled || measurement" :open="open" @update:open="(value: boolean) => { open = value }" @insert="(value: unknown, options?: { keepOpen?: boolean }) => forward(item.popupCommandId ?? item.commandId ?? '', value, options)" @execute="forward" />
             </div>
-            <div v-else :id="popupId" ref="panel" class="ribbon-command-menu-host" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" @keydown.esc.capture.stop.prevent="closeMenu">
-              <Menu ref="menuRef" :aria-label="item.title" class="ribbon-command-menu office-command-menu" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" />
+            <div v-else :id="popupId" ref="panel" class="ribbon-command-menu-host" @keydown.capture="onPaletteKeydown" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" @keydown.esc.capture.stop.prevent="closeMenu">
+              <Menu ref="menuRef" :aria-label="item.title" class="ribbon-command-menu office-command-menu"
+                :class="{ 'ribbon-palette': paletteColumns }" :style="paletteColumns ? { '--swatch-columns': paletteColumns } : undefined" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" />
             </div>
           </template>
         </Popover>
@@ -241,4 +258,23 @@ onBeforeUnmount(() => { open.value = false })
 .is-overflow .ribbon-split-arrow { width: 24px; flex: 0 0 24px; }
 .workbench-ribbon-item.is-overflow .ribbon-button.ribbon-split-arrow { width: 24px; min-width: 24px; flex: 0 0 24px; padding: 0; justify-content: center; }
 .is-overflow .ribbon-button:not(.ribbon-split-arrow) .ribbon-dropdown-caption { flex: 1 1 auto; justify-content: space-between; }
+.ribbon-command-menu.office-command-menu.ribbon-palette {
+  --ribbon-swatch-size: 20px; --ribbon-swatch-radius: 4px;
+  display: grid; grid-template-columns: repeat(var(--swatch-columns), 20px); gap: 12px 8px; padding: 6px;
+  min-width: 0; width: max-content; overflow-x: auto;
+}
+.ribbon-palette.ant-menu::before, .ribbon-palette.ant-menu::after { display: none; }
+.ribbon-palette.ant-menu :deep(.ant-menu-item) {
+  width: 20px; height: 20px; min-height: 20px; margin: 0; padding: 0; border-radius: 4px; background: transparent;
+}
+.ribbon-palette.ant-menu :deep(.ant-menu-item .ribbon-menu-swatch) {
+  box-sizing: border-box; width: 20px; height: 20px; border: 1px solid var(--ribbon-border); border-radius: 4px;
+}
+.ribbon-palette.ant-menu :deep(.ant-menu-title-content) {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%);
+}
+.ribbon-palette.ant-menu :deep(.ant-menu-item:not(.ant-menu-item-disabled):is(:hover, :focus-visible, .ant-menu-item-selected)) {
+  outline: 1.5px solid var(--ribbon-primary); outline-offset: 1px;
+}
+.ribbon-palette.ant-menu :deep(.ant-menu-item-disabled .ribbon-menu-swatch) { opacity: .45; }
 </style>

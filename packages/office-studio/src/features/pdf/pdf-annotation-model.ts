@@ -10,6 +10,8 @@ export type PdfAnnotationColor = readonly [number, number, number]
 /** Annotation coordinates are relative to the visible page, with the origin at its top left. */
 export interface PdfAnnotationInput {
   kind: PdfAnnotationKind
+  visible?: boolean
+  locked?: boolean
   bounds: PdfAnnotationBounds
   quads?: readonly PdfAnnotationQuad[]
   strokes?: readonly (readonly PdfPoint[])[]
@@ -25,7 +27,10 @@ export interface PdfAnnotationInput {
   stampDate?: string
 }
 
-export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'reviewState' | 'stampName' | 'stampDate'>> {
+export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'reviewState' | 'stampName' | 'stampDate' | 'visible' | 'locked'>> {
+  readonly visible?: boolean
+  readonly locked?: boolean
+  readonly readOnly?: boolean
   readonly id: string
   readonly parentId?: string
   readonly reviewState?: PdfAnnotationInput['reviewState']
@@ -47,6 +52,7 @@ export interface NativePdfAnnotation extends Omit<PdfAuthoredAnnotation, 'parent
 
 export interface NativePdfAnnotationEdit extends PdfAnnotation {
   readonly replaceOrdinal?: number
+  readonly stateOnly?: boolean
 }
 
 export const MAX_PDF_ANNOTATION_EDITS = 16_000
@@ -117,7 +123,10 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
   const lineWidth = input.lineWidth ?? appearance.lineWidth
   const content = input.content ?? '', author = input.author ?? ''
   const reviewState = input.reviewState
-  if (!tuple(color, 3) || !unit(opacity) || typeof lineWidth !== 'number' || !Number.isFinite(lineWidth)
+  if (input.visible !== undefined && typeof input.visible !== 'boolean'
+    || input.locked !== undefined && typeof input.locked !== 'boolean'
+    || reviewState !== undefined && (input.visible !== undefined || input.locked !== undefined)
+    || !tuple(color, 3) || !unit(opacity) || typeof lineWidth !== 'number' || !Number.isFinite(lineWidth)
     || lineWidth < 0 || lineWidth > 72 || !text(content) || !text(author, 1024)
     || input.parentId !== undefined && (kind !== 'text' || !validAnnotationId(input.parentId))
     || reviewState !== undefined && (kind !== 'text' || !input.parentId || reviewState !== 'completed' && reviewState !== 'none')) {
@@ -142,6 +151,8 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     || (kind === 'text' || kind === 'stamp' ? quads.length > 0 : !quads.length)) throw new TypeError('Invalid PDF annotation geometry.')
   return Object.freeze({
     kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, quads, strokes,
+    ...(input.visible === undefined ? {} : { visible: input.visible }),
+    ...(input.locked === undefined ? {} : { locked: input.locked }),
     color: Object.freeze([...color]) as PdfAnnotationColor, opacity, lineWidth, content, author,
     ...(input.parentId ? { parentId: input.parentId } : {}),
     ...(reviewState !== undefined ? { reviewState } : {}),
@@ -177,10 +188,14 @@ export function annotationCost(annotation: PdfAnnotation): { points: number; tex
 }
 
 export function validateAnnotationEdits(pages: readonly PdfPage[]): void {
-  let edits = 0, points = 0, text = 0
+  let edits = 0, points = 0, text = 0, ordered = 0
   for (const page of pages) {
     const count = (page.annotations?.length ?? 0) + (page.removedAnnotations?.length ?? 0)
     edits += count
+    ordered += page.annotationOrder?.length ?? 0
+    if ((page.annotationOrder?.length ?? 0) > MAX_PAGE_ANNOTATION_EDITS || ordered > MAX_PDF_ANNOTATION_EDITS) {
+      throw new RangeError('PDF annotation order limit exceeded.')
+    }
     if (count > MAX_PAGE_ANNOTATION_EDITS || edits > MAX_PDF_ANNOTATION_EDITS) throw new RangeError('PDF annotation edit limit exceeded.')
     for (const annotation of page.annotations ?? []) {
       const cost = annotationCost(annotation)
@@ -194,11 +209,13 @@ export function validateAnnotationEdits(pages: readonly PdfPage[]): void {
 export function visibleAnnotations(page: PdfPage, native: readonly NativePdfAnnotation[]): readonly PdfAnnotation[] {
   const nativeByOrdinal = new Map(native.map(annotation => [annotation.ordinal, annotation.id]))
   const removed = new Set(page.removedAnnotations)
+  const replacements = new Set(page.annotations?.map(item => item.id))
   const annotations = new Map<string, PdfAnnotation>()
   const reviewStates = new Map<string, boolean>()
   for (const { sourceIndex: _source, ordinal: _ordinal, parentOrdinal, ...annotation } of native) {
     if (annotation.resolved !== undefined) reviewStates.set(annotation.id, annotation.resolved)
-    if (removed.has(annotation.id)) continue
+    // Keep the original slot for replacements, including flag-only edits.
+    if (removed.has(annotation.id) && !replacements.has(annotation.id)) continue
     const parentId = parentOrdinal == null ? undefined : nativeByOrdinal.get(parentOrdinal)
     annotations.set(annotation.id, rotateAnnotation({ ...annotation, parentId }, page.rotation))
   }
@@ -223,7 +240,12 @@ export function visibleAnnotations(page: PdfPage, native: readonly NativePdfAnno
       }
     }
   }
-  return Array.from(annotations.values()).filter(annotation => !hidden.has(annotation.id)).map(annotation =>
+  const listed = Array.from(annotations.values()).filter(annotation => !hidden.has(annotation.id))
+  if (page.annotationOrder?.length) {
+    const positions = new Map(page.annotationOrder.map((id, index) => [id, index]))
+    listed.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity))
+  }
+  return listed.map(annotation =>
     reviewStates.has(annotation.id) ? { ...annotation, resolved: reviewStates.get(annotation.id) } : annotation)
 }
 
@@ -252,6 +274,6 @@ export function annotationThread(annotations: readonly PdfAnnotation[], ids: str
  * Source: pdfs-ui 1.6.3 clear-active-page-ink (ul), USER_CREATED predicate. */
 export function authoredPdfInkIds(page: PdfPage, native: readonly NativePdfAnnotation[]): readonly string[] {
   const imported = new Set(native.map(annotation => annotation.id))
-  return (page.annotations ?? []).filter(annotation => annotation.kind === 'ink' && !imported.has(annotation.id))
+  return (page.annotations ?? []).filter(annotation => annotation.kind === 'ink' && !annotation.locked && annotation.visible !== false && !imported.has(annotation.id))
     .map(annotation => annotation.id)
 }

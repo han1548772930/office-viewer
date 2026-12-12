@@ -29,7 +29,7 @@ import { OFFICE_HISTORY_COMMANDS, canOpenOfficeHistory } from '../features/histo
 import { DOCUMENT_CONTENT_CONTROL_RIBBON_COMMANDS, DOCUMENT_CONTENT_CONTROL_UI_COMMANDS, documentContentControlRibbonMutationCommand,
   documentContentControlUiRelatedCommand, isDocumentContentControlRibbonCommand, isDocumentContentControlUiCommand,
   type DocumentContentControlRibbonCommandId, type DocumentContentControlUiCommandId, type DocumentContentControlUiRequest } from '../api/document-content-control-ribbon-commands.ts'
-import { DOCUMENT_TABLE_UI_COMMANDS, documentTableUiInput, isDocumentTableUiCommand, resolveDocumentTableUiProperties, type DocumentTableUiCommandId,
+import { DOCUMENT_TABLE_UI_COMMANDS, DOCUMENT_TABLE_VIEWPORT_COMMANDS, documentTableUiInput, isDocumentTableUiCommand, resolveDocumentTableUiProperties, type DocumentTableUiCommandId,
   type DocumentTableUiRequest } from '../api/document-table-ui-commands.ts'
 import { assertDocumentTableRequestData } from '../api/document-table-command-host.ts'
 import { DOCUMENT_WORKBENCH_UI_COMMANDS, documentWorkbenchUiInput, isDocumentWorkbenchUiCommand,
@@ -281,6 +281,10 @@ const model = shallowRef<DocumentModel>(normalizeDocument(createBlankDocument())
 const headingVisibility = computed(() => documentHeadingVisibility(model.value))
 const firstTarget = textTargets(model.value)[0]!
 const selection = shallowRef<DocumentSelection>(collapsedSelection({ ...firstTarget, offset: 0 }))
+// Keep only an inert coordinate for the non-nullable local selection contract.
+// A new selection from Canvas or the API releases the guard by identity.
+const clearedTableInput = shallowRef<DocumentSelection>()
+const tableInputCleared = computed(() => !!clearedTableInput.value && clearedTableInput.value === selection.value)
 const layout = shallowRef<DocumentLayout>(emptyLayout())
 const tocLayoutPublication = shallowRef<DocumentTocLayoutPublication>()
 const tocLayoutSnapshot = shallowRef<DocumentTocLayoutSnapshot>()
@@ -886,7 +890,7 @@ const footerPhysicalStatistics = computed(() => {
 const toolbarState = computed<DocumentToolbarState>(() => {
   const story = currentStoryRange.value
   if (story) return documentStoryToolbarState(model.value, story, pendingMarks.value)
-  if (legacyStoryActive.value) return { marks: {}, mixedMarks: [], paragraph: {}, hasSelection: false }
+  if (legacyStoryActive.value || tableInputCleared.value) return { marks: {}, mixedMarks: [], paragraph: {}, hasSelection: false }
   return documentToolbarState(editingModel.value, selection.value, pendingMarks.value)
 })
 const tableRibbonContext = computed<DocumentTableRibbonContext>(() => {
@@ -1917,6 +1921,7 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
 }
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
+  if (tableInputCleared.value && !legacyStoryActive.value) return false
   const topLeftParagraph = (command.id === 'doc.command.set-paragraph-named-style' || command.id === 'doc.command.set-block-type') && command.tableScope === 'top-left'
   if ((command.id === 'doc.command.horizontal-line' || command.id === 'doc.command.insert-divider')
     && command.afterBlockId === undefined && (selectionHasCode.value || !legacyStoryActive.value && selection.value.tableSelection)) return false
@@ -2473,6 +2478,22 @@ function applyNoteSettings(source: DocumentModel, request: DocumentNoteMutationR
 }
 function leaveCodeBlock(blockId: string) {
   execute({ id: 'doc.command.exit-structured-block', blockId })
+}
+function onUnresolvedTableInput(source: DocumentModel, previous: DocumentSelection) {
+  if (source !== model.value || selection.value !== previous || !previous.tableSelection || !inputStateActive.value
+    || legacyStoryActive.value || documentInputComposing.value) return
+  const api = liveDocumentApi.value, state = api?.getInputState()
+  if (api && (api.id !== source.id || api.getModel() !== source || state?.valid && (state.modelRevision !== api.getModelRevision()
+    || state.location.kind !== 'body' || !sameDocumentBlockHost(state.location.host, editingHost.value)
+    || !sameDocumentTableViewSelection(previous.tableSelection, state.location.selection.tableSelection)))) return
+  inputStateEpoch++
+  clipboardMediaAbort?.abort()
+  activeContentControlId.value = undefined
+  activeContentControlPopupMode.value = 'value'
+  const inactive = collapsedSelection({ ...previous.focus })
+  clearedTableInput.value = inactive
+  selection.value = inactive
+  clearInputMarks()
 }
 function onSelection(value: DocumentSelection) {
   if (!sameDocumentInputLocation({ kind: 'body', selection: value }, { kind: 'body', selection: selection.value })) clipboardMediaAbort?.abort()
@@ -3244,6 +3265,11 @@ function executeTableUiCommand(id: DocumentTableUiCommandId, params?: unknown): 
         || values.expectedUserId !== undefined && values.expectedUserId !== permissionContext.value.userId
         || values.expectedRevision !== undefined || values.expectedHistoryGeneration !== undefined || values.inputGeneration !== undefined
         || Object.hasOwn(values, 'host') && !sameDocumentBlockHost(values.host, editingHost.value)) return false
+      if (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns) {
+        if (editingHost.value || !values.tableId || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
+          'view', permissionTargetsForBlock(editingModel.value, values.tableId)).allowed) return false
+        return canvasRef.value?.positionTable(id, values) ?? false
+      }
       if (id !== DOCUMENT_TABLE_UI_COMMANDS.properties) {
         const alias = id === DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar ? DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar : DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar
         if (documentCommandLocked(alias)) return false
@@ -4737,6 +4763,7 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
   }
   // Only the beginning of a real input may renew an absent or invalid session.
   // Observer reads stay passive, and an older Canvas model cannot authorize it.
+  if (tableInputCleared.value) return state ? { ...state, valid: false } : undefined
   if (sourceModel !== undefined) {
     if (sourceModel !== model.value) return state ? { ...state, valid: false } : undefined
     try {
@@ -5296,7 +5323,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <DocumentOutline :items="outlineItems" v-if="chrome.leftSidebar && canViewDocument && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
+          <DocumentCanvasViewport ref="canvasRef" :table-input-cleared="tableInputCleared" @unresolved-table-input="onUnresolvedTableInput" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
             :chart-command-disabled="documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.insert) || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.legacyEditor)"
             :freehand-tool="freehandTool" :freehand-style="freehandStyle" @freehand-exit="freehandTool = 'select'"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"

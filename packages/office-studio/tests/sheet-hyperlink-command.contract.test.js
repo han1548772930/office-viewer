@@ -123,6 +123,14 @@ test('workbook hyperlink navigation activates the target sheet and selects the l
       startRow: 1, startColumn: 1, endRow: 3, endColumn: 2,
       sheetId: 'target', unitId: workbook.getId(),
     })
+    const previous = studio.getSelection()
+    workbook.setActiveSheet('source')
+    workbook.navigateToSheetHyperlink(' #gid=target ')
+    assert.deepEqual(studio.getSelection(), previous)
+    workbook.getActiveSheet().getRange('B2:D4').merge()
+    workbook.navigateToSheetHyperlink('#gid=target&range=C3')
+    assert.deepEqual(studio.getSelection(), { unitId: workbook.getId(), sheetId: 'target',
+      startRow: 1, startColumn: 1, endRow: 3, endColumn: 3 })
     assert.throws(() => workbook.navigateToSheetHyperlink('#gid=missing&range=A1'), /Invalid internal worksheet hyperlink/)
     assert.throws(() => workbook.navigateToSheetHyperlink('https://example.com'), /Invalid internal worksheet hyperlink/)
   } finally {

@@ -3,6 +3,7 @@ import { test } from 'vitest'
 import type { PdfSnapshot } from '../src/api/pdf-facade.ts'
 import { OfficeServerClient } from '../src/features/collaboration/office-server-client.ts'
 import type { OfficeServerPolicy, SyncChangeset, SyncRecord, SyncRequest, SyncSnapshot } from '../src/features/collaboration/office-server-protocol.ts'
+import { assertOfficePdfPolicyChange } from '../src/features/collaboration/pdf-server-permissions.ts'
 import { pdfHistoryItems } from '../src/features/collaboration/pdf-history-versions.ts'
 import { officePdfAuthorFields, officePdfSnapshotPage, OfficeServerPdfTransport, type OfficePdfResourceCache } from '../src/features/collaboration/pdf-server-document.ts'
 import { connectOfficeServerPdf, invalidateOfflineOfficeServerPdf, isPdfOfflineTransportFailure, readOfflineOfficeServerPdf, type OfficeServerPdfConnectOptions } from '../src/features/collaboration/pdf-server-sync.ts'
@@ -37,6 +38,21 @@ test('the collaborative PDF page keeps source object claims and the legacy edit 
     textEditsBeforeObjects: 1 }
   const wire = officePdfAuthorFields({ ...original, pages: [page] }).pages[0]!
   assert.deepEqual(officePdfSnapshotPage(structuredClone(wire)), page)
+})
+
+test('PDF layer order uses stable wire ids and requires comment permission even for an editor', () => {
+  const snapshot = (annotationOrder: string[]): PdfSnapshot => ({ ...original, pages: [{ ...original.pages[0]!, annotationOrder }] })
+  const before = snapshot(['a', 'b']), after = snapshot(['b', 'a'])
+  const wire = officePdfAuthorFields(after).pages[0]!
+  assert.deepEqual(wire.annotationOrder, [{ id: 'b' }, { id: 'a' }])
+  assert.deepEqual(officePdfSnapshotPage(structuredClone(wire)), after.pages[0])
+  const policy: OfficeServerPolicy = { protocolVersion: 1, unitId, generation: 1, grants: [], canManage: false,
+    capabilities: { view: true, edit: false, copy: false, comment: true, chat: false, export: false, print: false, manage: false, restore: false } }
+  assert.doesNotThrow(() => assertOfficePdfPolicyChange(policy, userId, before, after))
+  assert.throws(() => assertOfficePdfPolicyChange(policy, userId, before, { ...after, name: 'blocked' }))
+  policy.capabilities.edit = true
+  policy.capabilities.comment = false
+  assert.throws(() => assertOfficePdfPolicyChange(policy, userId, before, after))
 })
 
 function gate() {

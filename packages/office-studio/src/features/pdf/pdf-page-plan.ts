@@ -21,6 +21,7 @@ export interface PdfPage {
   readonly removedLinks?: readonly string[]
   readonly annotations?: readonly PdfAuthoredAnnotation[]
   readonly removedAnnotations?: readonly string[]
+  readonly annotationOrder?: readonly string[]
   readonly textEdits?: readonly PdfTextEdit[]
   /** Prefix replayed against the source before a full object plan. */
   readonly textEditsBeforeObjects?: number

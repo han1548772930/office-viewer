@@ -181,3 +181,13 @@ test('function argument validation accepts only captured external areas and keep
   assert.throws(() => buildSheetFunctionFormula('SUM', original), /参数语法无效/)
   assert.throws(() => buildSheetFunctionFormula('SUM', original.replace('$A$2', '$A$3'), references), /参数语法无效/)
 })
+
+test('reapplying the current valid highlight token succeeds while duplicate enable is a no-op', t => {
+  const { api, studio } = createOffice(t)
+  const value = 'highlight.background.1'
+  const before = structuredClone(studio.editor.history.captureSavepoint(api.getActiveWorkbook().getId()))
+  for (let index = 0; index < 2; index++) assert.equal(api.executeCommandSync(SHEET_CROSSHAIR_OPERATIONS.setColor, { value }), true)
+  assert.equal(api.executeCommandSync(SHEET_CROSSHAIR_OPERATIONS.enable, undefined), false)
+  assert.deepEqual(studio.getSheetCrosshairState(), { enabled: true, token: value })
+  assert.deepEqual(studio.editor.history.captureSavepoint(api.getActiveWorkbook().getId()), before)
+})

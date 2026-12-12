@@ -700,7 +700,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_WATERMARK_COMMANDS.remove, '删除工作簿水印', { icon: RemoveFormatting, disabled: !state.hasWatermark || state.watermarkEditable === false }),
               button(SHEET_INSTANCE_WATERMARK_COMMANDS.reset, '使用工作簿水印', { icon: RotateCcw, hidden: !state.instanceWatermarkOverride, disabled: state.instanceWatermarkResettable === false }),
             ] },
-          { ...button('sheet.operation.toggle-crosshair-highlight', '十字高亮', { icon: Crosshair, activated: state.crosshairEnabled, gridLayout: { row: 2, column: 3 } }), type: 'split', children: [
+          { ...button('sheet.operation.toggle-crosshair-highlight', '十字高亮', { icon: Crosshair, activated: state.crosshairEnabled, gridLayout: { row: 2, column: 3 } }), type: 'split', swatchColumns: 8, children: [
             ...(state.crosshairPalette ?? sheetCrosshairPalette()).map(({ token, label, color }) => button(`sheet.operation.crosshair-color.${token}`, label, {
               commandId: 'sheet.operation.set-crosshair-highlight-color', params: { value: token }, swatch: color, activated: state.crosshairToken === token,
             })),

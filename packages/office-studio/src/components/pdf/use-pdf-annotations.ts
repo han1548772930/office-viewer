@@ -51,7 +51,7 @@ export function usePdfAnnotations(options: {
     if (!page || !options.visible() || !pdf.can('view')) return []
     try { return pdf.getAnnotations(page.id) } catch { return [] }
   })
-  const selected = computed(() => annotations.value.find(annotation => annotation.id === selectedId.value))
+  const selected = computed(() => annotations.value.find(annotation => annotation.id === selectedId.value && annotation.visible !== false && !annotation.locked && !annotation.readOnly))
   const canResolve = computed(() => options.editable.value && options.visible()
     && !options.studio().getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, options.pdf().getId()).length)
 
@@ -92,7 +92,7 @@ export function usePdfAnnotations(options: {
   }
 
   function select(id: string, openPanel = true): void {
-    if (!annotations.value.some(annotation => annotation.id === id)) return
+    if (!annotations.value.some(annotation => annotation.id === id && annotation.visible !== false && !annotation.locked && !annotation.readOnly)) return
     selectedId.value = id
     if (openPanel) panelOpen.value = true
     show.value = true
@@ -202,7 +202,7 @@ export function usePdfAnnotations(options: {
 
   function edit(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    if (owner && owns(owner) && annotations.value.some(item => item.id === annotation.id)) {
+    if (owner && owns(owner) && annotations.value.some(item => item.id === annotation.id && item.visible !== false && !item.locked && !item.readOnly)) {
       mode.value = null
       select(annotation.id)
       return open(owner, { kind: annotation.kind, style: annotation, annotation })
@@ -212,7 +212,7 @@ export function usePdfAnnotations(options: {
 
   function reply(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    if (!owner || annotation.kind !== 'text' || !annotations.value.some(item => item.id === annotation.id)) return false
+    if (!owner || annotation.kind !== 'text' || !annotations.value.some(item => item.id === annotation.id && item.visible !== false && !item.locked && !item.readOnly)) return false
     const { bounds } = annotation
     mode.value = null
     return open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds, parentId: annotation.id, author: owner.userId } })
@@ -220,7 +220,7 @@ export function usePdfAnnotations(options: {
 
   function resolve(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    const current = annotations.value.find(item => item.id === annotation.id)
+    const current = annotations.value.find(item => item.id === annotation.id && item.visible !== false && !item.locked && !item.readOnly)
     if (!owner || !current || current.parentId || !canResolve.value || !owns(owner)) return false
     return create({ kind: 'text', bounds: current.bounds, parentId: current.id,
       reviewState: current.resolved ? 'none' : 'completed' })
@@ -255,7 +255,7 @@ export function usePdfAnnotations(options: {
 
   function remove(annotation: PdfAnnotation): boolean {
     const owner = capture()
-    if (!owner || !owns(owner) || !annotations.value.some(item => item.id === annotation.id)) return false
+    if (!owner || !owns(owner) || !annotations.value.some(item => item.id === annotation.id && item.visible !== false && !item.locked && !item.readOnly)) return false
     try {
       if (!owner.pdf.removeAnnotation(owner.page.id, annotation.id)) return false
       if (sameView(owner) && selectedId.value === annotation.id) selectedId.value = ''

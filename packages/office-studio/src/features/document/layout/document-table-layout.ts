@@ -19,7 +19,9 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
   result: DocumentLayout, left: number, repeatedHeader: boolean, sourceContinuation?: DocumentTableContinuation, positionedTop?: number): void {
   const top = positionedTop ?? flow.cursor, dx = left, dy = top - start
   const band: LayoutRect = { x: left, y: top, width: measurement.width, height: end - start }
-  const location = { ...flow.location, page: flow.page.index }
+  // Carry source ownership across worker serialization and page presentation.
+  // A floating table can overlap unrelated body content at identical points.
+  const location = { ...flow.location, page: flow.page.index, tableRootId: measurement.tables[0]?.tableId }
   for (const cell of measurement.cells) {
     const from = Math.max(start, cell.y), to = Math.min(end, cell.y + cell.height)
     if (to <= from + EPSILON) continue

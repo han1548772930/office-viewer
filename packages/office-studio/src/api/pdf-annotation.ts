@@ -100,6 +100,16 @@ export class FPdfAnnotation {
     if (!annotation) throw new Error('PDF annotation no longer exists.')
     return annotation
   }
+  isVisible(): boolean { return this.getData().visible !== false }
+  isLocked(): boolean { return !!this.getData().locked }
+  setVisible(visible: boolean): this {
+    if (typeof visible !== 'boolean') throw new TypeError('Invalid PDF annotation visibility.')
+    return this.isVisible() === visible ? this : this.change(this.getData(), { visible })
+  }
+  setLocked(locked: boolean): this {
+    if (typeof locked !== 'boolean') throw new TypeError('Invalid PDF annotation lock.')
+    return this.isLocked() === locked ? this : this.change(this.getData(), { locked })
+  }
   getAnnotationType(): PdfAnnotation['kind'] { return this.getData().kind }
   getTransform(): PdfElementTransform {
     const [left, top, right, bottom] = this.getData().bounds, [w, h] = pdfElementPageSize(this.page)
@@ -150,6 +160,17 @@ export class FPdfAnnotation {
     if (JSON.stringify(next) !== JSON.stringify(normalizeAnnotation(current)) && !this.page.updateAnnotation(this.id, patch)) {
       throw new Error('PDF annotation update was not accepted.')
     }
+    return this
+  }
+  bringToFront(): this { return this.move((_index, length) => length - 1) }
+  sendToBack(): this { return this.move(() => 0) }
+  bringForward(): this { return this.move((index, length) => Math.min(index + 1, length - 1)) }
+  sendBackward(): this { return this.move(index => Math.max(index - 1, 0)) }
+  private move(destination: (index: number, length: number) => number): this {
+    const annotations = this.page.getAnnotations(), current = annotations.findIndex(item => item.id === this.id)
+    if (current < 0) throw new Error('PDF annotation no longer exists.')
+    const index = destination(current, annotations.length)
+    if (current !== index && !this.page.moveAnnotation(this.id, index)) throw new Error('PDF annotation reorder was not accepted.')
     return this
   }
   remove(): void {

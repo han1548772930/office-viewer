@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { RenderRect } from '../../rendering/contracts.ts'
 import { Button, Popover, Tooltip } from 'antdv-next'
 import { Copy, Link, Pencil, Unlink } from 'lucide-vue-next'
@@ -13,7 +13,27 @@ const props = defineProps<{
 }>()
 const popup = ref<{ forceAlign(): void }>()
 watch(() => props.anchor, () => popup.value?.forceAlign(), { flush: 'post' })
-const emit = defineEmits<{ action: [action: 'open' | 'copy' | 'edit' | 'remove', link: SheetHyperlinkHit]; enter: []; leave: []; dismiss: [] }>()
+const emit = defineEmits<{ action: [action: 'open' | 'copy' | 'edit' | 'remove', link: SheetHyperlinkHit]; enter: []; leave: []; dismiss: []; close: [] }>()
+const list = ref<HTMLElement>()
+const hovering = ref(false)
+function onPointerLeave() {
+  hovering.value = false
+  if (!list.value?.contains(document.activeElement)) emit('leave')
+}
+function onFocusOut(event: FocusEvent) {
+  if (!hovering.value && !(event.relatedTarget instanceof Node && list.value?.contains(event.relatedTarget))) emit('leave')
+}
+function outside(event: Event) {
+  if (!list.value || !event.composedPath().includes(list.value)) emit('close')
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', outside, true)
+  document.addEventListener('contextmenu', outside, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', outside, true)
+  document.removeEventListener('contextmenu', outside, true)
+})
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault()
@@ -26,8 +46,8 @@ function onKeydown(event: KeyboardEvent) {
   <Popover ref="popup" :trigger="[]" :open="true" placement="bottomLeft" :arrow="false" :auto-adjust-overflow="true">
     <span aria-hidden="true" class="canvas-hyperlink-popup-anchor" :style="{ left: `${anchor.x}px`, top: `${anchor.y}px`, width: `${anchor.width}px`, height: `${anchor.height}px` }" />
     <template #content>
-      <div class="canvas-hyperlink-list" @pointerenter="emit('enter')" @pointerleave="emit('leave')"
-        @focusin="emit('enter')" @focusout="emit('leave')" @pointerdown.stop @keydown.stop="onKeydown">
+      <div ref="list" class="canvas-hyperlink-list" @pointerenter="hovering = true; emit('enter')" @pointerleave="onPointerLeave"
+        @focusin="emit('enter')" @focusout="onFocusOut" @pointerdown.stop @keydown.stop="onKeydown">
         <div v-for="{ link, access } in items" :key="`${link.key}:${link.offset}:${link.linkId}`" class="canvas-hyperlink-popup">
         <Button type="link" class="canvas-hyperlink-title" :disabled="!access.open" :title="link.target" @click="emit('action', 'open', link)">
           <Link :size="16" aria-hidden="true" /><span>{{ access.valid ? link.display || link.target : labels.invalid }}</span>

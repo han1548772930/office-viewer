@@ -521,6 +521,19 @@ fn prepare_text_edits(
         .flatten()
         .unwrap_or_default()
     });
+    let mut protected = BTreeSet::new();
+    if let Some(scope) = modeled.as_ref().filter(|scope| !scope.protected.is_empty()) {
+        let sources = native_content::managed_top_level_text_ids(
+            document, page, scope.protected, working_bytes,
+        )?;
+        let ids = sources.iter().map(|id| (id.as_str(), &())).collect();
+        protected = native_content::top_level_replacement_targets(
+            document, page, groups.iter().flat_map(|group| &group.operations), &ids, working_bytes,
+        )?
+        .ok_or(PdfError::Invalid("Cannot identify protected PDF text operations"))?
+        .into_keys()
+        .collect();
+    }
     let mut managed_operations = BTreeMap::new();
     if edits.iter().any(|edit| edit.unmanaged_source_only) {
         let managed_ids = native_content::managed_top_level_text_ids(
@@ -548,7 +561,7 @@ fn prepare_text_edits(
     let mut growth_budget = limit.saturating_sub(operations.saturating_mul(16));
     let mut counts = Vec::with_capacity(edits.len());
     let mut changed = BTreeSet::new();
-    for edit in edits {
+    for (edit_index, edit) in edits.iter().enumerate() {
         let pattern = edit.pattern()?;
         let mut font = None;
         let mut stack = Vec::new();
@@ -597,6 +610,17 @@ fn prepare_text_edits(
                         encodings.insert(font.clone(), encoding);
                     }
                     if let Some(encoding) = encodings.get(font) {
+                        // Replay earlier accepted edits unchanged. For the new ordinal,
+                        // scan a protected operation with an unreachable occurrence.
+                        if edit_index + 1 == edits.len() && protected.contains(&index) {
+                            let mut count_only = edit.clone();
+                            count_only.occurrence = Some(usize::MAX);
+                            replace_operation(
+                                operation, encoding, &pattern, &count_only, &mut seen,
+                                &mut growth_budget, None,
+                            )?;
+                            continue;
+                        }
                         let modeled = modeled.as_mut().zip(target_by_operation.get(&index)).map(
                             |(modeled, &object)| ModeledTextMatch {
                                 object,
@@ -683,6 +707,9 @@ pub(crate) struct PageTextEditRequest {
     /// Ordinary native targets already represented by the object records.
     #[serde(default)]
     pub source_content_object_ids: Vec<String>,
+    /// Count protected matches in source order, but do not edit their operands.
+    #[serde(default)]
+    pub protected_source_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -695,6 +722,7 @@ pub(crate) struct ObjectText {
 }
 
 struct ModeledOccurrence<'object> {
+    protected: &'object [String],
     targets: BTreeMap<&'object str, &'object ObjectText>,
     replacement: Option<ObjectTextReplacement>,
 }
@@ -845,7 +873,15 @@ pub(crate) fn validate_text_edits(
             .edits
             .last()
             .ok_or(PdfError::Invalid("Missing PDF replacement expression"))?;
+        if !page.protected_source_ids.is_empty()
+            && (page.source_index.is_none() || last.occurrence.is_none()
+                || last.expected_count.is_some() || after.is_empty()
+                || !content_objects::valid_source_object_ids(&page.protected_source_ids))
+        {
+            return Err(PdfError::Invalid("Invalid protected PDF text targets"));
+        }
         let mut modeled = ModeledOccurrence {
+            protected: &page.protected_source_ids,
             targets: BTreeMap::new(),
             replacement: None,
         };
@@ -895,7 +931,8 @@ pub(crate) fn validate_text_edits(
                             working_bytes,
                         )?;
                     }
-                    let modeled = (!modeled.targets.is_empty()).then_some(&mut modeled);
+                    let modeled = (!modeled.targets.is_empty() || !modeled.protected.is_empty())
+                        .then_some(&mut modeled);
                     prepare_text_edits(
                         document,
                         id,

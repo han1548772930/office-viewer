@@ -60,6 +60,7 @@ const footerTheme = computed(() => {
     '--sheet-tab-active-bg': named?.[dark ? 'gray.700' : 'gray.0'] ?? token.value.colorBgContainer,
     '--sheet-tab-active-text': named?.['primary.700'] ?? token.value.colorPrimaryActive,
     '--sheet-tab-hover-bg': named?.[dark ? 'gray.700' : 'gray.100'] ?? token.value.colorFillTertiary,
+    '--sheet-crosshair-ring': named?.['primary.600'] ?? token.value.colorPrimary,
     '--sheet-tab-focus': named?.['primary.500'] ?? token.value.colorPrimaryBorder,
   }
 })
@@ -379,10 +380,11 @@ onUnmounted(() => { stopped = true; observer?.disconnect(); tabDrag.dispose(); c
 .sheet-footer-views { display: flex; flex-shrink: 0; align-items: center; }
 .sheet-footer-views button[aria-pressed="true"] { background: var(--sheet-tab-active-bg); color: var(--sheet-tab-active-text); }
 .sheet-footer-views .sheet-footer-palette-trigger { padding-inline: 2px; }
-.sheet-footer-palette { display: grid; grid-template-columns: repeat(8, 24px); gap: 2px; padding: 6px; border: 1px solid var(--sheet-footer-border); border-radius: 6px; background: var(--sheet-footer-bg); }
-.sheet-footer-palette button { display: grid; width: 24px; height: 24px; place-items: center; padding: 2px; }
-.sheet-footer-palette button[aria-pressed="true"] { border-color: var(--sheet-tab-active-text); }
-.sheet-footer-swatch { display: block; width: 16px; height: 16px; border-radius: 2px; }
+.sheet-footer-palette { display: grid; grid-template-columns: repeat(8, 20px); gap: 12px 8px; padding: 6px; border: 1px solid var(--sheet-footer-border); border-radius: 6px; background: var(--sheet-footer-bg); }
+.sheet-footer-palette button { display: grid; box-sizing: border-box; min-width: 20px; width: 20px; height: 20px; place-items: stretch; padding: 0; border: 1px solid var(--sheet-footer-border); border-radius: 4px; background: transparent; box-shadow: none; }
+.sheet-footer-palette button:is([aria-pressed="true"], :hover, :focus-visible) { outline: 1.5px solid var(--sheet-crosshair-ring); outline-offset: 1px; }
+.sheet-footer-palette button :deep(span) { display: block; width: 100%; height: 100%; border-radius: inherit; }
+.sheet-footer-swatch { display: block; width: 100%; height: 100%; border-radius: inherit; }
 .zoom-slider { width: 88px; margin: 0 8px; }
 .zoom-value { min-width: 43px; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .zoom-slider { display: none; } }

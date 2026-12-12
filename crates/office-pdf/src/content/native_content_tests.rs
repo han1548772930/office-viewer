@@ -816,3 +816,22 @@ fn native_inventory_budget_preserves_large_readable_source_and_unmanaged_text() 
         "the omitted tail remains in native content"
     );
 }
+
+#[test]
+fn protected_native_ordinals_count_without_changing_the_selected_or_next_operand() {
+    let (document, pages) = fixture();
+    let first = targets(&document, pages[0]).into_iter()
+        .find(|target| target.object.text == "Native Tj page 1").unwrap();
+    for (occurrence, expected) in [(0, 0), (1, 1)] {
+        let request: text_edit::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+            "sourceIndex":0, "protectedSourceIds":[first.object.id],
+            "edits":[{"query":"Native", "replacement":"Edited", "matchCase":true,
+                "wholeWord":false, "occurrence":occurrence}],
+        })).unwrap();
+        let result = serde_json::to_value(
+            text_edit::validate_text_edits(Some(SOURCE), &[request], MEMORY).unwrap(),
+        ).unwrap();
+        assert_eq!(result[0]["count"], expected);
+        assert_eq!(result[0]["objects"], serde_json::json!([]));
+    }
+}

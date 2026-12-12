@@ -12,7 +12,7 @@ use crate::store;
 const MAX_PAGES: usize = 4_000;
 const MAX_IMAGES: usize = 10_000;
 const MAX_PAGE_CONTENT_OBJECTS: usize = 512;
-const ANNOTATION_COLLECTIONS: [&str; 2] = ["annotations", "removedAnnotations"];
+const ANNOTATION_COLLECTIONS: [&str; 3] = ["annotations", "removedAnnotations", "annotationOrder"];
 
 pub(crate) fn annotation_path(path: &[Segment]) -> bool {
     matches!(path, [Segment::Key(pages), Segment::Id(_) | Segment::Index(_), Segment::Key(collection), ..]
@@ -210,6 +210,7 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                         | "removedLinks"
                         | "annotations"
                         | "removedAnnotations"
+                        | "annotationOrder"
                         | "textEdits"
                         | "textEditsBeforeObjects"
                         | "formValues"
@@ -290,6 +291,7 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
             "removedLinks",
             "annotations",
             "removedAnnotations",
+            "annotationOrder",
             "formValues",
             "contentObjects",
         ] {
@@ -304,11 +306,11 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                         "PDF page author identities must be unique within their collection.",
                     ));
                 }
-                if matches!(key, "removedLinks" | "removedAnnotations")
+                if matches!(key, "removedLinks" | "removedAnnotations" | "annotationOrder")
                     && !object.as_object().is_some_and(|fields| fields.len() == 1)
                 {
                     return Err(ApiError::invalid(
-                        "A removed PDF element requires only its identity.",
+                        "A PDF element reference requires only its identity.",
                     ));
                 }
                 if key == "formValues"
@@ -322,6 +324,16 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                     return Err(ApiError::invalid(
                         "A PDF form value must identify a field on a native source page.",
                     ));
+                }
+                if key == "annotationOrder" && ids.len() > 1024 {
+                    return Err(ApiError::invalid("Too many ordered PDF annotations."));
+                }
+                if matches!(key, "annotations" | "contentObjects")
+                    && ["visible", "locked"].iter().any(|&field| {
+                        object.get(field).is_some_and(|value| !value.is_boolean())
+                    })
+                {
+                    return Err(ApiError::invalid("Invalid PDF element state."));
                 }
                 if key == "annotations"
                     && !matches!(
@@ -341,6 +353,11 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 }
                 if key == "contentObjects" && object["kind"] == "image" {
                     let asset = identity(&object["image"]["assetId"])?;
+                    if object["image"].get("imageSourceType").is_some_and(|source| {
+                        !matches!(source.as_str(), Some("URL" | "BASE64" | "UUID"))
+                    }) {
+                        return Err(ApiError::invalid("Invalid PDF image source type."));
+                    }
                     if object["image"].get("opacity").is_some_and(|value| {
                         !value.as_f64().is_some_and(|alpha| (0.0..=1.0).contains(&alpha))
                     }) {

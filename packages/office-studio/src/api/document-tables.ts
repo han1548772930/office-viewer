@@ -1,3 +1,4 @@
+import { DOCUMENT_TABLE_VIEWPORT_COMMANDS } from './document-table-ui-commands'
 import type { DocumentBlock, DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import type { FDocument } from './facade'
@@ -210,6 +211,15 @@ export class FDocumentTable {
     return documentTableCommandState(this.model(), documentTableApiSelection(this.document, this.scope()), { ...command, tableId: this.tableId },
       { documentId: this.document.id, userId: this.document.getCurrentUserId() })
   }
+  /** View-only operations. A missing or stale Canvas owner returns false. */
+  setScrollLeft(scrollLeft: number): boolean {
+    return !this.host && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft,
+      { tableId: this.tableId, scrollLeft })
+  }
+  ensureColumnRangeVisible(startColumn: number, endColumn = startColumn): boolean {
+    return !this.host && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns,
+      { tableId: this.tableId, startColumn, endColumn })
+  }
   getSource(): DocumentTable | undefined { const source = this.source(); return source && cloneModel(source) }
   getMetadata(): DocumentTableMetadata | undefined {
     const source = this.source(), block = source && findDocumentBlock(this.model(), this.tableId)
@@ -417,6 +427,10 @@ export class FDocumentTableCell {
   getMargin(): DocumentTableCellMargin | null { const owner = this.owner(); return owner ? this.table.getCellMargin(owner.row, owner.column) : null }
   getMarginOverride(): DocumentTableCellMargin | null { const owner = this.owner(); return owner ? this.table.getCellMarginOverride(owner.row, owner.column) : null }
   private range(): DocumentTableCellRange | null { const owner = this.owner(); return owner ? this.table.getCellRange(owner.row, owner.column) : null }
+  ensureColumnsVisible(): boolean {
+    const range = this.range()
+    return !!range && this.table.ensureColumnRangeVisible(range.startColumn, range.endColumn)
+  }
   setMargin(margin: DocumentTableCellMargin): boolean { const range = this.range(); return range ? this.table.setCellMargin(range, margin) : false }
   clearMarginOverride(): boolean { const range = this.range(); return range ? this.table.setCellMargin(range, null) : false }
   setText(text: string): boolean { const owner = this.owner(); return owner ? this.table.setCellText(owner.row, owner.column, text) : false }

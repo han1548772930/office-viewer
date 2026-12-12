@@ -23,6 +23,7 @@ import type { PdfDividerStrokeStyle } from '../../features/pdf/pdf-content-objec
 import { PDF_DIVIDER_DEFAULT_WIDTH, pdfDividerWidthOptions, pdfDividerWidthPatch, pdfDividerWidthValue } from '../../features/pdf/pdf-divider-properties.ts'
 
 const props = defineProps<{
+  objects?: readonly PdfContentObject[]
   object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number; editable: boolean
   pageGeometryDisabled?: boolean
   cropAvailable?: boolean
@@ -34,6 +35,7 @@ const props = defineProps<{
   applyPatch: (id: string, value: Partial<PdfContentObjectInput>, revision: number) => boolean
 }>()
 const emit = defineEmits<{
+  objectState: [pageId: string, objectId: string, value: 'show' | 'hide' | 'lock' | 'unlock']
   close: []
   insertText: []
   pageGeometry: []
@@ -56,6 +58,18 @@ const labels: Record<PdfContentObject['kind'], string> = {
   text: '文本框', rectangle: '矩形', ellipse: '椭圆', line: '直线', divider: '分割线', image: '图片',
   paragraph: '段落', list: '列表', table: '表格',
 }
+const inspectedId = ref<string>()
+watch(() => props.page.id, () => { inspectedId.value = undefined })
+const inspected = computed(() => props.object ?? props.objects?.find(item => item.id === inspectedId.value) ?? props.objects?.[0])
+const objectOptions = computed(() => props.objects?.map((item, index) => ({ value: item.id,
+  label: `${index + 1}. ${item.chart ? '图表' : item.wordArt ? '艺术字' : labels[item.kind]}${item.visible === false ? ' · 已隐藏' : ''}${item.locked ? ' · 已锁定' : ''}`,
+})))
+const stateDisabled = computed(() => !props.editable || composing.value || conflicted.value || blocked(actions.objectState) || blocked(PDF_COMMANDS.updateContentObject))
+function changeState(key: 'visible' | 'locked', value: boolean) {
+  const item = inspected.value
+  if (!item || stateDisabled.value || props.interactionCurrent && !props.interactionCurrent(props.interactionOwner, props.revision, props.page.id)) return
+  emit('objectState', props.page.id, item.id, key === 'visible' ? value ? 'show' : 'hide' : value ? 'lock' : 'unlock')
+}
 const hasTextAndFill = computed(() => props.object?.kind === 'text' || props.object?.kind === 'rectangle' || props.object?.kind === 'ellipse')
 const tableAxesSwapped = computed(() => props.object && (props.page.rotation - props.object.basisRotation) % 180 !== 0)
 const cropLabels = ['左侧裁剪', '顶部裁剪', '右侧裁剪', '底部裁剪']
@@ -67,7 +81,7 @@ interface Draft {
   fillEnabled: boolean; fill: string; strokeEnabled: boolean; stroke: string; lineWidth: number | null
   text: string; fontName: string; fontSize: number | null; bold: boolean; italic: boolean; underline: boolean; strikeout: boolean; textColor: string
   horizontalScale: number | null; charSpacing: number | null
-  alignment: PdfContentObject['alignment']; direction: PdfContentObject['direction']; wrap: boolean; flipX: boolean
+  alignment: PdfContentObject['alignment']; direction: PdfContentObject['direction']; wrap: boolean; flipX: boolean; flipY: boolean
   crop: [number | null, number | null, number | null, number | null]
   imageOpacity: number | null
   body?: PdfStructuredContent
@@ -124,7 +138,7 @@ function resetDraft(value = context()): void {
     lineWidth: object.lineWidth, text: object.text, fontName: object.fontName, fontSize: object.fontSize, bold: object.bold, italic: object.italic,
     underline: object.underline ?? false, strikeout: object.strikeout ?? false,
     horizontalScale: object.horizontalScale ?? 100, charSpacing: object.charSpacing ?? 0,
-    textColor: annotationHex(object.textColor), alignment: object.alignment, direction: object.direction, wrap: object.wrap, flipX: object.flipX,
+    textColor: annotationHex(object.textColor), alignment: object.alignment, direction: object.direction, wrap: object.wrap, flipX: object.flipX, flipY: object.flipY ?? false,
     crop: [rounded(crop[0] * 100), rounded(crop[1] * 100), rounded((1 - crop[2]) * 100), rounded((1 - crop[3]) * 100)],
     imageOpacity: (object.image?.opacity ?? 1) * 100,
     body: object.body,
@@ -258,6 +272,7 @@ function commitDraft(): boolean {
   if (value.alignment !== before.alignment) patch.alignment = value.alignment
   if (value.direction !== before.direction) patch.direction = value.direction
   if (value.flipX !== before.flipX) patch.flipX = value.flipX
+  if (value.flipY !== before.flipY) patch.flipY = value.flipY
   if (value.wordArt && value.wordArt !== before.wordArt) {
     try {
       const wordArt = normalizePdfWordArt(value.wordArt)
@@ -352,6 +367,15 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
 <template>
   <aside ref="host" class="pdf-content-properties" aria-label="PDF 对象属性">
     <header><span>{{ object?.wordArt ? '艺术字' : object ? labels[object.kind] : '页面属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" :disabled="composing || blocked(actions.objectProperties)" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
+    <Form v-if="inspected" class="pdf-object-state" layout="vertical" @submit.prevent>
+      <FormItem v-if="!object" label="本页对象" :html-for="`${fieldsId}-state`">
+        <Select :id="`${fieldsId}-state`" :value="inspected.id" @update:value="value => { if (typeof value === 'string') inspectedId = value }" :options="objectOptions" size="small" aria-label="本页对象" />
+      </FormItem>
+      <div class="pdf-object-layer">
+        <FormItem><Checkbox :checked="inspected.visible !== false" :disabled="stateDisabled" @update:checked="value => changeState('visible', value)">显示对象</Checkbox></FormItem>
+        <FormItem><Checkbox :checked="!!inspected.locked" :disabled="stateDisabled" @update:checked="value => changeState('locked', value)">锁定对象</Checkbox></FormItem>
+      </div>
+    </Form>
     <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" :disabled="!editable" @submit.prevent="commitDraft"
       @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="draft.body">
@@ -375,7 +399,10 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
         </FormItem>
       </div>
       <FormItem label="旋转"><InputNumber v-model:value="draft.angle" :step="5" suffix="°" aria-label="对象旋转" size="small" /></FormItem>
-      <FormItem v-if="object.kind === 'line'"><Checkbox v-model:checked="draft.flipX">反向斜线</Checkbox></FormItem>
+      <div class="pdf-object-layer">
+        <FormItem><Checkbox v-model:checked="draft.flipX">{{ object.kind === 'line' ? '反向斜线' : '水平翻转' }}</Checkbox></FormItem>
+        <FormItem><Checkbox v-model:checked="draft.flipY">垂直翻转</Checkbox></FormItem>
+      </div>
 
       <Divider />
       <div v-if="hasTextAndFill || draft.body?.kind === 'paragraph' || draft.body?.kind === 'list'" class="pdf-object-color-row">
@@ -461,6 +488,8 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
 <style scoped>
 .pdf-content-properties { flex: 0 0 clamp(205px, 24vw, 300px); min-width: 0; min-height: 0; display: flex; flex-direction: column; border-inline-start: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
 .pdf-content-properties header { display: flex; flex: 0 0 34px; align-items: center; justify-content: space-between; padding-inline: 10px 6px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); font-size: 12px; color: v-bind('token.colorTextSecondary'); }
+.pdf-object-state { padding: 9px 9px 0; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); }
+.pdf-object-state :deep(.ant-form-item) { margin-block-end: 6px; }
 .pdf-object-form { flex: 1 1 auto; padding: 9px; overflow: auto; min-height: 0; }
 .pdf-object-form :deep(.ant-form-item) { margin-block-end: 9px; }
 .pdf-object-form :deep(.ant-divider) { margin-block: 10px; }

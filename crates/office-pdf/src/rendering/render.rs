@@ -172,6 +172,7 @@ pub(crate) fn needs_page_appearance(page: &PdfPageSpec, include_annotations: boo
         || include_annotations
             && (!page.annotations.is_empty()
                 || !page.remove_annotation_ordinals.is_empty()
+                || !page.annotation_order.is_empty()
                 || !page.form_values.is_empty())
 }
 

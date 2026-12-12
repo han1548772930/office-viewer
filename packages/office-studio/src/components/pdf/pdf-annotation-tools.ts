@@ -74,7 +74,7 @@ export function hitPdfAnnotation(annotations: readonly PdfAnnotation[], point: P
   const [pageWidth] = pageDimensions(page)
   for (let index = annotations.length - 1; index >= 0; index--) {
     const annotation = annotations[index]!
-    if (annotation.parentId) continue
+    if (annotation.parentId || annotation.visible === false || annotation.locked || annotation.readOnly) continue
     const [left, top, right, bottom] = annotation.bounds
     const tolerance = annotation.kind === 'ink' ? Math.max(4, annotation.lineWidth * width / pageWidth / 2) : 0
     if (point[0] < left - tolerance / width || point[0] > right + tolerance / width || point[1] < top - tolerance / height || point[1] > bottom + tolerance / height) continue

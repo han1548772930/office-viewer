@@ -443,10 +443,20 @@ fn pdf_scoped_form_and_annotation_actions_are_checked_on_stable_author_paths() {
             ),
         )
         .expect("a later transaction uses the same field identity");
+    let layer = |page: &str| Mutation::Set {
+        path: vec![key("pages"), id(page), key("annotationOrder")],
+        value: json!([{"id":"note"}]),
+    };
+    let denied = store.commit(unit, "alice", request("other-layer", 3, vec![layer("p2")]))
+        .expect_err("layer order is restricted to the granted page");
+    assert_eq!(denied.status, 403);
+    store.commit(unit, "alice", request("note-layer", 3, vec![layer("p1")]))
+        .expect("the same comment grant applies to note order");
     let document = store
         .snapshot(unit, "alice", None)
         .expect("read authorized PDF");
-    assert_eq!(document.revision, 3);
+    assert_eq!(document.revision, 4);
+    assert_eq!(document.model["pages"][0]["annotationOrder"][0]["id"], "note");
     assert_eq!(
         document.model["pages"][0]["formValues"][0]["value"]["text"],
         "Updated name"

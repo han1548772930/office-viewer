@@ -1,13 +1,14 @@
 import type { DocumentModel } from '../../domain/model'
 import type { DocumentLayout } from '../../features/document/layout/document-layout'
 import { documentTableTouchCaret } from '../../features/document/layout/document-table-touch-caret'
-import { documentTableDisplayFragments, documentTableTouchKey, documentTableTouchKeyForView, documentTableTouchSelection } from '../../features/document/layout/document-table-touch-slice'
-import { documentTableSelectionAtHit, hitTestDocumentTable, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
+import { documentTableDisplayFragments, documentTableTouchKey, documentTableRebindTouch, documentTableTouchKeys, documentTableTouchSelection } from '../../features/document/layout/document-table-touch-slice'
+import { hitTestDocumentTableTouch } from '../../features/document/layout/document-table-touch-hit'
+import { documentTableSelectionAtHit, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
 import { documentTableCornerAt, documentTableCornerSelection, documentTableInertiaStep, documentTablePan, documentTableTapAction,
   type TableCellTap, type TableCorner } from '../../features/document/layout/document-table-touch'
 import { collapsedSelection, type DocumentSelection } from '../../features/document/model/document-model'
 import { documentUsesTraditionalPagination } from '../../features/document/model/document-paragraph-pagination'
-import { sameDocumentTableViewSelection } from '../../features/document/model/document-table-selection'
+import { rebaseDocumentTableViewSelection, sameDocumentTableViewSelection } from '../../features/document/model/document-table-selection'
 import { permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission,
   type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import type { DocumentViewport } from '../../features/document/rendering/document-scene'
@@ -22,6 +23,7 @@ interface TableTouchHost {
   permission(): DocumentPermissionContext
   selection(): DocumentSelection
   publish(selection: DocumentSelection, editing: boolean): void
+  unresolved(selection: DocumentSelection): void
   focusedTable(): string | undefined
   setFocusedTable(id?: string, key?: string): void
   syncScroll(): void
@@ -44,7 +46,9 @@ interface Gesture {
  * between editors. A touch only becomes an edit/selection on pointerup. */
 export function createDocumentTableTouchController(host: TableTouchHost) {
   let gesture: Gesture | undefined, last: TableCellTap | undefined, animation: number | undefined
-  let published: DocumentSelection | undefined, focusedKey: string | undefined
+  let published: DocumentSelection | undefined, publishedModel: DocumentModel | undefined, focusedKey: string | undefined
+  let clearedTable: { model: DocumentModel; id: string } | undefined
+  let sliceOrdinal = -1, lastPoint: Point | undefined, tapModel: DocumentModel | undefined
 
   function stopInertia() {
     if (animation !== undefined) cancelAnimationFrame(animation)
@@ -59,9 +63,14 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     release()
     stopInertia()
     last = undefined
+    tapModel = undefined
     if (clearFocus) {
+      clearedTable = undefined
       published = undefined
+      publishedModel = undefined
       focusedKey = undefined
+      sliceOrdinal = -1
+      lastPoint = undefined
       host.setFocusedTable(undefined)
     }
   }
@@ -95,24 +104,65 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       && (!!selection?.tableSelection || resolveDocumentPermission(rules, context, 'edit', targets).allowed)
   }
   function publish(selection: DocumentSelection, key: string, editing = false) {
+    clearedTable = undefined
     published = selection
+    publishedModel = selection.tableSelection ? host.model() : undefined
     focusedKey = selection.tableSelection ? key : undefined
+    sliceOrdinal = selection.tableSelection ? documentTableTouchKeys(host.layout().tableFragments ?? [], selection.tableSelection.tableId).indexOf(key) : -1
     host.setFocusedTable(selection.tableSelection?.tableId, focusedKey)
     host.publish(selection, editing)
+  }
+  // A structural command strips stale page affinity and rebases surviving
+  // owners. Accept that exact result only, never infer a new logical range
+  // from a replacement layout or override an explicit external selection.
+  function selectionChanged() {
+    const selection = host.selection(), view = selection.tableSelection, previous = published?.tableSelection
+    const model = host.model()
+    if (clearedTable && (clearedTable.model !== model || view)) clearedTable = undefined
+    if (previous && view && focusedKey && view.tableId === host.focusedTable() && publishedModel?.id === model.id) {
+      if (publishedModel === model && sameDocumentTableViewSelection(view, previous)) return
+      if (publishedModel && publishedModel !== model && (view.pageAffinity === undefined || view.pageAffinity === previous.pageAffinity)) {
+        const rebased = rebaseDocumentTableViewSelection(publishedModel, model, previous, view.pageAffinity === undefined)
+        if (sameDocumentTableViewSelection(view, rebased) && allowed(model, view.tableId) && allowed(model, view.tableId, selection)) {
+          cancel()
+          published = selection
+          publishedModel = model
+          return
+        }
+      }
+    }
+    if (published && !previous && !view) published = undefined
+    if (gesture || published || host.focusedTable()) cancel(true)
+  }
+  function layoutChanged() {
+    if (gesture || animation !== undefined || tapModel && tapModel !== host.model()) cancel()
+    const current = host.selection(), view = current.tableSelection
+    if (!host.enabled() || !focusedKey || !view || view.tableId !== host.focusedTable()
+      || !sameDocumentTableViewSelection(published?.tableSelection, view)) return
+    const active = documentTableRebindTouch(host.layout().tableFragments ?? [], view.tableId, sliceOrdinal,
+      lastPoint, host.viewport().zoom / 100)
+    if (!active || !allowed(host.model(), view.tableId) || !allowed(host.model(), view.tableId, current)) { cancel(true); return }
+    const key = documentTableTouchKey(active)
+    if (key === focusedKey && active.page === view.pageAffinity) return
+    last = undefined
+    if (active.page === view.pageAffinity) {
+      focusedKey = key
+      sliceOrdinal = documentTableTouchKeys(host.layout().tableFragments ?? [], view.tableId).indexOf(key)
+      host.setFocusedTable(view.tableId, key)
+      return
+    }
+    publish({ tableSelection: { ...view, pageAffinity: active.page },
+      anchor: { ...current.anchor, pageAffinity: active.page }, focus: { ...current.focus, pageAffinity: active.page } }, key)
   }
   function begin(event: PointerEvent, point: Point, hit?: DocumentTableHit) {
     const element = host.element()
     if (!element || event.pointerType !== 'touch' || !host.enabled()) return false
+    stopInertia()
+    if (gesture || event.isPrimary === false) { cancel(); return true }
     const initial = host.selection(), view = initial.tableSelection, model = host.model()
+    if (tapModel !== model) last = undefined
     const viewport = host.viewport(), scale = viewport.zoom / 100, layout = host.layout()
     const origin = host.origin()
-    if (view && view.tableId === host.focusedTable()) {
-      const rebound = documentTableTouchKeyForView(layout.tableFragments ?? [], view, focusedKey)
-      if (rebound && rebound !== focusedKey) {
-        focusedKey = rebound
-        host.setFocusedTable(view.tableId, rebound)
-      }
-    }
     const corner = view && focusedKey && view.tableId === host.focusedTable() && documentTableCornerAt(
       documentTableDisplayFragments(layout.tableFragments ?? [], focusedKey, view), view,
       { x: -origin.x / scale, y: -origin.y / scale, width: viewport.width / scale, height: viewport.height / scale }, point, scale, layout.pages)
@@ -126,6 +176,7 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       cancel(true)
       return true
     }
+    lastPoint = point
     gesture = { model, pointer: event.pointerId, initial, tableId, key, corner: corner || undefined, point,
       hit: hit && documentTableTouchKey(hit.fragment) === key ? hit : undefined,
       pan: documentTablePan(start, performance.now(), documentUsesTraditionalPagination(model)) }
@@ -140,9 +191,11 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     if (!delta) return true
     last = undefined
     if (!current.corner) { scroll(delta); return true }
+    if (!allowed(current.model, current.tableId)) { cancel(true); return true }
     const point = coordinates()
-    const hit = point && hitTestDocumentTable(host.layout(), point.x, point.y)
+    const hit = point && hitTestDocumentTableTouch(host.layout(), point, current.key)
     if (!hit || hit.fragment.tableId !== current.tableId) return true
+    lastPoint = point
     const selection = documentTableCornerSelection(current.model, current.initial, current.corner, hit, current.key)
     if (selection && !sameDocumentTableViewSelection(selection.tableSelection, (published ?? host.selection()).tableSelection)
       && allowed(current.model, current.tableId, selection)) publish(selection, current.key)
@@ -164,41 +217,42 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       return true
     }
     if (!hit?.cell.cellId) { last = undefined; return true }
-    const layout = host.layout(), live = hitTestDocumentTable(layout, point.x, point.y)
+    const layout = host.layout(), live = hitTestDocumentTableTouch(layout, point)
     if (live?.cell.cellId !== hit.cell.cellId || documentTableTouchKey(live.fragment) !== key
       || live.fragment.repeatedHeader !== hit.fragment.repeatedHeader || live.cell.row !== hit.cell.row || live.cell.columnIndex !== hit.cell.columnIndex) {
       last = undefined
       return true
     }
     const tap = { tableId, cellId: hit.cell.cellId, row: live.cell.row, column: live.cell.columnIndex, time }
-    const action = documentTableTapAction(host.focusedTable(), last, tap)
+    const focused = host.focusedTable() ?? (clearedTable?.model === model ? clearedTable.id : undefined)
+    const action = documentTableTapAction(focused, last, tap)
     last = undefined
+    tapModel = undefined
     if (action === 'edit') {
-      const caret = documentTableTouchCaret(layout, live, point)
+      const caret = documentTableTouchCaret(layout, live, point, true)
       if (caret) {
         const selection = collapsedSelection(caret)
         if (allowed(model, tableId, selection)) publish(selection, key, true)
         return true
       }
-      // A replica or object-only cell still owns this structural tap. Do not
-      // focus another page or manufacture a paragraph to satisfy the gesture.
+      // A failed manual cursor lookup consumes this tap. Retain only the
+      // mobile table identity so a subsequent tap can start a fresh Cell.
+      cancel(true)
+      clearedTable = { model, id: tableId }
+      host.unresolved(initial)
+      return true
     }
     const selection = action === 'table' ? documentTableTouchSelection(model, layout.tableFragments ?? [], key, initial)
       : documentTableSelectionAtHit(model, live, initial)
     if (selection && allowed(model, tableId, selection)) {
-      if (action === 'cell') last = tap
+      if (action === 'cell') { last = tap; tapModel = model }
       publish(selection, key)
     }
     return true
   }
   return {
-    begin, move, end, cancel, stopInertia,
+    begin, move, end, cancel, stopInertia, layoutChanged,
     get pending() { return !!gesture },
-    selectionChanged() {
-      const view = host.selection().tableSelection
-      if (published?.tableSelection && sameDocumentTableViewSelection(view, published.tableSelection)) return
-      if (published && !published.tableSelection && !view) published = undefined
-      if (gesture || published || host.focusedTable()) cancel(true)
-    },
+    selectionChanged,
   }
 }

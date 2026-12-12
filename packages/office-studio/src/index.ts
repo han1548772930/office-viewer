@@ -36,7 +36,12 @@ export { OFFICE_EXPORT_COMMANDS, assertOfficeExportPermission } from './api/offi
 export type { OfficeExportCommandInput } from './api/office-export-commands'
 export * from './features/history/unit-comparison-types'
 export { FUnitComparison } from './api/facade'
-export { SHEET_HYPERLINK_OPERATIONS, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND,
+export { sheetLayerPanel, type SheetLayerFilter, type SheetLayerSection } from './features/sheet-drawings/sheet-layer-panel.ts'
+export type { SheetDrawingObjectEntry } from './features/sheet-drawings/sheet-drawing-properties.ts'
+export { SHEET_CROSSHAIR_OPERATIONS, sheetCrosshairPalette, type SheetCrosshairOperation, type SheetCrosshairState,
+  type SheetCrosshairSwatch } from './features/sheet-crosshair/crosshair-highlight.ts'
+export { sheetThreadPanelRows, type SheetThreadRow, type SheetThreadScope, type SheetThreadStatus } from './features/sheet-workbench/sheet-thread-panel.ts'
+export { sheetHyperlinkTargetIncludesSelection, SHEET_HYPERLINK_OPERATIONS, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND,
   type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, type SheetHyperlinkDraft,
   type SheetHyperlinkAddress, type RemoveSheetHyperlinkInput } from './features/sheet-workbench/sheet-hyperlink.ts'
 export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
@@ -58,6 +63,7 @@ export { FPdfShape, type PdfShapeKind, type PdfElementTransform, type PdfElement
 export { FPdfWordArt, type PdfWordArtInsertOptions } from './api/pdf-word-art.ts'
 export { FPdfChart } from './api/pdf-chart.ts'
 export { PDF_IMAGE_CROP_RATIOS, fitPdfImageCropRatio, movePdfImageCrop, isValidPdfImageCrop, type PdfImageCropHandle, type PdfImageCropCommandParams } from './features/pdf/pdf-image-crop.ts'
+export { PdfImageSourceTypes, type PdfImageSourceType, type PdfImageSourceOptions, type PdfImageResolver, type PdfImageResolveRequest } from './features/pdf/pdf-image-source.ts'
 export { FPdfImage, FPdfImageBuilder, type PdfImageBuilderInfo, type PdfImageContentObject } from './api/pdf-image.ts'
 export type { PdfChartData, PdfChartSeries, PdfChartKind } from './features/pdf/pdf-chart.ts'
 export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type PdfWordArtGradient,
@@ -307,9 +313,9 @@ export type { DocumentShapeUiRequest } from './api/document-shape-editors'
 export { DOCUMENT_CONTENT_CONTROL_UI_COMMANDS, bindDocumentContentControlEditor, isDocumentContentControlUiCommand,
   documentContentControlUiRelatedCommand } from './api/document-content-control-ribbon-commands.ts'
 export type { DocumentContentControlUiRequest, DocumentContentControlUiCommandId } from './api/document-content-control-ribbon-commands.ts'
-export { DOCUMENT_TABLE_UI_COMMANDS, bindDocumentTableEditor, isDocumentTableUiCommand } from './api/document-table-ui-commands.ts'
+export { DOCUMENT_TABLE_UI_COMMANDS, DOCUMENT_TABLE_VIEWPORT_COMMANDS, getDocumentTableHorizontalViewport, bindDocumentTableEditor, isDocumentTableUiCommand } from './api/document-table-ui-commands.ts'
 export type { DocumentTableUiRequest, DocumentTableUiCommandId, DocumentTableUiInput,
-  DocumentTableUiPropertiesKind } from './api/document-table-ui-commands.ts'
+  DocumentTableUiPropertiesKind, DocumentTableViewportCommandId, DocumentTableHorizontalViewport } from './api/document-table-ui-commands.ts'
 export { DOCUMENT_WORKBENCH_UI_COMMANDS, bindDocumentWorkbenchUiEditor, isDocumentWorkbenchUiCommand } from './api/document-workbench-ui-commands.ts'
 export type { DocumentWorkbenchUiInput, DocumentWorkbenchUiRequest, DocumentWorkbenchUiEditor,
   DocumentWorkbenchUiCommandId } from './api/document-workbench-ui-commands.ts'

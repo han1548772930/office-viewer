@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createRibbonMenuModel, ribbonMenuInvocation } from '../src/platform/ribbon/ribbon-command-menu.ts'
+import { createRibbonMenuModel, ribbonMenuInvocation, ribbonSwatchColumns, ribbonSwatchTarget } from '../src/platform/ribbon/ribbon-command-menu.ts'
 
 const action = (id, extra = {}) => ({ id, type: 'button', title: id, commandId: `doc.command.${id}`, ...extra })
 
@@ -63,4 +63,21 @@ test('a previously rendered action rechecks the live ancestor path, selector opt
   assert.equal(ribbonMenuInvocation(menu, 'leaf'), undefined)
   source.splice(0)
   assert.equal(ribbonMenuInvocation(menu, 'selector::option:0'), undefined)
+})
+
+test('swatch menus preserve command options and fall back to the list for mixed plugin entries', () => {
+  const colors = Array.from({ length: 16 }, (_, i) => action(`slot-${i}`, { swatch: '#abc', params: { value: i } }))
+  assert.equal(ribbonSwatchColumns(8, colors), 8)
+  assert.equal(ribbonSwatchColumns(8, [...colors, action('custom')]), 0)
+  assert.equal(ribbonSwatchColumns(Infinity, colors), 0)
+  const model = createRibbonMenuModel(colors)
+  assert.deepEqual(ribbonMenuInvocation(model, 'slot-8'), { commandId: 'doc.command.slot-8', params: { value: 8 } })
+  colors[8].disabled = true
+  assert.equal(ribbonMenuInvocation(model, 'slot-8'), undefined)
+  const disabled = colors.map(item => Boolean(item.disabled))
+  assert.equal(ribbonSwatchTarget(0, 'ArrowDown', 8, false, disabled), 0)
+  assert.equal(ribbonSwatchTarget(1, 'ArrowDown', 8, false, disabled), 9)
+  assert.equal(ribbonSwatchTarget(9, 'ArrowUp', 8, true, disabled), 1)
+  assert.equal(ribbonSwatchTarget(9, 'ArrowRight', 8, true, disabled), 7)
+  assert.equal(ribbonSwatchTarget(15, 'ArrowRight', 8, false, disabled), 15)
 })

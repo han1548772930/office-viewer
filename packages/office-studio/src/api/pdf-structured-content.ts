@@ -122,6 +122,16 @@ export abstract class FPdfTransformable<Page extends TransformPage> {
   constructor(page: Page, id: string) { this.page = page; this.id = id }
   getId(): string { return this.id }
   protected abstract currentObject(): Readonly<PdfContentObject>
+  isVisible(): boolean { return this.currentObject().visible !== false }
+  isLocked(): boolean { return !!this.currentObject().locked }
+  setVisible(visible: boolean): this { return this.setState('visible', visible) }
+  setLocked(locked: boolean): this { return this.setState('locked', locked) }
+  private setState(key: 'visible' | 'locked', value: boolean): this {
+    if (typeof value !== 'boolean') throw new TypeError('Invalid PDF object state.')
+    const current = key === 'visible' ? this.isVisible() : this.isLocked()
+    if (current !== value && !this.page.updateContentObject(this.id, { [key]: value })) throw new Error('PDF object state was not accepted.')
+    return this
+  }
   getTransform(): PdfElementTransform { return pdfTransformSnapshot(this.page, this.currentObject()) }
   setTransform(transform: PdfElementTransformInput): this {
     const object = this.currentObject(), fingerprint = JSON.stringify(object)

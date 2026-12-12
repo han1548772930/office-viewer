@@ -955,3 +955,53 @@ test('a rotated cell lists both same-address links and removes only the requeste
   await grid.press('Control+z')
   await expect.poll(links).toEqual(before)
 })
+
+test('choosing a second same-address link edits its label without disturbing the first and undoes once', async ({ page }) => {
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const range = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D4')
+    range.setValue('LinkLink')
+    for (const start of [0, 4]) await range.setRichTextHyperLink({ start, end: start + 4 }, 'https://example.test/shared')
+  })
+  const links = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D4')
+    .getRichTextHyperLinks().map(link => ({ id: link.id, display: link.display })))
+  const before = await links()
+  await address(page, 'D4')
+  await grid.press('Control+k')
+  const editor = page.getByRole('dialog', { name: '编辑超链接' })
+  await editor.locator('.ant-select').first().click()
+  await editor.locator('.ant-select-item-option').filter({ hasText: '2. Link' }).click()
+  await editor.getByLabel('显示文字').fill('Updated')
+  await editor.getByRole('button', { name: '确认', exact: true }).click()
+  await expect.poll(links).toEqual([before[0], { ...before[1], display: 'Updated' }])
+  await grid.press('Control+z')
+  await expect.poll(links).toEqual(before)
+})
+
+test('cross-sheet link preview restores the source and requires a separate editor commit', async ({ page }) => {
+  const ids = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const book = officeAPI.getActiveWorkbook()!, first = book.getActiveSheet()!, peer = book.insertSheet("Peer's data")
+    book.setActiveSheet(first)
+    return { first: first.getSheetId(), peer: peer.getSheetId() }
+  })
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await address(page, 'C1'); await grid.press('Control+k')
+  const editor = page.getByRole('dialog', { name: '插入超链接' })
+  await editor.getByLabel('显示文字').fill('Visit')
+  await editor.locator('.ant-select').last().click()
+  await editor.locator('.ant-select-item-option').filter({ hasText: '单元格' }).click()
+  const picker = page.getByRole('dialog', { name: '选择一个数据范围' })
+  for (const accept of [false, true]) {
+    await editor.getByRole('button', { name: '选择数据范围' }).click()
+    await page.getByTestId('sheet-footer').getByRole('tab', { name: "Peer's data", exact: true }).click()
+    await picker.getByRole('textbox').fill('B2:C4')
+    expect((await state(page)).activeSheetId).toBe(ids.first)
+    await picker.getByRole('button', { name: accept ? '确认' : '取消', exact: true }).click()
+    await expect(editor).toBeVisible()
+    await expect(editor.getByLabel('单元格', { exact: true })).toHaveValue(accept ? "'Peer''s data'!B2:C4" : '')
+    expect((await cell(page, '0:2'))?.hyperlink).toBeFalsy()
+  }
+  await editor.getByRole('button', { name: '确认', exact: true }).click()
+  await expect.poll(async () => (await cell(page, '0:2'))?.hyperlink).toBe(`#gid=${encodeURIComponent(ids.peer)}&range=B2%3AC4`)
+  await grid.press('Control+z'); await expect.poll(async () => (await cell(page, '0:2'))?.hyperlink).toBeFalsy()
+})

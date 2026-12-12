@@ -1,5 +1,7 @@
 // Deferred drafts: run with the final unified validation, alongside real native-file/browser cases.
 import { expect, test, vi } from 'vitest'
+import { OFFICE_PLATFORM_SERVICES } from '../src/api/office-platform-services.ts'
+import { PdfImageSourceTypes, type PdfImageResolveRequest } from '../src/features/pdf/pdf-image-source.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor, type PdfImageInsertOptions } from '../src/api/pdf-facade.ts'
 import { fitPdfImageCropRatio, movePdfImageCrop, PDF_FULL_IMAGE, pdfImageFrameAspect } from '../src/features/pdf/pdf-image-crop.ts'
@@ -336,4 +338,73 @@ test('image crops reject unrepresentable ratios and non-numeric point input', ()
   expect(() => fitPdfImageCropRatio(PDF_FULL_IMAGE, Number.MIN_VALUE)).toThrow(RangeError)
   expect(() => movePdfImageCrop([.25, .5, .1, 1], 'move', .1, .1)).toThrow(RangeError)
   expect(() => pdfImageCropFractions({ left: '0' as unknown as number, top: 0, right: 1, bottom: 1 }, 1, 1)).toThrow(RangeError)
+})
+
+test('source type inference, UUID resolution and embedded bytes survive a detached builder and undo', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  const source = 'host-private-resource', blob = png(), calls: PdfImageResolveRequest[] = []
+  const service = f.studio.provideService(OFFICE_PLATFORM_SERVICES.pdfImageResolver, async request => {
+    calls.push(request)
+    return blob
+  })
+  const builder = page.newImage('host-image').setSize(120, 80)
+  expect(builder.setSource('https://example.test/logo').build().element.imageSourceType).toBe('URL')
+  expect(builder.setSource('iVBORw0K Ggo=').build().element.imageSourceType).toBe('BASE64')
+  expect(builder.setSource('logo', 'UUID').build().element.imageSourceType).toBe('UUID')
+  expect(builder.setSource(blob).build().element.imageSourceType).toBeUndefined()
+  const info = builder.setSource(source).build()
+  const adding = page.insertImage(info)
+  f.reply(await f.next())
+  const image = await adding
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatchObject({ unitId: f.pdf.getId(), pageId: page.id, source })
+  expect(image.getImageSourceType()).toBe(PdfImageSourceTypes.UUID)
+  expect(JSON.stringify(f.pdf.save())).not.toContain(source)
+  service.dispose()
+  expect(await image.getSource()).toBe(blob)
+  expect((await image.toBuilder()).build().element).toMatchObject({ source: blob, imageSourceType: 'UUID' })
+  const replace = image.setSource('iVBORw0K Ggo=', 'BASE64')
+  f.reply(await f.next())
+  await replace
+  expect(image.getImageSourceType()).toBe('BASE64')
+  expect(f.pdf.undo()).toBe(true)
+  expect(image.getImageSourceType()).toBe('UUID')
+  expect(await image.getSource()).toBe(blob)
+  await expect(image.setSource(source)).rejects.toThrow(/resolver/)
+})
+test('UUID resolution checks edit rights and image budgets and rejects a provider removed before fulfillment', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!, revision = f.pdf.getRevision()
+  let start!: (request: PdfImageResolveRequest) => void
+  const started = new Promise<PdfImageResolveRequest>(resolve => { start = resolve })
+  const resolve = vi.fn((request: PdfImageResolveRequest) => {
+    start(request)
+    return new Promise<Blob>(() => {})
+  })
+  const registration = f.studio.provideService(OFFICE_PLATFORM_SERVICES.pdfImageResolver, resolve)
+  const deny = f.units.providePermission(f.pdf.getId(), ({ action }) => action !== 'edit')
+  try { await expect(page.insertImageAsync('asset-id')).rejects.toThrow() } finally { deny.dispose() }
+  expect(resolve).not.toHaveBeenCalled()
+  const pending = page.insertImageAsync('asset-id')
+  const request = await started
+  registration.dispose()
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(request.signal.aborted).toBe(true)
+  const small = f.studio.provideService(OFFICE_PLATFORM_SERVICES.pdfImageResolver, async () => png())
+  try { await expect(page.insertImageAsync('asset-id', { budget: { maxInputBytes: 4 } })).rejects.toThrow() }
+  finally { small.dispose() }
+  expect(f.workers).toHaveLength(0)
+  expect(f.pdf.getRevision()).toBe(revision)
+  expect(f.pdf.canUndo()).toBe(false)
+})
+
+test('unloading a UUID resolver during Worker inspection invalidates the pending publication', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  const service = f.studio.provideService(OFFICE_PLATFORM_SERVICES.pdfImageResolver, async () => png())
+  const pending = page.insertImageAsync('asset-id')
+  const job = await f.next()
+  service.dispose()
+  f.reply(job)
+  await expect(pending).rejects.toThrow()
+  expect(page.getImages()).toHaveLength(0)
+  expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
 })

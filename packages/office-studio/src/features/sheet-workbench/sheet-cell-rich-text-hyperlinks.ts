@@ -49,7 +49,7 @@ export function editSheetRichTextHyperlink(text: string, runs: ReadonlyArray<Rec
     { start, end, text: label, deletedText: text.slice(start, end), origin: 'programmatic' })
   if (!sourceRuns) throw new Error('超链接显示文字无法应用到当前单元格。')
   const id = details ? details.id ?? matching?.id ?? crypto.randomUUID() : undefined
-  const tooltip = details?.tooltip ?? matching?.tooltip
+  const tooltip = details?.tooltip === undefined ? matching?.tooltip : details.tooltip.trim()
   const result: Record<string, unknown>[] = []
   let offset = 0
   for (const run of sourceRuns) {

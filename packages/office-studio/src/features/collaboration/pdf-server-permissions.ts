@@ -4,7 +4,7 @@ import { officePdfAuthorFields } from './pdf-server-document.ts'
 import { diffSyncModels, syncEquivalent } from './sync-mutations.ts'
 import { assertSyncPolicyAction, assertSyncPolicyPath, syncMutationPermissionPaths } from './sync-permissions.ts'
 
-const annotationCollections = ['annotations', 'removedAnnotations'] as const
+const annotationCollections = ['annotations', 'removedAnnotations', 'annotationOrder'] as const
 
 export function officePdfFormFieldAllowed(policy: OfficeServerPolicy, userId: string, fieldId: string, pageIds: readonly string[]): boolean {
   if (!pageIds.length) return false

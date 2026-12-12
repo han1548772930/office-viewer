@@ -41,6 +41,7 @@ import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
 import { OFFICE_DATA_SOURCE_SERVICES } from './office-data-source-services.ts'
 import { OFFICE_PLATFORM_SERVICES, type OfficeParserFactory, type OfficeWriterFactory, type OfficeComputeWorkerFactory, type OfficeSignatureFactory } from './office-platform-services.ts'
+import type { PdfImageResolver } from '../features/pdf/pdf-image-source.ts'
 import type { PdfOcrServiceFactory } from '../features/pdf/pdf-ocr-model.ts'
 import { createStudioComputeClient, disposeStudioComputeClients, forgetStudioComputeDocument } from './office-compute-service.ts'
 import { createStudioParserClient, disposeStudioParserClients } from './office-parser-service.ts'
@@ -421,6 +422,7 @@ export interface OfficeStudioOptions {
     /** Use the mobile page drawer and touch selection instead of the desktop rail. */
     readonly mobilePagePanel?: boolean
   }
+  pdfImageResolver?: PdfImageResolver
   pdfOcrFactory?: PdfOcrServiceFactory
   auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
@@ -649,6 +651,7 @@ export class OfficeStudio {
     if (options.parserFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.parser, options.parserFactory)
     if (options.writerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.writer, options.writerFactory)
     if (options.signatureFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.signatures, options.signatureFactory)
+    if (options.pdfImageResolver !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfImageResolver, options.pdfImageResolver)
     if (options.pdfOcrFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, options.pdfOcrFactory)
     if (options.auxiliaryWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.auxiliaryWorker, options.auxiliaryWorkerFactory)
     if (options.computeWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.computeWorker, options.computeWorkerFactory)

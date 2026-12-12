@@ -3,7 +3,7 @@ import { documentBlockHostId } from '../model/document-block-host'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../model/document-model'
 import { documentTableGrid, type DocumentTableCellRange } from '../model/document-table-grid'
 import { createDocumentTableViewSelection } from '../model/document-table-selection'
-import type { LayoutTableFragment, LayoutTableRowMetric } from './document-layout-types'
+import type { LayoutRect, LayoutTableFragment, LayoutTableRowMetric } from './document-layout-types'
 import { documentTableFragmentRows, documentTableVisibleRect } from './document-table-interaction'
 
 /** The same logical table may occupy several columns on one physical page.
@@ -40,21 +40,30 @@ export function documentTableTouchSlice(fragments: readonly LayoutTableFragment[
 }
 
 
-/** Recover a mobile slice after pagination, zoom or column reflow changed
- * physical coordinates. The published table range stays logical, while this
- * key is rebuilt from the current visible rows. */
-export function documentTableTouchKeyForView(fragments: readonly LayoutTableFragment[], view: DocumentTableViewSelection,
-  preferred?: string): string | undefined {
-  const candidates = [...new Set(fragments.filter(fragment => fragment.tableId === view.tableId
-    && (view.pageAffinity === undefined || fragment.page === view.pageAffinity)).map(documentTableTouchKey))]
-  if (preferred && candidates.includes(preferred)) {
-    const current = documentTableTouchSlice(fragments, preferred)
-    if (current?.rows.some(row => row.row === view.range.startRow) && current.rows.some(row => row.row === view.range.endRow)) return preferred
+/** One entry per physical skeleton, including any adjacent repeat strip.
+ * The ordinal plays the role of the release tableSliceId across reflow. */
+export function documentTableTouchKeys(fragments: readonly LayoutTableFragment[], tableId: string): string[] {
+  return [...new Set(fragments.filter(fragment => fragment.tableId === tableId).map(documentTableTouchKey))]
+}
+
+/** Rebind by source slice, then last pointer, then first available slice.
+ * Endpoint visibility is a separate drawing decision. A merged selection
+ * spanning pages must never silently change its logical range. */
+export function documentTableRebindTouch(fragments: readonly LayoutTableFragment[], tableId: string,
+  ordinal: number, point?: Pick<LayoutRect, 'x' | 'y'>, scale = 1): LayoutTableFragment | undefined {
+  const keys = documentTableTouchKeys(fragments, tableId)
+  const preferred = keys[ordinal]
+  if (preferred) return documentTableTouchSlice(fragments, preferred)
+  if (point && scale > 0) {
+    for (const strip of fragments) {
+      if (strip.tableId !== tableId) continue
+      const rect = documentTableVisibleRect(strip)
+      if (point.x >= rect.x - 16 / scale && point.x <= rect.x + rect.width + 6 / scale
+        && point.y >= rect.y - 22 / scale && point.y <= rect.y + rect.height)
+        return documentTableTouchSlice(fragments, documentTableTouchKey(strip))
+    }
   }
-  return candidates.find(key => {
-    const active = documentTableTouchSlice(fragments, key)
-    return active?.rows.some(row => row.row === view.range.startRow) && active.rows.some(row => row.row === view.range.endRow)
-  })
+  return keys[0] ? documentTableTouchSlice(fragments, keys[0]) : undefined
 }
 
 /** Mobile selection rectangles need two physical endpoints on this skeleton.

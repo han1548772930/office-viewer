@@ -23,8 +23,8 @@ import WorkbenchExtensionHost from '../platform/ribbon/WorkbenchExtensionHost.vu
 import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { RibbonEditorFocusScopeKey } from '../platform/ribbon/ribbon-popup-scope'
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme.ts'
-import { WorkbenchThemeKey } from '../platform/workbench-theme-colors'
-import { Alert, Button, Checkbox, ConfigProvider, Drawer, Form, FormItem, Input, Modal, Progress, Select, Spin, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next'
+import { WorkbenchThemeKey, workbenchThemeColorTokens } from '../platform/workbench-theme-colors'
+import { Alert, Button, Checkbox, ConfigProvider, Form, FormItem, Input, Modal, Progress, Select, Spin, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next'
 import { FOffice, type ChartComputationReadOptions, type FChart } from '../api/facade'
 import type { OfficeStudio } from '../api/office-studio'
 import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-workbench-command.ts'
@@ -38,6 +38,8 @@ import SheetCellNoteDialog from './spreadsheet/SheetCellNoteDialog.vue'
 import SheetCellThreadDialog from './spreadsheet/SheetCellThreadDialog.vue'
 import { bindSheetCellNoteEditor, changeSheetCellNote, SHEET_CELL_NOTE_COMMANDS, sheetCellNoteRange, toggleSheetCellNoteVisibility,
   type SheetCellNoteChange, type SheetCellNoteTarget } from '../api/sheet-cell-note-commands'
+import SheetThreadPanel from './spreadsheet/SheetThreadPanel.vue'
+import { sheetThreadPanelMark } from '../features/sheet-workbench/sheet-thread-panel.ts'
 import { bindSheetCellThreadEditor, SHEET_CELL_THREAD_COMMANDS } from '../api/sheet-cell-thread-commands'
 import type { SheetCellNote } from '../domain/sheet-cell-notes'
 import { sheetCellCommentAt, sheetCellCommentsInRange, sheetThreadMessages, type SheetCellThread, type SheetCellThreadPerson } from '../domain/sheet-cell-threads'
@@ -93,7 +95,7 @@ import { createWorkbookWorkbenchViewSource } from '../services/workbook-workbenc
 import { retainSheetViewCellValueSources } from '../features/sheet-workbench/sheet-drawing-view-projection.ts'
 import { createBlankWorkbook } from '../domain/model'
 import { cloneModel } from '../domain/serialization.ts'
-import type { ChartModel, SlicerModel, WorkbookModel } from '../domain/model'
+import type { CellRange, ChartModel, SlicerModel, WorkbookModel } from '../domain/model'
 import { randomId } from '../api/model-utils.ts'
 import { createChartDefinition, type ChartConfig } from '../features/charts/chart-engine.ts'
 import { prepareChartReadPermissionGuard, ChartStatisticsService } from '../features/charts/services/chart-statistics-service.ts'
@@ -201,6 +203,9 @@ import SheetCalculationOptionsDialog from './spreadsheet/SheetCalculationOptions
 import { useSheetCalculationOptions } from './spreadsheet/use-sheet-calculation-options.ts'
 import SheetRangeThemeDialog from './spreadsheet/SheetRangeThemeDialog.vue'
 import { useSheetRangeTheme } from './spreadsheet/use-sheet-range-theme.ts'
+import { parseChartSourceRange } from '../features/charts/chart-settings-draft'
+import { useSheetHyperlinkRange, useSheetSingleRangePreview } from './spreadsheet/use-sheet-hyperlink-range.ts'
+import SheetSingleRangeDialog from './spreadsheet/SheetSingleRangeDialog.vue'
 import { useSheetTableWorkbench } from './spreadsheet/use-sheet-table-workbench.ts'
 import SheetTableSelectorDialog from './spreadsheet/SheetTableSelectorDialog.vue'
 import SheetTableRowDialog from './spreadsheet/SheetTableRowDialog.vue'
@@ -314,7 +319,8 @@ import { isSheetQuickSumShortcut } from './spreadsheet/sheet-function-shortcuts.
 import { sheetHyperlinkFormLocales, sheetHyperlinkLocales } from '../i18n/sheets/locales/hyperlink.ts'
 import SheetHyperlinkEditor from './spreadsheet/SheetHyperlinkEditor.vue'
 import { hyperlinkEditorOptions } from '../features/sheet-workbench/sheet-hyperlink-editor.ts'
-import type { SheetLinkAnchor } from '../rendering/spreadsheet/hyperlink-anchor.ts'
+import { expandSheetMergedCommandRange } from '../features/sheet-workbench/sheet-range-command.ts'
+import { sheetLinkDestination, type SheetLinkAnchor } from '../rendering/spreadsheet/hyperlink-anchor.ts'
 import { SHEET_HYPERLINK_OPERATIONS, sheetHyperlinkHitSpan, sheetHyperlinkCopyText,
   type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, sheetHyperlinkTargetIncludesSelection, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
@@ -364,7 +370,8 @@ const props = withDefaults(defineProps<{ remotePresence?: readonly OfficePresenc
 })
 const { locale: officeLocale, region: officeRegion, direction: officeDirection, componentLocale } = provideWorkbenchRegionalSettings(() => props.studio?.regionalSettings)
 const inheritedWorkbenchTheme = inject(WorkbenchThemeKey, undefined)
-provide(WorkbenchThemeKey, computed(() => props.studio?.workbenchTheme.currentTheme.value ?? inheritedWorkbenchTheme?.value))
+const sheetWorkbenchTheme = computed(() => props.studio?.workbenchTheme.currentTheme.value ?? inheritedWorkbenchTheme?.value)
+provide(WorkbenchThemeKey, sheetWorkbenchTheme)
 const componentTheme = computed(() => props.studio?.workbenchTheme.config.value ?? WORKBENCH_CONTROL_THEME)
 const menuExtensions = computed(() => props.studio && !props.studio.isDisposed ? workbenchMenuRegistryFor(props.studio) : undefined)
 provide(WorkbenchMenuRegistryKey, menuExtensions)
@@ -585,6 +592,7 @@ const hyperlinkSelection = shallowRef<SheetLinkAnchor['selection']>()
 const hyperlinkShowLabel = ref(true)
 let restoreHyperlinkFocus = true
 function dismissHyperlinkEditor(restore: boolean) {
+  linkPicker.finish()
   restoreHyperlinkFocus = restore
   hyperlinkDialogOpen.value = false
 }
@@ -1056,11 +1064,13 @@ const { context: outlineContext, actionRequest: outlineActionRequest, settingsRe
   refresh: () => { const model = workbook.value.id && props.studio?.getWorkbookModel(workbook.value.id); if (model) { workbook.value = readStudioWorkbookView(model); commitHistory() } },
   focus: () => { if (!editingKey.value) spreadsheetCanvas.value?.focus() },
 })
+// A preview switches the local Canvas only. The chart editor still belongs to the original sheet.
+const chartRangeOwner = shallowRef<{ sheetId: string; unitId: string; userId: string; model(): WorkbookModel | undefined }>()
 const { chartModalOpen, chartEditorOpen, pivotChartPanelOpen, chartInsertBusy, chartEditorBusy, chartError, chartEditorError,
   chartInsertContext, chartEditorContext, chartEditorRoute, chartEditorRouteKey, pivotChartContext, chartEditorChart, chartSourceRevision, chartEditorSheet, chartEditorSheets, chartInsertSheets,
   openInsertChart, openChartEditor, openPivotChart } = useSheetChartPanels({
   studio: () => props.studio, standalone: () => standalonePivotHost.value,
-  unitId: () => workbook.value.id ?? detachedFormulaDocumentId, sheetId: () => activeSheet.value?.id,
+  unitId: () => workbook.value.id ?? detachedFormulaDocumentId, sheetId: () => chartRangeOwner.value?.sheetId ?? activeSheet.value?.id,
   sheets: () => availableSheets.value, active: () => workbenchActive.value,
   canRestoreFocus: () => !editingKey.value && !editComposing.value && !rangeThemePending.value && !cellShiftPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value
     && (!props.studio || props.studio.activeWorkbookId === workbook.value.id && props.studio.editor.state.activeKind === 'workbook'),
@@ -1277,6 +1287,98 @@ function beginPivotTableRangePreview(request: Pick<SheetPivotChartUiRequest, 'un
     },
   }
 }
+function linkPickerModel() {
+  const target = hyperlinkCell.value, studio = props.studio
+  if (!target || !studio || studio !== target.studio || studio.isDisposed || !hyperlinkDialogOpen.value
+    || !workbenchActive.value || !canReadSheetContentOwner() || contextReadOnly.value || editingKey.value
+    || target.unitId !== workbook.value.id || target.unitId !== studio.activeWorkbookId || studio.editor.state.activeKind !== 'workbook'
+    || target.expectedUserId !== userId.value || target.expectedUserId !== studio.currentUserId
+    || target.expectedRevision !== studio.getWorkbookRevision(target.unitId)
+    || target.expectedHistoryGeneration !== studio.editor.history.captureSavepoint(target.unitId).generation
+    || studio.getCommandDisabledReasons(SET_SHEET_HYPERLINK_COMMAND, target.unitId).length
+    || studio.getCommandDisabledReasons(SHEET_HYPERLINK_OPERATIONS.insert, target.unitId).length) return
+  const model = studio.getWorkbookModel(target.unitId), point = parseCellKey(target.key)
+  if (!model || model.activeSheetId !== target.sheetId || !point) return
+  const sheet = model.sheets.find(item => item.id === target.sheetId)
+  if (!sheet || sheet.visible === false) return
+  const range = sheet.mergedRanges.find(item => item.startRow === point.row && item.startCol === point.col)
+    ?? { startRow: point.row, endRow: point.row, startCol: point.col, endCol: point.col }
+  try {
+    studio.assertContentEditAllowed(target.unitId)
+    studio.assertCanViewRange(target.unitId, target.sheetId, range)
+    studio.assertCanEditRange(target.unitId, target.sheetId, range)
+  } catch { return }
+  return model
+}
+function singleRangeReadable(model: WorkbookModel | undefined, id: string, range?: GridRange): boolean {
+  const studio = props.studio, sheet = model?.sheets.find(sheet => sheet.id === id && sheet.visible !== false && !sheet.chartSheet)
+  if (!model || !studio || !sheet || !canViewWorksheetProtection(sheet, userId.value)) return false
+  try {
+    studio.assertCanViewWorksheet(model.id, id)
+    if (range) studio.assertCanViewRange(model.id, id, expandSheetMergedCommandRange(sheet, range))
+    return true
+  } catch { return false }
+}
+const linkPicker = useSheetHyperlinkRange({
+  workbook: linkPickerModel,
+  displayed: () => activeSheetId.value,
+  readable: (id, range) => singleRangeReadable(linkPickerModel(), id, range),
+  preview(lifecycle) {
+    const target = hyperlinkCell.value
+    if (!target || !hyperlinkDialogCurrent(target) || !hyperlinkAccess(target.key)?.insert) return
+    return beginPivotTableRangePreview({ unitId: target.unitId, sheetId: target.sheetId, userId: target.expectedUserId,
+      assertCurrent() { if (hyperlinkCell.value !== target || !linkPickerModel()) throw new Error('超链接目标已更改。') } }, lifecycle)
+  },
+})
+const { open: linkPicking, draft: linkPickDraft, error: linkPickError, canvas: linkPickCanvas } = linkPicker
+const chartPicker = useSheetSingleRangePreview({
+  workbook: () => chartRangeOwner.value?.model(),
+  displayed: () => activeSheetId.value,
+  readable: (id, range) => singleRangeReadable(chartRangeOwner.value?.model(), id, range),
+  preview(lifecycle) {
+    const owner = chartRangeOwner.value
+    if (!owner?.model()) return
+    return beginPivotTableRangePreview({ unitId: owner.unitId, sheetId: owner.sheetId, userId: owner.userId,
+      assertCurrent() { if (!owner.model()) throw new Error('图表来源已更改。') } }, lifecycle)
+  },
+}, 'chart-source')
+const { open: chartPicking, draft: chartPickDraft, error: chartPickError, canvas: chartPickCanvas } = chartPicker
+function pickChartSource(sourceId: string, text: string, accept: (sheetId: string, range: CellRange) => void): void {
+  const session = chartEditorContext.value, chart = chartEditorChart.value
+  if (!session || !chart || chart.pivotTableId || pivotRangePreviewActive.value || chartRangeOwner.value
+    || session.sheetId !== activeSheetId.value || session.studio.isDisposed || !session.navigationCurrent()) return
+  const { unitId, sheetId, studio } = session, user = studio.currentUserId
+  const revision = studio.getWorkbookRevision(unitId), history = studio.editor.history.captureSavepoint(unitId).generation
+  const routeKey = chartEditorRouteKey.value
+  function currentModel() {
+    if (studio !== props.studio || studio.isDisposed || !workbenchActive.value || !canReadSheetContentOwner() || contextReadOnly.value
+      || !session?.navigationCurrent() || chartEditorBusy.value || chartEditorRouteKey.value !== routeKey
+      || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook' || studio.currentUserId !== user || userId.value !== user
+      || studio.getWorkbookRevision(unitId) !== revision || studio.editor.history.captureSavepoint(unitId).generation !== history
+      || studio.getCommandDisabledReasons('sheet.command.update-chart', unitId).length) return
+    const model = studio.getWorkbookModel(unitId)
+    const live = model?.charts?.find(item => item.sheetId === sheetId && item.id === session.chartId)
+    if (!model || model.activeSheetId !== sheetId || !live || live.pivotTableId || live.revision !== chart?.revision) return
+    try { studio.assertContentEditAllowed(unitId); studio.assertCanViewWorksheet(unitId, sheetId) } catch { return }
+    return model
+  }
+  const model = currentModel()
+  if (!model) return
+  const source = model.sheets.find(sheet => sheet.id === sourceId), range = parseChartSourceRange(text)
+  const initial = source && range && singleRangeReadable(model, sourceId) ? sheetFormulaPickedAddress({ startRow: range.startRow,
+    startColumn: range.startCol, endRow: range.endRow, endColumn: range.endCol }, undefined, source.name) : ''
+  chartRangeOwner.value = { unitId, sheetId, userId: user, model: currentModel }
+  try {
+    if (chartPicker.begin(initial, (_label, id, picked) => {
+      if (activeSheetId.value !== sheetId || !currentModel()) return
+      accept(id, { startRow: picked.startRow, startCol: picked.startColumn, endRow: picked.endRow, endCol: picked.endColumn })
+    }) && initial && sourceId !== sheetId) chartPicker.display(sourceId)
+  } finally { if (!chartPicking.value) chartRangeOwner.value = undefined }
+}
+watch(chartPicking, open => { if (!open) chartRangeOwner.value = undefined }, { flush: 'sync' })
+watch([chartPicking, chartSourceRevision, () => chartRangeOwner.value?.model()], () => {
+  if (chartPicking.value && !chartRangeOwner.value?.model()) chartPicker.finish()
+}, { flush: 'sync' })
 const activeDate1904 = computed(() => resolveSheetDate1904(activeSheet.value, workbook.value))
 const activeRenderSheet = computed(() => activeSheet.value
   ? { ...activeSheet.value, date1904: activeDate1904.value,
@@ -1725,7 +1827,18 @@ function setEmbeddingContentHeight(shapeId: string, height: number | undefined):
   drawingEmbeddingHeights.value = next
 }
 watch([() => workbook.value.id, activeSheetId], () => { drawingEmbeddingHeights.value = new Map() })
-const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => workbook.value, readModel: readStandaloneModel, sheetId: () => activeSheetId.value,
+const shapeUi = useSheetShapes({
+  layerAccess(frame) {
+    const sheet = activeSheet.value, studio = props.studio, unit = workbook.value.id
+    if (!sheet || !workbenchActive.value || !canViewWorksheetProtection(sheet, userId.value)) return 'hidden'
+    const range = drawingPermissionRange(frame)
+    if (!canViewProtectedRanges(sheet, [range], userId.value)) return 'hidden'
+    try { if (studio && unit) studio.assertCanViewRange(unit, sheet.id, range) } catch { return 'hidden' }
+    if (!canEditProtectedRanges(sheet, [range], userId.value)) return 'view'
+    try { if (studio && unit) studio.assertCanEditRange(unit, sheet.id, range) } catch { return 'view' }
+    return 'edit'
+  },
+  studio: () => props.studio, workbook: () => workbook.value, readModel: readStandaloneModel, sheetId: () => activeSheetId.value,
   revision: () => standaloneInputGeneration, historyGeneration: () => standaloneInputGeneration + 1,
   userId: () => userId.value, active: () => workbenchActive.value, selected: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs),
   finishEdit: () => !editComposing.value && !imageUiOpen.value && !printPending.value && !watermarkUi.pending.value && finishEdit(),
@@ -2087,7 +2200,8 @@ const activeColorMemory = computed(() => colorMemory.value.get(colorMemoryId.val
 const { token: inheritedSheetThemeToken } = theme.useToken()
 const sheetThemeToken = computed(() => props.studio
   ? theme.getDesignToken(componentTheme.value) : inheritedSheetThemeToken.value)
-const crosshairPalette = computed(() => sheetCrosshairPalette(sheetThemeToken.value))
+const crosshairPalette = computed(() => sheetCrosshairPalette(sheetThemeToken.value,
+  sheetWorkbenchTheme.value && workbenchThemeColorTokens(sheetWorkbenchTheme.value)))
 const crosshairColor = computed(() => crosshairPalette.value.find(swatch => swatch.token === crosshair.value.token)?.color ?? crosshairPalette.value[0]?.color)
 function rememberColor(field: SheetColorField, value: unknown, unitId = colorMemoryId.value): void {
   const previous = colorMemory.value.get(unitId) ?? {}
@@ -2287,6 +2401,7 @@ const tableHostBlocked = computed(() => editComposing.value || !!selectedDrawing
   || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
   || pivotPanelOpen.value || pivotChartPanelOpen.value || pivotTableInsertOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const { open: tableSelectorOpen, error: tableSelectorError, draft: tableSelectorDraft, validation: tableSelectorValidation,
+  auxiliary: tableAuxiliary, auxiliaryError: tableAuxiliaryError, openAuxiliary: openTableAuxiliary, closeAuxiliary: closeTableAuxiliary,
   picking: tableSelectorPicking, rangeCanvas: tableSelectorRangeCanvas, pickRange: pickTableRange, updateDraft: updateTableDraft,
   beginPick: beginTableRangePick, stopPick: stopTableRangePick,
   canSubmit: canSubmitTable, openSelector: openTableSelector, confirm: confirmTableSelector,
@@ -2301,7 +2416,9 @@ const { open: tableSelectorOpen, error: tableSelectorError, draft: tableSelector
   focus: () => spreadsheetCanvas.value?.focus(),
 })
 function pickWorkbenchRange(owner: string, range: GridRange, append = false): void {
-  if (pivotTableSourceRequest.value) pivotTableSourceUi.pick(owner, range)
+  if (chartPicking.value) chartPicker.pick(owner, range)
+  else if (linkPicking.value) linkPicker.pick(owner, range)
+  else if (pivotTableSourceRequest.value) pivotTableSourceUi.pick(owner, range)
   else if (pivotTableRangePicking.value) pivotChartUi.pickRange(owner, range)
   else if (tableSelectorOpen.value) pickTableRange(owner, range)
   else if (conditionalRangePickerActive.value) conditionalFormattingPanel.value?.pickRange(owner, range, append)
@@ -2791,12 +2908,22 @@ const threadPanelRows = computed(() => {
   return rows.sort((a, b) => Number(a.thread.resolved) - Number(b.thread.resolved) || a.index - b.index
     || a.thread.row - b.thread.row || a.thread.col - b.thread.col)
 })
+const hoveredThread = shallowRef<{ sheetId: string; rootId: string }>()
+const threadMark = computed(() => hoveredThread.value && !editingKey.value && !cellNoteSession.value
+  ? sheetThreadPanelMark(threadPanelRows.value, activeSheetId.value, hoveredThread.value, cellThreadSession.value?.thread?.root.id) : undefined)
+watch([threadPanelOpen, activeSheetId, userId, workbenchActive], () => { hoveredThread.value = undefined }, { flush: 'sync' })
 function openThreadPanelRow(sheetId: string, rootId: string): void {
   const row = threadPanelRows.value.find(item => item.sheetId === sheetId && item.thread.root.id === rootId)
-  if (!row || !finishEdit()) return
-  activateSheet(sheetId)
-  if (activeSheetId.value !== sheetId || selectedThreadAccess(row.key)?.thread?.root.id !== rootId) return
+  hoveredThread.value = undefined
+  const studio = props.studio, unitId = workbook.value.id, user = userId.value
+  if (!row || !finishEdit() || !activateSheet(sheetId)) return
+  const current = () => workbenchActive.value && threadPanelOpen.value && canOpenThreadPanel.value && studio === props.studio
+    && workbook.value.id === unitId && user === userId.value && activeSheetId.value === sheetId
+    && selectedThreadAccess(row.key)?.thread?.root.id === rootId
+  if (!current()) return
   selectCell(row.key, false, true)
+  if (!current()) return
+  void nextTick(() => { if (current() && cellThreadSession.value?.thread?.root.id === rootId) spreadsheetCanvas.value?.ensureVisible(row.key) })
   showCellComment(SHEET_CELL_THREAD_COMMANDS.open, { sheetId, key: row.key })
 }
 const workbenchUiHost = computed(() => props.studio && !props.studio.isDisposed && workbook.value.id && props.studio.getWorkbookModel(workbook.value.id)
@@ -3335,7 +3462,7 @@ function loadRichHyperlink(link: SheetRichTextHyperlink, text: string): void {
 function selectRichHyperlink(value: unknown): void {
   const target = hyperlinkCell.value, link = hyperlinkLinks.value.find(item => item.start === value)
   const cell = target && activeSheet.value?.id === target.sheetId ? activeSheet.value.cells[target.key] : undefined
-  if (link && cell) {
+  if (link && cell && target && hyperlinkDialogCurrent(target) && hyperlinkAccess(target.key)?.insert) {
     hyperlinkSelection.value = undefined
     hyperlinkShowLabel.value = true
     loadRichHyperlink(link, String(cell.rawValue ?? cell.value))
@@ -3352,7 +3479,10 @@ function deleteSelectedHyperlink(): void {
 
 function openSelectedHyperlink(): void {
   const target = hyperlinkCell.value
-  if (target && hyperlinkDialogCurrent(target)) openCellHyperlink(target.key, hyperlinkSpan.value?.start)
+  if (!target || !hyperlinkDialogCurrent(target)) return
+  void dispatchHyperlinkUi(SHEET_HYPERLINK_OPERATIONS.open, target, hyperlinkSpan.value?.start).then(opened => {
+    if (opened && hyperlinkCell.value === target) dismissHyperlinkEditor(true)
+  })
 }
 
 function linkAtAddress(key: string, offset?: number): SheetHyperlinkHit | undefined {
@@ -3485,21 +3615,41 @@ function navigateSheetHyperlink(target: string): boolean {
     emit('notify', { type: 'warning', message: '超链接目标工作表当前不可用。' })
     return false
   }
+  const user = userId.value, unitId = workbook.value.id
   const selectsRange = sheetHyperlinkTargetIncludesSelection(target)
-  if (!canViewWorksheetProtection(sheet, userId.value)
-    || selectsRange && !canViewProtectedRanges(sheet, [resolved.range], userId.value)) {
-    emit('notify', { type: 'warning', message: '当前用户没有查看目标工作表的权限。' })
+  if (selectsRange && sheet.chartSheet) return false
+  const destination = selectsRange ? sheetLinkDestination(sheet.id === activeSheetId.value && selectionMergeGeometry.value
+    ? selectionMergeGeometry.value : new SpreadsheetGeometry({ ...sheet, cells: {} }), resolved.range) : undefined
+  const allowed = () => {
+    if (studio !== props.studio || user !== userId.value || unitId !== workbook.value.id || !workbenchActive.value) return false
+    const current = workbook.value.sheets.find(item => item.id === sheet.id)
+    if (!current || current.visible === false || !canViewWorksheetProtection(current, user)) return false
+    try {
+      if (studio && unitId) studio.assertCanViewWorksheet(unitId, sheet.id)
+      if (!destination) return true
+      if (!canViewProtectedRanges(current, [destination.permissionRange], user)) return false
+      if (studio && unitId) studio.assertCanViewRange(unitId, sheet.id, destination.permissionRange)
+    }
+    catch { return false }
+    return true
+  }
+  if (!allowed()) {
+    emit('notify', { type: 'warning', message: '当前用户没有查看目标工作表或区域的权限。' })
     return false
   }
-  if (!activateSheet(sheet.id) || activeSheetId.value !== sheet.id) return false
-  if (!selectsRange) return true
-  const expanded = selectionMergeGeometry.value?.expandMergedRange(resolved.range) ?? resolved.range
-  const { startRow, endRow, startCol, endCol } = expanded
-  selectedKey.value = `${columnName(startCol)}${startRow + 1}`
-  selectionAnchor.value = selectedKey.value
-  selectedRanges.value = [{ startRow, endRow, startColumn: startCol, endColumn: endCol }]
+  if (!activateSheet(sheet.id) || activeSheetId.value !== sheet.id || !allowed()) return false
+  if (!destination) return true
+  const { key, selection } = destination
+  selectedKey.value = key
+  selectionAnchor.value = key
+  activeSelectionIndex.value = 0
+  selectedRanges.value = [selection]
   syncApiSelection()
-  void nextTick(() => spreadsheetCanvas.value?.ensureVisible(selectedKey.value))
+  const current = () => activeSheetId.value === sheet.id && selectedKey.value === key && selectedRanges.value.length === 1
+    && selectedRanges.value[0]?.startRow === selection.startRow && selectedRanges.value[0]?.startColumn === selection.startColumn
+    && selectedRanges.value[0]?.endRow === selection.endRow && selectedRanges.value[0]?.endColumn === selection.endColumn && allowed()
+  if (!current()) return false
+  void nextTick(() => { if (current() && !editingKey.value) spreadsheetCanvas.value?.ensureVisible(key, selection) })
   return true
 }
 
@@ -4794,6 +4944,8 @@ function saveViewSession() {
 }
 
 function activateSheet(id: string, fromList = false): boolean {
+  if (chartPicking.value) return chartPicker.display(id)
+  if (linkPicking.value) return linkPicker.display(id)
   if (pivotTableSourceRequest.value) return pivotTableSourceUi.display(id)
   if (pivotChartUi.picking.value) return pivotChartUi.displayPickSheet(id)
   const studio = props.studio, unitId = workbook.value.id, user = userId.value
@@ -4844,14 +4996,14 @@ function activateSheetFromTab(id: string, focusOrigin?: HTMLElement): boolean {
   cancelTabFocus = undefined
   const previousId = activeSheetId.value
   if (!activateSheet(id)) return false
-  if (id === previousId || activeSheetId.value !== id || editingKey.value || pivotTableSourceRequest.value || pivotChartUi.picking.value) return true
+  if (id === previousId || activeSheetId.value !== id || editingKey.value || chartPicking.value || linkPicking.value || pivotTableSourceRequest.value || pivotChartUi.picking.value) return true
   const root = workbenchRef.value, document = root?.ownerDocument, window = document?.defaultView
   if (!root?.isConnected || !focusOrigin || !root.contains(focusOrigin) || !document || !window) return true
   const owner = snapshotSheetTabContext(getSheetTabContext())
   const frame = window.requestAnimationFrame(() => {
     cancelTabFocus = undefined
     if (workbenchRef.value !== root || !root.isConnected || !root.contains(focusOrigin) || !sameSheetTabContext(owner, getSheetTabContext())
-      || sheetActivationBlocked.value || editingKey.value || pivotTableSourceRequest.value || pivotChartUi.picking.value) return
+      || sheetActivationBlocked.value || editingKey.value || chartPicking.value || linkPicking.value || pivotTableSourceRequest.value || pivotChartUi.picking.value) return
     const focused = document.activeElement
     if (focused === focusOrigin || focused === document.body || focused === document.documentElement) spreadsheetCanvas.value?.focus()
   })
@@ -6452,11 +6604,17 @@ watch(hyperlinkDialogOpen, open => {
   hyperlinkCell.value = null
   hyperlinkLinks.value = []
   hyperlinkSpan.value = undefined
+  editingHyperlink.value = undefined
+  hyperlinkDisplay.value = hyperlinkTarget.value = hyperlinkTooltip.value = hyperlinkError.value = ''
   void nextTick(() => { if (restore && previous && previous.studio === props.studio && !previous.studio.isDisposed && previous.unitId === workbook.value.id
     && previous.sheetId === activeSheetId.value && previous.expectedUserId === userId.value && !hyperlinkDialogOpen.value
     && !editingKey.value && !editComposing.value && workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
 watch(() => [props.studio, workbook.value.id, activeSheetId.value, userId.value, workbenchActive.value, contextReadOnly.value, sparklineSourceEpoch.value], () => {
   const target = hyperlinkCell.value
+  if (linkPicking.value) {
+    if (!linkPickerModel()) dismissHyperlinkEditor(false)
+    return
+  }
   if (target && (!hyperlinkDialogCurrent(target) || !hyperlinkAccess(target.key)?.insert)) dismissHyperlinkEditor(false)
 })
 defineExpose({ save: saveWorkbook, focus: () => spreadsheetCanvas.value?.focus(), activateSheet })
@@ -6614,7 +6772,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
       :pivot-table-selector-available="studio && workbook.id ? pivotChartUi.canOpenPivotTableSelector.value : undefined"
-      :cell-note-locks="cellNoteLocks" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
+      :thread-panel-mark="threadMark" :cell-note-locks="cellNoteLocks" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
       :pivot-controls-blocked="sheetPivotChartUiBlocked() || pivotFilterBusy || pivotCollapseBusy || Boolean(pivotFilterSession) || pivotRangePreviewActive"
       @pivot-command="executeCanvasPivotCommand"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
@@ -6624,7 +6782,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
       :sparkline-permission-generation="sparklineSourceEpoch" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editSession?.sheetId === activeSheetId ? editingKey : null" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-owner="studio" :workbook-id="workbook.id"
-      :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="pivotTableSourceCanvas ?? pivotTableRangeCanvas ?? tableSelectorRangeCanvas ?? conditionalRangeCanvas ?? formulaReferencePick?.canvas"
+      :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="chartPickCanvas ?? linkPickCanvas ?? pivotTableSourceCanvas ?? pivotTableRangeCanvas ?? tableSelectorRangeCanvas ?? conditionalRangeCanvas ?? formulaReferencePick?.canvas"
       @formula-reference="pickWorkbenchRange"
       :watermark="effectiveWatermark"
       :print-pages="uiPrintGridOpen && uiPrintGridVisible ? uiPrintPages : undefined"
@@ -6655,7 +6813,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"
       @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer">
       <template #hyperlink="{ anchor }">
-        <SheetHyperlinkEditor v-if="hyperlinkDialogOpen && hyperlinkCell" :anchor="anchor" :owner="ribbonEditorOwner"
+        <SheetHyperlinkEditor v-if="hyperlinkDialogOpen && hyperlinkCell" :anchor="linkPicking ? undefined : anchor" :picking="linkPicking" :locale="officeLocale" @pick="linkPicker.begin" :owner="ribbonEditorOwner"
           :cell-key="hyperlinkCell.key" :sheet-id="hyperlinkCell.sheetId" :labels="hyperlinkLabels" :form="hyperlinkForm"
           :editing="!!editingHyperlink" :show-label="hyperlinkShowLabel" :links="hyperlinkLinks" :offset="hyperlinkSpan?.start"
           :options="hyperlinkOptions" :error="hyperlinkError" :disabled="!hyperlinkDialogCurrent(hyperlinkCell) || !hyperlinkAccess(hyperlinkCell.key)?.insert"
@@ -6711,7 +6869,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     </div>
     <Alert v-if="drawingError" type="error" :title="drawingError" show-icon closable @close="drawingError = ''" />
 
-    <ChartEditorPanel v-if="chartEditorContext" :key="chartEditorContext.key" :open="chartEditorOpen" :chart="chartEditorChart" :sheet="chartEditorSheet" :sheets="chartEditorSheets" :source-revision="chartSourceRevision" :load-source="chartEditorContext.loadSource" :load-statistics="chartEditorContext.loadStatistics" :route="chartEditorRoute" :route-key="chartEditorRouteKey" :navigation-current="chartEditorContext.navigationCurrent" :date1904="activeDate1904" :busy="chartEditorBusy" :error="chartEditorError" @update:open="chartEditorContext.setOpen" @apply="chartEditorContext.apply" @closed="chartEditorContext.closed" />
+    <ChartEditorPanel v-if="chartEditorContext" :picking="chartPicking" :locale="officeLocale" @pick="pickChartSource" :key="chartEditorContext.key" :open="chartEditorOpen" :chart="chartEditorChart" :sheet="chartEditorSheet" :sheets="chartEditorSheets" :source-revision="chartSourceRevision" :load-source="chartEditorContext.loadSource" :load-statistics="chartEditorContext.loadStatistics" :route="chartEditorRoute" :route-key="chartEditorRouteKey" :navigation-current="chartEditorContext.navigationCurrent" :date1904="activeDate1904" :busy="chartEditorBusy" :error="chartEditorError" @update:open="chartEditorContext.setOpen" @apply="chartEditorContext.apply" @closed="chartEditorContext.closed" />
     <ChartInsertDialog v-if="chartInsertContext" :key="chartInsertContext.key" :open="chartModalOpen" :config="chartInsertContext.config" :sheets="chartInsertSheets" :host-sheet-id="chartInsertContext.sheetId" :source-revision="chartSourceRevision" :load-source="chartInsertContext.loadSource" :load-statistics="chartInsertContext.loadStatistics" :date1904="activeDate1904" :busy="chartInsertBusy" :error="chartError" @update:open="chartInsertContext.setOpen" @apply="chartInsertContext.apply" @closed="chartInsertContext.closed" />
 
 
@@ -6739,9 +6897,16 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @confirm="uiCalculationConfirm" @cancel="uiCalculationClose()" @closed="uiCalculationAfterClose" />
     <SheetAxisSizeDialog :request="axisSizeRequest" :error="axisSizeError" @confirm="confirmAxisSize" @cancel="cancelAxisSize" @closed="afterAxisSizeClose" />
     <SheetRangeThemeDialog :request="rangeThemeRequest" :error="rangeThemeError" @confirm="confirmRangeTheme" @cancel="cancelRangeTheme" @closed="afterRangeThemeClose" />
-    <SheetTableSelectorDialog :open="tableSelectorOpen" :draft="tableSelectorDraft" :validation="tableSelectorValidation" :picking="tableSelectorPicking"
+    <SheetSingleRangeDialog v-if="chartPicking" :locale="officeLocale" :draft="chartPickDraft" :error="chartPickError" :disabled="!chartRangeOwner?.model()"
+      @change="chartPicker.update" @composition="value => chartPicker.composing.value = value" @cancel="chartPicker.finish()" @confirm="chartPicker.finish(true)" />
+    <SheetSingleRangeDialog v-if="linkPicking" :locale="officeLocale" :draft="linkPickDraft" :error="linkPickError" :disabled="!linkPickerModel()"
+      @change="linkPicker.update" @composition="value => linkPicker.composing.value = value" @cancel="linkPicker.finish()" @confirm="linkPicker.finish(true)" />
+    <SheetTableSelectorDialog :locale="officeLocale" :auxiliary="tableAuxiliary !== undefined" @auxiliary="openTableAuxiliary" :open="tableSelectorOpen" :draft="tableSelectorDraft" :validation="tableSelectorValidation" :picking="tableSelectorPicking"
       :error="tableSelectorError" :can-submit="canSubmitTable" :submit="confirmTableSelector" @cancel="cancelTableSelector" @closed="afterTableSelectorClose"
       @update:draft="updateTableDraft" @begin-pick="beginTableRangePick" @stop-pick="stopTableRangePick" />
+    <SheetSingleRangeDialog v-if="tableSelectorOpen && tableAuxiliary !== undefined" :locale="officeLocale" :draft="tableAuxiliary"
+      :error="tableAuxiliaryError" :disabled="!canSubmitTable" @change="updateTableDraft" @composition="value => value ? stopTableRangePick() : beginTableRangePick()"
+      @confirm="closeTableAuxiliary(true)" @cancel="closeTableAuxiliary(false)" />
     <SheetImagePickerDialog :request="imagePickerRequest" :busy="imageBusy" :error="imageError" :progress="imageProgress" @confirm="confirmImagePicker" @cancel="cancelImagePicker" @closed="afterImageClose" />
     <SheetImageEditorDialog :request="imageEditorRequest" :busy="imageBusy" :error="imageError" @confirm="confirmImageEditor" @cancel="cancelImageEditor" @closed="afterImageClose" />
     <SheetImageSaveDialog :request="imageSaveRequest" :busy="imageBusy" :error="imageError" @confirm="confirmImageSave" @cancel="cancelImageSave" @closed="afterImageClose" />
@@ -6751,7 +6916,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <SheetShapeFormatPanel :open="uiShapePanelOpen" :shape="uiShapeShape" :disabled="!uiShapeEditable" :busy="uiShapeBusy" :error="uiShapeError"
       @patch="uiShapePatch" @text-patch="uiShapeRun(SHEET_SHAPE_COMMANDS.text, {textPatch:$event})" @placement-kind="uiShapePlacement" @picture="uiShapePicture" @text="uiShapeOpenText()" @smart-art="uiShapeOpenSmartArt()" @rotate="uiShapeRun(SHEET_SHAPE_COMMANDS.rotate, {angle:$event})" @close="uiShapePanelOpen = false" @closed="uiShapeAfterClose" />
     <SheetSmartArtPanel :open="uiShapeSmartArtOpen" :data="uiShapeShape?.shapeData?.smartArt" :user-id="userId" :disabled="uiShapeBusy||!uiShapeEditable||!uiShapeSmartArtCurrent" :error="uiShapeError" @operation="uiShapeSmartArtOperation" @convert="uiShapeConvertSmartArt" @close="uiShapeSmartArtOpen=false" @closed="uiShapeAfterClose" />
-    <SheetShapeObjectList :open="uiShapeObjectListOpen" :objects="uiShapeObjects" :shapes="uiShapeShapes" :selected="selectedDrawingRefs" :disabled="!uiShapeEditable" :error="uiShapeError"
+    <SheetShapeObjectList :capture-edit="shapeUi.captureLayerEdit" :locale="officeLocale" :open="uiShapeObjectListOpen" @objects-patch="shapeUi.patchObjects" :objects="uiShapeObjects" :shapes="uiShapeShapes" :selected="selectedDrawingRefs" :disabled="!uiShapeEditable || contextReadOnly || uiShapeBusy" :error="uiShapeError"
       @select="(ref, additive) => selectDrawing(ref, additive)" @patch="(id, patch) => uiShapeRun(SHEET_SHAPE_COMMANDS.update, {shapeId:id,patch})"
       @object-patch="uiShapePatchObject" @object-arrange="(ref,arrangeType)=>runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.arrange,{selection:[ref],arrangeType})" @arrange="(id, arrangeType) => runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.arrange, {selection:[{kind:'shape',id}],arrangeType})" @close="uiShapeObjectListOpen = false" @closed="uiShapeAfterClose" />
     <SheetShapeTextDialog :open="uiShapeTextOpen" v-model:value="uiShapeTextDraft" :error="uiShapeError" @confirm="uiShapeConfirmText" @cancel="uiShapeCloseText" @closed="uiShapeAfterClose" />
@@ -6799,13 +6964,9 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :save-locked="cellNoteLocks?.set" :remove-locked="cellNoteLocks?.remove"
       @select="key => showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" @close="closeCellNote"
       @closed="workbenchActive && !cellThreadSession && spreadsheetCanvas?.focus()" @save="applyCellNote" @remove="applyCellNote()" />
-    <Drawer :title="translate('sheet.comments.panel-title', '评论管理')" :open="threadPanelOpen && canOpenThreadPanel" :size="360" :mask="false" @close="threadPanelOpen = false">
-      <Button :disabled="!cellThreadAccess?.editable" @click="executeRibbon(SHEET_CELL_THREAD_COMMANDS.add)">{{ translate('sheet.items.sheet.operation.show-comment-modal', '添加评论') }}</Button>
-      <ul><li v-for="row in threadPanelRows" :key="JSON.stringify([row.sheetId, row.thread.root.id])">
-        <Button type="link" @click="openThreadPanelRow(row.sheetId, row.thread.root.id)">{{ row.sheetName }}!{{ row.key }}</Button>
-        {{ row.thread.root.author.displayName }}: {{ row.thread.root.text }}
-      </li></ul>
-    </Drawer>
+    <SheetThreadPanel :open="threadPanelOpen && canOpenThreadPanel" :title="translate('sheet.comments.panel-title', '评论管理')"
+      :rows="threadPanelRows" :user-id="userId" :active-sheet-id="activeSheetId" :locale="officeLocale" :can-add="!!cellThreadAccess?.editable"
+      @close="threadPanelOpen = false" @select="openThreadPanelRow" @hover="hoveredThread = $event" @add="executeRibbon(SHEET_CELL_THREAD_COMMANDS.add)" />
     <SheetCellThreadDialog :open="!!cellThreadSession" :address="cellThreadSession?.key" :thread="cellThreadSession?.thread"
       :anchors="cellThreadSession?.anchors ?? []" :people="cellThreadPeople" :user-id="userId"
       :editable="!!cellThreadSession && selectedThreadAccess(cellThreadSession.key)?.editable === true" :error="cellThreadError"
