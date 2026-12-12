@@ -1511,3 +1511,93 @@ fn cell_text_switches_distinguish_false_from_absent_in_both_property_sets() {
     document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][1]["style"]["tcHideMark"] = json!("on");
     assert!(office_writer::export_docx_bytes(&document.to_string()).is_err());
 }
+
+
+#[test]
+fn manual_cell_breaks_keep_native_kind_and_sibling_text() {
+    for (kind, word) in [("pageBreak", "page"), ("columnBreak", "column")] {
+        let mut document = model();
+        let mut owner = cell("boundary-owner", "Before");
+        let blocks = owner["blocks"].as_array_mut().unwrap();
+        blocks.push(json!({"id":"cell-break", "type":kind, "runs":[], "metadata":{}}));
+        blocks.push(json!({"id":"after", "type":"paragraph", "runs":[{"text":"After"}]}));
+        document["blocks"][0]["metadata"]["table"]["rows"] = json!([{
+            "id":"boundary-row", "cells":[owner]
+        }]);
+        let bytes = export(&document);
+        let xml = part(&bytes, "word/document.xml");
+        let cell_xml = xml.split_once("<w:tc>").unwrap().1.split_once("</w:tc>").unwrap().0;
+        let marker = format!(r#"<w:br w:type="{word}"/>"#);
+        let (before, after) = cell_xml.split_once(marker.as_str()).unwrap();
+        assert!(before.contains("Before") && after.contains("After"));
+        let envelope = reopen(&bytes);
+        let children = tables(&envelope)[0]["children"][0]["children"].as_array().unwrap();
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[0]["content"], "Before");
+        assert_eq!(children[1]["details"][kind], true);
+        assert_eq!(children[1]["content"], "");
+        assert_eq!(children[2]["content"], "After");
+    }
+}
+
+#[test]
+fn merged_side_edit_preserves_independent_continuation_xml() {
+    let mut document = model();
+    let style = &mut document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][0]["style"];
+    style["margin"] = json!({"top":4,"right":8,"bottom":8,"left":0});
+    style["marginSides"] = json!(["top", "left"]);
+    style["borders"] = json!({
+        "left":{"width":1,"style":"solid","color":"#abcdef"},
+        "top":{"width":2,"style":"dot","color":"#123456"}
+    });
+    style["nativeContinuations"] = json!({"1":{
+        "ownerCellId":"stable-merged-cell", "rowId":"stable-covered", "colSpan":1,
+        "version":1, "namespaces":{"w":WORD_NAMESPACE},
+        "baseline":{
+            "tcMar":[null,null,3,0],
+            "tcBorders":{
+                "left":{"width":1,"color":"#abcdef","style":"solid"},
+                "right":{"width":2,"color":"#111111","style":"solid"}
+            }
+        },
+        "propertiesXml":concat!(
+            r#"<w:tcPr><w:tcBorders><w:left w:val="double" w:sz="12"/>"#,
+            r#"<w:right w:val="single"/><w:tl2br w:val="dashed"/></w:tcBorders>"#,
+            r#"<w:tcMar><w:bottom w:w="60"/><w:left w:w="45"/></w:tcMar></w:tcPr>"#
+        )
+    }});
+    let bytes = export(&document);
+    let table = native_table(&part(&bytes, "word/document.xml"));
+    let properties = table.children.iter().filter(|child| child.name == "tr").nth(1)
+        .and_then(|row| row.child("tc")).and_then(|cell| cell.child("tcPr")).unwrap();
+    let borders = properties.child("tcBorders").unwrap();
+    assert_eq!(borders.child("left").unwrap().attribute("val"), Some("double"));
+    assert_eq!(borders.child("top").unwrap().attribute("val"), Some("dotted"));
+    assert!(borders.child("right").is_none());
+    assert!(borders.child("tl2br").is_some());
+    let parsed = reopen(&bytes);
+    let native = &tables(&parsed)[0]["details"]["nativeTableProperties"];
+    assert_eq!(native["rows"][1]["cells"][0]["directMarginTwips"],
+        json!({"topTwips":60,"leftTwips":45}));
+}
+
+#[test]
+fn repeat_header_stops_at_declared_row_inside_a_vertical_merge() {
+    let mut document = model();
+    document["blocks"][0]["metadata"]["table"]["headerRowCount"] = json!(1);
+    let bytes = export(&document);
+    let table = native_table(&part(&bytes, "word/document.xml"));
+    let rows: Vec<_> = table.children.iter().filter(|node| node.name == "tr").collect();
+    assert_eq!(rows.len(), 2);
+    for (row, (header, merge)) in rows.iter().zip([("1", "restart"), ("0", "continue")]) {
+        let flag = row.child("trPr").unwrap().child("tblHeader").unwrap();
+        let properties = row.child("tc").unwrap().child("tcPr").unwrap();
+        assert_eq!(flag.attribute("val"), Some(header));
+        assert_eq!(properties.child("vMerge").unwrap().attribute("val"), Some(merge));
+    }
+    let parsed = reopen(&bytes);
+    let raw = tables(&parsed)[0];
+    assert_eq!(raw["details"]["officeTable"]["data"]["headerRowCount"], 1);
+    assert_eq!(raw["children"][0]["details"]["rowSpan"], 2);
+    assert_eq!(raw["children"][1]["details"]["style"]["vMergeContinuation"], true);
+}

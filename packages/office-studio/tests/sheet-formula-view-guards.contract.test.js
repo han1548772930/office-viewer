@@ -4,7 +4,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { applySheetViewClearCommand } from '../src/features/sheet-workbench/sheet-clear-command.ts'
 import { applySheetViewMergeCommand } from '../src/features/sheet-workbench/sheet-merge-command.ts'
-import { sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { activeArrayFormulaRange, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
 
 const anchor = { startRow: 2, endRow: 2, startCol: 2, endCol: 2 }
 const child = { startRow: 3, endRow: 3, startCol: 2, endCol: 2 }
@@ -23,6 +23,8 @@ for (const kind of ['dynamic', 'fixed', 'unresolved']) {
     const view = fixture(kind), before = structuredClone(view)
     assert.deepEqual(sheetFormulaSpillRanges(view), [entire])
     assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+    assert.deepEqual(activeArrayFormulaRange(view, 'C3'), entire)
+    assert.deepEqual(activeArrayFormulaRange(view, 'C4'), entire)
     assert.throws(() => applySheetViewClearCommand(view, [child], 'content'), /数组公式|动态数组/)
     assert.deepEqual(view, before)
     assert.throws(() => applySheetViewMergeCommand(view, [entire], { kind: 'merge', mode: 'all', defaultMerge: true, isForceMerge: true }), /数组公式/)
@@ -41,4 +43,30 @@ test('a stale calculated child does not block an ordinary view clear', () => {
   delete view.cells.C3.formula
   applySheetViewClearCommand(view, [child], 'content')
   assert.ok(!view.cells.C4?.value)
+})
+
+test('array guides and editor redirects discard stale owners, blocked spills and invalid footprints', () => {
+  for (const change of [
+    view => { delete view.cells.C3 },
+    view => { view.cells.C3.value = '#SPILL!' },
+    view => { view.cells.C3.metadata.formulaSpillBlocked = view.cells.C3.formula },
+    view => { view.cells.C3.metadata.formulaError = '#SPILL!' },
+    view => { view.cells.C4.metadata.formulaSpillOwner.sheetId = 'other' },
+    view => { view.cells.C4.metadata.formulaSpillOwner.rowOffset = 2 },
+    view => { view.cells.C3.metadata.formulaSpill.rows = 1 },
+    view => { view.cells.C3.metadata.formulaSpill.columns = 16384 },
+  ]) {
+    const view = fixture('dynamic')
+    change(view)
+    assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
+    assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+  }
+})
+test('legacy owners without dimensions keep editing support without guessing an array outline', () => {
+  const view = fixture('dynamic')
+  view.cells = new Proxy(view.cells, { ownKeys() { throw new Error('unexpected sheet scan') } })
+  assert.deepEqual(activeArrayFormulaRange(view, 'C4'), entire)
+  delete view.cells.C3.metadata.formulaSpill
+  assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
 })

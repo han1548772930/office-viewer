@@ -5,6 +5,7 @@ import type { DocumentCommand } from '../commands/document-commands'
 import { blocksFromHtml, createParagraph, createRun, documentHtml, findDocumentBlock, imageForBlock, orderedSelection, runText, sameTarget, selectionCollapsed, sliceRuns, tableForBlock, textTargets, type DocumentRun, type DocumentSelection, type DocumentTableViewSelection, type RunPatch } from '../model/document-model'
 import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
 import { resolveDocumentTableViewSelection } from '../model/document-table-selection'
+import { materializeDocumentTablePasteSlots } from '../model/document-table-merge-origin'
 import { documentTableCellBorders, documentTableCellFill, documentTableCellMargin } from '../model/document-table-style'
 import { documentTableClipboardMatrix, documentTableValuesFromTsv, documentTableValuesToTsv } from '../model/document-table-text'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
@@ -106,6 +107,8 @@ export function documentTableClipboardData(model: DocumentModel, selection: Docu
   const copied = cloneModel(block), cropped = tableForBlock(copied)!
   for (const owner of documentTableCellsInRange(grid, range)) {
     const cell = cropped.rows[owner.row]!.cells[owner.cellIndex]!
+    materializeDocumentTablePasteSlots(grid, { ...owner, cell })
+    delete cell.style.marginSides
     cell.style = { ...cell.style, fill: documentTableCellFill(table, owner.cell),
       margin: documentTableCellMargin(table, owner.cell), borders: documentTableCellBorders(grid, owner) }
   }

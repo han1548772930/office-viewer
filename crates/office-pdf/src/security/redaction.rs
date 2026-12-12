@@ -16,9 +16,10 @@ use pdf_oxide::redaction::overlay;
 use pdf_oxide::redaction::{DEFAULT_EDGE_PADDING, RedactionOptions, RedactionRegion, RegionSet};
 use serde::Deserialize;
 
-use crate::content::content_objects::RedactionLayer;
+use crate::content::content_objects::{AuthorHit, RedactionLayer};
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError};
+use crate::security::redaction_annotations;
 use crate::security::redaction_images::{self, ImageBudget};
 use crate::security::redaction_xobjects::{self, RewrittenXObject};
 
@@ -75,6 +76,9 @@ pub struct PdfRedactionPage {
     pub source_index: usize,
     pub rotation: i32,
     pub regions: Vec<PdfRedactionRect>,
+    /// Remove supported independent annotations completely covered by an area mark.
+    #[serde(default)]
+    pub remove_covered_annotations: bool,
 }
 
 impl PdfRedactionPage {
@@ -84,6 +88,7 @@ impl PdfRedactionPage {
             source_index,
             rotation,
             regions,
+            remove_covered_annotations: false,
         }
     }
 }
@@ -210,9 +215,16 @@ fn rewrite_document(
         if let Some(resources) = resources {
             page.set("Resources", resources);
         }
+        if let Some(annotations) = output.annotations {
+            if annotations.is_empty() {
+                page.remove(b"Annots");
+            } else {
+                page.set("Annots", annotations);
+            }
+        }
         page.remove(b"Thumb");
         if let Some(layer) = output.author_layer {
-            layer.install(&mut document, id, stream)?;
+            layer.install(&mut document, id, stream, &mut replacements)?;
         }
     }
     drop(font_document);
@@ -276,6 +288,7 @@ fn validate_catalog(document: &Document) -> Result<(), PdfError> {
 }
 
 struct RewrittenPage {
+    annotations: Option<Vec<Object>>,
     author_layer: Option<RedactionLayer>,
     fully_removed: BTreeSet<ObjectId>,
     data: Vec<u8>,
@@ -350,7 +363,14 @@ fn rewrite_page(
             area_regions.push(region);
         }
     }
-    validate_annotations(document, dictionary, &regions)?;
+    let annotations = redaction_annotations::plan(
+        document, id, page, geometry, retired, input_limit, |bounds| {
+            if !bounds.iter().all(|&value| valid_coordinate(value)) {
+                return Err(PdfError::Invalid("PDF redaction cannot verify annotation bounds"));
+            }
+            Ok(regions.any_intersects(&rect(bounds, 0.01), DEFAULT_EDGE_PADDING))
+        },
+    )?;
     if let Ok(thumbnail) = dictionary.get(b"Thumb") {
         let (object_id, object) = referenced_object(document, thumbnail)?;
         object.as_stream()?;
@@ -376,19 +396,24 @@ fn rewrite_page(
     );
     let mut streams = content_streams(document, dictionary, retired)?;
     let mut layer_budget = input_limit.min(output_limit);
-    let author_layer = RedactionLayer::plan(document, id, retired, &mut layer_budget, |bounds| {
+    let author_layer = RedactionLayer::plan(document, id, retired, &mut layer_budget,
+        image_budget, &rewrite.area_regions, output_limit, |bounds| {
         if !bounds.iter().all(|&value| valid_coordinate(value)) {
             return Err(PdfError::Invalid("Invalid PDF author layer coordinates"));
         }
-        if !regions.any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING) { return Ok(false); }
+        if !regions.any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING) { return Ok(AuthorHit::Keep); }
         if rewrite.area_regions.regions.iter().any(|region| {
             let [l, b, r, t] = region.bbox.map(f64::from);
             bounds[0] >= l && bounds[1] >= b && bounds[2] <= r && bounds[3] <= t
-        }) { return Ok(true); }
-        Err(PdfError::Invalid("PDF redaction partially covers an authored object"))
+        }) { return Ok(AuthorHit::Remove); }
+        if !rewrite.text_regions.is_empty() || !rewrite.area_regions.any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING) {
+            return Err(PdfError::Invalid("PDF text redaction intersects an authored object"));
+        }
+        Ok(AuthorHit::Partial)
     })?;
     if let Some(layer) = &author_layer {
-        rewrite.output_limit = output_limit.checked_sub(layer.encoded_bytes()).ok_or(PdfError::Limit)?;
+        rewrite.total_limit = output_limit.checked_sub(layer.encoded_bytes()).ok_or(PdfError::Limit)?;
+        rewrite.output_limit = rewrite.output_limit.min(rewrite.total_limit);
         if streams.pop() != Some(layer.overlay) {
             return Err(PdfError::Invalid("PDF author overlay is not the last page stream"));
         }
@@ -427,6 +452,7 @@ fn rewrite_page(
     let resources = rewrite.detach_resources(resources, xobjects, context.retired)?;
     let objects = std::mem::take(&mut rewrite.rewritten_objects);
     Ok(RewrittenPage {
+        annotations,
         author_layer,
         fully_removed: context.fully_removed,
         data: if page.regions.is_empty() {
@@ -637,38 +663,6 @@ fn decode_content_bytes(stream: &Stream, remaining: usize) -> Result<Vec<u8>, Pd
         return Err(PdfError::Limit);
     }
     Ok(decoded)
-}
-
-fn validate_annotations(
-    document: &Document,
-    dictionary: &Dictionary,
-    regions: &RegionSet,
-) -> Result<(), PdfError> {
-    let Ok(annotations) = dictionary.get(b"Annots") else {
-        return Ok(());
-    };
-    let annotations = document.dereference(annotations)?.1.as_array()?;
-    if annotations.len() > MAX_PAGE_OPERATIONS {
-        return Err(PdfError::Limit);
-    }
-    for annotation in annotations {
-        let annotation = resolved_dictionary(document, annotation)?;
-        let [left, bottom, right, top] =
-            page_tree::box_coordinates(document, annotation.get(b"Rect")?)?;
-        if ![left, bottom, right, top]
-            .iter()
-            .all(|value| valid_coordinate(*value))
-        {
-            return Err(PdfError::Invalid(
-                "PDF redaction cannot verify annotation bounds",
-            ));
-        }
-        let bounds = rect([left, bottom, right, top], 0.01);
-        if regions.any_intersects(&bounds, DEFAULT_EDGE_PADDING) {
-            return Err(PdfError::Invalid("PDF redaction intersects an annotation"));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -1996,6 +1990,94 @@ mod tests {
     fn rotated_region() -> PdfRedactionPage {
         // On the rotated CropBox this is x=101..192 and y=159..188 in PDF user space.
         PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.58, 0.17, 0.12, 0.30)])
+    }
+
+    fn annotated_fixture() -> (Fixture, ObjectId, ObjectId, ObjectId) {
+        let mut input = fixture(b"q Q");
+        let appearance = input.document.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 40.into(), 10.into()],
+            "Resources" => Dictionary::new(),
+        }, b"% PRIVATE-AP\nq Q".to_vec()));
+        let annotation = input.document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Square", "P" => input.first, "F" => 4,
+            "Rect" => vec![110.into(), 165.into(), 150.into(), 175.into()],
+            "Contents" => Object::string_literal("PRIVATE-NOTE"),
+            "AP" => dictionary! { "N" => appearance },
+        });
+        let list = input.document.add_object(vec![Object::Reference(annotation)]);
+        input.document.get_dictionary_mut(input.first).unwrap().set("Annots", list);
+        (input, annotation, appearance, list)
+    }
+
+    #[test]
+    fn covered_annotation_is_opt_in_and_removes_old_references_on_reopen() {
+        for keep_neighbours in [false, true] {
+            let (mut input, annotation, appearance, list) = annotated_fixture();
+            let mut kept = Vec::new();
+            if keep_neighbours {
+                for x in [220, 260] {
+                    kept.push(Object::Reference(input.document.add_object(dictionary! {
+                        "Subtype" => "Text", "P" => input.first,
+                        "Rect" => vec![x.into(), 165.into(), (x + 15).into(), 175.into()],
+                    })));
+                }
+                input.document.objects.insert(list, Object::Array(vec![
+                    kept[0].clone(), Object::Reference(annotation), kept[1].clone(),
+                ]));
+            }
+            let bytes = serialize(&mut input.document);
+            assert!(redact_pdf(&bytes, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES).is_err());
+            let mut page = rotated_region();
+            page.remove_covered_annotations = true;
+            let output = redact_pdf(&bytes, &[page], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+            let saved = Document::load_mem(&output).unwrap();
+            let page = saved.get_dictionary(input.first).unwrap();
+            if keep_neighbours {
+                assert_eq!(page.get(b"Annots").unwrap().as_array().unwrap(), &kept);
+            } else {
+                assert!(!page.has(b"Annots"));
+            }
+            for id in [annotation, appearance, list] {
+                assert!(!saved.objects.contains_key(&id));
+            }
+            assert!(!output.windows(8).any(|window| window == b"PRIVATE-"));
+        }
+    }
+
+    #[test]
+    fn annotation_removal_rejects_partial_text_locked_linked_or_shared_targets() {
+        for case in ["partial", "text", "readonly", "locked", "contents", "popup", "reply",
+            "widget", "link", "stack", "shared-note", "shared-appearance", "shared-list"] {
+            let (mut input, annotation, appearance, list) = annotated_fixture();
+            let mut target = rotated_region();
+            target.remove_covered_annotations = true;
+            let document = &mut input.document;
+            let note = document.get_dictionary_mut(annotation).unwrap();
+            match case {
+                "partial" => target.regions[0].height = 0.1,
+                "text" => target.regions[0].text_selection = true,
+                "readonly" => note.set("F", 64),
+                "locked" => note.set("F", 128),
+                "contents" => note.set("F", 512),
+                "popup" => note.set("Popup", appearance),
+                "reply" => note.set("IRT", annotation),
+                "widget" => note.set("Subtype", "Widget"),
+                "link" => note.set("Subtype", "Link"),
+                "stack" => document.get_dictionary_mut(input.first).unwrap()
+                    .set("OfficeViewerElementStack", Object::string_literal("AC")),
+                _ => {
+                    let reference = match case {
+                        "shared-note" => annotation,
+                        "shared-appearance" => appearance,
+                        _ => list,
+                    };
+                    document.get_dictionary_mut(input.second).unwrap().set("Existing", reference);
+                }
+            }
+            let bytes = serialize(document);
+            assert!(redact_pdf(&bytes, &[target], WORKING_BYTES, OUTPUT_BYTES).is_err(), "{case}");
+        }
     }
 
     fn attach_form(input: &mut Fixture, body: &[u8], inherited_font: bool) -> (ObjectId, ObjectId) {

@@ -7,7 +7,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { SHEET_SET_PROTECTION_COMMAND } from '../../features/sheet-protection/sheet-protection-replacement.ts'
 import { isWholeSheetProtection } from '../../features/sheet-protection/sheet-protection-list.ts'
-import { createSheetRangeProtectionRule, formatProtectionRange, protectionDraftRanges, createWorksheetProtectionRule } from '../../features/sheet-protection/range-protection'
+import { assertProtectionRangesAvailable, createSheetRangeProtectionRule, formatProtectionRange, protectionDraftRanges, createWorksheetProtectionRule } from '../../features/sheet-protection/range-protection'
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
 
 import SheetProtectionMemberFields from './SheetProtectionMemberFields.vue'
@@ -47,8 +47,9 @@ const canApply = computed(() => !busy.value && !picking.value && !composing.valu
 function conversionRanges(target: SheetProtectionUiHost) {
   if (!original.value) return
   const { worksheetProtection: _current, ...unprotected } = target.sheet
-  const ranges = protectionDraftRanges(rangeText.value, unprotected)
+  const ranges = protectionDraftRanges(rangeText.value, { ...unprotected, rangeProtectionRules: [] })
   if (isWholeSheetProtection(ranges, target.sheet)) return
+  assertProtectionRangesAvailable(unprotected, ranges)
   if (!target.permissions().createProtect) throw new Error('当前用户没有创建保护规则的权限。')
   return ranges
 }

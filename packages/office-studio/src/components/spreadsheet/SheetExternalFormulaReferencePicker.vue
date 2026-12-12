@@ -10,12 +10,15 @@ import { sheetFormulaPickedAddress } from '../../features/sheet-workbench/sheet-
 import { parseSheetAddress } from '../../features/sheet-workbench/sheet-workbench.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import SpreadsheetCanvas from './SpreadsheetCanvas.vue'
 
 const props = defineProps<{ open: boolean; studio: OfficeStudio; targetId: string; owner: string
   sources: ReturnType<typeof sheetExternalFormulaSources>; direction: 'ltr' | 'rtl' }>()
 const emit = defineEmits<{ select: [pick: SheetExternalFormulaRange, range: GridRange]; cancel: []; closed: [] }>()
-const sourceId = ref<string>(), sheetId = ref<string>(), address = ref(''), composing = ref(false)
+const sourceId = ref<string>(), sheetId = ref<string>(), address = ref('')
+const ime = useSheetMenuComposition()
+const { composing } = ime
 const source = computed(() => props.sources.find(item => item.id === sourceId.value))
 const sourceSheets = computed(() => {
   const selected = source.value
@@ -31,11 +34,24 @@ watch([() => props.open, () => props.owner, () => props.studio, () => props.targ
   const task = importing.value
   importing.value = undefined; task?.abort(); importError.value = ''
 }, { flush: 'sync' })
-onBeforeUnmount(() => importing.value?.abort())
+function discardPicker() {
+  ++request.value
+  const task = importing.value
+  importing.value = undefined
+  task?.abort()
+  ime.reset()
+  view.value = undefined
+  submitting.value = false
+}
+function cancel() {
+  discardPicker()
+  emit('cancel')
+}
+onBeforeUnmount(discardPicker)
 
 watch([() => props.open, source, () => props.sources], ([open, next], [wasOpen, previous]) => {
   if (!open) {
-    sourceId.value = undefined; composing.value = false
+    sourceId.value = undefined; ime.reset()
   } else if (!next) {
     sourceId.value = props.sources[0]?.id
   } else if (!wasOpen || next.id !== previous?.id) {
@@ -48,6 +64,7 @@ watch(sourceSheets, sheets => {
 watch([() => props.open, () => props.owner, source, sheet, () => props.studio.currentUserId],
   async ([open, owner, selected, next, userId], _previous, onCleanup) => {
   const version = ++request.value, studio = props.studio, workbook = selected?.workbook
+  ime.reset()
   view.value = undefined; address.value = ''; error.value = ''; submitting.value = false
   loading.value = Boolean(open && workbook && next)
   if (!open || !workbook || !next || !selected) return
@@ -97,16 +114,20 @@ function modelRange(range: GridRange) {
 }
 function canSelect(range: GridRange): boolean {
   const selected = source.value, next = sheet.value
-  if (!selected || !next) return false
+  const version = request.value
+  if (!props.open || !view.value || !selected || !next) return false
   try {
     selected.assertCurrent?.()
-    return canSelectSheetExternalFormulaRange(selected.studio, selected.workbook, next, modelRange(range))
+    if (!canSelectSheetExternalFormulaRange(selected.studio, selected.workbook, next, modelRange(range))) return false
+    selected.assertCurrent?.()
+    return props.open && version === request.value && selected === source.value && next === sheet.value
   } catch { return false }
 }
 const selectionAllowed = computed(() => Boolean(selected.value && canSelect(selected.value.range)))
 const canvas = computed(() => ({ owner: JSON.stringify([props.owner, sourceId.value, sheetId.value, request.value]), guides: [], replacing: -1, canSelect }))
 function pick(owner: string, range: GridRange): void {
   if (!props.open || submitting.value || importing.value || composing.value || owner !== canvas.value.owner) return
+  if (!canSelect(range) || owner !== canvas.value.owner) return
   address.value = sheetFormulaPickedAddress(range)
   error.value = ''
 }
@@ -114,10 +135,14 @@ function pick(owner: string, range: GridRange): void {
 function openSource(file: File): false {
   if (!props.open || importing.value || submitting.value || composing.value) return false
   const studio = props.studio, targetId = props.targetId, owner = props.owner, revision = studio.getWorkbookRevision(targetId)
+  const target = studio.getWorkbookModel(targetId), history = studio.editor.history.units[targetId]
+  const generation = studio.editor.history.captureSavepoint(targetId).generation
   const task = new AbortController(), { signal } = task, user = studio.currentUserId
   const current = () => importing.value === task && props.open && props.studio === studio && !studio.isDisposed
     && props.targetId === targetId && props.owner === owner && studio.activeWorkbookId === targetId && studio.editor.state.activeKind === 'workbook'
     && studio.getWorkbookRevision(targetId) === revision && studio.currentUserId === user
+    && studio.getWorkbookModel(targetId) === target && studio.editor.history.units[targetId] === history
+    && studio.editor.history.captureSavepoint(targetId).generation === generation
   importing.value = task; importError.value = ''
   void (async () => {
     try {
@@ -153,7 +178,7 @@ function openSource(file: File): false {
 
 async function submit(): Promise<void> {
   const range = selected.value?.range, reference = source.value, next = sheet.value, studio = props.studio
-  if (!props.open || !range || !reference || !next || !canSelect(range) || composing.value || submitting.value || importing.value) return
+  if (!props.open || !range || !reference || !next || composing.value || submitting.value || importing.value) return
   const version = request.value, owner = props.owner, target = props.targetId, capturedAddress = address.value
   const current = () => {
     if (!props.open || version !== request.value || props.studio !== studio || props.owner !== owner || props.targetId !== target
@@ -164,6 +189,8 @@ async function submit(): Promise<void> {
   }
   submitting.value = true; error.value = ''
   try {
+    if (!canSelect(range)) throw new Error('当前用户不能选取这个源区域。')
+    current()
     const receipt = await captureSheetExternalFormulaRange(studio, target, reference.id, next.id, modelRange(range), current)
     current()
     emit('select', receipt, range)
@@ -174,7 +201,7 @@ async function submit(): Promise<void> {
   }
 }
 function submitFromAddress(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229 || composing.value) return
+  if (event.defaultPrevented || ime.blocked(event)) return
   event.preventDefault()
   void submit()
 }
@@ -184,7 +211,7 @@ function submitFromAddress(event: KeyboardEvent): void {
   <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="选择外部工作簿引用" ok-text="插入引用" cancel-text="取消" :width="860"
     :keyboard="!composing" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
     :confirm-loading="submitting" :ok-button-props="{ disabled: !selectionAllowed || composing || Boolean(importing) }"
-    root-class="sheet-external-formula-picker" destroy-on-hidden @ok="submit" @cancel="emit('cancel')" >
+    root-class="sheet-external-formula-picker" destroy-on-hidden @ok="submit" @cancel="cancel" >
     <Form class="reference-fields" layout="vertical" :dir="direction" @submit.prevent>
       <FormItem label="源工作簿">
         <div class="source-file">
@@ -203,8 +230,8 @@ function submitFromAddress(event: KeyboardEvent): void {
           :options="sourceSheets.map(sheet => ({ value: sheet.id, label: sheet.name }))" />
       </FormItem>
       <FormItem label="引用区域">
-        <Input v-model:value="address" aria-label="引用区域" placeholder="A1:B3" :disabled="!view || submitting || Boolean(importing)"
-          @compositionstart="composing = true" @compositionend="composing = false" @press-enter="submitFromAddress" />
+        <Input :key="request" v-model:value="address" aria-label="引用区域" placeholder="A1:B3" :disabled="!view || submitting || Boolean(importing)"
+          @compositionstart="ime.start" @compositionend="ime.end" @keydown.esc="ime.blocked($event) && $event.stopPropagation()" @press-enter="submitFromAddress" />
       </FormItem>
     </Form>
     <Alert v-if="error || importError || selected && !selectionAllowed" type="error" show-icon

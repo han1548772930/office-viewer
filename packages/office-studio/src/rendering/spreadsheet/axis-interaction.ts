@@ -96,9 +96,13 @@ export function sheetFreezeDragTarget(geometry: SpreadsheetGeometry, viewport: G
   if (Math.abs(index.offset(boundary + 1) - logical) < Math.abs(logical - index.offset(boundary))) boundary++
   const viewStart = origin + scroll / viewport.zoom
   const first = inFrozen || scroll <= 0 ? frozenFirst : Math.max(frozenFirst, index.locate(viewStart))
-  const last = index.locate(viewStart + Math.max(0, extent - header) / viewport.zoom)
-  boundary = Math.min(index.count - 1, last, Math.max(0, boundary))
-  const count = coordinate <= header || boundary <= first ? 0 : boundary - first
+  // locate() saturates at count - 1 past the data. That slot may belong to a
+  // trailing hidden run, leaving no visible cell in the scrolling pane.
+  const endIndex = index.locate(viewStart + Math.max(0, extent - header) / viewport.zoom)
+  const last = index.nextVisible(endIndex, -1) ?? 0
+  boundary = Math.min(last, Math.max(0, boundary))
+  const count = coordinate <= header || boundary <= first || index.offset(boundary) <= index.offset(first)
+    ? 0 : boundary - first
   const freeze: SheetFreezeView = { rows: geometry.frozenRows - geometry.frozenFirstRow,
     columns: geometry.frozenColumns - geometry.frozenFirstColumn, firstRow: geometry.frozenFirstRow, firstColumn: geometry.frozenFirstColumn }
   if (rows) { freeze.rows = count; freeze.firstRow = count ? first : 0 }

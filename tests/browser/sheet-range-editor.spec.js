@@ -720,3 +720,23 @@ for (const variant of ['classic', 'grid']) test(`${variant} hyperlinks use the a
   assert.deepEqual((await snapshot()).sheets[0].cells['0:0'], before.sheets[0].cells['0:0'])
   assert.deepEqual((await snapshot()).sheets[0].cells['0:2'], before.sheets[0].cells['0:2'])
 })
+
+test('Find All pending navigation yields to a newly focused query in the same task', async () => {
+  await page.evaluate(() => window.rangeEditorFixture.seed('find-workbook'))
+  await select('A1'); await grid().press('Control+f')
+  const panel = page.getByRole('search'), query = panel.getByRole('textbox', { name: '查找', exact: true })
+  await query.fill('alpha')
+  await panel.getByRole('combobox', { name: '查找范围', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('工作簿', { exact: true }).click()
+  await expect(panel).toContainText('2 个匹配项')
+  await panel.getByRole('button', { name: '查找全部', exact: true }).click()
+  const first = panel.getByRole('button', { name: '前表!A1 alpha' })
+  await expect(first).toBeFocused()
+  await query.evaluate(input => {
+    input.ownerDocument.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'End' }))
+    input.focus()
+  })
+  await expect(query).toBeFocused(); await query.fill('new query')
+  await expect(panel.getByRole('region', { name: '查找结果' })).toBeHidden()
+  assert.equal((await history()).undo, 0)
+})

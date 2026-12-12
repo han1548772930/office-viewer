@@ -101,7 +101,7 @@ async function select(address) {
 async function axisMenu(axis, index, label) {
   const point = await page.evaluate(({ axis, index }) => window.axisFixture.point(axis, index), { axis, index })
   await page.mouse.click(point.x, point.y, { button: 'right' })
-  await page.getByRole('menuitem', { name: label, exact: true }).click()
+  await page.getByRole('menuitem').getByText(label, { exact: true }).click()
 }
 
 test('row height dialog preserves the header target, fractional size, shared undo and save/reopen', async () => {
@@ -231,4 +231,37 @@ test('standalone dimensions use the same sparse model and one emitted workbook u
   await dialog('行高').getByRole('button', { name: /^确\s*定$/ }).click()
   await expect(dialog('行高')).toBeHidden(); await expect(grid()).toBeFocused()
   assert.equal(await height(4), 0); assert.equal((await history()).emits, 1)
+})
+
+
+test('axis menu changes the anchored row directly, isolates IME termination and returns to the grid', async () => {
+  await select('C8')
+  const point = await page.evaluate(() => window.axisFixture.point('row', 3))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  const input = page.getByRole('spinbutton', { name: '行高', exact: true })
+  await expect(input).toHaveValue('26')
+  await input.fill('47')
+  await input.evaluate(element => {
+    for (const name of ['compositionstart', 'compositionend']) element.dispatchEvent(new CompositionEvent(name, { bubbles: true }))
+    for (const key of ['Enter', 'Escape']) element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  })
+  await expect(input).toBeVisible(); assert.equal((await history()).undo, 0)
+  await input.press('Enter'); await expect(input).toBeHidden(); await expect(dialog('行高')).toBeHidden()
+  await expect(grid()).toBeFocused(); assert.equal(await height(3), 47); assert.equal(await height(7), 26)
+  await grid().press('Control+z'); assert.equal(await height(3), 26)
+})
+
+test('a clamped menu preview never overwrites an existing fractional column on Enter or Escape', async () => {
+  await axisMenu('column', 1, '列宽')
+  const input = dialog('列宽').getByRole('spinbutton')
+  await input.fill('1050.125'); await input.press('Enter'); await expect(dialog('列宽')).toBeHidden()
+  for (const key of ['Enter', 'Escape']) {
+    const point = await page.evaluate(() => window.axisFixture.point('column', 1))
+    await page.mouse.click(point.x, point.y, { button: 'right' })
+    const inline = page.getByRole('spinbutton', { name: '列宽', exact: true })
+    await expect(inline).toHaveValue('1000')
+    if (key === 'Escape') await inline.fill('92')
+    await inline.press(key); await expect(grid()).toBeFocused()
+    assert.equal(await width(1), 1050.125); assert.equal((await history()).undo, 1)
+  }
 })

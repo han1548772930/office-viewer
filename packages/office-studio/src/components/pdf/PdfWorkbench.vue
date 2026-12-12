@@ -3650,6 +3650,7 @@ defineExpose({ save, saveCopy, focus })
       <PdfOutlineEditDialog :page-labels="sourceInformation?.pageLabels" :request="outlineDialog" :entries="outline" :pages="pages" :busy="outlineBusy" :disabled="!outlineEditEnabled" :error="outlineError"
         @submit="outlineEdit.apply" @close="outlineEdit.close()" @closed="outlineEdit.closed" />
       <PdfRedactionDialog :mode="redactionDialogMode" :pages="pages" :page-id="currentId" :marks="redactionMarks.length"
+        :can-remove-annotations="canEditAnnotations && redactionMarks.some(mark => !mark.region.textSelection)"
         :busy="redactionBusy" :error="redactionError" @range="pageIds => execute(actions.redactPageRange, { pageIds })" @apply="redactions.apply" @close="closeRedactionDialog" @closed="redactionDialogClosed" />
       <WorkbenchExtensionHost :unit-id="unitId" />
     </section>

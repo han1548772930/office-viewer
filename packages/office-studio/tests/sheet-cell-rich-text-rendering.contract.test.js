@@ -153,6 +153,36 @@ describe('cell rich text rendering', () => {
     assert.ok(hitSheetRichTextEditor(scene, 40, 5) > 0)
   })
 
+  test('a selection starting on a shared wrap offset paints only the following visual row', () => {
+    const cell = { value: 'abcd', rawValue: 'abcd', wrapStrategy: 'wrap', richText: [{ text: 'abcd', fontSize: 9 }] }
+    const area = { ...rect, width: 24 }
+    for (const selection of [{ start: 2, end: 3 }, { start: 3, end: 2 }]) {
+      const scene = createSheetRichTextEditorScene(cell, area, area, 1, selection, appearance)
+      const marks = scene.commands.filter(item => item.kind === 'rect' && item.fill === appearance.selectionColor)
+      assert.equal(marks.length, 1); assert.equal(marks[0].y, scene.lines[1].top)
+    }
+  })
+
+  test('CRLF interiors choose the adjacent caret by affinity and keep hard-break selection visible', () => {
+    const value = 'A\r\nB\r\nC', cell = { value, rawValue: value, richText: [{ text: value, fontSize: 9 }] }
+    const scene = createSheetRichTextEditorScene(cell, rect, rect, 1, { start: 1, end: 3 }, appearance)
+    const marks = scene.commands.filter(item => item.kind === 'rect' && item.fill === appearance.selectionColor)
+    assert.equal(marks.length, 1); assert.equal(marks[0].x, scene.lines[0].xAt(1))
+    assert.equal(sheetRichTextEditorCaret(scene, 2, 'upstream').lineIndex, 0)
+    assert.equal(sheetRichTextEditorCaret(scene, 2, 'downstream').lineIndex, 1)
+    assert.equal(sheetRichTextEditorCaret(scene, -1).lineIndex, 0)
+    assert.equal(sheetRichTextEditorCaret(scene, NaN), undefined)
+  })
+
+  test('native offsets inside an emoji do not paint half a cluster or place a caret in a surrogate pair', () => {
+    const value = 'A🌿B', cell = { value, rawValue: value, richText: [{ text: value, fontSize: 9 }] }
+    const scene = createSheetRichTextEditorScene(cell, rect, rect, 1, { start: 2, end: 3 }, appearance)
+    const line = scene.lines[0], mark = scene.commands.find(item => item.kind === 'rect' && item.fill === appearance.selectionColor)
+    assert.equal(mark.x, line.xAt(1)); assert.equal(mark.width, line.xAt(3) - line.xAt(1))
+    assert.equal(sheetRichTextEditorCaret(scene, 2, 'upstream').x, line.xAt(1))
+    assert.equal(sheetRichTextEditorCaret(scene, 2, 'downstream').x, line.xAt(3))
+  })
+
   test('wrapped boundaries keep distinct visual caret rows for one native UTF-16 offset', () => {
     const cell = { value: 'abcd', rawValue: 'abcd', wrapStrategy: 'wrap', richText: [{ text: 'abcd', fontSize: 9 }] }
     const area = { ...rect, width: 24 }, scene = createSheetRichTextEditorScene(cell, area, area, 1, { start: 2, end: 2 }, appearance)

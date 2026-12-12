@@ -4,7 +4,7 @@ import { assertDocumentBookmarks, assertDocumentBookmarkParagraphRange, document
 import { documentTextFieldParagraphs, documentTextFieldRanges } from '../model/document-text-fields'
 import { documentBlockChildContainers, validateDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { sanitizeDocumentClipboardSources } from './document-clipboard-source'
-import { tableForBlock, type DocumentRun } from '../model/document-model'
+import { isDocumentCellTextDirection, tableForBlock, type DocumentRun } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentImageAtom } from '../images/document-image-atom'
 import { normalizeDocumentImage } from '../images/document-image-model'
@@ -30,6 +30,15 @@ function assertJson(value: unknown): void {
     ancestors.delete(entry)
   }
   visit(value, 0)
+}
+
+function assertClipboardCellText(style: unknown): void {
+  if (!record(style) || style.textDirection !== undefined && !isDocumentCellTextDirection(style.textDirection)) {
+    throw new TypeError('Office 剪贴板单元格文字方向无效。')
+  }
+  for (const key of ['tcHideMark', 'tcFitText', 'noWrap']) {
+    if (style[key] !== undefined && typeof style[key] !== 'boolean') throw new TypeError('Office 剪贴板单元格文字开关无效。')
+  }
 }
 
 function assertRunStyle(value: Record<string, unknown>): void {
@@ -80,7 +89,12 @@ export function assertDocumentRichClipboardBlocks(value: unknown): asserts value
       }
       validateDocumentStructuredBlock(candidate as unknown as DocumentBlock)
       const table = tableForBlock(candidate as unknown as DocumentBlock)
-      if (table) documentTableGrid(table)
+      if (table) for (const { cell } of documentTableGrid(table).anchors) {
+        assertClipboardCellText(cell.style)
+        for (const part of cell.mergeOrigin?.cells ?? []) {
+          if (part.appearance !== undefined) assertClipboardCellText(part.appearance)
+        }
+      }
       for (const children of documentBlockChildContainers(candidate as unknown as DocumentBlock)) visit(children, depth + 1)
     }
   }

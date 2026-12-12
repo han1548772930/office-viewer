@@ -50,6 +50,24 @@ export function sheetFillSessionIsCurrent(session: Pick<SheetFillSession, 'unitI
 export const useSheetFillStore = defineStore('sheet-auto-fill', () => {
   const sessions = shallowRef<ReadonlyMap<string, SheetFillSession>>(new Map())
   const results = shallowRef<ReadonlyMap<string, SheetAutoFillResult>>(new Map())
+  // A view can change while a fill is publishing, when the old history
+  // receipt has already been discarded and the new one is not available yet.
+  const publications = new Map<string, { sheetId: string; userId: string }>()
+  function beginPublication(unitId: string, sheetId: string, userId: string): () => boolean {
+    const owner = { sheetId, userId }
+    publications.set(unitId, owner)
+    return () => publications.get(unitId) === owner
+  }
+  function captureViewExit(unitId: string, sheetId: string, userId: string): () => void {
+    const session = sessions.value.get(unitId), publication = publications.get(unitId)
+    return () => {
+      if (publication?.sheetId === sheetId && publication.userId === userId && publications.get(unitId) === publication) {
+        publications.delete(unitId)
+      }
+      // Synchronous view listeners can already have published another fill.
+      if (session?.sheetId === sheetId && session.userId === userId && sessions.value.get(unitId) === session) clearSession(unitId)
+    }
+  }
   function getSession(unitId: string): SheetFillSession | undefined {
     const session = sessions.value.get(unitId)
     return session ? cloneModel(session) : undefined
@@ -74,9 +92,10 @@ export const useSheetFillStore = defineStore('sheet-auto-fill', () => {
     const next = new Map(sessions.value); next.delete(unitId); sessions.value = next
   }
   function clear(unitId?: string): void {
-    if (unitId === undefined) { sessions.value = new Map(); results.value = new Map(); return }
+    if (unitId === undefined) { publications.clear(); sessions.value = new Map(); results.value = new Map(); return }
+    publications.delete(unitId)
     const next = new Map(sessions.value); next.delete(unitId); sessions.value = next
     const attempts = new Map(results.value); attempts.delete(unitId); results.value = attempts
   }
-  return { getSession, getView, setSession, getResult, setResult, clearSession, clear }
+  return { beginPublication, captureViewExit, getSession, getView, setSession, getResult, setResult, clearSession, clear }
 })

@@ -1,0 +1,34 @@
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
+
+const fixture = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-selection-input.html', import.meta.url))
+
+test('the name box filters, cancels, distinguishes scopes and reveals the selected range', async ({ page }) => {
+  await page.goto('/@fs/' + fixture.replaceAll('\\', '/') + '?formulaReference')
+  const input = page.getByRole('textbox', { name: '名称框', exact: true })
+  await expect(input).toBeVisible()
+  await page.evaluate(() => window.selectionInputFixture.seed({ definedNames: [
+    { name: 'Budget', id: 'global', formulaOrRefString: "='O''Neil Data'!$C$4:$D$6" },
+    { name: 'Budget', id: 'local', localSheetId: 0, refersTo: 'First!$B$2' },
+    { name: 'OtherName', refersTo: 'First!$F$7' },
+    { name: 'BudgetPrivate', hidden: true, refersTo: 'First!$G$8' },
+  ] }))
+  const list = page.getByTestId('sheet-name-list')
+  await input.fill('uDg')
+  await expect(list.getByRole('button')).toHaveCount(2)
+  await input.press('Escape')
+  await expect(list).toBeHidden()
+  await expect(input).toHaveValue('A1')
+  await input.fill('bUdGeT')
+  await input.press('Enter')
+  await expect(input).toHaveValue('Budget')
+  await expect.poll(() => page.evaluate(() => window.selectionInputFixture.selection().key)).toBe('B2')
+  await page.getByRole('button', { name: '定义名称', exact: true }).click()
+  await expect(list.getByRole('button')).toHaveCount(3)
+  await list.getByRole('button').filter({ hasText: "O''Neil Data" }).click()
+  await expect(page.getByRole('tab', { name: "O'Neil Data", exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(() => page.evaluate(() => window.selectionInputFixture.selection().key)).toBe('C4')
+  await expect(input).toHaveValue('Budget')
+  await expect(page.getByRole('grid', { name: '工作表画布' })).toBeFocused()
+  expect((await page.evaluate(() => window.selectionInputFixture.history())).undo).toBe(0)
+})

@@ -107,7 +107,6 @@ import { captureSlicerCanvasGesture, canResumeSlicerCanvasGesture, slicerCanvasG
 import { slicerControlPaneLayouts, slicerControlTabIndex, type SlicerControlPaneLayout } from '../../features/slicer/slicer-control-overlay.ts'
 import SlicerControlOverlay from './SlicerControlOverlay.vue'
 import { resolveSlicerRenderProfile, type SlicerRenderProfile } from '../../features/slicer/slicer-style-rendering.ts'
-import { sheetRowHeight, sheetColumnWidth } from '../../domain/sheet-axis.ts'
 import SheetContextMenu from './SheetContextMenu.vue'
 import SheetFillOptions from './SheetFillOptions.vue'
 import { sheetContextMenuFeatureSearchContext, sheetContextMenuSelectionHit, sheetContextStructureTarget, type SheetCellNoteMenuLocks, type SheetContextMenuContext } from './sheet-context-menu.ts'
@@ -140,6 +139,8 @@ import type { SheetDrawingCommandInput } from '../../api/sheet-drawing-commands.
 import SheetValidationCellControl from './SheetValidationCellControl.vue'
 import type { SheetValidationCellEntry, SheetValidationCellPopup } from './use-sheet-validation-cell.ts'
 import type { SheetValidationDropdownUiOptions } from '../../features/sheet-validation/validation-dropdown-ui.ts'
+import { sheetNotePreviewRect, sheetNoteSelectionKey } from '../../rendering/spreadsheet/note-layout.ts'
+import { useSheetNotePreview } from './use-sheet-note-preview.ts'
 import { sheetValidationCellControlRect, sheetValidationCellVisibleRect } from '../../rendering/spreadsheet/validation-cell-layout.ts'
 import SheetCheckboxValidationOverlay from './SheetCheckboxValidationOverlay.vue'
 import type { SheetCheckboxCellEntry } from './use-sheet-validation-checkbox.ts'
@@ -149,7 +150,7 @@ import type { SheetValidationFeedbackReader } from '../../features/sheet-validat
 import type { SheetValidationTagOptionsReader } from '../../features/sheet-validation/validation-cell-options.ts'
 import { sheetCanvasReadOnlyEventAllowed } from './sheet-canvas-read-only.ts'
 import { effectiveFormulaHyperlink, effectiveFormulaImage, formulaImageCellId, readFormulaPresentation } from '../../features/formula/formula-presentation.ts'
-import { formulaSpillEditorKey } from '../../features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { activeArrayFormulaRange, formulaSpillEditorKey } from '../../features/sheet-workbench/sheet-formula-spill-protection.ts'
 
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
@@ -554,12 +555,20 @@ const cellPaint = computed(() => {
   fontRevision.value
   if (!geometry.value.page) return createSpreadsheetCellPaint(geometry.value, viewport.value, preparedCellPaintOptions.value)
 })
+const arrayFormulaRange = computed(() => {
+  if (geometry.value.page || props.selectedDrawingRefs?.length || props.selectedImageId || props.selectedSlicerId) return
+  const user = props.currentUserId ?? 'local-user'
+  if (!canViewWorksheetProtection(props.sheet, user)) return
+  const range = activeArrayFormulaRange(props.sheet, props.selectedKey)
+  if (range && canViewProtectedRanges(props.sheet, [range], user)) return sheetClipboardGridRange(range)
+})
 const sceneLayers = computed(() => {
   const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
     ...preparedCellPaintOptions.value,
     chartPageTheme: { canvas: token.value.colorBgLayout, paper: token.value.colorBgContainer, border: token.value.colorBorder },
     activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, activeRangeIndex: props.activeRangeIndex, fillPreviewRange: fillPreview.value,
+    arrayFormulaRange: arrayFormulaRange.value,
     protectionPreviewRanges: !props.editingKey && props.protectionPreview?.length && canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
       && canViewProtectedRanges(props.sheet, props.protectionPreview, props.currentUserId ?? 'local-user')
       ? props.protectionPreview.map(sheetClipboardGridRange) : undefined,
@@ -791,19 +800,41 @@ function canViewCellNote(row: number, column: number): boolean {
     startRow: merge?.startRow ?? row, endRow: merge?.endRow ?? row, startCol: merge?.startColumn ?? column, endCol: merge?.endColumn ?? column,
   }], user)
 }
-const noteTooltips = computed(() => {
-  if ((!cellNotesByAddress.value.size && !cellThreadsByAddress.value.size) || props.editingKey || composing.value) return []
+const notePreview = useSheetNotePreview(() => {
+  if (geometry.value.page || props.selectedDrawingRefs?.length || props.selectedImageId || props.selectedSlicerId
+    || !props.selectedRanges?.length && props.selectedRange.length > 1) return
+  return sheetNoteSelectionKey(geometry.value, props.selectedKey, props.selectedRanges?.[props.activeRangeIndex ?? 0])
+}, () => hoveredNoteAddress.value, key => {
+  const cell = parseAddress(key)
+  return !!cell && !!cellNotesByAddress.value.get(key)?.some(note => !note.visible) && canViewCellNote(cell.row, cell.column)
+})
+watch([() => props.sheet.id, () => props.workbookId, () => props.currentUserId, () => props.editingKey, composing], () => {
+  hoveredNoteAddress.value = undefined
+  notePreview.reset()
+}, { flush: 'sync' })
+watch([() => viewport.value.scrollTop, () => viewport.value.scrollLeft, () => viewport.value.zoom], () => {
+  hoveredNoteAddress.value = undefined
+}, { flush: 'sync' })
+const notePreviews = computed(() => {
+  if (!cellNotesByAddress.value.size || props.editingKey || composing.value || geometry.value.page) return []
+  const activeKey = notePreview.temporary.value ?? notePreview.selected.value
   return validationCellPositions.value.flatMap(({ row, column }) => {
-    const key = cellAddress(row, column), hovered = key === hoveredNoteAddress.value, notes = cellNotesByAddress.value.get(key)
-    const note = notes?.find(item => item.visible) ?? (hovered ? notes?.[0] : undefined)
-    const threads = hovered ? cellThreadsByAddress.value.get(key) : undefined
-    const thread = threads?.find(item => !item.resolved) ?? threads?.[0]
-    if ((!note && !thread) || !canViewCellNote(row, column)) return []
-    const rect = sheetValidationCellVisibleRect(geometry.value, viewport.value, key)
-    return rect ? [{ key, note, thread, style: { left: `${rect.x + rect.width - 4}px`, top: `${rect.y}px` } }] : []
+    const key = cellAddress(row, column), notes = cellNotesByAddress.value.get(key)
+    const note = notes?.find(item => item.visible) ?? (activeKey === key ? notes?.[0] : undefined)
+    if (!note || !canViewCellNote(row, column)) return []
+    const rect = sheetNotePreviewRect(geometry.value, viewport.value, key)
+    return rect ? [{ key, note, style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } }] : []
   })
 })
-watch([() => props.sheet.id, () => props.workbookId, () => props.currentUserId, () => viewport.value.scrollTop, () => viewport.value.scrollLeft], () => { hoveredNoteAddress.value = undefined })
+const threadTooltip = computed(() => {
+  const key = hoveredNoteAddress.value
+  if (!key || props.editingKey || composing.value) return
+  const threads = cellThreadsByAddress.value.get(key), cell = parseAddress(key)
+  const thread = threads?.find(item => !item.resolved) ?? threads?.[0]
+  if (!thread || !cell || !canViewCellNote(cell.row, cell.column)) return
+  const rect = sheetValidationCellVisibleRect(geometry.value, viewport.value, key)
+  if (rect) return { key, thread, style: { left: `${rect.x + rect.width - 4}px`, top: `${rect.y}px` } }
+})
 const validationFeedbackCells = computed(() => props.validationFeedback?.(validationCellPositions.value) ?? new Map())
 const validationTagOptionCells = computed(() => props.validationTagOptions?.(validationCellPositions.value) ?? new Map())
 const selectedValidationFeedback = computed(() => {
@@ -1340,6 +1371,7 @@ const contextSelection = computed(() => {
   const ranges = props.selectedRanges ?? []
   return ranges[props.activeRangeIndex ?? ranges.length - 1] ?? ranges.at(-1)
 })
+import { sheetRowHeight as menuRowHeight, sheetColumnWidth as menuColumnWidth } from '../../domain/sheet-axis.ts'
 function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   const userId = props.currentUserId ?? 'local-user'
   const selectedRanges = props.selectedRanges ?? []
@@ -1413,8 +1445,8 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   return { ...structure, readOnly: props.readOnly, canEditView: canEditWorksheetProtection(props.sheet, userId), clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
     sort: props.sort, pivotTableInsert,
     axisDimension: hit.kind === 'row' || hit.kind === 'column' ? {
-      size: hit.kind === 'row' ? sheetRowHeight(props.sheet, inside ? parseAddress(props.selectedKey)?.row ?? hit.row : hit.row)
-        : sheetColumnWidth(props.sheet, inside ? parseAddress(props.selectedKey)?.column ?? hit.column : hit.column),
+      size: hit.kind === 'row' ? menuRowHeight(props.sheet, inside ? parseAddress(props.selectedKey)?.row ?? hit.row : hit.row)
+        : menuColumnWidth(props.sheet, inside ? parseAddress(props.selectedKey)?.column ?? hit.column : hit.column),
       disabled: !canEditSheet || !!props.editingKey || composing.value || !!props.sheet.chartSheet
         || !canEditProtectedRanges(props.sheet, hit.kind === 'row' ? rowRanges : columnRanges, userId),
       params: { unitId: props.workbookId, expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration,
@@ -3046,8 +3078,10 @@ function onShapeHandleFocusOut(event: FocusEvent): void {
 function onWheel(event: WheelEvent) {
   if (!active || event.defaultPrevented || officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target instanceof Element ? event.target : undefined
+  const preview = target?.closest('.cell-note-preview')
+  if (preview?.contains(preview.ownerDocument.activeElement)) return
   if (active && event.ctrlKey && !props.editingKey && root.value?.contains(document.activeElement)
-    && !target?.closest('input, textarea, [role="slider"]')) {
+    && (preview || !target?.closest('input, textarea, [role="slider"]'))) {
     event.preventDefault()
     const next = sheetZoomPercent(sheetWheelZoomRatio(props.zoom / 100, event))
     if (next !== props.zoom) emit('zoom', next)
@@ -3060,8 +3094,8 @@ function onWheel(event: WheelEvent) {
       editorScroll.value.top + (event.shiftKey ? 0 : event.deltaY * scale))
     return
   }
-  if (target?.closest('input, textarea')) return
-  if (!props.readOnly && (props.drawingScene?.objects.length || props.slicers?.length)) {
+  if (!preview && target?.closest('input, textarea')) return
+  if (!preview && !props.readOnly && (props.drawingScene?.objects.length || props.slicers?.length)) {
     const position = point(event), drawingHit = drawingCanvas.pick(position)
     if (drawingHit?.leaf.kind === 'chart') emitChartEvent(event, drawingHit)
     else if (props.slicers?.length) {
@@ -3071,7 +3105,7 @@ function onWheel(event: WheelEvent) {
     }
   }
   const scroll = scroller.value
-  if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !scroll.contains(target)) return
+  if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !preview && !scroll.contains(target)) return
   // Scroll in DOM viewport pixels; native scrollbar drags still reach onScroll.
   const mode = event.deltaMode
   const scaleX = mode === 1 ? 24 : mode === 2 ? viewport.value.width : 1
@@ -3779,13 +3813,17 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
       :composing="composing" :dismiss="dismissValidationPrompt" />
     <SheetValidationFeedbackPopup v-if="hoveredValidationPosition && hoveredValidationFeedback" :key="`invalid:${hoveredValidationFeedback.key}`"
       :feedback="hoveredValidationFeedback" :position="hoveredValidationPosition" mode="invalid" :input-owner="validationInputOwner ?? ''" :composing="composing" />
-    <Tooltip v-for="{ key, note, thread, style } in noteTooltips" :key="`note:${key}`" :open="true" placement="rightTop">
+    <div v-for="{ key, note, style } in notePreviews" :key="`note:${sheet.id}:${key}`" class="cell-note-preview" :style="style"
+      :data-sheet-note="key" :data-pinned="note.visible" @pointerdown.stop @pointermove.stop @pointerup.stop @dblclick.stop @contextmenu.stop
+      @keydown.stop @keyup.stop @copy.stop @cut.stop @paste.stop>
+      <Input.TextArea :aria-label="`批注 ${key}`" :title="note.author || undefined" :value="note.text" read-only />
+    </div>
+    <Tooltip v-if="threadTooltip" :key="`thread:${threadTooltip.key}`" :open="true" placement="rightTop">
       <template #title><div class="cell-note-tooltip">
-        <template v-if="thread"><strong>{{ thread.root.author.displayName }}{{ thread.resolved ? ' · 已解决' : '' }}</strong>
-          <div>{{ thread.root.text.slice(0, 320) }}{{ thread.root.text.length > 320 ? '…' : '' }}</div></template>
-        <template v-if="note"><strong v-if="note.author">{{ note.author }}</strong><div>{{ note.text }}</div></template>
+        <strong>{{ threadTooltip.thread.root.author.displayName }}{{ threadTooltip.thread.resolved ? ' · 已解决' : '' }}</strong>
+        <div>{{ threadTooltip.thread.root.text.slice(0, 320) }}{{ threadTooltip.thread.root.text.length > 320 ? '…' : '' }}</div>
       </div></template>
-      <span class="cell-note-anchor" :style="style" aria-hidden="true" />
+      <span class="cell-note-anchor" :style="threadTooltip.style" aria-hidden="true" />
     </Tooltip>
     <AutoComplete v-if="!readOnly && editingKey" :key="editSessionId ?? editingKey" ref="input" class="canvas-cell-input" :style="editStyle" :styles="editInputStyles" variant="borderless" :value="editValue" :options="(validationOptions ?? []).map(value => ({ value, label: value }))" aria-label="单元格编辑" @change="onEditValueChange" @select="onAutoCompleteSelect" @blur="onEditorBlur" @keydown.stop="onInputKeydown">
       <Input.TextArea v-if="useMultilineEditor" :rows="1" :auto-size="false" :change-on-composing="true" :styles="editTextAreaStyles" :wrap="sheetCellWrapStrategy(editedCell) === 'wrap' ? 'soft' : 'off'" variant="borderless" spellcheck="false" aria-label="单元格编辑" @change="onTextAreaChange" />
@@ -3857,6 +3895,9 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
 .rich-text-editor-active :deep(.canvas-cell-input input::selection), .rich-text-editor-active :deep(.canvas-cell-input textarea::selection) { color: transparent; background: transparent; }
 .canvas-cell-fill-handle { position: absolute; z-index: 4; box-sizing: border-box; border: 1px solid var(--sheet-canvas-background); background: var(--sheet-canvas-primary); pointer-events: auto; cursor: crosshair; touch-action: none; }
 .sheet-validation-checkbox-error { position: absolute; z-index: 6; left: 12px; right: 12px; bottom: 12px; }
+.cell-note-preview { position: absolute; z-index: 3; box-sizing: border-box; user-select: text; touch-action: auto; }
+.cell-note-preview :deep(textarea) { display: block; width: 100%; height: 100%; resize: none; overflow: auto; overscroll-behavior: contain;
+  background: v-bind('token.colorBgContainer'); color: v-bind('token.colorText'); box-shadow: v-bind('token.boxShadowSecondary'); }
 .cell-note-anchor { position: absolute; width: 4px; height: 4px; pointer-events: none; }
 .cell-note-tooltip { max-width: 260px; max-height: 220px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fill-handle-hovered :deep(.canvas-cell-input input), .fill-handle-hovered :deep(.canvas-cell-input textarea) { cursor: crosshair; }

@@ -2,6 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watch, watchPostEffect } from 'vue'
 import { Alert, Button, Card, Form, FormItem, Input, InputNumber, Menu, Select, Tooltip, theme } from 'antdv-next'
 import type { MenuInfo, MenuRef } from 'antdv-next'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import { X } from 'lucide-vue-next'
 import { previewCustomNumberFormat, validateCustomNumberFormat } from '../../features/sheet-workbench/custom-number-format.ts'
 import { renderSheetNumberFormat } from '../../features/sheet-workbench/number-format-render.ts'
@@ -31,7 +32,26 @@ const { token } = theme.useToken()
 const themeStyle = computed(() => ({ '--numfmt-border': token.value.colorBorderSecondary, '--numfmt-secondary': token.value.colorTextSecondary }))
 const preferences = ref<SheetNumberFormatPreferences>({ history: [], currencies: [] })
 const draft = ref(createSheetNumberFormatDraft('', locale.value, region.value, []))
-const pristine = ref(true), composing = ref(false)
+const pristine = ref(true)
+const ime = useSheetMenuComposition()
+const { composing } = ime
+const draftGeneration = ref(0)
+let pendingBlur = false
+function resetCustomInput() {
+  pendingBlur = false
+  ime.reset()
+  draftGeneration.value++
+}
+function previewCustomBlur() {
+  if (draft.value.category !== 'custom' || editingDisabled.value) return
+  if (composing.value) { pendingBlur = true; return }
+  publishPreview()
+}
+watch(composing, active => {
+  if (active || !pendingBlur) return
+  pendingBlur = false
+  previewCustomBlur()
+})
 const closeButton = ref<{ $el: HTMLElement }>()
 const fieldId = `sheet-number-format-${useId()}`
 const negativeMenu = ref<MenuRef>(), dateMenu = ref<MenuRef>(), customMenu = ref<MenuRef>()
@@ -85,11 +105,12 @@ function publishPreview(): void {
   emit('preview', validation.value.pattern)
 }
 function onCustomPatternEnter(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing.value) return
+  if (event.defaultPrevented || ime.blocked(event)) return
   publishPreview()
 }
 function changeCategory(value: unknown): void {
   if (editingDisabled.value || !isSheetNumberFormatCategory(value)) return
+  resetCustomInput()
   draft.value = createSheetNumberFormatDraft(props.currentPattern, locale.value, region.value, preferences.value.currencies, value)
   pristine.value = false
   publishPreview()
@@ -123,6 +144,7 @@ function choosePattern({ key }: MenuInfo): void {
   const selected = String(key)
   const options = draft.value.category === 'date' ? dateOptions.value : draft.value.category === 'custom' ? customOptions.value : []
   if (!options.some(option => option.key === selected)) return
+  if (draft.value.category === 'custom' && composing.value) resetCustomInput()
   draft.value.pattern = selected
   pristine.value = false
   publishPreview()
@@ -136,11 +158,12 @@ function changeCustomPattern(value: string): void {
 function close(): void {
   if (applying.value) return
   invalidateApplication()
+  resetCustomInput()
   emit('preview', undefined)
   emit('update:open', false)
 }
 function onKeydown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing.value) return
+  if (event.defaultPrevented || ime.blocked(event)) return
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
 }
 function apply(): void {
@@ -169,7 +192,7 @@ watch([() => props.open, () => props.currentPattern, () => props.selectionKey], 
   let active = true
   onCleanup(() => { active = false })
   emit('preview', undefined)
-  composing.value = false
+  resetCustomInput()
   if (!open) return
   storageFailed.value = false
   applicationFailed.value = false
@@ -181,8 +204,12 @@ watch([() => props.open, () => props.currentPattern, () => props.selectionKey], 
   await nextTick()
   if (active && props.open) closeButton.value?.$el?.focus({ preventScroll: true })
 }, { immediate: true, flush: 'sync' })
-watch(() => props.disabled, disabled => { if (disabled) { invalidateApplication(); emit('preview', undefined) } }, { flush: 'sync' })
-onBeforeUnmount(invalidateApplication)
+watch(() => props.disabled, disabled => { if (disabled) { invalidateApplication(); resetCustomInput(); emit('preview', undefined) } }, { flush: 'sync' })
+onBeforeUnmount(() => {
+  pendingBlur = false
+  invalidateApplication()
+  if (props.open) emit('preview', undefined)
+})
 </script>
 
 <template>
@@ -210,8 +237,8 @@ onBeforeUnmount(invalidateApplication)
         </FormItem>
         <template v-if="draft.category === 'custom'">
           <FormItem :label="t('sheet.number-format.custom', '自定义格式')" :html-for="`${fieldId}-custom`" :validate-status="validation.error ? 'error' : undefined" :help="validation.error || undefined">
-            <Input :id="`${fieldId}-custom`" :value="draft.pattern || (pristine ? currentPattern : '')" :disabled="editingDisabled" :maxlength="255" :aria-label="t('sheet.number-format.pattern-aria', '自定义数字格式代码')"
-              @update:value="changeCustomPattern" @blur="publishPreview" @press-enter="onCustomPatternEnter" @compositionstart="composing = true" @compositionend="composing = false" />
+            <Input :key="draftGeneration" :id="`${fieldId}-custom`" :value="draft.pattern || (pristine ? currentPattern : '')" :disabled="editingDisabled" :maxlength="255" :aria-label="t('sheet.number-format.pattern-aria', '自定义数字格式代码')"
+              @update:value="changeCustomPattern" @blur="previewCustomBlur" @press-enter="onCustomPatternEnter" @compositionstart="ime.start" @compositionend="ime.end" />
           </FormItem>
           <Menu ref="customMenu" class="number-format-options number-format-custom-options" :items="customOptions" :selected-keys="[draft.pattern]" :aria-label="t('sheet.number-format.custom', '自定义格式')" @click="choosePattern" />
         </template>

@@ -3,6 +3,7 @@
 mod hidden_layers;
 pub(crate) mod protection;
 pub(crate) mod redaction;
+mod redaction_annotations;
 pub(crate) mod redaction_images;
 pub(crate) mod redaction_xobjects;
 pub(crate) mod sanitize;

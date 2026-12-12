@@ -93,3 +93,30 @@ test('the unfrozen auxiliary band and its hit area end at the grid, including at
   assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 310, y: row + .5 }), undefined)
   assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: viewport.width, y: row }), undefined)
 })
+
+test('a hidden tail cannot absorb the only visible scrolling slot in a short worksheet', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ rowCount: 8, columnCount: 7, hiddenRows: [5, 6, 7], hiddenColumns: [3, 4, 5, 6] }))
+  const viewport = view({ zoom: .75 })
+  const row = sheetFreezeDragTarget(geometry, viewport, 'row', { x: 100, y: 900 })
+  const column = sheetFreezeDragTarget(geometry, viewport, 'column', { x: 1000, y: 100 })
+  assert.equal(row.freeze.rows, 4)
+  assert.equal(row.position, geometry.headerHeight + 4 * 25 * .75)
+  assert.equal(column.freeze.columns, 2)
+  assert.equal(column.position, geometry.headerWidth + 2 * 80 * .75)
+  const single = new SpreadsheetGeometry(sheet({ rowCount: 4, hiddenRows: [0, 1, 3] }))
+  const canceled = sheetFreezeDragTarget(single, viewport, 'row', { x: 80, y: 480 })
+  assert.equal(canceled.freeze.rows, 0)
+  assert.equal(canceled.position, single.headerHeight)
+})
+
+test('fractional scroll preserves the near edge of an exact midpoint and snaps just beyond it', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ rowHeights: { 2: 38 } }))
+  const viewport = view({ zoom: 1.25, scrollTop: 32.5 })
+  const y = geometry.headerHeight + (50 + 19) * viewport.zoom - viewport.scrollTop
+  const before = sheetFreezeDragTarget(geometry, viewport, 'row', { x: 80, y })
+  const after = sheetFreezeDragTarget(geometry, viewport, 'row', { x: 80, y: y + .125 })
+  assert.equal(before.freeze.firstRow, 1)
+  assert.equal(before.freeze.rows, 1)
+  assert.equal(after.freeze.rows, 2)
+  assert.equal(after.position - before.position, 38 * viewport.zoom)
+})

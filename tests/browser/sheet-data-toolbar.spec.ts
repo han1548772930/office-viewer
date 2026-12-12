@@ -2541,3 +2541,45 @@ test('frozen table header keeps its popup attached through horizontal and vertic
   await expect(panel.getByRole('checkbox', { name: 'West' })).not.toBeChecked()
   await expect.poll(async () => (await panel.boundingBox())?.x).toBe(initial!.x)
 })
+
+test('filter only replaces the draft and waits for explicit apply', async ({ page }) => {
+  await seed(page)
+  const panel = await open(page, '筛选'), history = await historyState(page), before = await snapshot(page)
+  const east = panel.getByRole('checkbox', { name: '东', exact: true })
+  await east.hover()
+  await panel.getByRole('button', { name: '仅筛选 东', exact: true }).click()
+  await expect(east).toBeChecked()
+  await expect(panel.getByRole('checkbox', { name: '西', exact: true })).not.toBeChecked()
+  expect(await snapshot(page)).toEqual(before)
+  expect(await historyState(page)).toEqual(history)
+  await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.filteredRows).toEqual([2, 4])
+  expect((await historyState(page)).undo).toBe(history.undo + 1)
+})
+
+test('custom sort priority cancels on Escape and moves whole rules with pointer and keyboard', async ({ page }) => {
+  await seed(page)
+  const panel = await open(page, '自定义排序'), history = await historyState(page)
+  await panel.getByRole('button', { name: '添加排序条件', exact: true }).click()
+  await option(page, panel.getByRole('combobox', { name: /排序方向 2/ }), '降序')
+  const grips = panel.getByRole('button', { name: /^拖动排序条件/ }), rows = panel.locator('.data-sort-key')
+  const drag = async () => {
+    const first = (await grips.first().boundingBox())!, last = (await grips.last().boundingBox())!
+    await page.mouse.move(last.x + 5, last.y + 5); await page.mouse.down()
+    await page.mouse.move(first.x + 5, first.y + 5, { steps: 5 })
+  }
+  await drag(); await page.keyboard.press('Escape'); await page.mouse.up()
+  await expect(rows.first()).toContainText('升序')
+  await drag(); await page.mouse.up()
+  await expect(rows.first()).toContainText('降序')
+  await grips.first().press('ArrowDown'); await expect(grips.last()).toBeFocused()
+  await expect(rows.last()).toContainText('降序')
+  await grips.last().press('ArrowUp'); await expect(grips.first()).toBeFocused()
+  expect(await historyState(page)).toEqual(history)
+  await panel.getByRole('button', { name: '应用排序', exact: true }).click()
+  await expect.poll(async () => {
+    const cells = (await snapshot(page)).sheets[0]!.cells
+    return [1, 2, 3, 4].map(row => cells[`${row}:2`]?.value)
+  }).toEqual(['d', 'c', 'b', 'a'])
+  expect((await historyState(page)).undo).toBe(history.undo + 1)
+})

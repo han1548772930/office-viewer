@@ -12,6 +12,7 @@ import { QUICK_CONDITIONAL_DATA_BAR, type ConditionalFormatPanelInitialType } fr
 import { conditionalIconPresets } from '../../features/conditional-formatting/conditional-icon-presets.ts'
 import { conditionalIconSequence, createConditionalIconConfig, validateConditionalIconConfig, validateConditionalThreshold } from '../../features/conditional-formatting/icon-set-config.ts';
 import SheetConditionalFormulaInput from './SheetConditionalFormulaInput.vue'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import type { ConditionalOperandSession } from '../../features/sheet-workbench/sheet-conditional-operand.ts'
 import ConditionalIcon from './ConditionalIcon.vue'
 import ConditionalThresholdInput from './ConditionalThresholdInput.vue'
@@ -76,7 +77,8 @@ const stopIfTrue = ref(false)
 const error = ref('')
 const localRules = ref<SheetConditionalFormatRule[]>([])
 const ruleListScope = ref<ConditionalFormatRuleListScope>('worksheet')
-const composing = ref(false), hoveredId = ref(''), focusedId = ref(''), draggedId = ref(''), dropTargetId = ref('')
+const ime = useSheetMenuComposition(), composing = ime.composing
+const hoveredId = ref(''), focusedId = ref(''), draggedId = ref(''), dropTargetId = ref('')
 const actionsDisabled = computed(() => Boolean(props.disabled || composing.value || rangePickerOpen.value))
 const scopedRules = computed(() => conditionalFormatRuleListForScope(localRules.value, ruleListScope.value, props.selectionRanges?.at(-1)))
 const visibleRules = computed(() => scopedRules.value.filter(rule => props.canEditRule?.(rule) ?? true))
@@ -155,7 +157,7 @@ function resetConditionInputs() {
 watch([ruleType, highlightSubtype], resetConditionInputs, { flush: 'sync' })
 
 watch(() => props.open, open => {
-  composing.value = false; hoveredId.value = ''; focusedId.value = ''; clearDrag()
+  ime.reset(); hoveredId.value = ''; focusedId.value = ''; clearDrag()
   rangePickerOpen.value = false
   emit('preview', [])
   if (!open) return
@@ -396,7 +398,7 @@ function closePanel(): void {
   emit('closed')
 }
 function guardCompositionKey(event: KeyboardEvent): void {
-  if ((composing.value || event.isComposing || event.keyCode === 229) && ['Enter', 'Escape'].includes(event.key)) event.stopPropagation()
+  if (ime.blocked(event) && ['Enter', 'Escape'].includes(event.key)) event.stopPropagation()
 }
 function panelKeydown(event: KeyboardEvent): void {
   event.stopPropagation()
@@ -512,7 +514,7 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
 
 <template>
   <aside v-if="open" ref="sidebar" class="conditional-sidebar" :style="themeStyle" :aria-label="t('conditional.title', '条件格式')"
-    @compositionstart.capture="composing = true" @compositionend.capture="composing = false" @keydown.capture="guardCompositionKey" @keydown="panelKeydown">
+    @compositionstart.capture="ime.start" @compositionend.capture="ime.end" @keydown.capture="guardCompositionKey" @keydown="panelKeydown">
     <header class="conditional-sidebar-header">
       <h2>{{ t('conditional.title', '条件格式') }}</h2>
       <Button v-if="!composing" type="text" size="small" :disabled="rangePickerOpen" :aria-label="t('common.close', '关闭')" @click="closePanel"><X :size="16" /></Button>

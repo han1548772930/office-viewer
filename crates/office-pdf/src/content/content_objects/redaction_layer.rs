@@ -1,6 +1,61 @@
-//! Permanent removal of complete authored elements. Hidden records and their
+//! Permanent removal of authored elements and selected image samples. Hidden records and their
 //! source images must be considered even if there is no visible Do operation.
-use super::*;
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+use lopdf::content::Content;
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
+
+use super::{MAX_TOTAL_TEXT_BYTES, ObjectPlacement, PRIVATE_KEY, charge, clean_image_crops,
+    element_stack, numbers, read_layer, read_native_image, read_spec, validate, validate_saved_stack};
+use crate::content::content_image_extract;
+use crate::document::page_tree::{self, PdfError};
+use crate::navigation::link_write;
+use crate::security::redaction_images::ImageBudget;
+use crate::security::redaction_xobjects::Replacements;
+use pdf_oxide::redaction::RegionSet;
+
+pub(crate) enum AuthorHit {
+    Keep,
+    Remove,
+    Partial,
+}
+
+struct Replacement {
+    index: usize,
+    source: ObjectId,
+    mask: Option<ObjectId>,
+    appearance: Stream,
+    colour: Stream,
+    alpha: Stream,
+}
+
+impl Replacement {
+    fn install(mut self, document: &mut Document, replacements: &mut Replacements) -> Result<ObjectId, PdfError> {
+        let image = replacements.managed_image(document, self.source, self.mask, self.colour, self.alpha)?;
+        self.appearance.dict.get_mut(b"Resources")?.as_dict_mut()?
+            .get_mut(b"XObject")?.as_dict_mut()?.set("Image", image);
+        Ok(document.try_add_object(self.appearance)?)
+    }
+}
+
+fn image_transform(appearance: &Stream, mut matrix: [f64; 6]) -> Result<[f64; 6], PdfError> {
+    // The verified writer emits the crop transform then the EXIF transform.
+    // Compose the serialized operands so the sample map follows the reader.
+    let commands = Content::decode_strict(&appearance.content)?.operations;
+    let mut count = 0;
+    for op in commands.iter().filter(|op| op.operator == "cm") {
+        let [a, b, c, d, e, f] = matrix;
+        let mut local = [0.0; 6];
+        if op.operands.len() != 6 { return Err(INVALID); }
+        for (value, operand) in local.iter_mut().zip(&op.operands) { *value = operand.as_float_f64()?; }
+        let [p, q, r, s, u, v] = local;
+        matrix = [a*p + c*q, b*p + d*q, a*r + c*s, b*r + d*s, a*u + c*v + e, b*u + d*v + f];
+        count += 1;
+    }
+    if count != 2 || !matrix.iter().all(|value| value.is_finite()) { return Err(INVALID); }
+    Ok(matrix)
+}
 
 const INVALID: PdfError = PdfError::Invalid("Unverifiable PDF redaction author layer");
 const STACK: &[u8] = b"OfficeViewerElementStack";
@@ -12,6 +67,9 @@ pub(crate) struct RedactionLayer {
     records: Vec<Object>,
     content: String,
     stack: Option<String>,
+    images: Vec<Replacement>,
+    image_bytes: usize,
+    removed_images: BTreeSet<ObjectId>,
 }
 
 // The private writer emits the editable body inline. An indirect string,
@@ -26,7 +84,7 @@ fn inline_payload(value: &Object) -> bool {
     }
 }
 
-fn private_record(record: &Dictionary) -> bool {
+pub(super) fn private_record(record: &Dictionary) -> bool {
     record.iter().all(|(key, value)| match key.as_slice() {
         b"Form" => matches!(value, Object::Reference(_)),
         b"ID" | b"Kind" | b"Bounds" | b"Angle" | b"LineWidth" | b"Text" | b"FontName"
@@ -46,7 +104,10 @@ impl RedactionLayer {
         page: ObjectId,
         retired: &mut BTreeSet<ObjectId>,
         budget: &mut usize,
-        mut remove: impl FnMut([f64; 4]) -> Result<bool, PdfError>,
+        image_budget: &mut ImageBudget,
+        regions: &RegionSet,
+        mut output_limit: usize,
+        mut hit: impl FnMut([f64; 4]) -> Result<AuthorHit, PdfError>,
     ) -> Result<Option<Self>, PdfError> {
         let owner = document.get_dictionary(page)?;
         if !owner.has(PRIVATE_KEY) { return Ok(None); }
@@ -90,6 +151,9 @@ impl RedactionLayer {
             records: Vec::new(),
             content: String::new(),
             stack: None,
+            images: Vec::new(),
+            image_bytes: 0,
+            removed_images: BTreeSet::new(),
         };
         let mut keep = Vec::with_capacity(layer.objects.len());
         let mut ids = BTreeSet::new();
@@ -133,17 +197,47 @@ impl RedactionLayer {
             }
             let bbox = page_tree::box_coordinates(document, form.dict.get(b"BBox")?)?;
             let bounds = transformed_bounds(matrix, bbox, &placement)?;
-            let removed = remove(bounds)?;
-            keep.push(!removed);
-            if removed {
-                if spec.locked { return Err(PdfError::Invalid("PDF redaction covers a locked object")); }
+            let action = hit(bounds)?;
+            if !matches!(action, AuthorHit::Keep) && spec.locked {
+                return Err(PdfError::Invalid("PDF redaction covers a locked object"));
+            }
+            keep.push(!matches!(action, AuthorHit::Remove));
+            if matches!(action, AuthorHit::Partial) {
+                let image = spec.image.as_ref().ok_or(INVALID)?;
+                if spec.fill.is_some() || spec.stroke.is_some() || !spec.text.is_empty()
+                    || image.visual_signature.is_some() { return Err(INVALID); }
+                let native = read_native_image(document, record)?;
+                let appearance = clean_image_crops::checked_appearance(document, page, &spec, native, form_id, budget)?;
+                let transforms = [image_transform(&appearance, matrix)?, image_transform(&appearance, placement.matrix)?];
+                let (w, h) = (native.info.width as usize, native.info.height as usize);
+                let (width, height) = if native.orientation >= 5 { (h, w) } else { (w, h) };
+                let clip = content_image_extract::sample_clip(native, image.crop);
+                if let Some(coverage) = image_budget.coverage(width, height, &transforms, clip, regions)? {
+                    let before = output_limit;
+                    charge(&mut output_limit, appearance.content.len())?;
+                    let (colour, alpha) = content_image_extract::redact_samples(document, native,
+                        &coverage, &mut output_limit)?;
+                    plan.image_bytes += before - output_limit;
+                    retired.insert(form_id);
+                    retired.insert(native.id);
+                    let dict = &document.get_object(native.id)?.as_stream()?.dict;
+                    let mask = dict.get(b"SMask").ok().map(Object::as_reference).transpose()?;
+                    if let Some(id) = mask { retired.insert(id); }
+                    plan.images.push(Replacement { index: plan.records.len(), source: native.id, mask, appearance, colour, alpha });
+                }
+            }
+            if matches!(action, AuthorHit::Remove) {
                 retired.insert(form_id);
                 if spec.image.is_some() {
                     let image = read_native_image(document, record)?.id;
                     retired.insert(image);
+                    plan.removed_images.insert(image);
                     let dict = &document.get_object(image)?.as_stream()?.dict;
                     for key in [b"SMask".as_slice(), b"Mask"] {
-                        if let Ok(Object::Reference(id)) = dict.get(key) { retired.insert(*id); }
+                        if let Ok(Object::Reference(id)) = dict.get(key) {
+                            retired.insert(*id);
+                            plan.removed_images.insert(*id);
+                        }
                     }
                 }
                 continue;
@@ -175,19 +269,34 @@ impl RedactionLayer {
 
     pub(crate) fn encoded_bytes(&self) -> usize {
         if self.records.is_empty() { return 0; }
-        self.content.len().saturating_add(self.key.len()).saturating_add(b"q / Do Q\n".len())
+        self.image_bytes.saturating_add(self.content.len()).saturating_add(self.key.len()).saturating_add(b"q / Do Q\n".len())
     }
 
     pub(crate) fn install(
-        self,
+        mut self,
         document: &mut Document,
         page: ObjectId,
         contents: ObjectId,
+        replacements: &mut Replacements,
     ) -> Result<(), PdfError> {
+        for image in self.removed_images { replacements.remove(image)?; }
         let owner = document.get_dictionary_mut(page)?;
         owner.remove(PRIVATE_KEY);
         owner.remove(STACK);
         if self.records.is_empty() { return Ok(()); }
+        if !self.images.is_empty() {
+            // A newly introduced soft mask requires PDF 1.4 or later.
+            let version = document.version.split_once('.').and_then(|(major, minor)| {
+                Some((major.parse::<u8>().ok()?, minor.parse::<u8>().ok()?))
+            });
+            if version.is_none_or(|v| v < (1, 4)) { document.version = "1.4".into(); }
+        }
+        for replacement in self.images {
+            let index = replacement.index;
+            let id = replacement.install(document, replacements)?;
+            self.forms.set(format!("Obj{index}").into_bytes(), id);
+            self.records.get_mut(index).ok_or(INVALID)?.as_dict_mut()?.set("Form", id);
+        }
         let bbox = page_tree::visible_page_box(document, page)?;
         let layer = document.try_add_object(Stream::new(dictionary! {
             "Type" => "XObject", "Subtype" => "Form", "FormType" => 1, "BBox" => numbers(bbox),

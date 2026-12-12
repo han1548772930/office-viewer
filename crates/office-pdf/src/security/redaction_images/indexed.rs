@@ -118,7 +118,7 @@ pub(super) fn rewrite(
     super::validate_image_keys(document, stream, false)?;
     let input = &stream.dict;
     let bits = input.get_deref(b"BitsPerComponent", document)?.as_i64()?;
-    if !matches!(bits, 1 | 2 | 4 | 8) || input.has(b"DecodeParms") { return Err(UNSUPPORTED); }
+    if !matches!(bits, 1 | 2 | 4 | 8) { return Err(UNSUPPORTED); }
     let bits = bits as usize;
     let maximum = (1usize << bits) - 1;
     let width = super::dimension(document, stream, b"Width")?;
@@ -154,7 +154,7 @@ pub(super) fn rewrite(
             _ => return Err(UNSUPPORTED),
         }
     }
-    let mut bytes = super::lossless_bytes(stream, size)?;
+    let mut bytes = super::predictor::decode(stream, width, height, 1, bits, budget)?;
     let mut covered = vec![0u8; coverage_size];
     super::erase_pixels(width, height, ctm, regions, budget, |x, y| {
         let offset = y * width + x;

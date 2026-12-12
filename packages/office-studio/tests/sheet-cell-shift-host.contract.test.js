@@ -219,3 +219,37 @@ test('studio view publication reentry cannot publish an uncommitted observer vie
   assert.equal(state.view.value.sheets[0].cells.A10.value, 'uncommitted observer')
   assert.equal(state.calls.applied, 1); assert.equal(state.calls.changed.length, 0)
 })
+
+
+test('a pending merge confirmation owns the only submission until cancel or disposal', async () => {
+  for (const end of ['cancel', 'dispose']) {
+    const state = host()
+    try {
+      await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_CONFIRM_COMMANDS.down)
+      assert.ok(state.controller.request.value)
+      const before = cloneModel(state.view.value)
+      let release, count = 0
+      state.context.prepareView = value => new Promise(resolve => { count++; release = () => resolve(value) })
+      const first = state.controller.confirmCellShift(), repeated = state.controller.confirmCellShift()
+      assert.equal(count, 1)
+      assert.equal(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.right, { dismantlePartialMerges: true }), false)
+      if (end === 'dispose') state.dispose()
+      else state.controller.cancelCellShift()
+      release(); await Promise.all([first, repeated])
+      assert.equal(state.controller.request.value, null); assert.equal(state.calls.applied, 0)
+      assert.deepEqual(state.calls.selected, []); assert.deepEqual(state.calls.changed, [])
+      assert.deepEqual(cloneModel(state.view.value), before)
+    } finally { state.dispose() }
+  }
+})
+
+test('finishing input may replace the merge source and never grants permission to dismantle newer merges', async () => {
+  const state = host()
+  try {
+    await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.right)
+    state.context.finishEdit = () => { state.view.value = cloneModel(state.view.value); return true }
+    await state.controller.confirmCellShift()
+    assert.match(state.controller.cellShiftError.value, /工作簿已更改/)
+    assert.ok(state.controller.request.value); assert.equal(state.calls.applied, 0)
+  } finally { state.dispose() }
+})

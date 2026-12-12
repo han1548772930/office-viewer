@@ -82,6 +82,7 @@ function* runFill(api: OfficeStudio, commandId: string, input: SheetFillCommandI
   if (!source || !selection) throw new TypeError('自动填充需要 sourceRange 和 targetRange。')
   if (recent && (!sheetRangesEqual(source, recent.sourceRange) || !sheetRangesEqual(selection, recent.targetRange))) return failed(input, 'stale-fill')
   const base = recent ? originalForRefill(workbook, sheet, recent) : workbook
+  const ownsPublication = api.sheetFill.beginPublication(unitId, sheet.id, userId)
   const region = api.regionalSettings.region.value
   let plan: SheetAutoFillPlan
   if (compute) {
@@ -89,7 +90,7 @@ function* runFill(api: OfficeStudio, commandId: string, input: SheetFillCommandI
     input = { ...input, expectedRevision: input.expectedRevision ?? baseRevision, expectedHistoryGeneration: input.expectedHistoryGeneration ?? savepoint.generation }
     const assertCurrent = () => {
       if (input.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '填充操作已取消')
-      if (api.isDisposed || api.currentUserId !== userId || api.getWorkbookModel(unitId) !== workbook
+      if (api.isDisposed || recent && !ownsPublication() || api.currentUserId !== userId || api.getWorkbookModel(unitId) !== workbook
         || !currentTarget(api, input, unitId, sheet.id) || api.regionalSettings.region.value !== region
         || input.host && api.workbenchNavigationGeneration !== navigation) throw new ComputeError('COMPUTE_STALE_RESULT', '填充的内容、历史、宿主或权限上下文已更改')
     }
@@ -113,19 +114,19 @@ function* runFill(api: OfficeStudio, commandId: string, input: SheetFillCommandI
     const selections = initialSelection(api, unitId, sheet.id, finalSelection)
     if (selections) api.setSelections(unitId, sheet.id, selections.after.ranges, selections.after)
     const current = { unitId, savepoint, hasHistoryEntry }
-    const canShow = showOptions && api.currentUserId === userId && currentTarget(api, input, unitId, sheet.id)
+    const canShow = showOptions && ownsPublication() && api.currentUserId === userId && currentTarget(api, input, unitId, sheet.id)
       && api.getWorkbookRevision(unitId) === baseRevision && sheetFillSessionIsCurrent(current, history)
     if (canShow) api.sheetFill.setSession({ id: sessionId, unitId, sheetId: sheet.id, userId, sourceRange: source!, targetRange: selection!,
       originalSheet, beforeSelection, applyType: plan.result.applyType, supportsSeries: plan.result.supportsSeries,
       contentRevision: baseRevision, savepoint, hasHistoryEntry })
-    else api.sheetFill.clearSession(unitId)
+    else if (ownsPublication()) api.sheetFill.clearSession(unitId)
     return { ...plan.result, changed: false, ...(canShow ? { sessionId } : {}) }
   }
   if (equivalentModelData(sheet, nextSheet)) return unchanged()
   let receipt: HistorySavepoint | undefined
   const assertCommitCurrent = () => {
     if (input.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '填充操作已取消')
-    if (api.isDisposed || !currentTarget(api, input, unitId, sheet.id) || api.currentUserId !== userId || api.regionalSettings.region.value !== region
+    if (api.isDisposed || recent && !ownsPublication() || !currentTarget(api, input, unitId, sheet.id) || api.currentUserId !== userId || api.regionalSettings.region.value !== region
       || api.getWorkbookModel(unitId) !== workbook || api.getWorkbookRevision(unitId) !== baseRevision
       || input.host && api.workbenchNavigationGeneration !== navigation) throw new ComputeError('COMPUTE_STALE_RESULT', '填充宿主或权限上下文已更改')
   }
@@ -145,15 +146,15 @@ function* runFill(api: OfficeStudio, commandId: string, input: SheetFillCommandI
   const changed = compute ? (yield api.commitWorkbookAsync(unitId, label, mutate, commitOptions)) as boolean
     : api.commitWorkbook(unitId, label, mutate, commitOptions)
   if (!changed || !receipt) return unchanged()
-  const canShow = showOptions && api.currentUserId === userId && api.getWorkbookRevision(unitId) === baseRevision + 1
+  const canShow = showOptions && ownsPublication() && api.currentUserId === userId && api.getWorkbookRevision(unitId) === baseRevision + 1
     && history.canAmend(unitId, receipt)
   if (canShow) api.sheetFill.setSession({ id: sessionId, unitId, sheetId: sheet.id, userId, sourceRange: source, targetRange: selection,
     originalSheet, applyType: plan.result.applyType, supportsSeries: plan.result.supportsSeries, savepoint: receipt,
     contentRevision: api.getWorkbookRevision(unitId), beforeSelection, hasHistoryEntry: true })
-  else api.sheetFill.clearSession(unitId)
+  else if (ownsPublication()) api.sheetFill.clearSession(unitId)
   api.publishObserverEvent('SheetValueChanged', () => ({ workbookId: unitId, sheetId: sheet.id, ranges: plan.result.ranges.map(range => ({
     unitId, sheetId: sheet.id, startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol })) }))
-  return { ...plan.result, changed: true, ...(showOptions ? { sessionId } : {}) }
+  return { ...plan.result, changed: true, ...(canShow ? { sessionId } : {}) }
 }
 
 /** Canonical commands keep Univer's boolean result. Detailed issues and menu state live in the application store. */

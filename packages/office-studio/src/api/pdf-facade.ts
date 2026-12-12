@@ -155,6 +155,8 @@ export interface PdfProtectionOptions extends PdfProtectionOutputOptions, PdfFil
   ownerPassword: string
 }
 export interface PdfRedactionSelection {
+  /** Requires edit and annotate. Only supported standalone annotations inside a single area mark are removed. */
+  readonly removeCoveredAnnotations?: boolean
   readonly pageId: string
   readonly regions: NativePdfRedactionPage['regions']
 }
@@ -281,6 +283,7 @@ interface PdfUnit extends PdfContentState {
 }
 
 interface PdfHistoryEntry {
+  requiresAnnotation?: boolean
   state: PdfContentState
   action: PdfMutationCapability
 }
@@ -746,11 +749,13 @@ export class FPdf {
   }
   canUndo(): boolean {
     const entry = this.unit.before.at(-1)
-    return !!entry && this.can(entry.action) && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.undo, this.unit.id).length
+    return !!entry && this.can(entry.action) && (!entry.requiresAnnotation || this.can('annotate'))
+      && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.undo, this.unit.id).length
   }
   canRedo(): boolean {
     const entry = this.unit.after.at(-1)
-    return !!entry && this.can(entry.action) && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.redo, this.unit.id).length
+    return !!entry && this.can(entry.action) && (!entry.requiresAnnotation || this.can('annotate'))
+      && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.redo, this.unit.id).length
   }
   subscribe(listener: () => void): Disposable { return this.owner.subscribe(this.unit, listener) }
   /** Visible page paint in normalized display coordinates, excluding annotations. */
@@ -3034,7 +3039,8 @@ export class PdfUnits {
     return true
   }
 
-  private commitPages(unit: PdfUnit, next: readonly PdfPage[], action: PdfMutationCapability = 'edit', beforePublish?: () => void): void {
+  private commitPages(unit: PdfUnit, next: readonly PdfPage[], action: PdfMutationCapability = 'edit',
+    beforePublish?: () => void, requiresAnnotation = false): void {
     const assets = contentImageAssets(next, unit.imageAssets)
     this.commitContent(unit, { ...capturePdfContent(unit), pages: adoptPages(next),
       imageAssets: assets.length === unit.imageAssets.size ? unit.imageAssets : new Map(assets.map(asset => [asset.id, asset])) }, action, beforePublish)
@@ -3051,7 +3057,8 @@ export class PdfUnits {
     return true
   }
 
-  private commitContent(unit: PdfUnit, content: PdfContentState, action: PdfMutationCapability = 'edit', beforePublish?: () => void): void {
+  private commitContent(unit: PdfUnit, content: PdfContentState, action: PdfMutationCapability = 'edit',
+    beforePublish?: () => void, requiresAnnotation = false): void {
     if (unit.source === content.source && unit.pages.some(page => page.elementStack)) {
       const prior = new Map(unit.pages.map(page => [page.id, page]))
       const pages = content.pages.map(page => {
@@ -3068,7 +3075,7 @@ export class PdfUnits {
     }
     this.assertWriteGuards(unit, content, action)
     beforePublish?.()
-    unit.before.push({ state: capturePdfContent(unit), action })
+    unit.before.push({ state: capturePdfContent(unit), action, requiresAnnotation })
     const sources = new Set<Blob>()
     let bytes = 0
     if (content.source) {
@@ -3132,12 +3139,17 @@ export class PdfUnits {
     if (!next) return false
     const revision = unit.revision, user = this.commands.currentUserId
     this.assert(unit, next.action)
+    if (next.requiresAnnotation) this.assert(unit, 'annotate')
     this.assertWriteGuards(unit, next.state, next.action)
+    if (next.requiresAnnotation) {
+      this.assert(unit, next.action)
+      this.assert(unit, 'annotate')
+    }
     // Permission providers and synchronization guards can acquire a scoped lock.
     this.assertCommandAvailable(PDF_COMMANDS[direction], id)
     if (this.units.get(id) !== unit || unit.revision !== revision || user !== this.commands.currentUserId || from.at(-1) !== next) throw cancelPdfTask()
     from.pop()
-    to.push({ state: capturePdfContent(unit), action: next.action })
+    to.push({ ...next, state: capturePdfContent(unit) })
     this.publish(unit, next.state)
     return true
   }
@@ -3456,7 +3468,10 @@ export class PdfUnits {
     const indexed = new Map(base.pages.map((page, index) => [page.id, { index, rotation: page.rotation }]))
     const used = new Set<string>()
     let count = 0
-    const pages = (selections as readonly PdfRedactionSelection[]).map(({ pageId, regions }): NativePdfRedactionPage => {
+    const pages = (selections as readonly PdfRedactionSelection[]).map(({ pageId, regions, removeCoveredAnnotations }): NativePdfRedactionPage => {
+      if (removeCoveredAnnotations !== undefined && typeof removeCoveredAnnotations !== 'boolean') {
+        throw new TypeError('Invalid PDF annotation redaction option.')
+      }
       const page = indexed.get(pageId)
       if (!page || used.has(pageId) || !Array.isArray(regions) || !regions.length || regions.length > 256) {
         throw new TypeError('Invalid PDF redaction page.')
@@ -3464,7 +3479,7 @@ export class PdfUnits {
       used.add(pageId)
       count += regions.length
       if (count > 4096) throw new RangeError('PDF redaction region limit exceeded.')
-      return { sourceIndex: page.index, rotation: page.rotation, regions: regions.map(region => {
+      return { sourceIndex: page.index, rotation: page.rotation, ...(removeCoveredAnnotations ? { removeCoveredAnnotations } : {}), regions: regions.map(region => {
         if (!region) throw new TypeError('Invalid PDF redaction region.')
         const { x, y, width, height, fill, textSelection } = region
         if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0
@@ -3579,6 +3594,7 @@ export class PdfUnits {
       | { type: 'formDesign'; design: NativePdfFormDesign } | { type: 'outline'; edits: readonly NativePdfOutlineEdit[] }
       | { type: 'redact'; pages: readonly NativePdfRedactionPage[] } | { type: 'ocr'; pages: readonly NativePdfOcrPage[] },
     options: NativePdfTaskOptions, command: typeof PDF_COMMANDS[keyof typeof PDF_COMMANDS], additionalCheck?: () => void): Promise<boolean> {
+    const requiresAnnotation = operation.type === 'redact' && operation.pages.some(page => page.removeCoveredAnnotations)
     const action = operation.type === 'outline' ? 'assemble' : 'edit'
     const revision = unit.revision, userId = this.commands.currentUserId
     const controller = new AbortController()
@@ -3589,10 +3605,12 @@ export class PdfUnits {
       signal.throwIfAborted()
       additionalCheck?.()
       this.assert(unit, action)
+      if (requiresAnnotation) this.assert(unit, 'annotate')
       this.assertCommandAvailable(command, unit.id)
       if (unit.revision !== revision || unit.pages !== base.pages || this.commands.currentUserId !== userId) throw cancelPdfTask()
     }
     try {
+      if (requiresAnnotation) check()
       const bytes = await runNativePdf(worker, unit.id, revision, {
         ...operation, source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
         images: contentImageAssets(base.pages, base.imageAssets),
@@ -3604,7 +3622,7 @@ export class PdfUnits {
       if (inspection.pages.length !== base.pages.length) throw new Error('PDF edit changed the page count.')
       const pages = inspection.pages.map((geometry, sourceIndex) => ({ ...geometry, sourceIndex, id: base.pages[sourceIndex]!.id }))
       unit.tasks.delete(controller)
-      this.commitContent(unit, inspectedState(source, pages, inspection), action, check)
+      this.commitContent(unit, inspectedState(source, pages, inspection), action, check, requiresAnnotation)
       return true
     } finally { unit.tasks.delete(controller) }
   }

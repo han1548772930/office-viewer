@@ -80,14 +80,19 @@ export function sheetFilterValueTreeSelection(nodes: readonly SheetFilterValueTr
   return { checked, halfChecked }
 }
 
-export function toggleSheetFilterValueTreeNode(nodes: readonly SheetFilterValueTreeNode[], selectedKeys: readonly string[], key: string): string[] {
+/** The visible tree already prunes search results and retains all typed keys for a day. */
+export function sheetFilterOnlyValueKeys(nodes: readonly SheetFilterValueTreeNode[], key: string): string[] | undefined {
   const find = (items: readonly SheetFilterValueTreeNode[]): SheetFilterValueTreeNode | undefined => {
     for (const item of items) { if (item.key === key) return item; const nested = item.children && find(item.children); if (nested) return nested }
     return undefined
   }
-  const node = find(nodes)
-  if (!node) throw new RangeError('筛选值树节点不存在。')
-  const selected = new Set(selectedKeys), remove = node.valueKeys.every(valueKey => selected.has(valueKey))
-  for (const valueKey of node.valueKeys) { if (remove) selected.delete(valueKey); else selected.add(valueKey) }
+  return find(nodes)?.valueKeys.slice()
+}
+
+export function toggleSheetFilterValueTreeNode(nodes: readonly SheetFilterValueTreeNode[], selectedKeys: readonly string[], key: string): string[] {
+  const values = sheetFilterOnlyValueKeys(nodes, key)
+  if (!values) throw new RangeError('筛选值树节点不存在。')
+  const selected = new Set(selectedKeys), remove = values.every(valueKey => selected.has(valueKey))
+  for (const valueKey of values) { if (remove) selected.delete(valueKey); else selected.add(valueKey) }
   return [...selected]
 }

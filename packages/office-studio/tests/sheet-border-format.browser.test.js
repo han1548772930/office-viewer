@@ -400,3 +400,19 @@ test('grid overflow preserves border controls and right-click surfaces follow th
   await expect(menu.locator('.ant-menu')).toBeVisible()
   await expect(canvas()).toHaveAttribute('data-border-test-mount', 'original')
 })
+
+
+test('border grid moves in five-column rows without committing, and pen samples show the actual double stroke', async () => {
+  const panel = await openBorder(), presets = panel.locator('.border-preset'), depth = await history()
+  await presets.first().focus(); await presets.first().press('ArrowDown'); await expect(presets.nth(5)).toBeFocused()
+  await presets.nth(5).press('ArrowRight'); await expect(presets.nth(6)).toBeFocused()
+  await presets.nth(6).press('ArrowDown'); await expect(presets.nth(11)).toBeFocused()
+  await presets.nth(11).press('Home'); await expect(presets.first()).toBeFocused()
+  assert.deepEqual(await history(), depth)
+  await setStyle(panel, '双线')
+  await expect(panel.locator('[data-border-style="double"] svg line')).toHaveCount(2)
+  assert.equal((await state()).style, 'double')
+  await setStyle(panel, '中等虚线')
+  const segments = panel.locator('[data-border-style="medium-dashed"] svg line')
+  assert.ok(await segments.count() > 1); await expect(segments.first()).toHaveAttribute('stroke-width', '2')
+})

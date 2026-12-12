@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { Alert, Form, FormItem, Input, Modal } from 'antdv-next'
+import { Alert, Checkbox, Form, FormItem, Input, Modal } from 'antdv-next'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { pdfPageFilePlan } from './pdf-page-file-plan.ts'
 
-const props = defineProps<{ mode?: 'range' | 'apply'; pages: readonly PdfPage[]; pageId: string; marks: number; busy: boolean; error: string }>()
-const emit = defineEmits<{ range: [pageIds: readonly string[]]; apply: []; close: []; closed: [] }>()
+const props = defineProps<{ mode?: 'range' | 'apply'; pages: readonly PdfPage[]; pageId: string; marks: number; canRemoveAnnotations: boolean; busy: boolean; error: string }>()
+const emit = defineEmits<{ range: [pageIds: readonly string[]]; apply: [removeCoveredAnnotations: boolean]; close: []; closed: [] }>()
+const removeCoveredAnnotations = ref(false)
+watch(() => props.canRemoveAnnotations, enabled => { if (!enabled) removeCoveredAnnotations.value = false })
 const ranges = ref(''), validation = ref(''), composing = ref(false)
 watch(() => props.mode, mode => {
+  removeCoveredAnnotations.value = false
   if (!mode) return
   composing.value = false
   ranges.value = props.pages.length > 1 ? `1-${props.pages.length}` : '1'
@@ -16,7 +19,7 @@ watch(() => props.mode, mode => {
 
 function confirm(): void {
   if (props.busy || composing.value) return
-  if (props.mode === 'apply') { emit('apply'); return }
+  if (props.mode === 'apply') { emit('apply', props.canRemoveAnnotations && removeCoveredAnnotations.value); return }
   if (props.mode !== 'range') return
   try {
     const [pageIds] = pdfPageFilePlan(props.pages, props.pageId, { scope: 'custom', ranges: ranges.value })
@@ -32,7 +35,12 @@ function confirm(): void {
     :cancel-button-props="{ disabled: composing }"
     :ok-text="mode === 'apply' ? '确认应用' : '标记页面'" :cancel-text="busy ? '取消处理' : '取消'"
     destroy-on-hidden @ok="confirm" @cancel="() => { if (!composing) emit('close') }">
-    <Alert v-if="mode === 'apply'" type="warning" show-icon :title="`移除 ${marks} 个标记区域的内容`" />
+    <Form v-if="mode === 'apply'" layout="vertical" @submit.prevent="confirm">
+      <Alert type="warning" show-icon :title="`移除 ${marks} 个标记区域的内容`" />
+      <FormItem extra="仅移除单个区域完整覆盖的独立批注。文字选区、部分覆盖、锁定、回复或无法核实的批注会阻止应用。">
+        <Checkbox v-model:checked="removeCoveredAnnotations" :disabled="busy || !canRemoveAnnotations">同时移除完整覆盖的批注</Checkbox>
+      </FormItem>
+    </Form>
     <Form v-else-if="mode === 'range'" layout="vertical" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="页码"><Input v-model:value="ranges" aria-label="脱敏页码" :maxlength="2048" placeholder="1,3-5" /></FormItem>
     </Form>

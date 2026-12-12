@@ -277,6 +277,25 @@ for (const variant of ['classic', 'grid']) {
     await expect(datePopup()).toBeHidden(); await expect(editor).toHaveCount(0); await expect(grid()).toBeFocused(); assert.equal((await value(0)).value, 61.125)
   })
 
+  test(`${variant}: Escape in the compositionend task leaves date and list popups open without history`, async () => {
+    await appearance(variant)
+    const acceptAndEscape = input => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: input.value }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    }
+    await openDate('A6')
+    const duration = datePopup('A6').getByRole('textbox', { name: '持续时间', exact: true })
+    await duration.fill('72:30:15'); await duration.evaluate(acceptAndEscape)
+    await expect(duration).toHaveValue('72:30:15'); await expect(confirm('A6')).toBeEnabled()
+    await duration.press('Escape'); await expect(datePopup('A6')).toBeHidden()
+    await openList('B1')
+    const search = listPopup().getByRole('textbox', { name: '搜索列表项', exact: true })
+    await search.fill('green'); await search.evaluate(acceptAndEscape)
+    await expect(listPopup()).toBeVisible(); await expect(listPopup().getByRole('checkbox')).toHaveCount(1)
+    await closeList('B1'); assert.equal((await history()).undo, 0)
+  })
+
   test(`${variant}: synthetic IME guards picker commit/cancel and list actions until composition ends`, async () => {
     await appearance(variant); await openDate('A1'); await date().dispatchEvent('compositionstart', { data: '2' })
     await expect(confirm('A1')).toBeDisabled(); await expect(datePopup().getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()

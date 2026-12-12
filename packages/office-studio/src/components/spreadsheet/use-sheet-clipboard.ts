@@ -101,7 +101,20 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
   let pendingRead: number | undefined
   let imageRead: AbortController | undefined
   let imageWrite: AbortController | undefined
-  let nativePasteMode: SheetPasteMode = 'all'
+  let nativePasteWindow: Window | undefined
+  let nativeValuesPending = false
+  function clearNativePasteMode(): void {
+    nativeValuesPending = false
+    nativePasteWindow?.removeEventListener('keyup', clearNativePasteMode, true)
+    nativePasteWindow?.removeEventListener('blur', clearNativePasteMode)
+    nativePasteWindow = undefined
+  }
+  function invalidateClipboardRequest(): void {
+    ++requestNumber
+    pendingRead = undefined
+    clearNativePasteMode()
+    cancelImageRead()
+  }
   const standaloneRecent = shallowRef<StandaloneRecentPaste>()
   const system = context.systemClipboard ?? sheetSystemClipboard
   function cancelImageRead(): void { imageRead?.abort(); imageRead = undefined; imageWrite?.abort(); imageWrite = undefined }
@@ -129,12 +142,12 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (pendingRead === task) pendingRead = undefined
     }
   }
-  watch([() => context.active(), () => context.studio(), () => context.workbook().id, () => context.sheetId(), () => context.userId()], cancelImageRead, { flush: 'sync' })
+  watch([() => context.active(), () => context.studio(), () => context.workbook().id, () => context.sheetId(), () => context.userId(), () => context.region()], invalidateClipboardRequest, { flush: 'sync' })
   watch(() => context.studio(), (studio, _previous, onCleanup) => {
-    const listener = studio?.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') cancelImageRead() })
+    const listener = studio?.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') invalidateClipboardRequest() })
     onCleanup(() => { listener?.dispose(); cancelImageRead() })
   }, { immediate: true, flush: 'sync' })
-  onUnmounted(cancelImageRead)
+  onUnmounted(invalidateClipboardRequest)
 
   function clipboardStore() {
     const studio = context.studio()
@@ -636,6 +649,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     return pasteStandalone(host, largeText ? content!.text! : source(content, content === undefined ? clipboardId : explicitClipboardId), mode, task)
   }
   function cancelCopyMark(): boolean {
+    clearNativePasteMode()
     rangeTask.cancel()
     cancelImageRead()
     const task = ++requestNumber
@@ -675,6 +689,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
   async function runClipboardCommand(commandId: string, params?: unknown): Promise<SheetClipboardCopyResult | SheetClipboardPasteResult | boolean | undefined> {
     const action = resolveSheetClipboardCommand(commandId)
     if (!action) return undefined
+    clearNativePasteMode()
     if (action.action === 'cancel-copy') return cancelCopyMark()
     cancelImageRead()
     const requestedPaste = action.action === 'optional-paste' ? recentPaste() : undefined
@@ -762,6 +777,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     }
   }
   function handleCopy(event: ClipboardEvent, cut = false): void {
+    clearNativePasteMode()
     if (event.defaultPrevented || nativeTextTarget(event)) return
     event.preventDefault(); event.stopPropagation()
     cancelImageRead()
@@ -789,9 +805,10 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     } catch (error) { if (host.sameTarget()) context.notify({ type: 'error', message: error instanceof Error ? error.message : '复制失败。' }) }
   }
   function handlePaste(event: ClipboardEvent): void {
+    const mode: SheetPasteMode = nativeValuesPending ? 'values' : 'all'
+    clearNativePasteMode()
     if (event.defaultPrevented || nativeTextTarget(event)) return
     event.preventDefault(); event.stopPropagation()
-    const mode = nativePasteMode; nativePasteMode = 'all'
     cancelImageRead()
     const task = ++requestNumber, host = begin()
     if (!host) return
@@ -815,15 +832,21 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     } catch (error) { failed(error) }
   }
   function handleClipboardKeydown(event: KeyboardEvent): boolean {
+    clearNativePasteMode()
     if (!context.active() || event.defaultPrevented || event.isComposing || event.keyCode === 229 || nativeTextTarget(event)) return false
     if (event.key === 'Escape' && !context.editing() && (rangeTask.state.value || clipboardStore().copyMark || pasteOptions.value || standaloneRecent.value || pendingRead !== undefined)) {
       event.preventDefault(); cancelCopyMark(); return true
     }
     if ((event.ctrlKey || event.metaKey) && ['c', 'x', 'v'].includes(event.key.toLowerCase())) {
-      nativePasteMode = event.key.toLowerCase() === 'v' && event.shiftKey ? 'values' : 'all'
+      if (event.key.toLowerCase() === 'v' && event.shiftKey) {
+        // A browser or host may consume the shortcut without dispatching paste.
+        nativeValuesPending = true
+        nativePasteWindow = event.view ?? (typeof window === 'undefined' ? undefined : window)
+        nativePasteWindow?.addEventListener('keyup', clearNativePasteMode, true)
+        nativePasteWindow?.addEventListener('blur', clearNativePasteMode)
+      }
       return true // Browser dispatches the actual copy/cut/paste event; keydown must keep its default action.
     }
-    nativePasteMode = 'all'
     return false
   }
   return { capabilities, copyRange, pasteOptions, pasteOptionsCapabilities, runClipboardCommand, handleCopy, handlePaste, handleClipboardKeydown, cancelCopyMark, rangeTask }

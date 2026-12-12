@@ -127,3 +127,17 @@ test('grid layout, dark theme and Canvas Ant input use the applied style and ret
   assert.ok((await input.evaluate(element => element.className)).includes('ant-')); await input.press('Escape')
   await expect(grid()).toBeFocused(); assert.equal((await snapshot()).sheets[0].cells['0:0'].value, '源内容')
 })
+
+
+test('mixed coverage shows the removal extent and protects an in-progress custom theme', async () => {
+  await page.evaluate(() => window.rangeThemeFixture.theme('A1:D6', 'default'))
+  await select('B3:E4'); await open()
+  await expect(dialog()).toContainText('选区使用了不同的范围主题')
+  await expect(dialog().getByRole('region', { name: '将移除主题的区域' })).toContainText('A1:D6')
+  await dialog().getByRole('button', { name: '新建主题' }).click()
+  await expect(dialog().getByRole('button', { name: '移除主题' })).toBeDisabled()
+  await dialog().getByRole('button', { name: '放弃编辑' }).click()
+  await expect(dialog().getByRole('button', { name: '移除主题' })).toBeEnabled()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click()
+  assert.equal((await snapshot()).sheets[0].rangeThemeRules.length, 1)
+})

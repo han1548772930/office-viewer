@@ -1,4 +1,5 @@
 import { createParagraph, documentId, isDocumentCellTextDirection, type DocumentCell } from './document-model'
+import { documentTableCellBorders, documentTableCellFill, documentTableCellMargin } from './document-table-style'
 import type { DocumentTableCellRange, DocumentTableGrid, DocumentTableGridCell } from './document-table-grid'
 
 type Slot = NonNullable<DocumentCell['mergeOrigin']>['cells'][number]
@@ -97,6 +98,22 @@ export function documentTableFormatSlots(grid: DocumentTableGrid, owners: readon
     for (const [owner, parts] of expanded) if (parts) projectDocumentTableAppearance(owner.cell)
   }
   return { cells, cellAt, publish }
+}
+
+/** Freeze inherited values before the clipboard rectangle changes the outside
+ * edges or the target supplies different table defaults. Only use on a copy. */
+export function materializeDocumentTablePasteSlots(grid: DocumentTableGrid, owner: DocumentTableGridCell): void {
+  const parts = documentTableAppearanceSlots(grid, owner)
+  if (!parts) return
+  for (const [index, part] of parts.entries()) {
+    const row = owner.row + Math.floor(index / owner.colSpan), column = owner.column + index % owner.colSpan
+    const style = part.appearance!
+    const cell: DocumentCell = { id: part.id, blocks: [], style, columnIndex: column, rowSpan: 1, colSpan: 1 }
+    style.margin = documentTableCellMargin(grid.table, cell)
+    delete style.marginSides
+    style.fill = documentTableCellFill(grid.table, cell)
+    style.borders = documentTableCellBorders(grid, { ...owner, row, column, cell, rowSpan: 1, colSpan: 1 })
+  }
 }
 
 export function documentTableSlotWidth(grid: DocumentTableGrid, column: number, cell: DocumentCell): NonNullable<Slot['width']> {

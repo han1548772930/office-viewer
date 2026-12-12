@@ -315,7 +315,7 @@ import { sparklineCellAddress } from '../features/sparkline/sparkline-reference.
 import { getSheetDimensionOutlines, sheetOutlinePublicAddRange, sheetOutlineScope } from '../features/sheet-outline/sheet-outline-resources.ts'
 import { DimensionOutlineAxis, isIgnoredOutlineAddError, type IDimensionOutline } from '../features/sheet-outline/sheet-outline-types.ts'
 import { sheetHyperlinkTargetIncludesSelection, parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
-import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
+import { sheetNameDestinations } from '../features/sheet-workbench/sheet-name-destinations.ts'
 import { SHEET_SET_PROTECTION_COMMAND, type SheetProtectionRule } from '../features/sheet-protection/sheet-protection-replacement.ts'
 import { formatProtectionRange } from '../features/sheet-protection/range-protection.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
@@ -1317,9 +1317,11 @@ export class FWorkbook {
     const params = new URLSearchParams(hyperlink.slice(1))
     const searchObj = { gid: params.get('gid') ?? '', range: params.get('range') ?? '', rangeid: params.get('rangeid') ?? '', unitid: params.get('unitid') ?? '' }
     if (!target || target.type !== 'internal') return { type: 'invalid', name: '#REF!', url: hyperlink, searchObj }
+    const model = target.definedNameId ? this.api.getWorkbookModel(target.unitId ?? this.id) : undefined
+    const definition = model && target.definedNameId ? sheetNameDestinations(model)
+      .hyperlink(target.definedNameId, target.definedNameScopeId ?? model.activeSheetId) : undefined
     return { type: target.definedNameId ? 'rangeid' : searchObj.range || !hyperlink.includes('=') ? 'range' : 'gid',
-      name: target.definedNameId ? readFormulaDefinedNames(this.api.getWorkbookModel(target.unitId ?? this.id)!)
-        .find(name => name.record.id === target.definedNameId || name.name === target.definedNameId)?.expression ?? '#REF!'
+      name: target.definedNameId ? definition?.expression ?? '#REF!'
         : searchObj.range || !hyperlink.includes('=') ? `'${target.sheetName.replace(/'/g, "''")}'!${formatProtectionRange(target.range)}` : target.sheetName,
       url: hyperlink, searchObj }
   }

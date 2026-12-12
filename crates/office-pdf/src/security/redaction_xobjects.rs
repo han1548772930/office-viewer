@@ -49,6 +49,7 @@ pub(crate) fn transparency_group(document: &Document, group: &Object) -> Result<
 #[derive(Default)]
 pub(crate) struct Replacements {
     installed: BTreeMap<ObjectId, Option<ObjectId>>,
+    generated_masks: BTreeMap<ObjectId, ObjectId>,
 }
 
 const CONFLICT: PdfError = PdfError::Invalid("Inconsistent PDF redaction of a shared XObject");
@@ -57,6 +58,30 @@ impl Replacements {
     pub(crate) fn remove(&mut self, source: ObjectId) -> Result<(), PdfError> {
         if self.installed.entry(source).or_default().is_some() { return Err(CONFLICT); }
         Ok(())
+    }
+
+    /// An opaque source has no original mask ID. Compare the generated
+    /// transparency plane by its colour source before sharing a binding.
+    pub(crate) fn managed_image(
+        &mut self,
+        document: &mut Document,
+        source: ObjectId,
+        mask: Option<ObjectId>,
+        mut colour: Stream,
+        alpha: Stream,
+    ) -> Result<ObjectId, PdfError> {
+        let alpha = if let Some(original) = mask {
+            self.insert(document, original, alpha)?
+        } else if let Some(&id) = self.generated_masks.get(&source) {
+            if document.get_object(id)?.as_stream()? != &alpha { return Err(CONFLICT); }
+            id
+        } else {
+            let id = document.try_add_object(alpha)?;
+            self.generated_masks.insert(source, id);
+            id
+        };
+        colour.dict.set("SMask", alpha);
+        self.insert(document, source, colour)
     }
 
     fn insert(

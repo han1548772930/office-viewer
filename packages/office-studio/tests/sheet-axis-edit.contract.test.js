@@ -336,3 +336,33 @@ test('a studio host with no workbook ID uses standalone identity and still guard
   assert.equal((await ui.runAxisDimensionCommand('sheet.command.set-row-height', { value: 40 })), true)
   assert.equal(target.view().id, undefined); assert.equal(target.calls.changed, 1)
 })
+
+
+test('a superseded or cancelled dimension submission cannot publish after preparation', async () => {
+  for (const replace of [false, true]) {
+    const target = host(undefined), ui = dimensionUi.useSheetAxisDimensions(target.context)
+    let release, prepared = 0
+    target.context.prepareView = next => new Promise(resolve => { prepared++; release = () => resolve(next) })
+    ui.openAxisSizeDialog('row')
+    const first = ui.confirmAxisSize(44), repeated = ui.confirmAxisSize(45)
+    assert.equal(prepared, 1)
+    if (replace) ui.openAxisSizeDialog('column')
+    else ui.cancelAxisSize()
+    release(); await Promise.all([first, repeated])
+    assert.equal(target.calls.applied, 0); assert.equal(target.calls.changed, 0)
+    assert.equal(ui.pending.value?.request.axis, replace ? 'column' : undefined)
+  }
+})
+
+test('a visibility preparation cannot move a newer selection or apply a previous user request', async () => {
+  for (const property of ['userId', 'region', 'ranges']) {
+    const target = host(undefined)
+    target.context.prepareView = next => {
+      target.context[property] = () => property === 'ranges' ? [range(4)] : property === 'region' ? 'zh-CN' : 'peer'
+      return next
+    }
+    const ui = visibilityUi.useSheetAxisVisibility(target.context)
+    assert.equal(await ui.runAxisVisibilityCommand('sheet.command.hide-row-confirm'), false)
+    assert.equal(target.calls.applied, 0); assert.equal(target.calls.selections, 0); assert.equal(target.calls.changed, 0)
+  }
+})

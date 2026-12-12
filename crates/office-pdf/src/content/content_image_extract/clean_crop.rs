@@ -1,20 +1,26 @@
 //! Scrub fully clipped pixels in a managed image and its soft mask, keeping
 //! the original pixel grid so fractional crop edges stay at the same position.
-use super::*;
-use flate2::{Compression, write::ZlibEncoder};
-use lopdf::ObjectId;
+use std::io::{Read, Write};
+
+use flate2::Compression;
+use flate2::bufread::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use lopdf::{Document, ObjectId, Stream};
+use png::BitDepth;
+
+use super::{decode_mask, filter, layout, stream_end};
+use crate::content::content_images::{self, NativeImage};
+use crate::document::page_tree::{BoundedFile, PdfError};
 
 const INVALID: PdfError = PdfError::Invalid("Cannot verify cropped PDF image samples");
 
 // Top-left coordinates in the oriented image -> top-left PDF sample grid.
-// Use integer complements after rounding to avoid rounding a reflected edge twice.
-fn sample_box(native: NativeImage, crop: [f64; 4]) -> [usize; 4] {
+// Apply the complements in sample coordinates, retaining fractional edges for
+// redaction. The cleanup copy keeps any sample with a visible fraction.
+pub(in crate::content) fn sample_clip(native: NativeImage, crop: [f64; 4]) -> [f64; 4] {
     let [l, t, r, b] = crop;
-    let (w, h) = (native.info.width as usize, native.info.height as usize);
-    let l = (l * w as f64).floor() as usize;
-    let t = (t * h as f64).floor() as usize;
-    let r = (r * w as f64).ceil() as usize;
-    let b = (b * h as f64).ceil() as usize;
+    let (w, h) = (f64::from(native.info.width), f64::from(native.info.height));
+    let (l, t, r, b) = (l * w, t * h, r * w, b * h);
     match native.orientation {
         2 => [w - r, t, w - l, b],
         3 => [w - r, h - b, w - l, h - t],
@@ -27,11 +33,25 @@ fn sample_box(native: NativeImage, crop: [f64; 4]) -> [usize; 4] {
     }
 }
 
+fn sample_box(native: NativeImage, crop: [f64; 4]) -> [usize; 4] {
+    let [l, t, r, b] = sample_clip(native, crop);
+    [l.floor() as usize, t.floor() as usize, r.ceil() as usize, b.ceil() as usize]
+}
+
+fn erase_row(row: &mut [u8], stride: usize, y: usize, coverage: &[bool]) {
+    let width = row.len() / stride;
+    let selected = &coverage[y * width..(y + 1) * width];
+    for (pixel, &hit) in row.chunks_exact_mut(stride).zip(selected) {
+        if hit { pixel.fill(0); }
+    }
+}
+
 fn rewrite_rows(
     document: &Document,
     stream: &Stream,
     orientation: Option<u8>,
     keep: [usize; 4],
+    coverage: Option<&[bool]>,
     remaining: &mut usize,
 ) -> Result<Stream, PdfError> {
     let layout = layout(document, stream)?;
@@ -48,7 +68,9 @@ fn rewrite_rows(
     let row_bytes = width.checked_mul(stride).ok_or(PdfError::Limit)?;
     let mut output = ZlibEncoder::new(BoundedFile::new(*remaining), Compression::fast());
     let mut emit = |y: usize, row: &mut [u8]| -> Result<(), PdfError> {
-        if y < top || y >= bottom {
+        if let Some(coverage) = coverage {
+            erase_row(row, stride, y, coverage);
+        } else if y < top || y >= bottom {
             row.fill(0);
         } else {
             row[..left * stride].fill(0);
@@ -75,8 +97,14 @@ fn rewrite_rows(
     }
     let bytes = output.finish().map_err(|_| PdfError::Limit)?.into_bytes()?;
     *remaining = remaining.checked_sub(bytes.len()).ok_or(PdfError::Limit)?;
-    let mut dict = stream.dict.clone();
-    dict.remove(b"SMask");
+    // Reconstruct from admitted scalar values. Do not retain indirect entries
+    // or copy a source dictionary back into a permanent cleanup result.
+    let mut dict = content_images::image_dictionary(layout.width, layout.height, layout.components,
+        if layout.depth == BitDepth::Sixteen { 16 } else { 8 });
+    if let Some(orientation) = orientation {
+        dict.set("OfficeViewerImage", true);
+        dict.set("OfficeViewerOrientation", orientation);
+    }
     dict.set("Filter", "FlateDecode");
     Ok(Stream::new(dict, bytes))
 }
@@ -99,15 +127,99 @@ pub(in crate::content) fn clean_crop(
     let mask = if decode_mask(document, stream, layout)?.is_some() {
         let id = stream.dict.get(b"SMask")?.as_reference()?;
         let mask = document.get_object(id)?.as_stream()?;
-        Some((id, rewrite_rows(document, mask, None, keep, remaining)?))
+        Some((id, rewrite_rows(document, mask, None, keep, None, remaining)?))
     } else { None };
-    Ok((rewrite_rows(document, stream, Some(native.orientation), keep, remaining)?, mask))
+    Ok((rewrite_rows(document, stream, Some(native.orientation), keep, None, remaining)?, mask))
+}
+
+/// Keep the original sample grid for subsequent crop/flip edits. A managed
+/// image is drawn above the native page overlay, so the selected pixels must
+/// also be transparent, including on an initially opaque source.
+pub(in crate::content) fn redact_samples(
+    document: &Document,
+    native: NativeImage,
+    coverage: &[bool],
+    remaining: &mut usize,
+) -> Result<(Stream, Stream), PdfError> {
+    let stream = document.get_object(native.id)?.as_stream()?;
+    let layout = layout(document, stream)?;
+    let (width, height) = (layout.width as usize, layout.height as usize);
+    if width.checked_mul(height) != Some(coverage.len()) || layout.components == 4
+        || stream.dict.get(b"OfficeViewerOrientation")?.as_i64()? != i64::from(native.orientation)
+    {
+        return Err(INVALID);
+    }
+    let keep = [0, 0, width, height];
+    let colour = rewrite_rows(document, stream, Some(native.orientation), keep, Some(coverage), remaining)?;
+    let alpha = if decode_mask(document, stream, layout)?.is_some() {
+        let mask = stream.dict.get_deref(b"SMask", document)?.as_stream()?;
+        rewrite_rows(document, mask, None, keep, Some(coverage), remaining)?
+    } else {
+        let stride = layout.sample_bytes();
+        let mut output = ZlibEncoder::new(BoundedFile::new(*remaining), Compression::fast());
+        let mut row = vec![255; width * stride];
+        for y in 0..height {
+            row.fill(255);
+            erase_row(&mut row, stride, y, coverage);
+            output.write_all(&row).map_err(|_| PdfError::Limit)?;
+        }
+        let bytes = output.finish().map_err(|_| PdfError::Limit)?.into_bytes()?;
+        *remaining = remaining.checked_sub(bytes.len()).ok_or(PdfError::Limit)?;
+        let mut dict = content_images::image_dictionary(layout.width, layout.height, 1, (stride * 8) as u8);
+        dict.set("Filter", "FlateDecode");
+        Stream::new(dict, bytes)
+    };
+    Ok((colour, alpha))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::content::content_images::PdfContentImageInfo;
+
+    fn opaque(document: &mut Document, filter: &str, bits: u8, data: Vec<u8>) -> NativeImage {
+        let mut dict = content_images::image_dictionary(2, 1, 1, bits);
+        dict.set("OfficeViewerImage", true);
+        dict.set("OfficeViewerOrientation", 1);
+        dict.set("Filter", filter);
+        NativeImage {
+            id: document.add_object(Stream::new(dict, data)),
+            info: PdfContentImageInfo { width: 2, height: 1 },
+            orientation: 1,
+        }
+    }
+
+    #[test]
+    fn opaque_sixteen_bit_source_gets_a_matching_soft_mask() {
+        let mut document = Document::with_version("1.5");
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&[1, 255, 17, 9]).unwrap();
+        let native = opaque(&mut document, "FlateDecode", 16, encoder.finish().unwrap());
+        let mut remaining = 4096;
+        let (image, mask) = redact_samples(&document, native, &[false, true], &mut remaining).unwrap();
+        assert_eq!(image.get_plain_content_with_limit(8).unwrap(), [1, 255, 0, 0]);
+        assert_eq!(mask.get_plain_content_with_limit(8).unwrap(), [255, 255, 0, 0]);
+        assert_eq!(mask.dict.get(b"BitsPerComponent").unwrap().as_i64().unwrap(), 16);
+        assert_eq!(remaining, 4096 - image.content.len() - mask.content.len());
+        assert!(redact_samples(&document, native, &[true], &mut remaining).is_err());
+    }
+
+    #[test]
+    fn jpeg_redaction_preserves_the_other_decoded_sample_and_replaces_the_encoding() {
+        use image::ExtendedColorType;
+        use image::codecs::jpeg::JpegEncoder;
+
+        let mut document = Document::with_version("1.5");
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&[81, 170], 2, 1, ExtendedColorType::L8).unwrap();
+        let original = content_images::jpeg_samples(&jpeg, 2, 1, 1, 1).unwrap();
+        let native = opaque(&mut document, "DCTDecode", 8, jpeg);
+        let mut remaining = 4096;
+        let (image, mask) = redact_samples(&document, native, &[true, false], &mut remaining).unwrap();
+        assert_eq!(filter(&document, &image).unwrap(), b"FlateDecode");
+        assert_eq!(image.get_plain_content_with_limit(8).unwrap(), [0, original[1]]);
+        assert_eq!(mask.get_plain_content_with_limit(8).unwrap(), [0, 255]);
+    }
 
     #[test]
     fn all_orientations_keep_the_partially_visible_corner_pixel() {

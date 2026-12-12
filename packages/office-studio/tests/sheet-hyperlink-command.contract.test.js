@@ -188,6 +188,24 @@ test('defined-name Facade and cross-unit navigation use live targets and target 
   } finally { studio.dispose() }
 })
 
+test('Facade uses the selected local definition for typed links and holds a stable ID across sheet changes', () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const book = api.createWorkbook({ id: 'scoped-link', sheets: [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }],
+      activeSheetId: 'first', metadata: { definedNames: [
+        { name: 'Report', id: 'shared', refersTo: 'First!$A$1' },
+        { name: 'Report', id: 'scoped', localSheetId: 0, refersTo: 'Second!$E$5' },
+      ] } })
+    const url = book.getUrlOfDefineName('report')
+    assert.equal(url, '#rangeid=scoped&gid=first')
+    assert.equal(book.parseSheetHyperlink('#Report').name, 'Second!$E$5')
+    assert.equal(book.parseSheetHyperlink('#rangeid=shared').name, 'First!$A$1')
+    book.navigateToSheetHyperlink(url)
+    assert.equal(book.parseSheetHyperlink(url).name, 'Second!$E$5')
+    assert.equal(book.getUrlOfDefineName('Report'), '#rangeid=shared')
+  } finally { studio.dispose() }
+})
+
 test('one hyperlink UI command set resolves focus, honors cancellation and expires with the final view', async () => {
   const { bindSheetHyperlinkUiHost, captureSheetHyperlinkUiCommandTarget } = await server.ssrLoadModule('/packages/office-studio/src/api/sheet-hyperlink-ui-commands.ts')
   const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)

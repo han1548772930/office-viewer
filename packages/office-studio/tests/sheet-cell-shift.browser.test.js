@@ -120,3 +120,15 @@ test('dark/grid confirmation preserves Ant focus and the Canvas input still hono
   await input.dispatchEvent('compositionend', { data: '中文编辑' }); await input.press('Enter'); await expect(grid()).toBeFocused()
   assert.equal((await snapshot()).sheets[0].cells['1:1'].value, '中文编辑')
 })
+
+
+test('merge warning identifies the shift direction and affected ranges before Escape cancels', async () => {
+  await page.evaluate(() => window.cellShiftFixture.merge())
+  const before = await snapshot(), depth = await history()
+  await insertDown()
+  await expect(dialog()).toContainText('插入并下移')
+  const ranges = dialog().getByRole('region', { name: '将拆分的合并区域' })
+  await expect(ranges).toContainText(/[A-Z]+[0-9]+:[A-Z]+[0-9]+/)
+  await ranges.press('Escape'); await expect(grid()).toBeFocused()
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+})

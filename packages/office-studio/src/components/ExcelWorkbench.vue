@@ -326,6 +326,7 @@ import { sheetHyperlinkFormLocales, sheetHyperlinkLocales } from '../i18n/sheets
 import SheetHyperlinkEditor from './spreadsheet/SheetHyperlinkEditor.vue'
 import { hyperlinkEditorOptions } from '../features/sheet-workbench/sheet-hyperlink-editor.ts'
 import { expandSheetMergedCommandRange } from '../features/sheet-workbench/sheet-range-command.ts'
+import { sheetNameDestinations, type SheetNameDestination } from '../features/sheet-workbench/sheet-name-destinations.ts'
 import { sheetLinkDestination, type SheetLinkAnchor } from '../rendering/spreadsheet/hyperlink-anchor.ts'
 import { SHEET_HYPERLINK_OPERATIONS, sheetHyperlinkHitSpan, sheetHyperlinkCopyText,
   type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, sheetHyperlinkTargetIncludesSelection, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
@@ -1557,9 +1558,68 @@ watch(existingSheetSidebarOpen, open => { if (open) functionCatalogOpen.value = 
 watch([() => props.studio, () => workbook.value.id, workbenchActive, userId], () => { functionCatalogOpen.value = false }, { flush: 'sync' })
 watch(() => customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || pivotChartPanelOpen.value && !!pivotChartContext.value?.sidebar,
   open => { if (open) pivotTableUi.close(false, true) }, { flush: 'sync' })
+function readNameBoxCatalog(sourceId: string) {
+  if (!workbenchActive.value || !canReadSheetContentOwner()) return
+  const model = readWorkbookModel(), studio = props.studio, unitId = workbook.value.id, user = userId.value
+  if (!model || !model.sheets.some(sheet => sheet.id === sourceId)) return
+  const sheets = new Map(model.sheets.map(sheet => [sheet.id, sheet]))
+  const geometries = new Map<string, SpreadsheetGeometry>()
+  try {
+    return sheetNameDestinations(model, sourceId, (id, range) => {
+      const sheet = sheets.get(id)
+      if (!sheet || !canViewWorksheetProtection(sheet, user)) return false
+      try {
+        if (studio && unitId) studio.assertCanViewWorksheet(unitId, id)
+        if (!range) return true
+        const view = workbook.value.sheets.find(item => item.id === id)
+        if (!view || view.chartSheet) return false
+        let geometry = geometries.get(id)
+        if (!geometry) {
+          geometry = new SpreadsheetGeometry({ ...view, cells: {} })
+          geometries.set(id, geometry)
+        }
+        const { permissionRange } = sheetLinkDestination(geometry, range)
+        if (!canViewProtectedRanges(sheet, [permissionRange], user) || !canNativeRangeSelect(model, sheet, permissionRange)) return false
+        if (studio && unitId) studio.assertCanViewRange(unitId, id, permissionRange)
+        return true
+      } catch { return false }
+    })
+  } catch { return undefined }
+}
+const nameBoxCatalog = computed(() => readNameBoxCatalog(activeSheetId.value))
+const nameBoxEntries = computed(() => nameBoxCatalog.value?.list() ?? [])
+const nameBoxOwner = computed(() => JSON.stringify([workbook.value.id, activeSheetId.value, userId.value, workbenchActive.value]))
+function navigateToName(entry: SheetNameDestination): boolean {
+  const source = activeSheetId.value, studio = props.studio, unitId = workbook.value.id, user = userId.value
+  const current = () => studio === props.studio && unitId === workbook.value.id && user === userId.value
+    && !editingKey.value && workbenchActive.value && !embeddedTab.value && !chartPicking.value && !linkPicking.value
+    && !pivotTableSourceRequest.value && !pivotChartUi.picking.value && !sparklineRangeCanvas.value
+    && !!readNameBoxCatalog(source)?.byIdentity(entry.key)
+  if (!finishEdit() || source !== activeSheetId.value || !current()) return false
+  const target = workbook.value.sheets.find(sheet => sheet.id === entry.sheetId)
+  if (!target) return false
+  if (target.visible === false) {
+    const input = bindWorkbookCommandGuard({ subUnitId: entry.sheetId }, () => {
+      if (!current()) throw new Error('定义名称或当前工作簿已变更。')
+    })
+    if (!runWorksheetLifecycle(WORKSHEET_LIFECYCLE_COMMANDS.show, input) || !current()) return false
+  }
+  if (!revealWorkbookRange(entry.sheetId, entry.range, current)) return false
+  nameError.value = ''
+  drawingSelection.set([])
+  void nextTick(() => { if (activeSheetId.value === entry.sheetId && current()) spreadsheetCanvas.value?.focus() })
+  return true
+}
 const selectedAddress = computed(() => {
   if (editingKey.value) return editingKey.value
   const range = selectedRanges.value[0]
+  if (range && selectedRanges.value.length === 1) {
+    const match = nameBoxEntries.value.find(item => item.sheetId === activeSheetId.value
+      && item.range.startRow === range.startRow && item.range.startCol === range.startColumn
+      && item.range.endRow === range.endRow && item.range.endCol === range.endColumn
+      && nameBoxCatalog.value?.typed(item.name)?.key === item.key)
+    if (match) return match.name
+  }
   return selectedRanges.value.length === 1 && range && (range.startRow !== range.endRow || range.startColumn !== range.endColumn) ? rangeNotation(range) : selectedKey.value
 })
 const slicerSourceRange = computed(() => {
@@ -4363,9 +4423,14 @@ function finishFormulaEdit(navigation?: { key: 'Enter' | 'Tab'; shift: boolean }
 
 function cancelFormulaEdit() { cancelEdit(true); spreadsheetCanvas.value?.focus() }
 
-function navigateToAddress(input: string) {
+function navigateToAddress(input: string, choice?: SheetNameDestination) {
   const sheet = activeSheet.value
   if (!sheet) return
+  const named = choice ?? readNameBoxCatalog(sheet.id)?.typed(input)
+  if (named) {
+    if (!navigateToName(named)) nameError.value = '此定义名称已更改或目标区域不可用。'
+    return
+  }
   const parsed = parseSheetAddress(input, sheet)
   if (!parsed) { nameError.value = '请输入当前工作表内的有效地址或范围，例如 A1、A1:C8'; return }
   if (!finishEdit()) return
@@ -6943,6 +7008,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :feature-search-scope="workbenchRef" :feature-search-context="() => spreadsheetCanvas?.featureSearchContext() ?? []" :ui-host="workbenchUiHost" :shortcuts="ribbonShortcuts"
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
     <SheetFormulaBar v-if="chrome.header && !embeddedTab && !activeSheet?.chartSheet" ref="formulaInput" :address="selectedAddress" :value="formulaValue"
+      :names="nameBoxEntries" :name-owner="nameBoxOwner"
       :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError"
       :show-external-reference="Boolean(studio)" :external-reference-available="canPickExternalFormula && formulaReferencePick?.kind === 'cell'"
       @pick-external-reference="openExternalFormulaPicker('cell')"

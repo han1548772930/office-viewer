@@ -92,10 +92,14 @@ export function createSheetRichTextEditorScene(cell: ExcelCellView, rect: Render
     return { start: line.start, end: line.end, top: top + line.top, height: line.lineHeight, offsets, xAt, caretAt }
   })
   const commands: DrawCommand[] = [{ kind: 'rect', ...rect, fill: options.background, clip }]
-  for (const line of options.composing ? [] : lines) {
-    const start = Math.max(selection.start, line.start), end = Math.min(selection.end, line.end)
-    if (start < end || selection.start <= line.end && selection.end > line.end) {
-      const x1 = line.xAt(start), x2 = line.xAt(end)
+  const from = Math.min(selection.start, selection.end), to = Math.max(selection.start, selection.end)
+  for (let index = 0; !options.composing && from < to && index < lines.length; index++) {
+    const line = lines[index]!, next = lines[index + 1]
+    const start = Math.max(from, line.start), end = Math.min(to, line.end)
+    // Only an explicit paragraph separator occupies an interval between visual rows.
+    const selectsBreak = next && next.start > line.end && from < next.start && to > line.end
+    if (start < end || selectsBreak) {
+      const x1 = line.xAt(graphemeBoundary(line, start, 'upstream')), x2 = line.xAt(graphemeBoundary(line, end, 'downstream'))
       commands.push({ kind: 'rect', x: x1, y: line.top, width: Math.max(2 * zoom, x2 - x1), height: line.height, fill: options.selectionColor, clip })
     }
   }
@@ -136,17 +140,33 @@ export function hitSheetRichTextEditorPosition(scene: SheetRichTextEditorScene, 
   return offset === undefined ? undefined : { offset, affinity: offset === line.end ? 'upstream' : 'downstream' }
 }
 
+function graphemeBoundary(line: SheetRichTextEditorLine, offset: number, affinity: SheetRichTextEditorCaretAffinity) {
+  let low = 0, high = line.offsets.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (line.offsets[mid]! < offset) low = mid + 1
+    else high = mid
+  }
+  if (line.offsets[low] === offset) return offset
+  return affinity === 'upstream' ? line.offsets[low - 1] ?? line.start : line.offsets[low] ?? line.end
+}
+
 export function sheetRichTextEditorCaret(scene: SheetRichTextEditorScene, offset: number,
   affinity: SheetRichTextEditorCaretAffinity = scene.caretAffinity ?? 'downstream') {
-  let index = -1
-  for (let at = affinity === 'upstream' ? 0 : scene.lines.length - 1;
-    at >= 0 && at < scene.lines.length; at += affinity === 'upstream' ? 1 : -1) {
-    const line = scene.lines[at]!
-    if (line.start <= offset && line.end >= offset) { index = at; break }
+  if (!Number.isFinite(offset) || !scene.lines.length) return undefined
+  // A soft wrap shares its offset. A CRLF can put an external UTF-16 offset between two lines.
+  let first = 0, last = scene.lines.length
+  while (first < last) {
+    const middle = (first + last) >>> 1, line = scene.lines[middle]!
+    if (affinity === 'upstream' ? line.end < offset : line.start <= offset) first = middle + 1
+    else last = middle
   }
-  const lineIndex = index < 0 ? scene.lines.length - 1 : index, line = scene.lines[lineIndex]
-  const metrics = line?.caretAt?.(offset, affinity)
-  return line ? { x: line.xAt(offset), top: metrics?.top ?? line.top, height: metrics?.height ?? line.height, lineIndex } : undefined
+  let lineIndex = Math.min(scene.lines.length - 1, Math.max(0, affinity === 'upstream' ? first : first - 1))
+  if (affinity === 'upstream' && lineIndex > 0 && scene.lines[lineIndex]!.start > offset) lineIndex--
+  if (affinity === 'downstream' && lineIndex + 1 < scene.lines.length && scene.lines[lineIndex]!.end < offset) lineIndex++
+  const line = scene.lines[lineIndex]!, position = graphemeBoundary(line, offset, affinity)
+  const metrics = line.caretAt?.(position, affinity)
+  return { x: line.xAt(position), top: metrics?.top ?? line.top, height: metrics?.height ?? line.height, lineIndex }
 }
 
 /** Visual lines use the same run metrics as paint; UTF-16 offsets still belong to the antdv input. */

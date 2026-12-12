@@ -689,13 +689,41 @@ test('custom format composition leaves the draft open and publishes a preview on
     await expect(cellText()).toHaveText('A1 12.25')
   }
   assert.deepEqual(await snapshot(), before)
-  await input.dispatchEvent('compositionend'); await input.press('Enter')
+  await input.evaluate(element => {
+    element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    for (const key of ['Enter', 'Escape']) element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  })
+  await expect(panel).toBeVisible()
+  await expect(cellText()).toHaveText('A1 12.25')
+  await expect(panel.getByRole('button', { name: /确.*认/ })).toBeEnabled()
+  await input.press('Enter')
   await expect(cellText()).toHaveText('A1 12.250')
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
   await input.press('Escape')
   await expect(panel).toBeHidden(); await expect(grid()).toBeFocused()
   await expect(cellText()).toHaveText('A1 12.25')
+})
+
+test('custom format blur during composition previews the final value once settled and cancellation preserves preferences', async () => {
+  await selectRange('A1')
+  const before = await snapshot()
+  const preferences = () => page.evaluate(() => localStorage.getItem('office-studio.number-format-preferences'))
+  const original = await preferences()
+  const panel = await openMore()
+  const input = await customInput(panel)
+  await input.fill('0.0000')
+  await input.evaluate(element => {
+    element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    element.blur()
+    element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+  })
+  await expect(cellText()).toHaveText('A1 12.2500')
+  await panel.getByRole('button', { name: /取.*消/ }).click()
+  await expect(cellText()).toHaveText('A1 12.25')
+  assert.equal(await preferences(), original)
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(await history(), { undo: 0, redo: 0 })
 })
 
 test('menu, sidebar and cell input follow theme and direction without changing content or replacing the Canvas', async () => {

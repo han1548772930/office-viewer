@@ -8,6 +8,8 @@
 //! bounded decoders, and fresh native streams instead of C++ renderer state.
 
 mod indexed;
+mod lzw;
+mod predictor;
 
 pub(crate) use indexed::retire_palette;
 
@@ -39,11 +41,51 @@ impl ImageBudget {
     }
 }
 
+/// A single bounded coverage map drives both planes of a managed image.
+/// Use the actual page transform and the editable placement so rounding on
+/// save cannot leave an edge sample recoverable through a later edit.
+impl ImageBudget {
+    pub(crate) fn coverage(
+        &mut self,
+        width: usize,
+        height: usize,
+        transforms: &[[f64; 6]],
+        clip: [f64; 4],
+        regions: &RegionSet,
+    ) -> Result<Option<Vec<bool>>, PdfError> {
+        let count = width.checked_mul(height).ok_or(PdfError::Limit)?;
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || count > MAX_PIXELS {
+            return Err(PdfError::Limit);
+        }
+        let [left, top, right, bottom] = clip;
+        if !clip.iter().all(|v| v.is_finite()) || left < 0.0 || top < 0.0 || left >= right
+            || top >= bottom || right > width as f64 || bottom > height as f64 || transforms.is_empty()
+        {
+            return Err(UNSUPPORTED);
+        }
+        self.bytes_left = self.bytes_left.checked_sub(count).ok_or(PdfError::Limit)?;
+        let mut coverage = vec![false; count];
+        let mut any = false;
+        for &ctm in transforms {
+            scan_pixels(width, height, ctm, regions, self, clip, |x, y| {
+                coverage[y * width + x] = true;
+                any = true;
+            })?;
+        }
+        if !any { return Ok(None); }
+        // At most 16-bit RGB plus a same-depth alpha plane.
+        self.bytes_left = self.bytes_left.checked_sub(count * 8).ok_or(PdfError::Limit)?;
+        Ok(Some(coverage))
+    }
+}
+
 struct Samples {
     width: usize,
     height: usize,
     channels: usize,
-    erased: [u8; 4],
+    bits: usize,
+    stride: usize,
+    erased: [u16; 4],
     inverted: [bool; 4],
     dictionary: Dictionary,
     bytes: Vec<u8>,
@@ -71,54 +113,6 @@ fn dimension(document: &Document, stream: &Stream, key: &[u8]) -> Result<usize, 
         return Err(PdfError::Limit);
     }
     Ok(value)
-}
-
-fn validate_decode_parameters(
-    stream: &Stream,
-    filters: &[&[u8]],
-    width: usize,
-    channels: usize,
-) -> Result<(), PdfError> {
-    let Ok(parameters) = stream.dict.get(b"DecodeParms") else {
-        return Ok(());
-    };
-    if matches!(parameters, Object::Null) {
-        return Ok(());
-    }
-    let parameters = match parameters {
-        Object::Array(values) if values.len() == 1 => &values[0],
-        value => value,
-    };
-    if matches!(parameters, Object::Null) {
-        return Ok(());
-    }
-    if filters.len() != 1 || !matches!(filters[0], b"FlateDecode" | b"Fl") {
-        return Err(UNSUPPORTED);
-    }
-    let parameters = parameters.as_dict()?;
-    if parameters.iter().any(|(key, _)| {
-        !matches!(
-            key.as_slice(),
-            b"Predictor" | b"Colors" | b"BitsPerComponent" | b"Columns"
-        )
-    }) {
-        return Err(UNSUPPORTED);
-    }
-    let number = |key: &[u8], default| -> Result<i64, PdfError> {
-        parameters
-            .get(key)
-            .map_or(Ok(default), |value| Ok(value.as_i64()?))
-    };
-    let predictor = number(b"Predictor", 1)?;
-    if predictor != 1
-        && (!matches!(predictor, 2 | 10..=15)
-            || number(b"Colors", 1)? != channels as i64
-            || number(b"Columns", 1)? != width as i64
-            || number(b"BitsPerComponent", 8)? != 8)
-    {
-        return Err(UNSUPPORTED);
-    }
-    Ok(())
 }
 
 fn validate_image_keys(
@@ -161,12 +155,10 @@ fn samples(
     soft_mask: bool,
 ) -> Result<Samples, PdfError> {
     validate_image_keys(document, stream, soft_mask)?;
-    if stream.dict.get_deref(b"BitsPerComponent", document)?
-        .as_i64()?
-        != 8
-    {
-        return Err(UNSUPPORTED);
-    }
+    let bits = stream.dict.get_deref(b"BitsPerComponent", document)?.as_i64()?;
+    if !matches!(bits, 1 | 2 | 4 | 8 | 16) { return Err(UNSUPPORTED); }
+    let bits = bits as usize;
+    let maximum = ((1u32 << bits) - 1) as u16;
     let width = dimension(document, stream, b"Width")?;
     let height = dimension(document, stream, b"Height")?;
     let pixels = width.checked_mul(height).ok_or(PdfError::Limit)?;
@@ -178,14 +170,17 @@ fn samples(
     let (channels, mut erased) = match color {
         b"DeviceGray" => (1, [0; 4]),
         b"DeviceRGB" => (3, [0; 4]),
-        b"DeviceCMYK" => (4, [0, 0, 0, 255]),
+        b"DeviceCMYK" => (4, [0, 0, 0, maximum]),
         _ => return Err(UNSUPPORTED),
     };
-    let size = pixels.checked_mul(channels).ok_or(PdfError::Limit)?;
+    // ISO 32000-1 8.9.3. Each row starts at a byte boundary. Keep both
+    // bytes of 16-bit components, including the unselected low-order byte.
+    let stride = (width * channels * bits).div_ceil(8);
+    let size = stride.checked_mul(height).ok_or(PdfError::Limit)?;
     budget.bytes_left = budget.bytes_left.checked_sub(size).ok_or(PdfError::Limit)?;
     let mut dictionary = dictionary! {
         "Type" => "XObject", "Subtype" => "Image", "Width" => width as i64,
-        "Height" => height as i64, "BitsPerComponent" => 8,
+        "Height" => height as i64, "BitsPerComponent" => bits as i64,
         "ColorSpace" => Object::Name(color.to_vec()),
     };
     if let Ok(mask) = stream.dict.get(b"Mask") {
@@ -197,7 +192,7 @@ fn samples(
             for pair in ranges.chunks_exact(2) {
                 let lower = pair[0].as_i64()?;
                 let upper = pair[1].as_i64()?;
-                if !(0..=255).contains(&lower) || !(lower..=255).contains(&upper) { return Err(UNSUPPORTED); }
+                if !(0..=i64::from(maximum)).contains(&lower) || !(lower..=i64::from(maximum)).contains(&upper) { return Err(UNSUPPORTED); }
                 keys.extend([Object::Integer(lower), Object::Integer(upper)]);
             }
             dictionary.set("Mask", keys);
@@ -216,7 +211,7 @@ fn samples(
             let end = pair[1].as_float()?;
             if start == 1.0 && end == 0.0 {
                 inverted[channel] = true;
-                erased[channel] = 255 - erased[channel];
+                erased[channel] = maximum - erased[channel];
             } else if start != 0.0 || end != 1.0 {
                 return Err(UNSUPPORTED);
             }
@@ -238,11 +233,9 @@ fn samples(
     } else {
         Vec::new()
     };
-    validate_decode_parameters(stream, &filters, width, channels)?;
     let bytes = if filters.as_slice() == [b"DCTDecode".as_slice()] {
-        if channels == 4 {
-            return Err(UNSUPPORTED);
-        }
+        predictor::validate_jpeg(stream)?;
+        if channels == 4 || bits != 8 { return Err(UNSUPPORTED); }
         let mut decoder = JpegDecoder::new(Cursor::new(&stream.content));
         decoder.set_max_decoding_buffer_size(size.saturating_mul(4));
         decoder.read_info().map_err(|_| UNSUPPORTED)?;
@@ -258,30 +251,7 @@ fn samples(
         }
         decoder.decode().map_err(|_| UNSUPPORTED)?
     } else {
-        if filters.iter().any(|filter| {
-            !matches!(
-                *filter,
-                b"FlateDecode"
-                    | b"Fl"
-                    | b"ASCII85Decode"
-                    | b"A85"
-                    | b"ASCIIHexDecode"
-                    | b"AHx"
-                    | b"RunLengthDecode"
-                    | b"RL"
-            )
-        }) {
-            return Err(UNSUPPORTED);
-        }
-        // Predictor rows may contain one prefix byte; intermediate filters remain bounded.
-        stream
-            .get_plain_content_with_limit(size.checked_add(height).ok_or(PdfError::Limit)?)
-            .map_err(|error| match error {
-                lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. }) => {
-                    PdfError::Limit
-                }
-                _ => error.into(),
-            })?
+        predictor::decode(stream, width, height, channels, bits, budget)?
     };
     if bytes.len() != size {
         return Err(PdfError::Invalid(
@@ -292,6 +262,8 @@ fn samples(
         width,
         height,
         channels,
+        stride,
+        bits,
         erased,
         inverted,
         dictionary,
@@ -335,15 +307,14 @@ fn image_quad(
     Ok(quad)
 }
 
+#[cfg(test)]
 fn pixel_intersects(quad: &Quad, x: usize, y: usize) -> bool {
-    let left = x as f64;
-    let top = y as f64;
-    let corners = [
-        [left, top],
-        [left + 1.0, top],
-        [left + 1.0, top + 1.0],
-        [left, top + 1.0],
-    ];
+    let (x, y) = (x as f64, y as f64);
+    intersects(quad, [x, y, x + 1.0, y + 1.0])
+}
+
+fn intersects(quad: &Quad, [left, top, right, bottom]: [f64; 4]) -> bool {
+    let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
     // The candidate box already overlaps on X/Y. The quad's edge normals
     // complete the separating-axis test, including shear, reflection and rotation.
     for index in 0..4 {
@@ -380,34 +351,30 @@ fn erase_pixels(
     ctm: [f64; 6],
     regions: &RegionSet,
     budget: &mut ImageBudget,
+    erase: impl FnMut(usize, usize),
+) -> Result<(), PdfError> {
+    scan_pixels(width, height, ctm, regions, budget, [0.0, 0.0, width as f64, height as f64], erase)
+}
+
+fn scan_pixels(
+    width: usize,
+    height: usize,
+    ctm: [f64; 6],
+    regions: &RegionSet,
+    budget: &mut ImageBudget,
+    clip: [f64; 4],
     mut erase: impl FnMut(usize, usize),
 ) -> Result<(), PdfError> {
     for region in &regions.regions {
         let quad = image_quad(ctm, region.bbox, width, height)?;
-        let left = quad
-            .iter()
-            .map(|p| p[0])
-            .fold(f64::INFINITY, f64::min)
-            .floor()
-            .clamp(0.0, width as f64) as usize;
-        let right = quad
-            .iter()
-            .map(|p| p[0])
-            .fold(f64::NEG_INFINITY, f64::max)
-            .ceil()
-            .clamp(0.0, width as f64) as usize;
-        let top = quad
-            .iter()
-            .map(|p| p[1])
-            .fold(f64::INFINITY, f64::min)
-            .floor()
-            .clamp(0.0, height as f64) as usize;
-        let bottom = quad
-            .iter()
-            .map(|p| p[1])
-            .fold(f64::NEG_INFINITY, f64::max)
-            .ceil()
-            .clamp(0.0, height as f64) as usize;
+        let [l, t, r, b] = clip;
+        let left = quad.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(l);
+        let top = quad.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(t);
+        let right = quad.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).min(r);
+        let bottom = quad.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).min(b);
+        if right <= left || bottom <= top { continue; }
+        let (left, top) = (left.floor() as usize, top.floor() as usize);
+        let (right, bottom) = (right.ceil() as usize, bottom.ceil() as usize);
         let visits = (right - left)
             .checked_mul(bottom - top)
             .ok_or(PdfError::Limit)?;
@@ -417,7 +384,9 @@ fn erase_pixels(
             .ok_or(PdfError::Limit)?;
         for y in top..bottom {
             for x in left..right {
-                if pixel_intersects(&quad, x, y) {
+                let visible = [(x as f64).max(l), (y as f64).max(t),
+                    ((x + 1) as f64).min(r), ((y + 1) as f64).min(b)];
+                if intersects(&quad, visible) {
                     erase(x, y);
                 }
             }
@@ -441,9 +410,27 @@ fn redact_image(
 }
 
 fn erase_samples(mut image: Samples, ctm: [f64; 6], regions: &RegionSet, budget: &mut ImageBudget) -> Result<Stream, PdfError> {
+    let used = image.width * image.channels * image.bits % 8;
+    if used != 0 {
+        for row in image.bytes.chunks_exact_mut(image.stride) {
+            row[image.stride - 1] &= u8::MAX << (8 - used);
+        }
+    }
     erase_pixels(image.width, image.height, ctm, regions, budget, |x, y| {
-        let offset = (y * image.width + x) * image.channels;
-        image.bytes[offset..offset + image.channels].copy_from_slice(&image.erased[..image.channels]);
+        let start = y * image.stride;
+        for (channel, &value) in image.erased[..image.channels].iter().enumerate() {
+            let bit = (x * image.channels + channel) * image.bits;
+            let byte = start + bit / 8;
+            match image.bits {
+                16 => image.bytes[byte..byte + 2].copy_from_slice(&value.to_be_bytes()),
+                8 => image.bytes[byte] = value as u8,
+                bits => {
+                    let shift = 8 - bits - bit % 8;
+                    let mask = ((1u8 << bits) - 1) << shift;
+                    image.bytes[byte] = (image.bytes[byte] & !mask) | ((value as u8) << shift);
+                }
+            }
+        }
     })?;
     let mut output = Stream::new(image.dictionary, image.bytes);
     output.compress()?;
@@ -475,7 +462,7 @@ fn redact_stencil(
     let dict = &stream.dict;
     if dict.iter().any(|(key, _)| !matches!(key.as_slice(),
         b"Type" | b"Subtype" | b"Width" | b"Height" | b"ImageMask" | b"BitsPerComponent"
-        | b"Decode" | b"Length" | b"Filter" | b"Interpolate" | b"Name"))
+        | b"Decode" | b"Length" | b"Filter" | b"DecodeParms" | b"Interpolate" | b"Name"))
         || dict.get_deref(b"Subtype", document)?.as_name()? != b"Image"
         || !dict.get_deref(b"ImageMask", document)?.as_bool()?
         || dict.has(b"BitsPerComponent") && dict.get_deref(b"BitsPerComponent", document)?.as_i64()? != 1
@@ -502,7 +489,7 @@ fn redact_stencil(
         } else if start == 0.0 && end == 1.0 { false } else { return Err(UNSUPPORTED); }
     } else { false };
     if dict.has(b"Interpolate") { output.set("Interpolate", dict.get_deref(b"Interpolate", document)?.as_bool()?); }
-    let mut bytes = lossless_bytes(stream, size)?;
+    let mut bytes = predictor::decode(stream, width, height, 1, 1, budget)?;
     if width % 8 != 0 {
         for row in bytes.chunks_exact_mut(stride) { row[stride - 1] &= u8::MAX << (8 - width % 8); }
     }
@@ -558,7 +545,7 @@ pub(crate) fn rewrite_image(
                 // Alpha zero represents the matte colour in the preblended
                 // parent. Store the inverse Decode sample when required.
                 let raw = if inverted { 1.0 - value } else { value };
-                colour.erased[index] = (raw * 255.0).round() as u8;
+                colour.erased[index] = (f64::from(raw) * f64::from((1u32 << colour.bits) - 1)).round() as u16;
                 components.push(Object::Real(value));
             }
             alpha.dictionary.set("Matte", components);
@@ -666,6 +653,22 @@ mod tests {
             image_quad([0.0; 6], [1.0, 1.0, 2.0, 2.0], 4, 4).is_err(),
             "singular placement is unverifiable"
         );
+    }
+
+    #[test]
+    fn managed_coverage_uses_the_visible_fraction_and_skips_rotated_corners() {
+        let mut budget = ImageBudget::new(1_048_576);
+        let matrix = [200.0, 0.0, 0.0, 100.0, 0.0, 0.0];
+        let clip = [0.75, 0.0, 1.25, 1.0];
+        let hidden = region([20.0, 10.0, 30.0, 20.0]);
+        assert!(budget.coverage(2, 1, &[matrix], clip, &hidden).unwrap().is_none());
+        let visible = region([70.0, 10.0, 80.0, 20.0]);
+        assert_eq!(budget.coverage(2, 1, &[matrix], clip, &visible).unwrap(), Some(vec![true, false]));
+        let mirrored = [-200.0, 0.0, 0.0, 100.0, 200.0, 0.0];
+        assert_eq!(budget.coverage(2, 1, &[matrix, mirrored], clip, &visible).unwrap(), Some(vec![true, true]));
+        let rotated = [100.0, 100.0, -100.0, 100.0, 100.0, 0.0];
+        assert!(budget.coverage(2, 1, &[rotated], [0.0, 0.0, 2.0, 1.0], &hidden).unwrap().is_none());
+        assert!(budget.coverage(2, 1, &[matrix], [0.0, 0.0, 3.0, 1.0], &visible).is_err());
     }
 
     #[test]
@@ -866,6 +869,47 @@ mod tests {
         let output = redact(&source).unwrap();
         assert_eq!(output.image.dict.get(b"Mask").unwrap().as_array().unwrap(), &ranges);
         assert_eq!(&output.image.get_plain_content_with_limit(64).unwrap()[15..18], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn packed_device_pixels_keep_neighbours_and_clear_row_padding() {
+        let document = Document::with_version("1.7");
+        let ctm = [30.0, 0.0, 0.0, 20.0, 0.0, 0.0];
+        let selected = region([12.0, 12.0, 18.0, 18.0]);
+        for (bits, row, changed, retained) in [
+            (1, vec![0xff, 0xff], vec![0xe3, 0x80], vec![0xff, 0x80]),
+            (2, vec![0xff, 0xff, 0xff], vec![0xfc, 0x0f, 0xc0], vec![0xff, 0xff, 0xc0]),
+            (4, vec![0xab, 0xcd, 0xef, 0x12, 0x3f], vec![0xab, 0xc0, 0x00, 0x12, 0x30], vec![0xab, 0xcd, 0xef, 0x12, 0x30]),
+        ] {
+            let mut input = Stream::new(dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "BitsPerComponent" => bits,
+                "Width" => 3, "Height" => 2, "ColorSpace" => "DeviceRGB",
+            }, row.repeat(2));
+            let output = redact_image(&document, &input, ctm, &selected, &mut ImageBudget::new(1_048_576)).unwrap();
+            assert_eq!(output.get_plain_content_with_limit(64).unwrap(), [changed, retained].concat());
+            input.dict.set("Mask", [0, 1, 0, 1, 0, 1i64 << bits].map(Object::Integer).to_vec());
+            assert!(redact_image(&document, &input, ctm, &selected, &mut ImageBudget::new(1_048_576)).is_err());
+        }
+    }
+
+    #[test]
+    fn sixteen_bit_matte_preserves_low_bytes_and_packed_inverted_soft_mask() {
+        let mut doc = Document::with_version("1.7");
+        let alpha = doc.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "BitsPerComponent" => 2,
+            "Width" => 3, "Height" => 1, "ColorSpace" => "DeviceGray",
+            "Decode" => vec![Object::Integer(1), Object::Integer(0)], "Matte" => vec![Object::Real(0.5)],
+        }, vec![0b01_00_10_11]));
+        let input = Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "BitsPerComponent" => 16,
+            "Width" => 3, "Height" => 1, "ColorSpace" => "DeviceGray", "SMask" => alpha,
+        }, vec![0x19, 0xab, 0x73, 0xbc, 0x65, 0x5a]);
+        let output = rewrite_image(&doc, &input, [30.0, 0.0, 0.0, 10.0, 0.0, 0.0],
+            &region([12.0, 2.0, 18.0, 8.0]), &mut ImageBudget::new(1_048_576)).unwrap();
+        assert_eq!(output.image.get_plain_content_with_limit(16).unwrap(), [0x19, 0xab, 0x80, 0x00, 0x65, 0x5a]);
+        let (old, mask) = output.mask.unwrap();
+        assert_eq!(old, alpha);
+        assert_eq!(mask.get_plain_content_with_limit(16).unwrap(), [0b01_11_10_00]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, nextTick, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { createBlankWorkbook, type CellRange, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -40,6 +40,10 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
   const pending = shallowRef<PendingCellShift | null>(null), cellShiftError = ref('')
   const request = computed(() => pending.value?.request ?? null)
   let generation = 0, closeCurrent: (() => boolean) | undefined
+  let disposed = false, submitting: PendingCellShift | undefined
+  if (getCurrentScope()) onScopeDispose(() => {
+    disposed = true; generation++; pending.value = null; closeCurrent = undefined
+  })
   function cancelCellShift(): void {
     if (pending.value) {
       const hostCurrent = pending.value.host.publishedCurrent(), closedGeneration = generation
@@ -47,7 +51,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
     }
     pending.value = null; cellShiftError.value = ''
   }
-  watch([context.studio, () => context.workbook().id ?? context.workbook().name, context.sheetId, context.active, context.userId], () => {
+  watch([context.studio, () => context.workbook().id ?? context.workbook().name, context.sheetId, context.active, context.userId, context.region], () => {
     generation++; cancelCellShift(); closeCurrent = undefined
   }, { flush: 'sync' })
   watch(context.studio, (studio, _previous, onCleanup) => {
@@ -68,12 +72,20 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
     void nextTick(() => { if (!pending.value && current?.()) context.focus() })
   }
   async function runCellShiftCommand(commandId: string, params?: unknown): Promise<boolean> {
+    return dispatch(commandId, params)
+  }
+  async function dispatch(commandId: string, params?: unknown, confirmation?: PendingCellShift): Promise<boolean> {
     const direction = sheetCellShiftDirectionForCommand(commandId)
-    if (!direction || !context.active()) return false
+    if (disposed || !direction || !context.active()) return false
     const input = sheetCellShiftCommandInput(params)
-    if (pending.value && !input.dismantlePartialMerges || !context.finishEdit() || !context.active()) return false
-    const host = captureSheetAxisCommandHost(context), { view, studio } = host, hostGeneration = generation
-    const sameHost = () => hostGeneration === generation && host.sameTarget()
+    const hostGeneration = generation, beforeEdit = captureSheetAxisCommandHost(context)
+    const ownsRequest = () => (pending.value ?? undefined) === confirmation && !disposed && generation === hostGeneration
+    if (!ownsRequest() || !context.finishEdit() || !ownsRequest() || !beforeEdit.sameTarget()) return false
+    const host = captureSheetAxisCommandHost(context), { view, studio } = host
+    if (confirmation?.signature !== undefined && (!confirmation.host.sourceCurrent() || confirmation.signature !== JSON.stringify(view))) {
+      throw new Error('工作簿已更改，请重新选择移位范围。')
+    }
+    const sameHost = () => !disposed && hostGeneration === generation && host.sameTarget()
     if (!sameHost()) return false
     const sheetId = input.sheetId ?? input.subUnitId ?? context.sheetId(), explicit = sheetRangeCommandInputRanges(input)
     const ranges = explicit ?? context.ranges(), range = sheetCellShiftCommandRange(input, ranges, context.activeRangeIndex())
@@ -104,7 +116,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
     if (!sheet || !canViewWorksheetProtection(sheet, context.userId())) throw new Error('找不到可访问的移位工作表。')
     if (commandId === SHEET_CELL_SHIFT_CONFIRM_COMMANDS[direction]) assertSheetCellShiftConfirmationAllowed(model, sheetId, sheetCellShiftEdit(range, direction))
     const plan = planWorkbookCellShiftCommand(model, sheetId, range, direction, context.userId(), input.dismantlePartialMerges, ranges, context.region())
-    if (!sameHost() || !host.sourceCurrent() || JSON.stringify(context.workbook()) !== signature) return false
+    if (!ownsRequest() || !sameHost() || !host.sourceCurrent() || JSON.stringify(context.workbook()) !== signature) return false
     if (plan.requiresConfirmation) {
       pending.value = { request: { requestId: crypto.randomUUID(), workbookId: view.id ?? '', sheetId, commandId, baseRevision: 0,
         mergeRanges: cloneModel(plan.mergeRanges), input: { ...request, ranges: [cloneModel(range)] } }, host, signature, generation }
@@ -113,7 +125,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
     if (JSON.stringify(model) === JSON.stringify(plan.workbook)) return false
     assertNativeWorkbookChanges(model, plan.workbook)
     const next = await context.prepareView(toExcelWorkbookView(plan.workbook), cloneModel(view))
-    if (!sameHost() || !host.sourceCurrent() || JSON.stringify(context.workbook()) !== signature) return false
+    if (!ownsRequest() || !sameHost() || !host.sourceCurrent() || JSON.stringify(context.workbook()) !== signature) return false
     if (view.id === undefined) delete next.id; else next.id = view.id
     const published = JSON.stringify(next)
     context.applyView(next)
@@ -125,15 +137,20 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
   }
   async function confirmCellShift(): Promise<void> {
     const state = pending.value
-    if (!state || !context.active()) return
+    if (!state || submitting === state || disposed || !context.active()) return
+    submitting = state
+    cellShiftError.value = ''
     try {
       if (state.generation !== generation || !state.host.sameTarget()) throw new Error('移位宿主已切换，请重新选择范围。')
       if (state.model && state.host.studio?.getWorkbookModel(state.request.workbookId) !== state.model) throw new Error('工作簿实例已更改，请重新选择移位范围。')
       if (state.signature !== undefined && !state.host.sourceCurrent()) throw new Error('移位工作簿宿主已更改，请重新选择范围。')
       if (state.signature !== undefined && state.signature !== JSON.stringify(context.workbook())) throw new Error('工作簿已更改，请重新选择移位范围。')
-      const changed = await runCellShiftCommand(state.request.commandId, { ...state.request.input, dismantlePartialMerges: true })
-      if (changed && pending.value === state) cancelCellShift()
+      const changed = await dispatch(state.request.commandId, { ...state.request.input, dismantlePartialMerges: true }, state)
+      if (pending.value !== state) return
+      if (changed) cancelCellShift()
+      else cellShiftError.value = '单元格移位未应用，请重新确认或取消。' 
     } catch (error: unknown) { if (pending.value === state) cellShiftError.value = error instanceof Error ? error.message : '单元格移位未能提交。' }
+    finally { if (submitting === state) submitting = undefined }
   }
   return { pending, request, cellShiftError, runCellShiftCommand, confirmCellShift, cancelCellShift, afterCellShiftClose }
 }

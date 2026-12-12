@@ -9,13 +9,15 @@ import { formatValidationRange } from '../../features/sheet-validation/validatio
 import { prepareSheetRangeThemeEditorDraft, uniqueSheetRangeThemeDraftName } from '../../features/sheet-workbench/sheet-range-theme-editor-state.ts'
 import type { SheetRangeThemeStyleJson } from '../../features/sheet-workbench/sheet-range-theme-style.ts'
 import type { SheetRangeThemeRequest } from './use-sheet-range-theme.ts'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import SheetRangeThemeStyleEditor from './SheetRangeThemeStyleEditor.vue'
 
 const props = defineProps<{ request: SheetRangeThemeRequest | null; error: string }>()
 const emit = defineEmits<{ confirm: [action: 'apply' | 'remove', themeName?: string, draft?: SheetRangeThemeStyleJson]; cancel: []; closed: [] }>()
 const tr = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
-const selected = ref<string>(), select = ref<{ focus(): void } | null>(null), invalid = ref(''), composing = ref(false)
+const selected = ref<string>(), select = ref<{ focus(): void } | null>(null), invalid = ref('')
+const ime = useSheetMenuComposition(), composing = ime.composing
 const draft = ref<SheetRangeThemeStyle | null>(null), originalDraft = ref<SheetRangeThemeStyle | null>(null)
 const draftName = ref(''), editingName = ref<string>(), nameInput = ref<InputRef | null>(null)
 const builtin = new Set(SHEET_BUILTIN_RANGE_THEME_NAMES)
@@ -26,7 +28,7 @@ const errorMessage = computed(() => invalid.value || props.error)
 const formModel = computed(() => ({ themeName: selected.value, ...(draft.value ?? {}), name: draftName.value }))
 const editingExisting = computed(() => editingName.value !== undefined && draftName.value.trim() === editingName.value)
 watch(() => props.request, request => {
-  selected.value = request?.initialTheme; invalid.value = ''; composing.value = false; discardDraft()
+  selected.value = request?.initialTheme; invalid.value = ''; ime.reset(); discardDraft()
 }, { immediate: true })
 function discardDraft(): void { draft.value = null; originalDraft.value = null; draftName.value = ''; editingName.value = undefined; invalid.value = '' }
 function startDraft(source?: SheetRangeThemeStyle): void {
@@ -50,6 +52,9 @@ function resetDraft(): void {
   if (!originalDraft.value) return
   draft.value = cloneModel(originalDraft.value); draftName.value = originalDraft.value.name; invalid.value = ''
 }
+function guardComposition(event: KeyboardEvent) {
+  if (ime.blocked(event) && (event.key === 'Enter' || event.key === 'Escape')) event.stopPropagation()
+}
 function apply(): void {
   if (composing.value) return
   if (draft.value && props.request) {
@@ -71,8 +76,8 @@ function afterOpenChange(open: boolean): void {
 <template>
   <Modal :closable="{ afterClose: () => emit('closed') }" :open="Boolean(request)" :title="tr('sheet.range-theme.title', '范围主题')" :width="draft ? 760 : 480"
     :mask="{ closable: false }" :focus-trigger-after-close="false" :after-open-change="afterOpenChange"
-    @cancel="emit('cancel')" >
-    <div data-sheet-range-theme-dialog :style="{ maxHeight: '70vh', overflowY: 'auto' }" @compositionstart="composing = true" @compositionend="composing = false">
+    @cancel="!composing && emit('cancel')" >
+    <div data-sheet-range-theme-dialog :style="{ maxHeight: '70vh', overflowY: 'auto' }" @compositionstart="ime.start" @compositionend="ime.end" @keydown.capture="guardComposition">
       <p :style="{ color: token.colorTextSecondary }">{{ tr('sheet.range-theme.description', '范围主题包含表头、末行和行列条纹。单元格格式优先于范围主题。') }}</p>
       <Form layout="vertical" :model="formModel" @submit.prevent>
         <FormItem :label="tr('sheet.range-theme.ranges', '应用区域')"><span>{{ rangeLabel }}</span></FormItem>
@@ -98,10 +103,14 @@ function afterOpenChange(open: boolean): void {
       </Form>
       <Alert v-if="request?.mixed" type="info" show-icon :title="tr('sheet.range-theme.mixed', '选区使用了不同的范围主题。')" />
       <p v-if="request?.canRemove" :style="{ color: token.colorTextSecondary }">{{ tr('sheet.range-theme.remove-scope', '移除主题会移除与选区相交的主题规则及其整个应用区域。') }}</p>
+      <div v-if="request?.removalRanges.length" role="region" :aria-label="tr('sheet.range-theme.removed-ranges', '将移除主题的区域')"
+        tabindex="0" :style="{ maxHeight: '8em', overflow: 'auto', color: token.colorTextSecondary }">
+        <span v-for="(range, index) in request.removalRanges" :key="index">{{ index ? '、' : '' }}{{ formatValidationRange(range) }}</span>
+      </div>
     </div>
     <template #footer>
       <div :style="{ display: 'flex', justifyContent: 'space-between', gap: `${token.marginXS}px` }">
-        <Button :disabled="!request?.canRemove || composing" @click="emit('confirm', 'remove')">{{ tr('sheet.range-theme.remove', '移除主题') }}</Button>
+        <Button :disabled="!request?.canRemove || composing || Boolean(draft)" @click="emit('confirm', 'remove')">{{ tr('sheet.range-theme.remove', '移除主题') }}</Button>
         <div :style="{ display: 'flex', gap: `${token.marginXS}px` }">
           <Button @click="emit('cancel')">{{ tr('sheet.range-theme.cancel', '取消') }}</Button>
           <Button type="primary" :disabled="composing" @click="apply">{{ draft ? tr('sheet.range-theme.save-apply', '保存并应用') : tr('sheet.range-theme.apply', '应用') }}</Button>

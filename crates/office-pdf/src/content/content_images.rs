@@ -351,7 +351,7 @@ impl DecodedImage {
     }
 }
 
-fn image_dictionary(width: u32, height: u32, components: usize, bits: u8) -> Dictionary {
+pub(super) fn image_dictionary(width: u32, height: u32, components: usize, bits: u8) -> Dictionary {
     let color = match components {
         1 => "DeviceGray",
         4 => "DeviceCMYK",

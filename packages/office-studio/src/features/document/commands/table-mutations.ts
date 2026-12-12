@@ -41,7 +41,7 @@ import { validateDocumentRunPatch } from '../model/document-run-range'
 import { documentTableCellBlocks, documentTableCellContentContainers, documentTableContinuationEntries, rebindDocumentTableContinuations } from '../model/document-table-continuations'
 import { documentTableTextOriginCells } from '../model/document-table-text-origin'
 import type { DocumentContentControlBindingOriginTextEdit } from '../services/content-control-bindings'
-import { copyDocumentTableSlotWidth, documentTableSlotWidth, restoreDocumentTableSlotWidth, copyDocumentCellTextProperties, documentTableFormatSlots, documentTableAppearanceSlots, documentTableSlotAppearance, restoreDocumentTableAppearance,
+import { materializeDocumentTablePasteSlots, copyDocumentTableSlotWidth, documentTableSlotWidth, restoreDocumentTableSlotWidth, copyDocumentCellTextProperties, documentTableFormatSlots, documentTableAppearanceSlots, documentTableSlotAppearance, restoreDocumentTableAppearance,
   documentTableExtendMerge, documentTableMergeOrigin, documentTableMergeSlotRemoved, documentTableSplitContents } from '../model/document-table-merge-origin'
 import { deleteDocumentTableColumns as deleteColumns, deleteDocumentTableRows, rebuildDocumentTableRows } from '../model/document-table-row-structure'
 import { reconcileDocumentContentControlTableRows } from '../model/content-control-table-rows'
@@ -297,7 +297,7 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
 
 function assertAxisBoundary(grid: DocumentTableGrid, boundary: number, axis: 'row' | 'column'): void {
   if (grid.anchors.some(owner => owner[axis] < boundary && owner[axis] + (axis === 'row' ? owner.rowSpan : owner.colSpan) > boundary)) {
-    throw new RangeError('移动或表头边界不能切开合并单元格')
+    throw new RangeError('移动边界不能切开合并单元格')
   }
 }
 
@@ -952,7 +952,7 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
       break
     case 'doc.command.table-set-header-row-count':
       if (!Number.isSafeInteger(command.count) || command.count < 0 || command.count > grid.rowCount) throw new RangeError('表格表头行数无效')
-      assertAxisBoundary(grid, command.count, 'row'); break
+      break
     case 'doc.command.table-insert-title-row':
       if (table.titleRow) throw new RangeError('表格已包含标题行')
       if (grid.rowCount >= 10_000 || (grid.rowCount + 1) * grid.columnCount > 1_000_000 || grid.columnCount > 250_000) throw new RangeError('表格标题行超出解析与写出预算')
@@ -1197,7 +1197,7 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
     }
     case 'doc.command.table-set-header-row-count': {
       if (!Number.isSafeInteger(command.count) || command.count < 0 || command.count > grid.rowCount) throw new RangeError('表格表头行数无效')
-      assertAxisBoundary(grid, command.count, 'row'); table.headerRowCount = command.count; break
+      table.headerRowCount = command.count; break
     }
     case 'doc.command.table-insert-title-row': {
       insertTitleRow(table, grid, command.text ?? '')
@@ -1423,14 +1423,35 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
     const owner = destinationGrid.cellAt(first.row, first.column)!
     owner.cell.blocks = incomingGrid ? documentTableCellBlocks(incomingGrid.anchors[0]!.cell) : copies
     delete owner.cell.style.nativeContinuationContent
+    const parts = documentTableAppearanceSlots(destinationGrid, owner)
+    // Replacing one complete content container invalidates its old paragraph IDs.
+    // Preserve hidden styles but never recover the overwritten paragraphs.
+    parts?.forEach((part, index) => {
+      part.blockIds = index ? [] : owner.cell.blocks.map(block => block.id)
+      delete part.selectedDropdownOptionId
+      if (index) part.inserted = true
+      else delete part.inserted
+    })
     if (mode === 'destination') applyDocumentPasteDestinationStyle(owner.cell.blocks, pasteDestinationStyle(first.cell))
     if (incomingGrid && mode === 'source') {
       const style = pasteCellStyle(incomingGrid, incomingGrid.anchors[0]!)
       // The destination's vertical merge still owns its physical continuation properties.
       delete style.nativeContinuations
       delete style.nativeContinuationContent
-      owner.cell.style = { ...owner.cell.style, ...style }
+      delete owner.cell.style.marginSides
+      owner.cell.style = { ...owner.cell.style, ...style, verticalAlign: style.verticalAlign ?? 'top' }
       copyDocumentCellTextProperties(owner.cell.style, style)
+      parts?.forEach((part, index) => {
+        const previous = part.appearance!, borders = { ...previous.borders }
+        if (index === 0) part.appearance = documentTableSlotAppearance(owner.cell.style)
+        for (const side of DOCUMENT_TABLE_BORDER_SIDES) {
+          const outer = side === 'top' ? index < owner.colSpan : side === 'bottom' ? index >= parts.length - owner.colSpan
+            : side === 'left' ? index % owner.colSpan === 0 : index % owner.colSpan === owner.colSpan - 1
+          const border = style.borders?.[side]
+          if (outer && border) borders[side] = { ...border }
+        }
+        part.appearance!.borders = borders
+      })
     }
     delete owner.cell.style.selectedDropdownOptionId
   } else {
@@ -1439,6 +1460,7 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
     const incoming = incomingGrid!.anchors.map(owner => {
       const row = range.startRow + owner.row, column = range.startColumn + owner.column
       const previous = destinationGrid.cellAt(row, column)!, previousOwnerId = owner.cell.id
+      if (mode === 'source') materializeDocumentTablePasteSlots(incomingGrid!, owner)
       owner.cell.style = pasteCellStyle(incomingGrid!, owner)
       if (mode === 'destination') {
         const right = destinationGrid.cellAt(row, column + owner.colSpan - 1)!, bottom = destinationGrid.cellAt(row + owner.rowSpan - 1, column)!

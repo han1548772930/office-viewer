@@ -96,3 +96,38 @@ test('reentrant preparation or publication cannot emit a change for a different 
     assert.equal(state.changes.length, 0); assert.equal(state.view.value.sheets[0].cells.B1.value, 'observer')
   } finally { state.dispose() }
 })
+
+
+test('a single selection can contain multiple, partially absent or fully occluded range themes', () => {
+  const state = host()
+  try {
+    const sheet = state.view.value.sheets[0]
+    const first = { id: 'older', themeName: 'default', range: range(0, 1) }
+    const last = { id: 'top', themeName: 'default-last-row', range: range(1, 4) }
+    sheet.rangeThemeRules = [first]
+    state.controller.openRangeThemeDialog(); assert.equal(state.controller.request.value.mixed, true)
+    sheet.rangeThemeRules = [first, last]
+    state.controller.openRangeThemeDialog(); assert.equal(state.controller.request.value.mixed, true)
+    assert.deepEqual(state.controller.request.value.removalRanges, [range(1, 4)])
+    sheet.rangeThemeRules = [first, { ...last, range: range(0, 4) }]
+    state.controller.openRangeThemeDialog(); assert.equal(state.controller.request.value.mixed, false)
+    assert.equal(state.controller.request.value.initialTheme, 'default-last-row')
+    sheet.rangeThemeRules = [first, { ...last, themeName: first.themeName }]
+    state.controller.openRangeThemeDialog(); assert.equal(state.controller.request.value.mixed, false)
+  } finally { state.dispose() }
+})
+
+test('a cancelled range theme draft cannot publish or dismiss its replacement while preparing', async () => {
+  let release, prepared = 0
+  const state = host({ prepareView: value => new Promise(resolve => { prepared++; release = () => resolve(value) }) })
+  try {
+    state.controller.openRangeThemeDialog()
+    const submit = state.controller.confirmRangeTheme('apply', 'default')
+    const repeat = state.controller.confirmRangeTheme('apply', 'default-last-row')
+    assert.equal(prepared, 1)
+    state.controller.cancelRangeTheme(); state.controller.openRangeThemeDialog({ ranges: [range(8, 10)] })
+    release(); await Promise.all([submit, repeat])
+    assert.equal(state.changes.length, 0); assert.deepEqual(state.controller.request.value.ranges, [range(8, 10)])
+    assert.equal(state.view.value.sheets[0].rangeThemeRules, undefined)
+  } finally { state.dispose() }
+})

@@ -5,7 +5,7 @@ import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
 import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import type { SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 
-interface SpillCell { formula?: string | null; metadata?: Record<string, unknown> | null; row?: number; col?: number }
+interface SpillCell { value?: unknown; formula?: string | null; metadata?: Record<string, unknown> | null; row?: number; col?: number }
 type FormulaViewSheet = { id: string; cells: Record<string, SpillCell> }
 type SpillSheet = FormulaViewSheet
 // Model cells carry coordinates; workbench cells use A1 keys. Both enforce the
@@ -66,9 +66,34 @@ export function assertFormulaSpillContentEdit(sheet: SpillSheet, ranges: readonl
   const owner = formulaSpillContentConflict(sheet, ranges)
   if (owner) throw new Error(`无法修改动态数组的一部分，请编辑 ${cellKey(owner.row, owner.column)} 中的源公式。`)
 }
+/** Resolve the active A1 address directly. Painting must never enumerate all formula cells. */
+function activeArrayFormula(sheet: FormulaViewSheet, key: string): { key: string; range?: CellRange } | undefined {
+  const cell = sheet.cells[key]
+  if (!cell) return
+  const owner = readFormulaSpillOwner(cell)
+  if (!owner && !cell.formula) return
+  const selected = parseCellKey(key)
+  if (!selected || selected.row >= 1_048_576 || selected.col >= 16_384) return
+  if (owner && (owner.sheetId !== sheet.id || owner.row + owner.rowOffset !== selected.row
+    || owner.column + owner.columnOffset !== selected.col)) return
+  const row = owner?.row ?? selected.row, column = owner?.column ?? selected.col
+  const anchorKey = owner ? cellKey(row, column) : key
+  const anchor = sheet.cells[anchorKey]
+  if (!anchor?.formula?.trim() || anchor.metadata?.formulaSpillBlocked === anchor.formula
+    || anchor.metadata?.formulaError === '#SPILL!' || anchor.value === '#SPILL!') return
+  const spill = readFormulaSpill(anchor)
+  const range = protectedFormulaArrayRange(anchor, row, column) ?? (spill && formulaSpillRange({ row, column }, spill))
+  // Older calculated views can carry owner links without a cached footprint.
+  if (!range) return owner ? { key: anchorKey } : undefined
+  if (range.endRow >= 1_048_576 || range.endCol >= 16_384 || !contains(range, selected.row, selected.col)
+    || range.startRow === range.endRow && range.startCol === range.endCol) return
+  return { key: anchorKey, range }
+}
+export function activeArrayFormulaRange(sheet: FormulaViewSheet, key: string): CellRange | undefined {
+  return activeArrayFormula(sheet, key)?.range
+}
 export function formulaSpillEditorKey(sheet: FormulaViewSheet, key: string): string {
-  const owner = activeOwner(sheet, sheet.cells[key], cellKey)
-  return owner ? cellKey(owner.row, owner.column) : key
+  return activeArrayFormula(sheet, key)?.key ?? key
 }
 
 /** Cached dimensions belong to formula anchors; obsolete owners never restrict author edits. */

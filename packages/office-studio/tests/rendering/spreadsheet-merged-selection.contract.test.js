@@ -240,3 +240,17 @@ test('frozen drag origins suppress their fixed axes until crossing and fill or h
   assert.equal(stepSheetDragScroll(geometry, { ...view, zoom: 0 }, point, state, { mode: 'selection' }).dx, 0)
   assert.equal(stepSheetDragScroll(geometry, view, { x: Infinity, y: NaN }, state, { mode: 'selection' }).dy, 0)
 })
+
+test('the active array projects only transparent theme outlines across four frozen panes', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [], freeze: { rows: 2, columns: 2 } }))
+  const view = viewport({ zoom: 1.25, scrollLeft: 10.5, scrollTop: 4.75 })
+  const options = { activeCell: 'C3', selectedCells: [], selectedRanges: [point], interactionTheme: { primary } }
+  const before = createSpreadsheetScene(geometry, view, options).commands
+  const after = createSpreadsheetScene(geometry, view, { ...options, arrayFormulaRange: full }).commands
+  const guide = command => command.kind === 'rect' && command.stroke === primary && command.strokeWidth === 1 && command.fill === 'transparent'
+  const outlines = after.filter(guide)
+  assert.equal(outlines.length, 4)
+  assert.equal(new Set(outlines.map(command => JSON.stringify(command.clip))).size, 4)
+  assert.ok(outlines.every(command => command.pixelSnap))
+  assert.deepEqual(after.filter(command => !guide(command)), before)
+})

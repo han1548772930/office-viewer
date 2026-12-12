@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, inject, ref, useId } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Alert, Button, DatePicker, Form, FormItem, Input, InputNumber, TimePicker, theme } from 'antdv-next'
 import dayjs, { type Dayjs } from 'dayjs'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { parseSheetNumberEdit, sheetNumberEditText } from '../../features/sheet-workbench/sheet-number-format-edit.ts'
 import type { SheetCellInputCommandResult } from '../../features/sheet-workbench/sheet-cell-input-command.ts'
@@ -12,7 +13,8 @@ const props = defineProps<{ state: SheetDateInputState; disabled?: boolean; mess
 const emit = defineEmits<{ cancel: []; composition: [value: boolean] }>()
 const fieldId = `sheet-date-picker-${useId()}`
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback), { token } = theme.useToken()
-const composing = ref(false), busy = ref(false), error = ref(''), dateDirty = ref(false), timeDirty = ref(false), serialDirty = ref(false)
+const ime = useSheetMenuComposition(), composing = ime.composing
+const busy = ref(false), error = ref(''), dateDirty = ref(false), timeDirty = ref(false), serialDirty = ref(false)
 const parts = props.state.parts, today = dayjs(), original = props.state.originalSerial
 const exceptional = parts && (parts.day === 0 || parts.year === 1900 && parts.month === 2 && parts.day === 29)
 const dateAnchor = parts ? today.year(parts.year).month(parts.month - 1).date(parts.day === 0 ? 1 : exceptional ? 28 : parts.day)
@@ -32,15 +34,17 @@ const blocked = computed(() => props.disabled || busy.value || composing.value)
 const message = computed(() => props.message || error.value)
 const getPopupContainer = (trigger: HTMLElement) => trigger.closest<HTMLElement>('.sheet-date-picker-form') ?? trigger.parentElement ?? trigger
 
-function changeDate(value: Dayjs | Dayjs[] | null): void { if (!props.disabled && !composing.value && value && !Array.isArray(value) && value.isValid()) { dateValue.value = value; dateDirty.value = true; error.value = '' } }
-function changeTime(value: Dayjs | Dayjs[] | null): void { if (!props.disabled && !composing.value && value && !Array.isArray(value) && value.isValid()) { timeValue.value = value; timeDirty.value = true; error.value = '' } }
+function changeDate(value: Dayjs | Dayjs[] | null): void { if (!props.disabled && !busy.value && value && !Array.isArray(value) && value.isValid()) { dateValue.value = value; dateDirty.value = true; error.value = '' } }
+function changeTime(value: Dayjs | Dayjs[] | null): void { if (!props.disabled && !busy.value && value && !Array.isArray(value) && value.isValid()) { timeValue.value = value; timeDirty.value = true; error.value = '' } }
 function changeFraction(value: number | string | null): void {
-  if (!props.disabled && !composing.value && typeof value === 'number' && Number.isFinite(value)) { fraction.value = value; timeDirty.value = true; error.value = '' }
+  if (!props.disabled && !busy.value && typeof value === 'number' && Number.isFinite(value)) { fraction.value = value; timeDirty.value = true; error.value = '' }
 }
 function changeSerial(value: number | string | null): void {
-  if (!props.disabled && !composing.value) { serialValue.value = typeof value === 'number' ? value : null; serialDirty.value = true; error.value = '' }
+  if (!props.disabled && !busy.value) { serialValue.value = typeof value === 'number' ? value : null; serialDirty.value = true; error.value = '' }
 }
-function composition(value: boolean): void { composing.value = value; emit('composition', value) }
+watch(composing, value => emit('composition', value), { flush: 'sync' })
+let mounted = true
+onBeforeUnmount(() => { mounted = false })
 function draftChange(): SheetDateInputChange {
   if (numeric) {
     if (!serialDirty.value || serialValue.value === null) throw new Error(t('sheet.validation.date.correct-number', '请输入可以在当前日历中表示的日期数值。'))
@@ -63,21 +67,21 @@ function draftChange(): SheetDateInputChange {
   return { kind: 'date', ...dateParts }
 }
 async function commit(): Promise<void> {
-  if (blocked.value) return
+  if (!mounted || blocked.value) return
   busy.value = true; error.value = ''
-  try { const result = await props.submit(draftChange()); if (!result.accepted) error.value = result.message ?? t('sheet.validation.date.save-failed', '日期或时间未能保存，草稿已保留。') }
-  catch (cause) { error.value = cause instanceof Error ? cause.message : t('sheet.validation.date.save-failed', '日期或时间未能保存，草稿已保留。') }
-  finally { busy.value = false }
+  try { const result = await props.submit(draftChange()); if (mounted && !result.accepted) error.value = result.message ?? t('sheet.validation.date.save-failed', '日期或时间未能保存，草稿已保留。') }
+  catch (cause) { if (mounted) error.value = cause instanceof Error ? cause.message : t('sheet.validation.date.save-failed', '日期或时间未能保存，草稿已保留。') }
+  finally { if (mounted) busy.value = false }
 }
 function keydown(event: KeyboardEvent): void {
-  if (composing.value || event.isComposing || event.keyCode === 229) { event.stopPropagation(); return }
+  if (ime.blocked(event)) { event.stopPropagation(); return }
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!busy.value) emit('cancel') }
 }
 </script>
 
 <template>
   <Form class="sheet-date-picker-form" layout="vertical" :style="{ '--date-border': token.colorBorderSecondary }" :disabled="disabled || busy"
-    @submit.prevent @keydown.capture="keydown" @compositionstart.capture="composition(true)" @compositionend.capture="composition(false)">
+    @submit.prevent @keydown.capture="keydown" @compositionstart.capture="ime.start" @compositionend.capture="ime.end">
     <Alert v-if="exceptionalLabel" type="info" :title="`${t('sheet.validation.date.compatibility', 'Excel 兼容日期')}：${exceptionalLabel}`" show-icon />
     <Alert v-if="numeric" type="info" :title="t('sheet.validation.date.out-of-calendar', '当前数值无法在日历中表示，请修改日期数值。')" show-icon />
     <FormItem v-if="numeric" :label="t('sheet.validation.date.number', '日期数值')">

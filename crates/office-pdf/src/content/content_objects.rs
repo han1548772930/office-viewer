@@ -2137,7 +2137,7 @@ mod clean_image_crops;
 pub(crate) use clean_image_crops::clean_image_crops;
 
 mod redaction_layer;
-pub(crate) use redaction_layer::RedactionLayer;
+pub(crate) use redaction_layer::{AuthorHit, RedactionLayer};
 
 mod element_stack;
 pub(crate) use element_stack::{compose_element_stack, element_stack, valid_element_stack, validate_saved_stack};
@@ -3865,6 +3865,68 @@ mod tests {
     }
 
     #[test]
+    fn partial_author_image_erases_source_and_mask_on_rotated_page_and_rejects_conflicts() {
+        use crate::security::redaction::{PdfRedactionPage, PdfRedactionRect, redact_pdf};
+        let Fixture { mut document, pages, .. } = fixture();
+        document.get_dictionary_mut(pages[0]).unwrap().remove(b"Contents");
+        let original = bytes(&mut document);
+        let png = rgba_png_fixture();
+        let asset = PdfContentImageAssetSpec { id: "photo".into(), format: PdfContentImageFormat::Png,
+            offset: 0, length: png.len() };
+        let write = |flip, locked, duplicate: Option<bool>| {
+            let mut photo = spec("visible", PdfContentObjectKind::Image);
+            photo.fill = None;
+            photo.stroke = None;
+            photo.flip_x = flip;
+            photo.locked = locked;
+            photo.image = Some(PdfContentImageSpec {
+                asset_id: asset.id.clone(), image_source_type: None, crop: [0.0, 0.0, 1.0, 1.0],
+                width: Some(2), height: Some(1), opacity: Some(0.5), visual_signature: None,
+            });
+            let mut objects = vec![photo.clone()];
+            if let Some(other_flip) = duplicate {
+                photo.id = "hidden".into();
+                photo.flip_x = other_flip;
+                photo.visible = false;
+                objects.push(photo);
+            }
+            let mut page = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+            page.content_objects = Some(objects);
+            let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+            page_tree::write_pdf_with_images(Some(&original), &[page, second],
+                PdfImageInputs { assets: std::slice::from_ref(&asset), bytes: &png }, WORKING_BYTES, OUTPUT_BYTES).unwrap()
+        };
+        let apply = |input: &[u8]| redact_pdf(input, &[PdfRedactionPage::new(0, 90,
+            vec![PdfRedactionRect::new(0.14, 0.23, 0.09, 0.12)])], WORKING_BYTES, OUTPUT_BYTES);
+        let ids = |doc: &Document| {
+            let records = layer(doc, pages[0]).get(b"Objects").unwrap().as_array().unwrap();
+            let main = read_native_image(doc, records[0].as_dict().unwrap()).unwrap().id;
+            let mask = doc.get_object(main).unwrap().as_stream().unwrap().dict.get(b"SMask").unwrap().as_reference().unwrap();
+            [main, mask]
+        };
+        for flip in [false, true] {
+            let input = write(flip, false, Some(flip));
+            let mut source = Document::load_mem(&input).unwrap();
+            let old = ids(&source);
+            let result = Document::load_mem(&apply(&input).unwrap()).unwrap();
+            assert!(old.iter().all(|id| !result.objects.contains_key(id)));
+            let [image, mask] = ids(&result);
+            let samples = |id| result.get_object(id).unwrap().as_stream().unwrap().get_plain_content_with_limit(16).unwrap();
+            assert_eq!(samples(image), if flip { [255, 0, 0, 0, 0, 0] } else { [0, 0, 0, 13, 42, 24] });
+            assert_eq!(samples(mask), if flip { [128, 0] } else { [0, 255] });
+            let records = layer(&result, pages[0]).get(b"Objects").unwrap().as_array().unwrap();
+            assert_eq!(read_native_image(&result, records[1].as_dict().unwrap()).unwrap().id, image);
+            let objects = read_content_objects(&result, &pages).unwrap();
+            assert!(!objects[1].object.visible);
+            assert_eq!(objects[0].object.image.as_ref().unwrap().opacity, Some(0.5));
+            source.get_dictionary_mut(pages[1]).unwrap().set("OtherSource", old[0]);
+            assert!(apply(&bytes(&mut source)).is_err());
+        }
+        assert!(apply(&write(false, true, None)).is_err());
+        assert!(apply(&write(false, false, Some(true))).is_err());
+    }
+
+    #[test]
     fn crop_copy_clears_clipped_colour_and_alpha_but_keeps_shared_editable_geometry() {
         use crate::security::sanitize::{PdfSanitizeOptions, sanitize_pdf};
         let Fixture { mut document, pages, .. } = fixture();
@@ -3912,6 +3974,15 @@ mod tests {
         assert_eq!(objects[0].object.image.as_ref().unwrap().crop, [0.5, 0.0, 1.0, 1.0]);
         assert!(cleanup(&write(0.0)).is_err());
         assert!(cleanup(&write(0.1)).is_err());
+        let records = layer(&source, pages[0]).get(b"Objects").unwrap().as_array().unwrap();
+        let form = records[0].as_dict().unwrap().get(b"Form").unwrap().as_reference().unwrap();
+        let mut alias = Document::load_mem(&input).unwrap();
+        alias.get_dictionary_mut(pages[1]).unwrap().set("OtherAppearance", form);
+        assert!(cleanup(&bytes(&mut alias)).is_err());
+        let mut mismatched = Document::load_mem(&input).unwrap();
+        let stream = mismatched.get_object_mut(form).unwrap().as_stream_mut().unwrap();
+        stream.set_plain_content(b"q /Image Do Q".to_vec());
+        assert!(cleanup(&bytes(&mut mismatched)).is_err());
         source.get_dictionary_mut(pages[1]).unwrap().set("SharedAlpha", old[1]);
         assert!(cleanup(&bytes(&mut source)).is_err());
     }

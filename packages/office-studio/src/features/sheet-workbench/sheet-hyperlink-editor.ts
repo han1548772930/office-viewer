@@ -1,5 +1,5 @@
 import type { SheetHyperlinkWorkbook } from './sheet-hyperlink.ts'
-import { readFormulaDefinedNames } from '../formula/formula-defined-names.ts'
+import { sheetNameDestinations } from './sheet-name-destinations.ts'
 
 export type LinkEditorKind = 'link' | 'range' | 'worksheet' | 'definedName'
 export interface LinkEditorOption { label: string; value: string }
@@ -20,15 +20,15 @@ export function hyperlinkEditorOptions(workbook: SheetHyperlinkWorkbook, visible
   const sheets = workbook.sheets.filter(sheet => visible(sheet.id))
   const allowed = new Set(sheets.map(sheet => sheet.id))
   const worksheet = sheets.map(sheet => ({ label: sheet.name, value: `#gid=${encodeURIComponent(sheet.id)}` }))
-  let names: ReturnType<typeof readFormulaDefinedNames>
-  try { names = readFormulaDefinedNames(workbook) } catch (error) {
+  let catalog: ReturnType<typeof sheetNameDestinations>
+  try { catalog = sheetNameDestinations(workbook, workbook.activeSheetId, id => allowed.has(id)) } catch (error) {
     if (error instanceof RangeError) return { worksheet, definedName: [] as LinkEditorOption[] }
     throw error
   }
-  const definedName = names.flatMap(name => {
-    if (!name.expression || name.record.hidden || name.owner && !allowed.has(name.owner)) return []
-    const id = typeof name.record.id === 'string' ? name.record.id : name.name
-    return [{ label: name.name, value: `#rangeid=${encodeURIComponent(id)}${name.owner ? `&gid=${encodeURIComponent(name.owner)}` : ''}` }]
+  const definedName = catalog.list().flatMap(name => {
+    const id = name.id ?? name.name
+    if (catalog.hyperlink(id, name.scope ?? workbook.activeSheetId)?.key !== name.key) return []
+    return [{ label: name.name, value: `#rangeid=${encodeURIComponent(id)}${name.scope ? `&gid=${encodeURIComponent(name.scope)}` : ''}` }]
   })
   return { worksheet, definedName }
 }

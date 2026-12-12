@@ -4,7 +4,7 @@ import { test } from 'vitest'
 import { createBlankSheet, createCell } from '../src/domain/model.ts'
 import { readDataPanelSelectedValueKeys, readDataPanelValues } from '../src/features/sheet-sort-filter/sheet-data-panel-state.ts'
 import { buildSheetFilterValueTree, searchSheetFilterValueTree, sheetFilterValueTreeSelection,
-  toggleSheetFilterValueTreeNode } from '../src/features/sheet-sort-filter/sheet-filter-value-tree.ts'
+  sheetFilterOnlyValueKeys, toggleSheetFilterValueTreeNode } from '../src/features/sheet-sort-filter/sheet-filter-value-tree.ts'
 import { setAutoFilter, setFilterCriteria } from '../src/features/sheet-sort-filter/sort-filter-engine.ts'
 
 // Implementation-phase drafts; runtime verification is deferred.
@@ -105,4 +105,16 @@ test('value-tree hydration follows include/exclude predicates instead of marking
   const tree = buildSheetFilterValueTree(values)
   assert.ok(sheetFilterValueTreeSelection(tree, included).checked.includes('date:2024-1-1'))
   assert.ok(!sheetFilterValueTreeSelection(tree, excluded).checked.includes('date:2024-1-1'))
+})
+
+test('filter only resolves the current search branch without mixing text years or dropping serial times', () => {
+  const { values } = candidates(), tree = buildSheetFilterValueTree(values)
+  const day = sheetFilterOnlyValueKeys(tree, 'date:2024-1-1')
+  assert.deepEqual(day.map(key => values.find(value => value.key === key).value), [45292, 45292.5])
+  const february = searchSheetFilterValueTree(tree, '二月', values)
+  assert.deepEqual(sheetFilterOnlyValueKeys(february, 'date:2024'), [values.find(value => value.value === 45323).key])
+  assert.equal(sheetFilterOnlyValueKeys(february, 'date:2024-1'), undefined)
+  assert.deepEqual(sheetFilterOnlyValueKeys(tree, 'value:["string","2024"]'), ['["string","2024"]'])
+  day.pop()
+  assert.equal(sheetFilterOnlyValueKeys(tree, 'date:2024-1-1').length, 2)
 })

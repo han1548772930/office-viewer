@@ -1327,3 +1327,45 @@ test('optional paste is bound to the displayed clipboard and the original target
     snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth)
   }
 })
+
+test('a consumed values shortcut cannot change the next ordinary paste', t => {
+  for (const cancel of [
+    () => clipboardWindow.dispatchEvent(new clipboardWindow.KeyboardEvent('keyup', { key: 'v' })),
+    () => clipboardWindow.dispatchEvent(new clipboardWindow.Event('blur')),
+    h => { h.active.value = false; h.active.value = true },
+    h => h.ui.handlePaste({ ...clipboardEvent(), defaultPrevented: true }),
+  ]) {
+    const h = host(t), event = clipboardEvent()
+    h.ui.handleCopy(event)
+    h.select(range(4, 4))
+    h.ui.handleClipboardKeydown(keyEvent('v', { shiftKey: true, view: clipboardWindow }))
+    cancel(h)
+    h.ui.handlePaste(clipboardEvent(Object.fromEntries(event.data)))
+    assert.equal(h.cell(4, 4).style.fill, '#ffeeaa')
+    assert.equal(h.cell(4, 5).formula, '=E6+$A$2')
+    assert.deepEqual(h.history(), { undo: 1, redo: 0 })
+  }
+})
+
+test('returning to a previous clipboard host does not revive a pending system read', async t => {
+  for (const standalone of [false, true]) {
+    for (const change of [h => { h.active.value = false; h.active.value = true }, h => {
+      const original = h.sheetId.value
+      h.sheetId.value = h.original.sheets[1].id
+      h.sheetId.value = original
+    }, h => {
+      const original = h.currentUserId.value
+      h.currentUserId.value = 'different-user'
+      h.currentUserId.value = original
+    }]) {
+      const read = deferred(), h = host(t, { standalone, read: () => read.promise })
+      const before = copy(h.current()), task = h.ui.runClipboardCommand('sheet.command.paste')
+      change(h)
+      read.resolve({ text: 'late' })
+      assert.equal((await task).reason, 'stale-target')
+      snapshotEqual(h.current(), before)
+      assert.deepEqual(h.calls.applied, [])
+      assert.deepEqual(h.calls.notices, [])
+    }
+  }
+})

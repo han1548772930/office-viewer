@@ -24,6 +24,10 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
   const visit = (blocks: readonly DocumentBlock[]): void => {
     for (const child of blocks) {
       if (complete.has(child.id)) continue
+      if (child.type === 'pageBreak') {
+        if (measurement.pageBreaks?.some(boundary => boundary.blockId === child.id && boundary.at <= offset + EPSILON)) complete.add(child.id)
+        continue
+      }
       if (child.type === 'table') {
         const native = measurement.tables.find(item => item.tableId === child.id)
         if (native && before(native)) { complete.add(child.id); continue }

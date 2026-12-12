@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Radio, RadioGroup, Segmented, Select, Switch, Tree, theme, type TreeEmits } from 'antdv-next'
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import { ArrowDownAZ, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { ArrowDownAZ, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, GripVertical, Trash2 } from 'lucide-vue-next'
 import { FOffice } from '../../api/facade'
 import type { OfficeStudio } from '../../api/office-studio'
 import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
@@ -14,7 +14,7 @@ import {
 } from '../../features/sheet-sort-filter/sheet-data-panel-state'
 import { prepareSmartSheetFilterRange } from '../../features/sheet-sort-filter/sheet-data-range.ts'
 import { canonicalSheetFilterColor } from '../../features/sheet-sort-filter/sheet-filter-colors.ts'
-import { buildSheetFilterValueTree, searchSheetFilterValueTree, sheetFilterValueTreeSelection, toggleSheetFilterValueTreeNode,
+import { buildSheetFilterValueTree, searchSheetFilterValueTree, sheetFilterOnlyValueKeys, sheetFilterValueTreeSelection, toggleSheetFilterValueTreeNode,
   type SheetFilterValueTreeNode } from '../../features/sheet-sort-filter/sheet-filter-value-tree.ts'
 import { sheetCompoundFilterFromDrafts, sheetFilterConditionDraft } from '../../features/sheet-sort-filter/sheet-filter-condition-draft.ts'
 import SheetFilterConditionFields from './SheetFilterConditionFields.vue'
@@ -22,6 +22,7 @@ import { isTableRecordFilter, selectDisplayedTableRecords, tableRecordCounts, ta
 import { tableItemSearch, tableManualFilterFromDraft, usesManualTableItems } from '../../features/sheet-tables/sheet-table-manual-filter-draft.ts'
 import { hiddenLegacyTableRecords, usesLegacyTableItems, legacyTableFilterFromDraft } from '../../features/sheet-tables/sheet-table-legacy-filter-draft.ts'
 import SheetTableConditionFields from './SheetTableConditionFields.vue'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import SheetTableFilterItems from './SheetTableFilterItems.vue'
 import SheetTableFilterColors from './SheetTableFilterColors.vue'
 import { tableColorFilterFromDraft } from '../../features/sheet-tables/sheet-table-color-filter-draft.ts'
@@ -61,7 +62,8 @@ const sortOrientation = ref<SheetSortOrientation>('topToBottom'), sortCaseSensit
 const sortOrientations = [{ label: '从上到下（按列键排序）', value: 'topToBottom' }, { label: '从左到右（按行键排序）', value: 'leftToRight' }]
 const modelReadVersion = ref(0)
 const choosingRange = ref(false), sortRangeReady = ref(false), sortRangeChoice = ref<PanelSortRangeChoice>('keep')
-const sortSource = ref<CellRange>(), sortPrimary = ref<{ row: number; column: number }>(), composing = ref(false)
+const sortSource = ref<CellRange>(), sortPrimary = ref<{ row: number; column: number }>()
+const ime = useSheetMenuComposition(), composing = ime.composing
 const formDisabled = computed(() => !props.editable || busy.value)
 const controlsDisabled = computed(() => formDisabled.value || composing.value)
 let generation = 0, controller: AbortController | undefined
@@ -186,7 +188,7 @@ const { marker: filterAnchorMarker, anchored: tableAnchored, hidden: tableAnchor
 }), close, () => composing.value || busy.value || !!columnConfirmation.value)
 watch(tableAnchorHidden, (hidden, wasHidden) => {
   if (hidden) {
-    composing.value = false
+    ime.reset()
     columnConfirmation.value = undefined
     controller?.abort()
     return
@@ -304,7 +306,7 @@ watch(search, () => { page.value = 0 })
 watch([filteredValueTree, search], ([nodes, query]) => {
   const parents = (items: readonly SheetFilterValueTreeNode[]): string[] => items.flatMap(item => item.children
     ? [item.key, ...(query ? parents(item.children) : [])] : [])
-  expandedTreeKeys.value = parents(nodes)
+  expandedTreeKeys.value = query ? parents(nodes) : []
 }, { immediate: true })
 const checkValueTree: TreeEmits['check'] = (_checked, info) => {
   if (!controlsDisabled.value && typeof info.node.key === 'string') selectedKeys.value = toggleSheetFilterValueTreeNode(filteredValueTree.value, selectedKeys.value, info.node.key)
@@ -341,7 +343,7 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
   generation++; controller?.abort(); busy.value = false
   columnConfirmation.value = undefined
   if (!props.open) return
-  composing.value = false; sortRangeReady.value = false; choosingRange.value = false
+  ime.reset(); sortRangeReady.value = false; choosingRange.value = false
   mode.value = props.initialMode; hasHeader.value = true; error.value = ''; status.value = ''; keys.value = []
   sortOrientation.value = 'topToBottom'; sortCaseSensitive.value = false; sortHintStatus.value = ''; locale.value = 'zh-CN'
   range.value = undefined; fields.value = []
@@ -475,7 +477,7 @@ function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove', cl
               ? hiddenLegacyTableRecords(sheet.value, requireRange(), column.value, props.studio.getWorkbookModel(props.workbookId),
                 dataRows.value, legacyTableItems.value, values.value) : [])
           : manualTableItems.value ? tableManualFilterFromDraft(values.value, selectedKeys.value)
-          : { kind: 'values', selectedItems: matched.value.filter(item => selectedKeys.value.includes(item.key)).map(item => item.value),
+          : { kind: 'values', selectedItems: matched.value.filter(item => checkedKeys.value.has(item.key)).map(item => item.value),
           ...(original?.kind === 'values' && original.comparison === 'tableText' ? { comparison: 'tableText' as const } : {}) }
       }
       else if (kind.value === 'condition') criterion = { kind: 'condition', operator: operator.value, ...(needsValue.value ? { value: parseDataPanelScalar(expected.value, valueType.value) } : {}), ...(needsSecond.value ? { secondValue: parseDataPanelScalar(second.value, valueType.value) } : {}), caseSensitive: caseSensitive.value }
@@ -513,6 +515,11 @@ function selectMatched(select: boolean): void {
   selectedKeys.value = recordFilter.value || legacyTableItems.value ? selectDisplayedTableRecords(selectedKeys.value, matched.value, select)
     : select ? matched.value.map(item => item.key) : []
 }
+function filterOnly(key: unknown): void {
+  if (controlsDisabled.value || tableItems.value || kind.value !== 'values' || typeof key !== 'string') return
+  const values = sheetFilterOnlyValueKeys(filteredValueTree.value, key)
+  if (values?.length) selectedKeys.value = values
+}
 function toggle(key: string): void {
   if (controlsDisabled.value) return
   selectAllRecords.value = false
@@ -528,6 +535,50 @@ function toggleColor(item: DataPanelColor, target: 'fill' | 'text'): void {
     selectedFillColors.value = []
   }
 }
+const sortHost = ref<HTMLElement>()
+const sortDrag = shallowRef<{ pointer: number; host: HTMLElement; source: number; target: number }>()
+function cancelSortDrag(event?: PointerEvent): void {
+  const drag = sortDrag.value
+  if (!drag || event && drag.pointer !== event.pointerId) return
+  sortDrag.value = undefined
+  if (drag.host.hasPointerCapture(drag.pointer)) drag.host.releasePointerCapture(drag.pointer)
+}
+function onPanelKey(event: KeyboardEvent): void {
+  if (sortDrag.value && event.key === 'Escape') {
+    event.preventDefault(); event.stopPropagation(); cancelSortDrag()
+  } else if (ime.blocked(event) && (event.key === 'Escape' || event.key === 'Enter')) event.stopPropagation()
+}
+function moveSortKey(source: number, target: number): void {
+  const item = keys.value[source]
+  if (!item || !keys.value[target] || source === target || controlsDisabled.value || sortDrag.value) return
+  const next = [...keys.value]
+  next.splice(source, 1); next.splice(target, 0, item)
+  keys.value = next
+  sortHost.value?.querySelector<HTMLElement>(`[data-sort-index="${target}"] .sort-grip`)?.focus({ preventScroll: true })
+}
+function startSortDrag(event: PointerEvent, source: number): void {
+  const host = sortHost.value
+  if (!host || !event.isPrimary || event.button !== 0 || controlsDisabled.value || keys.value.length < 2 || sortDrag.value) return
+  host.setPointerCapture(event.pointerId)
+  sortDrag.value = { pointer: event.pointerId, host, source, target: source }
+}
+function updateSortDrag(event: PointerEvent): void {
+  const drag = sortDrag.value
+  if (!drag || drag.pointer !== event.pointerId) return
+  const row = drag.host.ownerDocument.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-sort-index]')
+  const target = row && drag.host.contains(row) ? Number(row.dataset.sortIndex) : -1
+  if (target !== drag.target) sortDrag.value = { ...drag, target }
+}
+function finishSortDrag(event: PointerEvent): void {
+  updateSortDrag(event)
+  const drag = sortDrag.value
+  if (!drag || drag.pointer !== event.pointerId) return
+  cancelSortDrag()
+  moveSortKey(drag.source, drag.target)
+}
+watch([controlsDisabled, sortHost, mode, sortOrientation, revision, () => props.open, () => props.sheetId, () => props.workbookId,
+  () => keys.value.slice()], () => cancelSortDrag(), { flush: 'sync' })
+onBeforeUnmount(() => cancelSortDrag())
 function addSortKey(): void {
   const bounds = sortBounds.value
   if (controlsDisabled.value || !bounds || keys.value.length >= sortKeyLimit.value) return
@@ -541,7 +592,7 @@ function changeSortRow(key: PanelSortKey, value: string | number | null): void {
 }
 async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<void> {
   if (quickDirection && (!table.value || mode.value !== 'filter' || !props.editable)) return
-  if (controlsDisabled.value || choosingRange.value || !sortRangeReady.value) return
+  if (sortDrag.value || controlsDisabled.value || choosingRange.value || !sortRangeReady.value) return
   const version = generation
   const task = new AbortController(); controller = task; busy.value = true; error.value = ''
   try {
@@ -578,9 +629,9 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
 </script>
 
 <template>
-  <Modal :open="open && !tableAnchorHidden" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing" @cancel="close">
+  <Modal :open="open && !tableAnchorHidden" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing && !sortDrag" @cancel="close">
     <Form v-if="!tableAnchorHidden" layout="vertical" class="sheet-data-panel" :class="{ 'sheet-data-panel-anchored': tableAnchored }" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
-      :disabled="formDisabled" :aria-busy="busy" @submit.prevent @compositionstart="composing = true" @compositionend="composing = false">
+      :disabled="formDisabled" :aria-busy="busy" @submit.prevent @compositionstart="ime.start" @compositionend="ime.end" @keydown.capture="onPanelKey">
       <span v-if="tableAnchored" ref="filterAnchorMarker" hidden />
       <p v-if="error" class="data-error" role="alert">{{ error }}</p><p v-if="status" :class="{ 'table-filter-status': tableAnchored }" role="status">{{ status }}</p>
       <template v-if="choosingRange">
@@ -637,10 +688,10 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
           :items="matched" :selected="checkedKeys" :search="search" :counts="recordCounts" :selection="displayedSelection" :disabled="controlsDisabled"
           @search="updateValueSearch" @select="selectMatched" @toggle="toggle" />
         <template v-else-if="kind === 'values'">
-          <FormItem label="搜索筛选值"><Input :value="search" aria-label="搜索筛选值" placeholder="搜索字段值" @update:value="updateValueSearch" /></FormItem>
+          <FormItem label="搜索筛选值"><Input autofocus :value="search" aria-label="搜索筛选值" placeholder="搜索字段值" @update:value="updateValueSearch" /></FormItem>
           <div class="data-actions"><Button size="small" :disabled="controlsDisabled" @click="selectMatched(true)">全选</Button><Button size="small" :disabled="controlsDisabled" @click="selectMatched(false)">全不选</Button>
             <span v-if="tableItems" aria-live="polite">{{ recordCounts.selected }} / {{ recordCounts.total }} 行</span>
-            <span v-else>{{ matched.filter(item => selectedKeys.includes(item.key)).length }} / {{ matched.length }} 个值</span></div>
+            <span v-else>{{ matched.filter(item => checkedKeys.has(item.key)).length }} / {{ matched.length }} 个值</span></div>
           <div v-if="tableItems" class="data-values table-items" role="group" aria-label="表格筛选成员">
             <Checkbox :checked="displayedSelection.all" :indeterminate="displayedSelection.partial" :disabled="controlsDisabled || !matched.length"
               aria-label="全选" @change="selectMatched(!displayedSelection.all)">全选</Checkbox>
@@ -658,11 +709,23 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
           <FormItem v-else-if="!tableItems && hasDateGroups" label="筛选值分组">
             <Tree v-model:expanded-keys="expandedTreeKeys" class="data-value-tree" checkable check-strictly :selectable="false"
               :checked-keys="valueTreeChecked" :tree-data="filteredValueTree" :height="240" :disabled="controlsDisabled" aria-label="筛选值分组" @check="checkValueTree">
-              <template #titleRender="{ title, count }"><span>{{ title }}<span class="data-value-count">（{{ count }}）</span></span></template>
+              <template #titleRender="{ key, title, count }">
+                <span class="data-filter-member"><span>{{ title }}</span><span class="data-value-count">({{ count }})</span>
+                  <Button type="link" size="small" class="data-filter-only" :aria-label="`仅筛选 ${title}`" :disabled="controlsDisabled"
+                    @keydown.stop @click.stop="filterOnly(key)">仅筛选</Button>
+                </span>
+              </template>
             </Tree>
           </FormItem>
           <template v-else-if="!tableItems">
-            <div class="data-values"><Checkbox v-for="item in visibleValues" :key="item.key" :checked="selectedKeys.includes(item.key)" :disabled="controlsDisabled" @change="toggle(item.key)">{{ item.label }}</Checkbox></div>
+            <div class="data-values">
+              <div v-for="item in visibleValues" :key="item.key" class="data-filter-member">
+                <Checkbox :checked="checkedKeys.has(item.key)" :disabled="controlsDisabled" @change="toggle(item.key)">{{ item.label }}</Checkbox>
+                <span class="data-value-count">({{ item.count }})</span>
+                <Button type="link" size="small" class="data-filter-only" :aria-label="`仅筛选 ${item.label}`" :disabled="controlsDisabled"
+                  @click="filterOnly(`value:${item.key}`)">仅筛选</Button>
+              </div>
+            </div>
             <div class="data-actions"><Button size="small" :disabled="controlsDisabled || page === 0" @click="page--">上一页</Button><span>{{ page + 1 }} / {{ pageCount }}</span><Button size="small" :disabled="controlsDisabled || page + 1 >= pageCount" @click="page++">下一页</Button></div>
           </template>
         </template>
@@ -731,7 +794,14 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
         <FormItem :label="sortOrientation === 'leftToRight' ? '数据包含标题列' : '数据包含标题行'"><Switch v-model:checked="hasHeader" :aria-label="sortOrientation === 'leftToRight' ? '排序包含标题列' : '排序包含标题行'" :disabled="controlsDisabled || !!table" /></FormItem>
         <FormItem v-if="!table" label="区分大小写"><Switch v-model:checked="sortCaseSensitive" aria-label="排序区分大小写" :disabled="controlsDisabled" /></FormItem>
         <FormItem label="比较语言" name="sort-locale"><Select v-model:value="locale" aria-label="排序比较语言" :disabled="controlsDisabled" :options="[{ label: '中文', value: 'zh-CN' }, { label: '英语', value: 'en-US' }]" /></FormItem>
-        <div v-for="(key, index) in keys" :key="index" class="data-sort-key" :class="{ 'data-sort-key-color': key.by }">
+        <div ref="sortHost" class="sort-conditions" @pointermove="updateSortDrag" @pointerup="finishSortDrag"
+          @pointercancel="cancelSortDrag" @lostpointercapture="cancelSortDrag">
+        <div v-for="(key, index) in keys" :key="index" class="data-sort-key" :data-sort-index="index"
+          :class="{ 'data-sort-key-color': key.by, 'sort-drop-before': sortDrag?.target === index && sortDrag.source > index,
+            'sort-drop-after': sortDrag?.target === index && sortDrag.source < index }">
+          <Button type="text" size="small" class="sort-grip" :aria-label="`拖动排序条件 ${index + 1}`" :disabled="controlsDisabled || keys.length < 2"
+            @pointerdown="startSortDrag($event, index)" @keydown.up.prevent.stop="moveSortKey(index, index - 1)"
+            @keydown.down.prevent.stop="moveSortKey(index, index + 1)"><GripVertical :size="14" /></Button>
           <FormItem class="data-sort-item" :label="`${sortOrientation === 'leftToRight' ? '排序行键' : '排序列键'} ${index + 1}`" :html-for="`${formId}-field-${index}`">
             <InputNumber v-if="numericRowKeys && sortBounds" :id="`${formId}-field-${index}`" :value="key.column + 1" :min="sortBounds.start + 1" :max="sortBounds.end + 1" :precision="0" aria-label="排序行号" :disabled="controlsDisabled" @update:value="value => changeSortRow(key, value ?? null)" />
             <Select v-else :id="`${formId}-field-${index}`" v-model:value="key.column" aria-label="排序键" :disabled="controlsDisabled" :options="fieldOptions" />
@@ -740,6 +810,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
           <FormItem v-if="key.by" class="data-sort-item" :label="`排序颜色 ${index + 1}`" :html-for="`${formId}-color-${index}`"><Select :id="`${formId}-color-${index}`" :value="key.by.color ?? 'none'" :aria-label="`排序颜色 ${index + 1}`" :disabled="controlsDisabled" :options="sortColorOptions(key)" @update:value="value => changeSortColor(key, value)" /></FormItem>
           <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`" :html-for="`${formId}-direction-${index}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="controlsDisabled" :options="key.by ? sortColorDirections : sortValueDirections" /></FormItem>
           <Button :aria-label="`移除排序条件 ${index + 1}`" :disabled="controlsDisabled || keys.length === 1" @click="keys.splice(index, 1)">移除</Button>
+        </div>
         </div>
         <div class="data-actions"><Button :disabled="controlsDisabled || keys.length >= sortKeyLimit" @click="addSortKey">添加排序条件</Button><Button type="primary" :disabled="controlsDisabled" :loading="busy" @click="applySort()">应用排序</Button><Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button></div>
       </template>
@@ -776,13 +847,23 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
 .table-confirm-actions > :first-child { margin-inline-end: auto; }
 .table-quick-sort { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .data-values { display: grid; gap: 6px; max-height: 220px; padding: 10px; overflow: auto; border: 1px solid var(--data-border); border-radius: 4px; }
+.data-filter-member { display: flex; align-items: center; gap: 4px; min-height: 28px; min-width: 0; overflow-wrap: anywhere; }
+.data-filter-member:hover { background: v-bind('token.colorFillAlter'); }
+.data-filter-member .data-filter-only { margin-inline-start: auto; }
+@media (hover: hover) {
+  .data-filter-member:not(:hover):not(:focus-within) .data-filter-only { opacity: 0; pointer-events: none; }
+}
 .data-values.table-items { max-height: 180px; }
 .table-member-name { overflow-wrap: anywhere; }
 .data-color-swatch { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; margin-inline-end: 6px; vertical-align: -2px; border: 1px solid var(--data-border); }
 .data-value-tree { width: 100%; min-width: 0; border: 1px solid var(--data-border); border-radius: 4px; }
 .data-value-count { color: v-bind('token.colorTextSecondary'); }
-.data-sort-key { display: grid; grid-template-columns: minmax(0, 1fr) 115px 95px auto; gap: 8px; }
-.data-sort-key-color { grid-template-columns: minmax(0, 1fr) 115px minmax(92px, 1fr) 95px auto; }
+.sort-conditions { display: grid; gap: 8px; min-width: 0; }
+.sort-grip { cursor: grab; touch-action: none; align-self: center; }
+.sort-drop-before { box-shadow: 0 -2px v-bind('token.colorPrimary'); }
+.sort-drop-after { box-shadow: 0 2px v-bind('token.colorPrimary'); }
+.data-sort-key { display: grid; grid-template-columns: auto minmax(0, 1fr) 115px 95px auto; gap: 8px; }
+.data-sort-key-color { grid-template-columns: auto minmax(0, 1fr) 115px minmax(92px, 1fr) 95px auto; }
 .data-sort-item :deep(.ant-form-item-label) { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
 .data-error { margin: 0; color: var(--data-error); }
 .sheet-data-panel p { margin: 0; font-size: 12px; line-height: 1.6; }

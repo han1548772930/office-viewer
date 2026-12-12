@@ -1,3 +1,4 @@
+import { assertDocumentRichClipboardBlocks } from '../src/features/document/services/document-clipboard-payload.ts'
 import { normalizeDocumentTable } from '../src/parser/documentTables.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
@@ -553,3 +554,134 @@ for (const options of [{ extra: 'foreign' }, { syntheticTail: false }, { nativeM
     if (options.extra) assert.equal(model.runText(physical.blocks[0].runs), options.extra)
   })
 }
+
+
+test('rich table copy keeps the manual boundary within the selected source cell and rebinds ids', () => {
+  const document = fixture(1, 2), cell = ownerAt(document, 0, 0).cell
+  cell.blocks = [paragraph('source-prefix', 'Before'), { ...paragraph('source-break', ''), type: 'pageBreak', runs: [] },
+    paragraph('source-suffix', 'After')]
+  const source = copy(cell)
+  const payload = clipboard.documentTableClipboardData(document, view(document, rect(0, 0)).tableSelection)
+  assert.match(payload.html, /data-office-page-break="true"/)
+  const target = view(document, rect(0, 1))
+  const command = clipboard.documentTablePasteCommand(document, target, payload)
+  assert.equal(command.id, 'doc.command.paste-blocks')
+  execute(document, target, command)
+  const result = ownerAt(document, 0, 1).cell.blocks
+  assert.deepEqual(result.map(block => block.type), ['paragraph', 'pageBreak', 'paragraph'])
+  assert.deepEqual(result.map(block => model.runText(block.runs)), ['Before', '', 'After'])
+  assert.notEqual(result[1].id, 'source-break')
+  assert.deepEqual(ownerAt(document, 0, 0).cell, source)
+})
+
+
+test('ordinary table HTML carries native direction and explicit cell flags without a rich wrapper', () => {
+  const document = fixture(1, 2)
+  for (const textDirection of ['lrTb', 'tbRl', 'btLr', 'lrTbV', 'tbRlV', 'tbLrV']) {
+    const flags = { textDirection, tcHideMark: true, tcFitText: false, noWrap: false }
+    Object.assign(ownerAt(document, 0, 0).cell.style, flags)
+    const html = model.documentHtml({ ...document, blocks: [document.blocks[1]] })
+    const block = model.blocksFromHtml(html).find(block => block.type === 'table')
+    const cells = model.tableForBlock(block).rows[0].cells
+    for (const [field, value] of Object.entries(flags)) {
+      assert.equal(cells[0].style[field], value)
+      assert.equal(cells[1].style[field], undefined)
+    }
+  }
+})
+
+test('unrecognized HTML cell direction and switches cannot enable layout features', () => {
+  const [block] = model.blocksFromHtml('<table><tr><td data-office-cell-text-direction="vertical" data-office-cell-hide-mark="yes" data-office-cell-no-wrap="1">A</td></tr></table>')
+  const style = model.tableForBlock(block).rows[0].cells[0].style
+  assert.equal(style.textDirection, undefined)
+  assert.equal(style.tcHideMark, undefined)
+  assert.equal(style.noWrap, undefined)
+})
+
+for (const promote of [false, true]) test(`independent physical sides survive one merged edge edit (promote=${promote})`, () => {
+  const document = nativeContinuationDocument(), owner = ownerAt(document, 0, 0).cell
+  const top = { width: 1, color: '#121212', style: 'dash' }
+  const left = { width: 2, color: '#abcdef', style: 'solid' }
+  for (const source of Object.values(owner.style.nativeContinuations)) {
+    source.baseline.preferredWidth = { value: 1500, type: 'dxa' }
+    source.baseline.tcBorders = { top: { style: 'dash', color: '#121212', width: 1 } }
+  }
+  Object.assign(owner.style, { borders: { top, left }, marginSides: ['top'], margin: { top: 4, right: 0, bottom: 0, left: 0 } })
+  if (promote) {
+    execute(document, view(document, rect(0, 0), 'row'), { id: 'doc.command.table-delete-rows', range: rect(0, 0) })
+    const next = ownerAt(document, 0, 0).cell.style.nativeContinuations[1].baseline
+    assert.deepEqual(next.tcMar, [null, null, 3, 0])
+    assert.deepEqual(next.tcBorders, { right: { style: 'dot', color: '#123456', width: 2 } })
+  }
+  const end = promote ? 1 : 2
+  execute(document, view(document, rect(0, 0, end, 0)), { id: 'doc.command.table-unmerge-cells' })
+  const second = ownerAt(document, end - 1, 0).cell.style, last = ownerAt(document, end, 0).cell.style
+  assert.deepEqual(second.preferredWidth, { type: 'pct', value: 37.5 })
+  assert.deepEqual(second.borders, { left, right: { style: 'dot', color: '#123456', width: 2 } })
+  assert.deepEqual(second.marginSides, ['top', 'bottom', 'left'])
+  assert.equal(second.margin.left, 0)
+  assert.deepEqual(last.borders, { left })
+  assert.deepEqual(last.marginSides, ['top'])
+  assert.equal(last.margin.top, 4)
+  assert.deepEqual(last.preferredWidth, { type: 'auto' })
+})
+
+for (const mode of ['source', 'destination']) test(`merged paste preserves ${mode} defaults when later split`, () => {
+  const source = fixture(1, 3), destination = fixture(1, 2), range = rect(0, 0, 0, 1)
+  const inner = { width: 2, color: '#123456', style: 'dash' }
+  sourceOf(source).style = { fill: '#112233', cellMargin: { top: 5, right: 6, bottom: 7, left: 8 }, borders: { insideVertical: inner } }
+  sourceOf(destination).style = { fill: '#445566', cellMargin: { top: 9, right: 8, bottom: 7, left: 6 } }
+  Object.assign(ownerAt(source, 0, 1).cell.style, { margin: { top: 0, right: 0, bottom: 0, left: 0 }, marginSides: ['left'] })
+  execute(source, view(source, range), { id: 'doc.command.table-merge-cells' })
+  const saved = copy(source), payload = clipboard.documentTableClipboardData(source, view(source, range).tableSelection)
+  const target = view(destination, rect(0, 0))
+  execute(destination, target, clipboard.documentTablePasteCommand(destination, target, payload, false, mode))
+  execute(destination, view(destination, range), { id: 'doc.command.table-unmerge-cells' })
+  const cell = ownerAt(destination, 0, 1).cell, table = sourceOf(destination)
+  assert.deepEqual(style.documentTableCellMargin(table, cell), mode === 'source'
+    ? { top: 5, right: 6, bottom: 7, left: 0 } : table.style.cellMargin)
+  assert.equal(style.documentTableCellFill(table, cell), mode === 'source' ? '#112233' : '#445566')
+  if (mode === 'source') assert.deepEqual(cell.style.borders.right, inner)
+  assert.deepEqual(source, saved)
+})
+
+test('single rich cell over a local merge clears stale direct masks and partitions only the replacement', () => {
+  const document = fixture(1, 3), range = rect(0, 0, 0, 1)
+  Object.assign(ownerAt(document, 0, 0).cell.style, { marginSides: ['left'], margin: { top: 0, right: 0, bottom: 0, left: 0 }, verticalAlign: 'bottom' })
+  ownerAt(document, 0, 1).cell.style.textDirection = 'btLr'
+  execute(document, view(document, range), { id: 'doc.command.table-merge-cells' })
+  const source = tableBlock('fresh', 1, 1), margin = { top: 1, right: 2, bottom: 3, left: 4 }
+  model.tableForBlock(source).rows[0].cells[0].style = { margin, tcHideMark: false }
+  const result = mutations.prepareDocumentTablePasteMutation(document, view(document, range), [source], { documentId: document.id, userId: 'editor' }).model
+  assert.deepEqual(style.documentTableCellMargin(sourceOf(result), ownerAt(result, 0, 0).cell), margin)
+  execute(result, view(result, range), { id: 'doc.command.table-unmerge-cells' })
+  const first = ownerAt(result, 0, 0).cell, last = ownerAt(result, 0, 1).cell
+  assert.equal(first.style.verticalAlign, 'top')
+  assert.equal(first.style.tcHideMark, false)
+  assert.equal(last.style.textDirection, 'btLr')
+  assert.equal(model.runText(last.blocks[0].runs), '')
+})
+
+test('rich table input rejects invalid direction and nonboolean flags in covered slots and owners', () => {
+  const document = fixture(1, 2)
+  execute(document, view(document, rect(0, 0, 0, 1)), { id: 'doc.command.table-merge-cells' })
+  const cell = ownerAt(document, 0, 0).cell
+  for (const appearance of [cell.style, cell.mergeOrigin.cells[1].appearance]) {
+    for (const [key, value] of Object.entries({ textDirection: 'bogus', tcHideMark: 'false', tcFitText: 1, noWrap: null })) {
+      appearance[key] = value
+      assert.throws(() => assertDocumentRichClipboardBlocks([document.blocks[1]]), /单元格文字/)
+      delete appearance[key]
+    }
+  }
+})
+
+test('pinning through a vertical merge changes row flags only and supports undo', () => {
+  const source = continuationFixture(), before = copy(sourceOf(source).rows)
+  const { document, table } = open(source)
+  assert.equal(table.pinHeaderRows(1), true)
+  assert.equal(table.getHeaderRowCount(), 1)
+  assert.deepEqual(sourceOf(document.getModel()).rows, before)
+  document.undo()
+  assert.equal(table.getHeaderRowCount(), 0)
+  assert.deepEqual(sourceOf(document.getModel()).rows, before)
+})

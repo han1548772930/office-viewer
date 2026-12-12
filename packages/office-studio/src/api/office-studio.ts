@@ -931,6 +931,7 @@ export class OfficeStudio {
     this.assertAlive()
     if (!Number.isFinite(ratio) || ratio <= 0 || !this.getWorkbookModel(unitId)?.sheets.some(sheet => sheet.id === sheetId)) return false
     this.assertCanViewWorksheet(unitId, sheetId)
+    const exitFill = this.sheetFill.captureViewExit(unitId, sheetId, this.currentUserId)
     const ratios = this.worksheetZoom.get(unitId)
     const chartSheet = readChartSheet(this.getWorkbookModel(unitId)!.sheets.find(sheet => sheet.id === sheetId)!)
     const fit = zoomToFit && !!chartSheet
@@ -938,6 +939,7 @@ export class OfficeStudio {
     if (ratios?.get(sheetId) !== zoom) this.worksheetZoom.set(unitId, new Map(ratios).set(sheetId, zoom))
     const fits = this.worksheetZoomToFit.get(unitId)
     if (chartSheet && fits?.get(sheetId) !== fit) this.worksheetZoomToFit.set(unitId, new Map(fits).set(sheetId, fit))
+    exitFill()
     return true
   }
   registerWorksheetZoomGuard(unitId: string, isEditing: () => boolean): Disposable {
@@ -3423,7 +3425,8 @@ export class OfficeStudio {
     const activate = activateUnit && (this.activeWorkbookId !== id || this.editor.state.activeKind !== 'workbook')
     this.assertCanViewWorksheet(id, sheetId)
     assertCurrent()
-    this.applyWorkbookOperation(id, model => { model.activeSheetId = sheetId }, assertCurrent)
+    const exitFill = this.sheetFill.captureViewExit(id, current.activeSheetId, user)
+    if (this.applyWorkbookOperation(id, model => { model.activeSheetId = sheetId }, assertCurrent)) exitFill()
     // Ordinary embedded workbenches publish content through the authority, but
     // a tab operation has no content/history event to refresh their own store.
     // Workbook windows already project through workbookWindowSelection.

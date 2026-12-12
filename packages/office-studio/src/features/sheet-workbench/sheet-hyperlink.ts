@@ -2,8 +2,7 @@ import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { createCell } from '../../domain/model.ts'
 import { editSheetRichTextHyperlink, sheetRichTextHyperlinks, withoutSheetRichTextHyperlink, type SheetHyperlinkSpan } from './sheet-cell-rich-text-hyperlinks.ts'
 import { sheetCellRichTextMatches, spliceSheetCellRichText } from './sheet-cell-rich-text-edit.ts'
-import { readFormulaDefinedNames } from '../formula/formula-defined-names.ts'
-import { parseFormula } from '../formula/formula-parser.ts'
+import { sheetNameDestinations } from './sheet-name-destinations.ts'
 
 export const SET_SHEET_HYPERLINK_COMMAND = 'sheet.command.set-cell-hyperlink'
 export const REMOVE_SHEET_HYPERLINK_COMMAND = 'sheet.command.remove-cell-hyperlink'
@@ -137,6 +136,7 @@ export function parseSheetHyperlinkTarget(value: string, workbook: SheetHyperlin
     const sheetId = params.get('gid')
     if (!sheetId && !params.get('range') && !params.get('rangeid') || params.has('range') && !params.get('range')) return undefined
     const sheet = workbook.sheets.find(candidate => candidate.id === (sheetId || workbook.activeSheetId)) ?? (!sheetId ? workbook.sheets[0] : undefined)
+    if (sheetId && !sheet) return undefined
     const definedNameId = params.get('rangeid')
     if (!params.get('range') && definedNameId) {
       const target = resolveSheetHyperlinkDefinedName(workbook, definedNameId, sheet?.id)
@@ -167,42 +167,20 @@ export function parseSheetHyperlinkTarget(value: string, workbook: SheetHyperlin
 
 /** Resolve stable name IDs through the same name catalog and reference parser as formulas. */
 function resolveSheetHyperlinkDefinedName(workbook: SheetHyperlinkWorkbook, id: string, sheetId?: string): Extract<SheetHyperlinkTarget, { type: 'internal' }> | undefined {
-  const names = readFormulaDefinedNames(workbook), visited = new Set<string>()
-  let name = names.find(candidate => candidate.record.id === id)
-    ?? names.find(candidate => candidate.name.toLowerCase() === id.toLowerCase() && candidate.owner === sheetId)
-    ?? names.find(candidate => candidate.name.toLowerCase() === id.toLowerCase() && !candidate.owner)
-  while (name?.expression && !visited.has(name.identity)) {
-    visited.add(name.identity)
-    let node: ReturnType<typeof parseFormula>
-    try { node = parseFormula(name.expression) } catch { return undefined }
-    const owner = workbook.sheets.find(sheet => sheet.id === name!.defaultOwner)
-    if (node.kind === 'name') {
-      const scope = node.sheetName ? workbook.sheets.find(sheet => sheet.name.toLowerCase() === node.sheetName!.toLowerCase())?.id : owner?.id
-      name = names.find(candidate => candidate.name.toLowerCase() === node.name.toLowerCase() && candidate.owner === scope)
-        ?? names.find(candidate => candidate.name.toLowerCase() === node.name.toLowerCase() && !candidate.owner)
-      continue
-    }
-    if (node.kind !== 'reference' && node.kind !== 'range') return undefined
-    const reference = node.reference
-    const sheet = reference.sheetName ? workbook.sheets.find(candidate => candidate.name.toLowerCase() === reference.sheetName!.toLowerCase()) : owner
-    const start = node.kind === 'reference' ? node.reference : node.reference.start
-    const end = node.kind === 'reference' ? node.reference : node.reference.end
-    const range = { startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row),
-      startCol: Math.min(start.column, end.column), endCol: Math.max(start.column, end.column) }
-    if (!sheet || !isRangeInsideSheet(range, sheet)) return undefined
-    return { type: 'internal', sheetId: sheet.id, sheetName: sheet.name, range,
-      ...(name.owner ? { definedNameScopeId: name.owner } : {}) }
-  }
-  return undefined
+  const target = sheetNameDestinations(workbook).hyperlink(id, sheetId)
+  if (!target) return undefined
+  return { type: 'internal', sheetId: target.sheetId, sheetName: target.sheetName, range: target.range,
+    ...(target.scope ? { definedNameScopeId: target.scope } : {}) }
 }
 
 export function sheetDefinedNameHyperlink(workbook: SheetHyperlinkWorkbook, name: string): string | undefined {
-  const names = readFormulaDefinedNames(workbook), local = workbook.activeSheetId
-  const target = names.find(candidate => candidate.name === name && candidate.owner === local)
-    ?? names.find(candidate => candidate.name === name && !candidate.owner)
+  const catalog = sheetNameDestinations(workbook)
+  const target = catalog.typed(name)
   if (!target) return undefined
-  const id = typeof target.record.id === 'string' ? target.record.id : target.name
-  return normalizeSheetHyperlinkTarget(`#rangeid=${encodeURIComponent(id)}`, workbook)
+  const id = target.id ?? target.name
+  if (catalog.hyperlink(id, workbook.activeSheetId)?.key !== target.key) return undefined
+  const scope = target.scope ? `&gid=${encodeURIComponent(target.scope)}` : ''
+  return `#rangeid=${encodeURIComponent(id)}${scope}`
 }
 
 export function canSetSheetHyperlink(sheet: Pick<SpreadsheetSheet, 'dataValidations'>, row: number, col: number, formula?: string | null): boolean {

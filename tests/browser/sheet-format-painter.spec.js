@@ -1362,3 +1362,19 @@ test('conditional formula canvas pick keeps the draft range, caret, storage form
   assert.equal(rule.formula1, ''); assert.equal(rule.value, '$C4>8')
   assert.equal((await history()).undo, 1)
 })
+
+test('conditional operand recovers its selected reference after same-task IME Escape', async () => {
+  await page.evaluate(() => window.painterFixture.seed('conditional-value-formula'))
+  await select('G7'); await openConditionalPanel(); await editConditionalRule()
+  const formula = conditionalPanel().getByRole('textbox', { name: '公式', exact: true })
+  await formula.fill('=A$1>8')
+  await formula.evaluate(input => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.setSelectionRange(1, 4)
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape', cancelable: true }))
+  })
+  await expect(formula).toBeFocused()
+  await clickCell('C4'); await expect(formula).toHaveValue('=C$4>8')
+  assert.equal((await history()).undo, 0)
+})

@@ -15,6 +15,26 @@ export function cellBaseline(table: DocumentTable, cell: DocumentCell, nativeWid
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
+// DTO object order can change after a native round trip. Compare only the
+// primitive fields of a width or a single side, never serialized objects.
+function sameValue(a: unknown, b: unknown): boolean {
+  return a === b || (record(a) && record(b) && Object.keys(a).length === Object.keys(b).length
+    && Object.keys(a).every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key]))
+}
+
+function restoredSides(current: Record<string, unknown>, previous: Record<string, unknown>, physical: Record<string, unknown>, rebase = false) {
+  const tcBorders: Record<string, unknown> = {}
+  const tcMar = sides.map((side, index) => {
+    const border = (dto: Record<string, unknown>) => record(dto.tcBorders) ? dto.tcBorders[side] : undefined
+    const inset = (dto: Record<string, unknown>) => Array.isArray(dto.tcMar) ? dto.tcMar[index] ?? null : null
+    const fallback = rebase ? previous : current
+    const value = border(sameValue(border(current), border(previous)) ? physical : fallback)
+    if (value !== undefined) tcBorders[side] = value
+    return inset(inset(current) === inset(previous) ? physical : fallback)
+  })
+  return { tcMar: tcMar.some(value => value != null) ? tcMar : null, tcBorders }
+}
+
 /** A physical row can become independent by splitting or by deleting its owner.
  * Edits made while merged take precedence, just as in the tcPr writer. */
 export function restoreNativeDocumentTableCell(table: DocumentTable, cell: DocumentCell, source: Record<string, unknown>, promote = false): void {
@@ -26,7 +46,7 @@ export function restoreNativeDocumentTableCell(table: DocumentTable, cell: Docum
   }
   const { style } = cell
   const current = cellBaseline(table, cell, 0)
-  const unchanged = (key: string) => JSON.stringify(current[key]) === JSON.stringify(previous[key])
+  const unchanged = (key: string) => sameValue(current[key], previous[key])
   if (unchanged('textDirection')) {
     if (isDocumentCellTextDirection(physical.textDirection)) style.textDirection = physical.textDirection
     else delete style.textDirection
@@ -50,10 +70,11 @@ export function restoreNativeDocumentTableCell(table: DocumentTable, cell: Docum
     const align = physical.vAlign
     if (align === 'top' || align === 'center' || align === 'bottom') style.verticalAlign = align
   }
-  if (unchanged('tcMar')) {
+  const restored = restoredSides(current, previous, physical)
+  if ('tcMar' in physical && 'tcMar' in previous) {
     delete style.margin
     delete style.marginSides
-    const values = physical.tcMar
+    const values = restored.tcMar
     if (Array.isArray(values) && values.length === sides.length) {
       const margin = { top: 0, right: 0, bottom: 0, left: 0 }
       const direct = sides.filter((side, index) => {
@@ -67,10 +88,10 @@ export function restoreNativeDocumentTableCell(table: DocumentTable, cell: Docum
       if (direct.length && direct.length < sides.length) style.marginSides = direct
     }
   }
-  if (unchanged('tcBorders') && record(physical.tcBorders)) {
+  if (record(physical.tcBorders) && record(previous.tcBorders)) {
     style.borders = {}
     for (const side of sides) {
-      const border = physical.tcBorders[side]
+      const border = restored.tcBorders[side]
       if (!record(border)) continue
       const { width, color, style: line } = border
       if (typeof width !== 'number' || typeof color !== 'string' || (line !== 'solid' && line !== 'dash' && line !== 'dot')) {
@@ -95,11 +116,16 @@ export function restoreNativeDocumentTableCell(table: DocumentTable, cell: Docum
   if (promote && record(style.nativeContinuations)) {
     // In the remaining rows, only change the owner reference for properties
     // that were actually restored. Pending edits still need to reach the writer.
+    const rebased = restoredSides(current, previous, physical, true)
     for (const entry of Object.values(style.nativeContinuations)) {
       if (!record(entry) || !record(entry.baseline)) continue
-      for (const key of ['textDirection', 'hideMark', 'tcFitText', 'noWrap', 'shd', 'vAlign', 'tcMar', 'tcBorders', 'preferredWidth']) {
-        if (unchanged(key)) entry.baseline[key] = physical[key]
+      const baseline: Record<string, unknown> = { ...entry.baseline }
+      if ('tcMar' in physical && 'tcMar' in previous) baseline.tcMar = rebased.tcMar?.slice() ?? null
+      if (record(physical.tcBorders) && record(previous.tcBorders)) baseline.tcBorders = { ...rebased.tcBorders }
+      for (const key of ['textDirection', 'hideMark', 'tcFitText', 'noWrap', 'shd', 'vAlign', 'preferredWidth']) {
+        if (unchanged(key)) baseline[key] = physical[key]
       }
+      entry.baseline = baseline
     }
   }
 }

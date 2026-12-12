@@ -22,7 +22,12 @@ import type { DocumentBlockSourceContinuation } from './document-block-continuat
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { appendDocumentParagraphBorders, bindDocumentParagraphBorderFrame, documentParagraphBorderPlan } from './document-paragraph-border'
 
+export interface DocumentCellPageBreak { blockId: string; at: number }
 export interface DocumentBlockContentMeasurement {
+  pageBreaks?: DocumentCellPageBreak[]
+  /** Resolved spacing after the last ordinary cell paragraph, excluding borders. */
+  trailingParagraphSpace?: number
+  hasCellTrailingSpace?: boolean
   height: number
   lines: LayoutLine[]; cells: LayoutCell[]; images: LayoutImage[]; dividers: LayoutDivider[]
   tables: MeasuredDocumentTable[]; containers: LayoutContainerDecoration[]; indivisible: TableVerticalInterval[]
@@ -91,6 +96,13 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
     for (const [index, paragraph] of blocks.entries()) {
       if (options.continuation?.complete.has(paragraph.id)) continue
       if (anchorIds.has(paragraph.id)) continue
+      if (options.tableCellId && paragraph.type === 'pageBreak') {
+        // A boundary at the beginning or a second marker without intervening
+        // content does not manufacture a blank table fragment.
+        const previous = output.pageBreaks?.at(-1)?.at ?? 0
+        if (cursor > previous + 1e-6) (output.pageBreaks ??= []).push({ blockId: paragraph.id, at: cursor })
+        continue
+      }
       const inputAnchor = pictureAnchors.get(paragraph.id), style = inputAnchor?.style ?? paragraph.style
       const resumed = options.continuation?.paragraphs.get(paragraph.id)
       const started = options.continuation?.started.has(paragraph.id) || resumed !== undefined
@@ -175,6 +187,9 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           ...(item === nested.tables[0] && insetBottom ? { gridInsetBottom: insetBottom } : {}),
           ...(windowed && item.tableId === paragraph.id ? { nestedViewportWidth: nestedWidth } : {}) })))
         output.containers.push(...nested.containers.map(shifted))
+        if (options.tableCellId && nested.pageBreaks) {
+          for (const boundary of nested.pageBreaks) (output.pageBreaks ??= []).push({ ...boundary, at: boundary.at + cursor })
+        }
         output.indivisible.push(...nested.indivisible.map(interval => ({ ...interval, start: interval.start + cursor, end: interval.end + cursor,
           ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd + cursor }) })))
         cursor += nested.height + insetBottom
@@ -372,11 +387,21 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           if (first) output.indivisible.push({ start: paragraphStart, end: cursor, kind: 'paragraph', firstLineEnd: first.y + first.height })
         }
       }
-      cursor += assertSpace(borderPlan?.spaceAfter ?? style.spaceAfter)
+      const after = assertSpace(borderPlan?.spaceAfter ?? style.spaceAfter)
+      if (atCellEnd && nesting === 0 && paragraph.type === 'paragraph' && after > 0 && !borderPlan?.trailing) {
+        const last = output.lines.at(-1)
+        if (last?.target.cellBlockId === paragraph.id && Math.abs(last.y + last.height - cursor) <= 1e-6) {
+          output.hasCellTrailingSpace = true
+          if (output.lines.some(line => line.target.cellBlockId === paragraph.id
+            && line.glyphs.some(glyph => glyph.width > 0 && glyph.text.trim().length > 0))) output.trailingParagraphSpace = after
+        }
+      }
+      cursor += after
     }
   }
   for (const [index, blocks] of collections.entries()) yield* appendBlocks(blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles,
     options.tableCellId !== undefined && index === collections.length - 1)
+  if (output.pageBreaks) output.pageBreaks = output.pageBreaks.filter(boundary => boundary.at < cursor - 1e-6)
   output.height = output.images.reduce((height, image) => image.objectImage ? Math.max(height, image.y + image.height) : height, cursor)
   return output
 }

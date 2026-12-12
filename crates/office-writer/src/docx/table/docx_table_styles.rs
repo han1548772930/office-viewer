@@ -237,6 +237,58 @@ fn source_property(style: &Value) -> Option<&Value> {
         .filter(|value| !value.is_null())
 }
 
+/// A continuation's baseline describes its owner, but its XML belongs to the
+/// physical row. Apply only owner deltas, including removals, to that XML.
+fn patch_cell_sides(
+    root: &mut source_xml::Element,
+    name: &str,
+    saved: &Value,
+    current: &Value,
+    xml: &str,
+) -> Result<(), ExportError> {
+    use super::super::source_xml::Content;
+
+    let changed = |index: usize| {
+        let side = SIDES[index];
+        if name == "tcMar" {
+            !same_measurements(&saved[index], &current[index])
+        } else {
+            !same_measurements(&saved[side], &current[side])
+        }
+    };
+    let changed_element = |element: &source_xml::Element| {
+        SIDES.iter().enumerate().any(|(i, side)| element.is_word(side) && changed(i))
+    };
+    let wrapper = source_xml::parse_xml(
+        &format!(r#"<w:tcPr xmlns:w="{}">{xml}</w:tcPr>"#, source_xml::WORD_NAMESPACE),
+        false,
+    )
+    .map_err(ExportError::invalid)?;
+    let replacement = wrapper.child(name);
+    let additions = replacement.into_iter().flat_map(|group| group.children())
+        .filter(|child| changed_element(child)).cloned().map(Content::Element);
+    if let Some(index) = root.content.iter().position(|item| {
+        matches!(item, Content::Element(child) if child.is_word(name))
+    }) {
+        let Content::Element(group) = &mut root.content[index] else { return Ok(()) };
+        group.content.retain(|item| {
+            !matches!(item, Content::Element(child) if changed_element(child))
+        });
+        group.content.extend(additions);
+        group.empty = group.content.is_empty();
+        if group.empty && group.attributes.is_empty() {
+            root.content.remove(index);
+        }
+    } else if let Some(template) = replacement {
+        let mut group = template.clone();
+        group.content = additions.collect();
+        if !group.content.is_empty() {
+            root.content.push(Content::Element(group));
+        }
+    }
+    Ok(())
+}
+
 /// Replace managed properties only when their domain value changed. Unsupported
 /// native properties keep their resolved namespaces and original XML meaning.
 fn properties(
@@ -345,10 +397,20 @@ fn properties(
         if !always_replace
             && !rewrites.iter().any(|value| value.as_str() == Some(name))
             && baseline.and_then(|baseline| baseline.get(name)).is_some_and(|saved| {
-                saved == &current || matches!(name, "tblCellSpacing" | "tblBorders" | "tcMar" | "tblCellMar")
+                saved == &current || matches!(name, "tblCellSpacing" | "tblBorders" | "tcBorders" | "tcMar" | "tblCellMar")
                     && same_measurements(saved, &current)
             })
         {
+            continue;
+        }
+        if matches!(name, "tcMar" | "tcBorders")
+            && !rewrites.iter().any(|value| value.as_str() == Some(name))
+            && let Some(saved) = baseline.and_then(|value| value.get(name))
+            && (name == "tcBorders" && saved.is_object()
+                || name == "tcMar" && (saved.is_null()
+                    || saved.as_array().is_some_and(|array| array.len() == SIDES.len())))
+        {
+            patch_cell_sides(&mut root, name, saved, &current, &xml)?;
             continue;
         }
         if name == "tblpPr" && !xml.is_empty()

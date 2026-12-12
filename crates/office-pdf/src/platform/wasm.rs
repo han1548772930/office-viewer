@@ -433,6 +433,10 @@ pub async fn transform_native_pdf(
         PdfNativeTransform::Sanitize { .. } => PdfAccess::Copy,
         PdfNativeTransform::Protection { .. } => PdfAccess::Owner,
         PdfNativeTransform::Outline { .. } => PdfAccess::Assemble,
+        PdfNativeTransform::Redact { ref pages }
+            if pages.iter().any(|page| page.remove_covered_annotations) => {
+                PdfAccess::EditAndAnnotate
+            }
         _ => PdfAccess::Edit,
     };
     let source = processing_input(source, password, working, access, Some(&plan))?;

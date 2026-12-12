@@ -12,13 +12,24 @@ import { measureDocumentTableColumnSteps } from './document-table-intrinsic-widt
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { measureDocumentBlockCollectionSteps, intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine,
-  translateDocumentRect as translateTableRect, type DocumentBlockContentMeasurement } from './document-block-measurement'
+  translateDocumentRect as translateTableRect, type DocumentBlockContentMeasurement, type DocumentCellPageBreak } from './document-block-measurement'
 import type { LayoutContainerDecoration } from './document-layout-types'
 import type { DocumentTableSourceContinuation } from './document-block-continuation'
 
 export { intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine, translateDocumentRect as translateTableRect } from './document-block-measurement'
 
+interface CellAlignment {
+  row: number
+  offset: number
+  firstLine: number
+  lineCount: number
+  firstDivider: number
+  dividerCount: number
+}
+
 export interface TableVerticalInterval {
+  cellId?: string
+  alignment?: CellAlignment
   start: number; end: number; kind: 'line' | 'image' | 'row' | 'paragraph'
   /** A cell paragraph stays unstarted while only its opening clearance is consumed. */
   firstLineEnd?: number
@@ -41,7 +52,12 @@ export interface MeasuredDocumentTable extends LayoutRect, Partial<LayoutFlowLoc
   continuedBefore?: boolean
 }
 export interface DocumentTableMeasurement {
+  pageBreaks?: DocumentCellPageBreak[]
   rowBoxes?: DocumentTableRowBox[]
+  /** Relative to the row origin, so earlier page gaps do not invalidate them. */
+  pendingAlignments?: Map<number, CellAlignment[]>
+  independentTextRows?: Map<number, Map<string, number>>
+  rowPagination?: { opening: number; finalMinimum: number; resumed: boolean; trailingSpace?: boolean }[]
   width: number; height: number; rowHeights: number[]; rowStarts: number[]; headerHeight: number; headerRowCount: number
   lines: LayoutLine[]; cells: LayoutCell[]; images: LayoutImage[]; dividers: LayoutDivider[]; tables: MeasuredDocumentTable[]; containers: LayoutContainerDecoration[]
   /** Visible lines/images are atomic; row and paragraph keeps may relax when oversized. */
@@ -88,6 +104,53 @@ function singleCellTerminator(containers: DocumentBlock[][], content: DocumentBl
   if ((spacingRule === 'exact' || spacingRule === 'atLeast') && lineHeight > 0) return false
   return paragraph.type === 'paragraph' && !paragraph.runs.some(run => run.text.length > 0)
     && line.start === line.end && !line.glyphs.length
+}
+
+/** For ordinary text, assemble sibling cell pages by ordinal. Shorter
+ * sections leave space before the next section. Each boundary retains its
+ * block id for a later reflow with a different width. */
+function alignCellBreaks(group: CellContent[], maximum: number, resumed: boolean): void {
+  if (!group.some(cell => cell.pageBreaks?.length) || group.some(cell => cell.owner.rowSpan > 1
+    || cell.tables.length || cell.containers.length || cell.images.length || cell.dividers.length
+    || cell.verticalExtent !== undefined || cell.lines.some(line => line.embedded))) return
+  const totals: number[] = []
+  for (const cell of group) {
+    const { margin } = cell.box
+    let previous = 0, part = 0
+    for (const boundary of cell.pageBreaks ?? []) {
+      const extent = boundary.at - previous + (part === 0 && resumed ? 0 : margin.top) + margin.bottom
+      if (extent > maximum + EPSILON) return
+      totals[part] = Math.max(totals[part] ?? 0, extent)
+      previous = boundary.at
+      part++
+    }
+    const tail = cell.height - previous + (part && resumed ? margin.top : 0)
+    if (tail <= maximum + EPSILON) totals[part] = Math.max(totals[part] ?? 0, tail)
+  }
+  const starts = prefix(totals)
+  for (const cell of group) {
+    const breaks = cell.pageBreaks
+    if (!breaks?.length) continue
+    const top = resumed ? 0 : cell.box.margin.top
+    const shifts = breaks.map((boundary, index) => starts[index + 1]! - boundary.at + cell.box.margin.top - top)
+    const shiftAt = (at: number) => {
+      let low = 0, high = breaks.length
+      while (low < high) {
+        const mid = (low + high) >>> 1
+        if (breaks[mid]!.at <= at + EPSILON) low = mid + 1
+        else high = mid
+      }
+      return low ? shifts[low - 1]! : 0
+    }
+    cell.lines = cell.lines.map(line => translateTableLine(line, 0, shiftAt(line.y)))
+    cell.indivisible = cell.indivisible.map(interval => {
+      const dy = shiftAt(interval.start)
+      return { ...interval, start: interval.start + dy, end: interval.end + dy,
+        ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd + dy }) }
+    })
+    cell.height += shifts.at(-1)!
+    cell.pageBreaks = breaks.map((boundary, index) => ({ ...boundary, at: starts[index + 1]! - top }))
+  }
 }
 
 function prefix(values: readonly number[]): number[] {
@@ -155,6 +218,38 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     contents.push({ ...content, verticalExtent, terminator, owner, box, width, x: columns[owner.column]! + insets.left, height: content.height + top + margin.bottom })
     if (tracked) yield { phase: 'table-cells', completed: contents.length, total }
   }
+  if (contents.some(content => content.pageBreaks?.length)) {
+    const peers = new Map<number, CellContent[]>()
+    for (const content of contents) {
+      const row = content.owner.row
+      if (!peers.has(row)) peers.set(row, [])
+      peers.get(row)!.push(content)
+    }
+    for (const [row, group] of peers) if (properties[row]!.heightRule !== 'exact') {
+      alignCellBreaks(group, maximumObjectHeight, row === firstRow && consumed > EPSILON)
+    }
+  }
+  // An already completed cell may exceed a full page solely through
+  // space-after. It can relinquish that excess only if a sibling actually
+  // needs another fragment. A tall blank paragraph is still content.
+  if (traditional && Number.isFinite(maximumObjectHeight) && maximumObjectHeight > EPSILON) {
+    const continuedRows = new Set<number>()
+    const candidates: CellContent[] = []
+    for (const content of contents) {
+      const { owner, box: { margin }, trailingParagraphSpace: after } = content
+      const row = properties[owner.row]!
+      if (owner.rowSpan !== 1 || !row.allowSplit || row.heightRule === 'exact' || content.terminator
+        || content.height <= maximumObjectHeight + EPSILON || content.verticalExtent !== undefined) continue
+      const last = content.lines.at(-1)
+      const bottom = last && last.y + last.height + margin.bottom + (owner.row === firstRow && consumed > EPSILON ? 0 : margin.top)
+      if (bottom !== undefined && bottom > maximumObjectHeight + EPSILON) continuedRows.add(owner.row)
+      if (after && bottom !== undefined && bottom <= maximumObjectHeight + EPSILON
+        && Math.abs(content.height - bottom - after) <= EPSILON && !content.tables.length && !content.images.length
+        && !content.containers.length && !content.dividers.length && !content.lines.some(line => line.embedded
+          || line.glyphs.some(glyph => glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom))) candidates.push(content)
+    }
+    for (const content of candidates) if (continuedRows.has(content.owner.row)) content.height = maximumObjectHeight
+  }
   const resizeInsets = properties.map((row, index) => documentTableRowHeightInset(rows, index, row.heightRule === 'exact', traditional))
   const heights = properties.map((row, index) => {
     const inset = resizeInsets[index]!
@@ -180,14 +275,63 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     }
     if (deficit > EPSILON && last >= 0) heights[last] = heights[last]! + deficit
   }
-  let headerRowCount = table.headerRowCount ?? 0
-  // Imported header flags can end inside a rowSpan. Repeat its complete
-  // merged owner in the view, without changing the persisted declaration.
-  while (grid.anchors.some(owner => owner.row < headerRowCount && owner.row + owner.rowSpan > headerRowCount)) {
-    headerRowCount = Math.max(headerRowCount, ...grid.anchors.filter(owner => owner.row < headerRowCount).map(owner => owner.row + owner.rowSpan))
+  // A table made entirely of headers has no body to carry a repeat.
+  // Keep the declaration in the document so later row edits can reactivate it.
+  // Header flags belong to physical rows. A crossing anchor can be clipped
+  // at the frame edge, but it cannot make unrelated body cells repeat.
+  const headerRowCount = table.headerRowCount === properties.length ? 0 : table.headerRowCount ?? 0
+  // A first line must be measurable in every uncovered cell for the
+  // precomputed-row shortcut. A continued merge has no new opening line.
+  const explicitRows = new Set<number>()
+  for (const content of contents) if (content.pageBreaks?.length) {
+    for (let row = content.owner.row; row < content.owner.row + content.owner.rowSpan; row++) explicitRows.add(row)
   }
+  const independentTextRows = new Map<number, Map<string, number>>()
+  if (depth === 0) {
+    const mixed = new Set<number>()
+    for (const content of contents) {
+      const { owner } = content
+      if (owner.rowSpan > 1 || content.verticalExtent !== undefined || content.tables.length || content.containers.length
+        || content.images.length || content.dividers.length || content.pageBreaks?.length || content.terminator
+        || content.lines.some(line => line.embedded || line.hiddenCellEndMark || line.glyphs.some(glyph => glyph.imageAtom || glyph.chartAtom || glyph.shapeAtom))
+        || content.indivisible.some(interval => interval.kind !== 'paragraph')) {
+        for (let i = 0; i < owner.rowSpan; i++) mixed.add(owner.row + i)
+      }
+    }
+    for (let row = 0; row < properties.length; row++) {
+      if (!mixed.has(row) && properties[row]!.allowSplit && properties[row]!.heightRule !== 'exact') independentTextRows.set(row, new Map())
+    }
+  }
+  for (const { owner, height } of contents) {
+    independentTextRows.get(owner.row)?.set(owner.cell.id, height)
+  }
+  const openings = properties.map(() => ({ minimum: Infinity, peer: 0, trailingSpace: false }))
+  for (const content of contents) {
+    const { owner, box: { margin }, lines } = content
+    const opening = openings[owner.row]!, first = lines[0]
+    if (content.hasCellTrailingSpace) opening.trailingSpace = true
+    if (owner.rowSpan > 1 || content.verticalExtent !== undefined || content.tables.length || content.images.length
+      || content.containers.length || !first || first.height <= EPSILON || first.hiddenCellEndMark
+      || first.glyphs.some(glyph => glyph.imageAtom || glyph.chartAtom || glyph.shapeAtom)) {
+      opening.minimum = 0
+      continue
+    }
+    const inkEnd = margin.top + first.y + first.height
+    opening.minimum = Math.min(opening.minimum, inkEnd + margin.bottom)
+    // In traditional mode retain siblings if one nonempty cell would lose
+    // its entire first fragment. Ignore suppressed structural terminators.
+    if (traditional && !content.terminator) opening.peer = Math.max(opening.peer, inkEnd)
+  }
+  const rowPagination = properties.map((row, index) => {
+    const resumed = index === firstRow && consumed > EPSILON
+    const { minimum, peer } = openings[index]!
+    const opening = !resumed && !explicitRows.has(index) && minimum > 0 && Number.isFinite(minimum) ? Math.max(minimum, peer) : 0
+    const finalMinimum = traditional && row.heightRule === 'atLeast' && row.height !== undefined
+      ? row.height + resizeInsets[index]! : 0
+    return { opening, finalMinimum, resumed, trailingSpace: openings[index]!.trailingSpace }
+  })
   const starts = prefix(heights), result: DocumentTableMeasurement = { rowBoxes: rows, width: columns.at(-1)! + insets.left + insets.right, height: starts.at(-1)!,
-    rowHeights: heights, rowStarts: starts, headerRowCount,
+    rowHeights: heights, rowStarts: starts, headerRowCount, rowPagination, independentTextRows,
     headerHeight: starts[headerRowCount]!, lines: [], cells: [], images: [], dividers: [], tables: [], containers: [], indivisible: [] }
   result.tables.push({ tableId: block.id, depth, x: 0, y: 0, width: result.width, height: result.height, continuedBefore: consumed > 0,
     ...(insets.left ? { gridInsetLeft: insets.left } : {}),
@@ -198,7 +342,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const resumed = !!continuation?.content && (consumed > EPSILON || owner.row < firstRow) && owner.row <= firstRow && owner.row + owner.rowSpan > firstRow
     const top = resumed ? 0 : margin.top, y = starts[resumed ? firstRow : owner.row]!, height = starts[owner.row + owner.rowSpan]! - y
     const extra = Math.max(0, height - content.height), align = owner.cell.style.verticalAlign ?? 'top'
-    const split = resumed || height > maximumObjectHeight + EPSILON
+    const split = resumed || explicitRows.has(owner.row) || height > maximumObjectHeight + EPSILON
     const center = Math.max(0, (height - (content.height - top - margin.bottom)) / 2 - top)
     const dy = y + top + (split ? 0 : align === 'center' ? center : align === 'bottom' ? extra : 0), dx = content.x + margin.left
     const clip = { x: dx, y: y + top, width: Math.max(0, content.width - margin.left - margin.right), height: Math.max(0, height - top - margin.bottom) }
@@ -234,10 +378,25 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
       continue
     }
+    // A short first page can split a row that would fit on an empty page.
+    // Keep the unsplit layout until the flow has chosen a physical cut.
+    let alignment: CellAlignment | undefined
+    const offset = dy - y - top
+    if (depth === 0 && offset > EPSILON && owner.rowSpan === 1 && !content.terminator
+      && !content.tables.length && !content.images.length && !content.containers.length
+      && !content.lines.some(line => line.embedded || line.clip)) {
+      alignment = { row: owner.row, offset, firstLine: result.lines.length, lineCount: content.lines.length,
+        firstDivider: result.dividers.length, dividerCount: content.dividers.length }
+      const pending = result.pendingAlignments ??= new Map<number, CellAlignment[]>()
+      const group = pending.get(owner.row) ?? []
+      group.push(alignment)
+      pending.set(owner.row, group)
+    }
     for (const source of content.lines) {
       // A positive minimum can be smaller than the empty caret line. Keep
       // its insertion point inside the visible row without growing the row.
       const line = translateTableLine(source, dx, dy)
+      if (independentTextRows.has(owner.row)) line.tableCellId = owner.cell.id
       if (content.terminator && height > 0) {
         const region = clip.height > 0 ? clip : { ...clip, y, height }
         line.y = Math.max(region.y, Math.min(line.y, region.y + region.height - line.height))
@@ -256,20 +415,31 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     result.dividers.push(...content.dividers.map(item => translatedClipped(item, dx, dy, item.paragraphBorderSide ? borderClip : clip)))
     result.containers.push(...content.containers.map(item => translatedClipped(item, dx, dy, clip)))
     result.tables.push(...content.tables.map(item => ({ ...translatedClipped(item, dx, dy, clip), rows: item.rows.map(row => ({ ...row, y: row.y + dy })) })))
+    for (const boundary of content.pageBreaks ?? []) {
+      const at = dy + boundary.at
+      if (at > clip.y + EPSILON && at < clip.y + clip.height - EPSILON) {
+        (result.pageBreaks ??= []).push({ blockId: boundary.blockId, at })
+      }
+    }
     for (const interval of content.indivisible) {
       const start = Math.max(clip.y, interval.start + dy), end = Math.min(clip.y + clip.height, interval.end + dy)
-      if (end > start + EPSILON) result.indivisible.push({ ...interval, start, end,
+      if (end > start + EPSILON) result.indivisible.push({ ...interval, start, end, ...(independentTextRows.has(owner.row) ? { cellId: owner.cell.id } : {}), ...(alignment ? { alignment } : {}),
         ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: Math.min(end, Math.max(start, interval.firstLineEnd + dy)) }) })
     }
     if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
   }
-  for (const item of [...result.lines, ...result.images]) {
-    const visible = documentTablePaginationContent(item)
-    if (visible.width > 0 && visible.height > EPSILON) result.indivisible.push({ start: visible.y, end: visible.y + visible.height, kind: 'glyphs' in item ? 'line' : 'image' })
+  const alignedLines = new Map<number, CellAlignment>()
+  for (const group of result.pendingAlignments?.values() ?? []) for (const alignment of group) {
+    for (let i = 0; i < alignment.lineCount; i++) alignedLines.set(alignment.firstLine + i, alignment)
+  }
+  for (const [index, item] of [...result.lines, ...result.images].entries()) {
+    const visible = documentTablePaginationContent(item), alignment = alignedLines.get(index)
+    if (visible.width > 0 && visible.height > EPSILON) result.indivisible.push({ start: visible.y, end: visible.y + visible.height,
+      kind: 'glyphs' in item ? 'line' : 'image', ...(item.tableCellId ? { cellId: item.tableCellId } : {}), ...(alignment ? { alignment } : {}) })
   }
   properties.forEach((row, index) => {
     const start = starts[index]!, end = starts[index + 1]!
-    if (!row.allowSplit) result.indivisible.push({ start, end, kind: 'row' })
+    if (!row.allowSplit || row.heightRule === 'exact') result.indivisible.push({ start, end, kind: 'row' })
     if (!traditional || row.heightRule !== 'atLeast' || row.height === undefined) return
     // Protect just the authored opening band. tableCut relaxes this interval
     // when the band exceeds a fresh page, even for a nonsplitting row.
@@ -278,8 +448,35 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       result.indivisible.push({ start, end: Math.min(end, start + minimum), kind: 'row' })
     }
   })
+  result.pageBreaks?.sort((left, right) => left.at - right.at)
   result.indivisible.sort((a, b) => a.start - b.start || a.end - b.end)
   return result
+}
+
+/** Build a provisional split without moving the cell clips. If a keep moves
+ * the entire row, the caller discards this view and retains author alignment. */
+export function topAlignDocumentTableRow(source: DocumentTableMeasurement, row: number): DocumentTableMeasurement {
+  const group = source.pendingAlignments?.get(row)
+  if (!group) return source
+  const lines = source.lines.slice(), dividers = source.dividers.slice()
+  for (const { firstLine, lineCount, firstDivider, dividerCount, offset } of group) {
+    for (let i = firstLine; i < firstLine + lineCount; i++) {
+      const line = lines[i]!
+      lines[i] = { ...translateTableLine(line, 0, -offset), clip: line.clip }
+    }
+    for (let i = firstDivider; i < firstDivider + dividerCount; i++) {
+      dividers[i] = translateTableRect(dividers[i]!, 0, -offset)
+    }
+  }
+  const indivisible = source.indivisible.map(interval => {
+    if (interval.alignment?.row !== row) return interval
+    const { alignment: { offset }, ...rest } = interval
+    return { ...rest, start: interval.start - offset, end: interval.end - offset,
+      ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd - offset }) }
+  }).sort((a, b) => a.start - b.start || a.end - b.end)
+  const pendingAlignments = new Map(source.pendingAlignments)
+  pendingAlignments.delete(row)
+  return { ...source, pendingAlignments, lines, dividers, indivisible }
 }
 
 /**
@@ -290,28 +487,92 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
  */
 export function insertDocumentTablePageGap(measurement: DocumentTableMeasurement, at: number, height: number): void {
   if (height <= EPSILON) return
+  shiftTableSuffix(measurement, at, height)
+}
+
+/** Change the final physical strip, leaving measured contentHeight and the
+ * authored row untouched. A nested table ending here keeps its own size. */
+export function resizeDocumentTableRowTail(measurement: DocumentTableMeasurement, row: number, delta: number): void {
+  if (Math.abs(delta) <= EPSILON) return
+  shiftTableSuffix(measurement, measurement.rowStarts[row + 1]!, delta, row)
+}
+
+interface CellGap { at: number; height: number }
+
+/** Each cell has its own line breaks. A late line in another cell may still
+ * fit even when it starts below the first crossing line in this row. */
+export function insertDocumentCellLineGaps(measurement: DocumentTableMeasurement, row: number, end: number,
+  crossing: readonly TableVerticalInterval[]): boolean {
+  const heights = measurement.independentTextRows?.get(row)
+  if (!heights || !crossing.length) return false
+  const gaps = new Map<string, CellGap>()
+  let at = end
+  for (const interval of crossing) {
+    if (!interval.cellId || !heights.has(interval.cellId) || interval.kind !== 'line') return false
+    at = Math.min(at, interval.start)
+    const previous = gaps.get(interval.cellId)
+    if (!previous || previous.at > interval.start) gaps.set(interval.cellId, { at: interval.start, height: end - interval.start })
+  }
+  const origin = measurement.rowStarts[row]!, bottom = measurement.rowStarts[row + 1]!
+  const stable = { at: bottom, height: 0 }
+  const gapFor = (id: string | undefined, y: number) => id && y >= origin - EPSILON && y < bottom - EPSILON
+    ? gaps.get(id) ?? stable : undefined
+  // A previous gap or an authored minimum may already leave enough room for
+  // a shorter cell. Only the new maximum physical extent grows the frame.
+  const next = new Map(heights)
+  let extra = 0
+  for (const [cellId, gap] of gaps) {
+    const height = heights.get(cellId)! + gap.height
+    next.set(cellId, height)
+    extra = Math.max(extra, origin + height - bottom)
+  }
+  measurement.independentTextRows = new Map(measurement.independentTextRows).set(row, next)
+  shiftTableSuffix(measurement, at, extra, undefined, gapFor)
+  return true
+}
+
+function shiftTableSuffix(measurement: DocumentTableMeasurement, at: number, height: number, endingRow?: number,
+  gapFor?: (id: string | undefined, y: number) => CellGap | undefined): void {
+  const source = measurement.tables[0]!
   const shiftedRect = <T extends LayoutRect>(rect: T): T => rect.y >= at - EPSILON ? translateTableRect(rect, 0, height)
     : rect.y + rect.height > at + EPSILON ? { ...rect, height: rect.height + height } : { ...rect }
   const shiftedClip = <T extends LayoutRect & { clip?: LayoutRect }>(item: T): T => ({ ...shiftedRect(item), ...(item.clip ? { clip: shiftedRect(item.clip) } : {}) })
   measurement.lines = measurement.lines.map(line => {
     const anchor = line.hiddenCellEndMark ? documentTableEndMarkAnchor(line) : line.y
-    const shifted = anchor >= at - EPSILON ? translateTableLine(line, 0, height) : { ...line }
+    const gap = gapFor?.(line.tableCellId, anchor)
+    const shifted = anchor >= (gap?.at ?? at) - EPSILON ? translateTableLine(line, 0, gap?.height ?? height) : { ...line }
     if (line.clip) shifted.clip = shiftedRect(line.clip)
     return shifted
   })
   measurement.containers = measurement.containers.map(shiftedClip)
   measurement.images = measurement.images.map(image => ({ ...image, ...(image.y >= at - EPSILON ? { y: image.y + height } : {}),
     ...(image.clip ? { clip: shiftedRect(image.clip) } : {}) }))
-  measurement.cells = measurement.cells.map(shiftedClip)
+  measurement.cells = measurement.cells.map(cell => {
+    const shifted = shiftedClip(cell)
+    if (endingRow !== undefined && cell.tableId === source.tableId && cell.row !== undefined
+      && cell.row + (cell.rowSpan ?? 1) === endingRow + 1) shifted.height = cell.height + height
+    return shifted
+  })
   measurement.dividers = measurement.dividers.map(divider => ({
     ...(divider.vertical ? shiftedRect(divider) : divider.y >= at - EPSILON ? translateTableRect(divider, 0, height) : divider),
     ...(divider.clip ? { clip: shiftedRect(divider.clip) } : {}),
   }))
-  measurement.tables = measurement.tables.map(table => ({ ...shiftedClip(table), rows: table.rows.map(row => shiftedRect({ ...row, x: 0, width: 0 })) }))
-  measurement.indivisible = measurement.indivisible.map(interval => ({ ...(interval.start >= at - EPSILON
-    ? { ...interval, start: interval.start + height, end: interval.end + height }
-    : documentTableSoftKeep(interval) && interval.end > at + EPSILON ? { ...interval, end: interval.end + height } : interval),
-    ...(interval.firstLineEnd !== undefined && interval.firstLineEnd > at + EPSILON ? { firstLineEnd: interval.firstLineEnd + height } : {}) }))
+  measurement.tables = measurement.tables.map(table => {
+    const extend = endingRow !== undefined && table === source
+    const shifted = shiftedClip(table)
+    if (extend) shifted.height = table.height + height
+    return { ...shifted, rows: table.rows.map(row => extend && row.row === endingRow
+      ? { ...row, height: row.height + height } : shiftedRect({ ...row, x: 0, width: 0 })) }
+  })
+  if (measurement.pageBreaks) measurement.pageBreaks = measurement.pageBreaks.map(boundary => boundary.at > at + EPSILON
+    ? { ...boundary, at: boundary.at + height } : boundary)
+  measurement.indivisible = measurement.indivisible.map(interval => {
+    const gap = gapFor?.(interval.cellId, interval.start), cut = gap?.at ?? at, delta = gap?.height ?? height
+    return { ...(interval.start >= cut - EPSILON
+      ? { ...interval, start: interval.start + delta, end: interval.end + delta }
+      : documentTableSoftKeep(interval) && interval.end > cut + EPSILON ? { ...interval, end: interval.end + delta } : interval),
+      ...(interval.firstLineEnd !== undefined && interval.firstLineEnd > cut + EPSILON ? { firstLineEnd: interval.firstLineEnd + delta } : {}) }
+  })
   const root = measurement.tables[0]!
   measurement.height += height
   measurement.rowHeights = root.rows.map(row => row.height)

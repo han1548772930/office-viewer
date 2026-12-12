@@ -292,12 +292,12 @@ test('repeated headers use the same model IDs on later pages and do not duplicat
   assert.deepEqual(model, original)
 })
 
-test('the measured repeated-header closure includes a rowSpan without rewriting imported header flags', () => {
+test('a crossing rowSpan does not extend imported repeat flags to unrelated body cells', () => {
   const block = tableBlock('table', 4, 2), table = tableForBlock(block), owner = table.rows[0].cells[0]
   owner.rowSpan = 2; table.rows[1].cells.splice(0, 1); table.headerRowCount = 1
   const original = copy(block), measured = measureDocumentTable(block, 260, new Map(), measurer)
-  assert.equal(measured.headerRowCount, 2)
-  assert.equal(measured.headerHeight, measured.rowStarts[2])
+  assert.equal(measured.headerRowCount, 1)
+  assert.equal(measured.headerHeight, measured.rowStarts[1])
   assert.equal(table.headerRowCount, 1)
   assert.deepEqual(block, original)
 })
@@ -2860,4 +2860,240 @@ test('an initially clipped vertical end mark reveals its insertion band through 
   const caret = caretRect(projectDocumentTableViewports(layout, after), focus)
   assert.ok(caret.width > caret.height)
   assert.deepEqual(documentTableCaretOffsets(layout, after, focus), [])
+})
+
+
+test('a short page remainder does not create a margin-only opening or split an exact row', () => {
+  for (const exact of [false, true]) {
+    const block = tableBlock(`move-opening-${exact}`, 2, 1), table = tableForBlock(block)
+    Object.assign(table.rows[0], { height: exact ? 72 : 98, heightRule: 'exact' })
+    if (exact) Object.assign(table.rows[1], { height: 64, heightRule: 'exact', allowSplit: true })
+    const layout = layoutDocument(documentWith([block]), measurer)
+    const cells = layout.cells.filter(cell => cell.tableId === block.id && cell.row === 1)
+    assert.deepEqual(cells.map(cell => cell.page), [1])
+    assert.ok(!cells[0].continuedBefore && !cells[0].continuedAfter)
+    assert.equal(layout.lines.find(line => line.target.cellBlockId === `${block.id}-p-1-0`).page, 1)
+  }
+})
+
+test('traditional pagination moves fitting siblings together if only the short first line fits', () => {
+  const block = tableBlock('move-siblings', 2, 2), table = tableForBlock(block)
+  Object.assign(table.rows[0], { heightRule: 'exact', height: 80 })
+  table.rows[1].cells[1].blocks[0].style.lineHeight = 50
+  const source = copy(block)
+  const layout = layoutDocument(documentWith([block]), measurer)
+  assert.deepEqual(layout.cells.filter(cell => cell.tableId === block.id && cell.row === 1).map(cell => cell.page), [1, 1])
+  assert.deepEqual(block, source)
+})
+
+test('the final continuation reserves a traditional minimum before the following row', () => {
+  const block = tableBlock('row-tail', 2, 1), table = tableForBlock(block)
+  Object.assign(table.rows[0], { height: 64, heightRule: 'atLeast', allowSplit: true })
+  table.rows[0].cells[0].blocks = Array.from({ length: 6 }, (_, i) => paragraph(`split-${i}`, `${i}`))
+  const source = copy(block)
+  for (const traditional of [true, false]) {
+    const model = documentWith([block])
+    model.metadata = { ...model.metadata, documentFlavor: traditional ? 1 : 2 }
+    const layout = layoutDocument(model, measurer)
+    const tail = layout.cells.find(cell => cell.tableId === block.id && cell.row === 0 && cell.continuedBefore)
+    const next = layout.cells.find(cell => cell.tableId === block.id && cell.row === 1)
+    const metric = layout.tableFragments.find(part => part.tableId === block.id && part.page === tail.page).rows[0]
+    if (traditional) assert.equal(tail.height, 64 + (metric.resizeInset ?? 0))
+    else assert.ok(tail.height < 64)
+    assert.equal(next.page, tail.page)
+    assert.equal(next.y, tail.y + tail.height)
+    assert.ok(layout.lines.find(line => line.target.cellBlockId === 'row-tail-p-1-0').y >= next.y)
+    assert.equal(rendered(layout.lines.filter(line => line.target.cellBlockId?.startsWith('split-'))), '012345')
+    assert.deepEqual(block, source)
+  }
+})
+
+
+test('a header spanning every source row stays authored without a derived repeat band', () => {
+  const block = tableBlock('all-headers', 4, 1), table = tableForBlock(block)
+  table.headerRowCount = table.rows.length
+  const measure = () => measureDocumentTable(block, 260, new Map(), measurer, 0, 120, { paragraphBorderTraditional: true })
+  assert.equal(measure().headerHeight, 0)
+  assert.equal(table.headerRowCount, 4)
+  table.headerRowCount = 3
+  assert.equal(measure().headerHeight, measure().rowStarts[3])
+})
+
+test('only traditional headers repeat inside the same body row and both modes repeat at a new row', () => {
+  for (const traditional of [true, false]) for (const split of [true, false]) {
+    const block = tableBlock('header-mode', 3, 1), table = tableForBlock(block)
+    table.headerRowCount = 1
+    Object.assign(table.rows[0], { heightRule: 'exact', height: 32 })
+    if (split) table.rows[1].cells[0].blocks = Array.from({ length: 7 }, (_, i) => paragraph(`carry-${i}`, `#${i}`))
+    else Object.assign(table.rows[1], { heightRule: 'exact', height: 76 })
+    Object.assign(table.rows[2], { heightRule: 'exact', height: 44 })
+    const model = documentWith([block])
+    model.metadata = { ...model.metadata, documentFlavor: traditional ? 1 : 2 }
+    const layout = layoutDocument(model, measurer)
+    const headers = layout.tableFragments.filter(part => part.page === 1 && part.repeatedHeader)
+    assert.equal(headers.length, traditional || !split ? 1 : 0)
+    if (headers.length) assert.equal(headers[0].rows[0].id, table.rows[0].id)
+    if (split) assert.equal(rendered(layout.lines.filter(line => line.target.cellBlockId?.startsWith('carry-'))), '#0#1#2#3#4#5#6')
+  }
+})
+
+
+test('a completed sibling yields only excess trailing spacing on a traditional split row', () => {
+  for (const text of ['done', '', '   ']) for (const traditional of [true, false]) {
+    const block = tableBlock('space-after-tail', 1, 2), row = tableForBlock(block).rows[0]
+    const done = paragraph('completed', text)
+    done.style.spaceAfter = 250
+    row.cells[0].blocks = [done]
+    row.cells[1].blocks = Array.from({ length: 7 }, (_, i) => paragraph(`peer-${i}`, `P${i}`))
+    const measure = () => measureDocumentTable(block, 260, new Map(), measurer, 0, 120, { paragraphBorderTraditional: traditional })
+    const result = measure()
+    if (traditional && text.trim()) assert.equal(result.height, 148)
+    else assert.equal(result.height, 278)
+    assert.equal(done.style.spaceAfter, 250)
+    row.cells[1].blocks.length = 1
+    assert.equal(measure().height, 278)
+  }
+})
+
+
+const cellPageBoundary = id => ({ ...paragraph(id, ''), type: 'pageBreak', runs: [] })
+
+test('manual table boundaries join by cell page ordinal and survive a narrower continuation exactly once', () => {
+  const block = tableBlock('manual-row', 1, 2), row = tableForBlock(block).rows[0]
+  row.cells[0].blocks = [paragraph('first-a', 'A'), cellPageBoundary('break-a'), paragraph('last-a', 'B')]
+  row.cells[1].blocks = [paragraph('first-c', 'C'), paragraph('more-c', 'D'), cellPageBoundary('break-c'), paragraph('last-c', 'E')]
+  const display = { paragraphBorderTraditional: true }
+  const source = copy(block)
+  const measured = measureDocumentTable(block, 260, new Map(), measurer, 0, 120, display)
+  assert.deepEqual(measured.pageBreaks.map(item => item.at), [48, 48])
+  const cursor = captureMarkContinuation(block, measured, 48)
+  assert.ok(cursor.content.complete.has('break-a') && cursor.content.complete.has('break-c'))
+  const next = measureDocumentTable(block, 220, new Map(), measurer, 0, 120, display, undefined, cursor)
+  assert.equal(next.pageBreaks?.length ?? 0, 0)
+  assert.equal(rendered(next.lines), 'BE')
+  const layout = layoutDocument(documentWith([block]), measurer)
+  assert.deepEqual(layout.tableFragments.map(part => part.page), [0, 1])
+  assert.equal(rendered(layout.lines.filter(line => !line.page)), 'ACD')
+  assert.equal(rendered(layout.lines.filter(line => line.page === 1)), 'BE')
+  assert.deepEqual(block, source)
+})
+
+test('a nested manual break propagates through the outer row and a marker-only prefix does not add a page', () => {
+  const outer = tableBlock('outer-break', 1, 1), inner = tableBlock('inner-break', 1, 1)
+  tableForBlock(outer).rows[0].cells[0].blocks = [inner]
+  tableForBlock(inner).rows[0].cells[0].blocks = [cellPageBoundary('leading'), paragraph('before', 'A'),
+    cellPageBoundary('manual'), cellPageBoundary('duplicate'), paragraph('after', 'B'), cellPageBoundary('trailing')]
+  const measurement = measureDocumentTable(outer, 260, new Map(), measurer)
+  assert.deepEqual(measurement.pageBreaks.map(item => item.blockId), ['manual'])
+  const layout = layoutDocument(documentWith([outer]), measurer)
+  for (const id of [outer.id, inner.id]) assert.deepEqual(layout.tableFragments.filter(part => part.tableId === id).map(part => part.page), [0, 1])
+  assert.deepEqual(layout.lines.map(line => [line.page, rendered([line])]), [[0, 'A'], [1, 'B']])
+})
+
+for (const align of ['center', 'bottom']) for (const split of [true, false]) {
+  test(`short first page resolves ${align} at the physical split only (split=${split})`, () => {
+    const block = tableBlock('alignment-cut', 1, 2), row = tableForBlock(block).rows[0]
+    row.allowSplit = split
+    row.cells[0].blocks = [paragraph('short', 'S')]
+    row.cells[0].style.verticalAlign = align
+    row.cells[1].blocks = Array.from({ length: 5 }, (_, i) => paragraph(`peer-${i}`, `L${i}`))
+    const source = copy(block)
+    const layout = layoutDocument(documentWith([paragraph('prefix-1', 'x'), paragraph('prefix-2', 'y'), paragraph('prefix-3', 'z'), block]), measurer)
+    const first = layout.lines.find(line => line.target.cellBlockId === 'short')
+    const peer = layout.lines.find(line => line.target.cellBlockId === 'peer-0')
+    assert.equal(first.page, split ? 0 : 1)
+    assert.equal(first.y - peer.y, split ? 0 : align === 'center' ? 40 : 80)
+    assert.equal(first.glyphs[0].y - peer.glyphs[0].y, first.y - peer.y)
+    assert.equal(layout.lines.filter(line => line.target.cellBlockId === 'short').length, 1)
+    assert.equal(rendered(layout.lines.filter(line => line.target.cellBlockId?.startsWith('peer-'))), 'L0L1L2L3L4')
+    assert.deepEqual(block, source)
+  })
+}
+
+for (const first of [true, false]) for (const traditional of [true, false]) {
+  test(`table overflow allowance is bounded by compatibility and physical row (initial=${first}, traditional=${traditional})`, () => {
+    const tolerance = first ? 12 : 4
+    for (const excess of [tolerance, tolerance + 0.25]) {
+      const block = tableBlock('overflow-table', first ? 1 : 2, 1), table = tableForBlock(block)
+      if (!first) Object.assign(table.rows[0], { heightRule: 'exact', height: 40 })
+      Object.assign(table.rows.at(-1), { heightRule: 'exact', height: 80 + excess })
+      const model = documentWith(first ? [paragraph('p1', 'x'), paragraph('p2', 'y'), block] : [block])
+      model.metadata = { ...model.metadata, documentFlavor: traditional ? 1 : 2 }
+      const layout = layoutDocument(model, measurer)
+      const line = layout.lines.find(line => line.target.cellBlockId === table.rows.at(-1).cells[0].blocks[0].id)
+      assert.equal(line.page, traditional && excess <= tolerance ? 0 : 1)
+      assert.equal(table.rows.at(-1).height, 80 + excess)
+    }
+  })
+}
+
+test('trailing cell paragraph spacing prevents a traditional overflow allowance', () => {
+  const block = tableBlock('overflow-spacing', 1, 1), row = tableForBlock(block).rows[0]
+  Object.assign(row, { heightRule: 'exact', height: 102 })
+  row.cells[0].blocks[0].style.spaceAfter = 2
+  const model = documentWith([paragraph('prefix', 'x'), block])
+  model.metadata = { ...model.metadata, documentFlavor: 1 }
+  assert.equal(layoutDocument(model, measurer).tableFragments[0].page, 1)
+})
+
+test('staggered cell lines keep their own last fitting line and continuation origin', () => {
+  const block = tableBlock('staggered-lines', 1, 3), row = tableForBlock(block).rows[0]
+  const groups = [[45, 4], [20, 8], [25, 6]]
+  groups.forEach(([height, count], c) => {
+    row.cells[c].blocks = Array.from({ length: count }, (_, i) => {
+      const line = paragraph(`cell-${c}-${i}`, `${c}:${i}`)
+      line.style.lineHeight = height
+      return line
+    })
+  })
+  const source = copy(block), layout = layoutDocument(documentWith([block]), measurer)
+  const lookup = id => layout.lines.find(line => line.target.cellBlockId === id)
+  // At source y=120 the crossing lines start at 94, 104 and 104.
+  assert.equal(lookup('cell-0-1').page, 0)
+  assert.equal(lookup('cell-1-4').page, 0)
+  assert.equal(lookup('cell-2-3').page, 0)
+  const next = ['cell-0-2', 'cell-1-5', 'cell-2-4'].map(lookup)
+  assert.deepEqual(next.map(line => line.page), [1, 1, 1])
+  assert.equal(new Set(next.map(line => line.y)).size, 1)
+  const ids = layout.lines.map(line => line.target.cellBlockId)
+  for (const cell of row.cells) for (const paragraph of cell.blocks) assert.equal(ids.filter(id => id === paragraph.id).length, 1)
+  assert.deepEqual(block, source)
+})
+
+test('short crossing cells consume existing row slack before extending the next row origin', () => {
+  const block = tableBlock('row-slack', 2, 2), table = tableForBlock(block)
+  const row = table.rows[0]
+  row.cells[0].blocks = Array.from({ length: 3 }, (_, i) => {
+    const item = paragraph(`wide-line-${i}`, 'A')
+    item.style.lineHeight = 45
+    return item
+  })
+  row.cells[1].blocks = Array.from({ length: 9 }, (_, i) => paragraph(`long-cell-${i}`, 'B'))
+  Object.assign(table.rows[1], { heightRule: 'exact', height: 32 })
+  const layout = layoutDocument(documentWith([block]), measurer)
+  // Short column needs 143 + 26. Long column needs 188 + 16.
+  // Only the latter determines the row end on page two.
+  const next = layout.lines.find(line => line.target.cellBlockId === 'row-slack-p-1-0')
+  assert.equal(next.page, 1)
+  assert.equal(next.y, 20 + 204 - 120 + 4)
+  assert.equal(layout.tableFragments.length, 2)
+})
+
+
+test('a vertical merge across the first header repeats only the leading flagged row', () => {
+  const block = tableBlock('crossing-header', 6, 2), table = tableForBlock(block)
+  table.rows[0].cells[0].rowSpan = 2
+  table.rows[1].cells.shift()
+  table.headerRowCount = 1
+  for (const row of table.rows) Object.assign(row, { heightRule: 'exact', height: 36 })
+  const layout = layoutDocument(documentWith([block]), measurer)
+  const copies = layout.tableFragments.filter(fragment => fragment.repeatedHeader)
+  assert.ok(copies.length > 0)
+  for (const fragment of copies) {
+    assert.deepEqual(documentTableFragmentRows(fragment).map(row => row.row), [0])
+    assert.equal(fragment.sourceEnd, 36)
+  }
+  assert.equal(layout.lines.filter(line => line.target.cellBlockId === 'crossing-header-p-1-1').length, 1)
+  assert.equal(layout.lines.filter(line => line.target.cellBlockId === 'crossing-header-p-0-1').length, 1 + copies.length)
+  assert.equal(table.rows[0].cells[0].rowSpan, 2)
 })

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal, Select, Spin, Tabs, Tooltip, theme } from 'antdv-next'
 import type { FormInstance } from 'antdv-next'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import { Link2 } from 'lucide-vue-next'
 import { buildSheetFunctionFormula, SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../../features/sheet-workbench/sheet-function-catalog.ts'
 import { joinSheetFunctionArguments, sheetFunctionArgumentLayout, sheetFunctionArgumentSlots, sheetFunctionArgumentValues,
@@ -26,10 +27,17 @@ const emit = defineEmits<{
 }>()
 const { token } = theme.useToken(), TextArea = Input.TextArea
 const form = ref<FormInstance>(), mode = ref('fields'), groupCount = ref(0), localError = ref('')
-const mainComposing = ref(false)
+const mainIme = useSheetMenuComposition(), referenceIme = useSheetMenuComposition()
+const mainComposing = mainIme.composing, referenceComposing = referenceIme.composing
+const validating = ref(false)
+let confirmation = 0
+function invalidateConfirmation() {
+  ++confirmation
+  validating.value = false
+}
 const draft = reactive<{ values: Record<string, string>; text: string }>({ values: {}, text: '' })
 const referenceTarget = ref<{ id: number; slotId?: string; label: string }>()
-const referenceValue = ref(''), referenceComposing = ref(false), referenceRoot = ref<HTMLElement>()
+const referenceValue = ref(''), referenceRoot = ref<HTMLElement>()
 let publishedSelection = { start: 0, end: 0 }
 let referenceSequence = 0
 function referenceSelection(): { start: number; end: number } {
@@ -43,13 +51,14 @@ function publishReference(selection = referenceSelection()): void {
   emit('reference-request', { id: referenceTarget.value.id, text: referenceValue.value, ...selection, composing: referenceComposing.value })
 }
 function beginReference(slotId?: string, label = '参数表达式'): void {
-  if (props.disabled || mainComposing.value || referenceComposing.value) return
+  if (!props.open || props.disabled || mainComposing.value || referenceComposing.value || referenceTarget.value || props.referenceSuspended) return
   referenceTarget.value = { id: ++referenceSequence, slotId, label }
   referenceValue.value = slotId === undefined ? draft.text : draft.values[slotId] ?? ''
   const selection = { start: 0, end: referenceValue.value.length }
   if (!sheetFunctionReferenceSlot({ id: referenceSequence, text: referenceValue.value, ...selection, composing: false })) selection.start = selection.end
   publishReference(selection)
-  void nextTick(() => focusReference(selection))
+  const id = referenceSequence
+  void nextTick(() => { if (referenceTarget.value?.id === id) focusReference(selection) })
 }
 function focusReference(selection = referenceSelection()): void {
   if (!props.open || !referenceTarget.value || referenceComposing.value || props.referenceSuspended) return
@@ -63,18 +72,23 @@ function captureReference(event: Event): void {
   publishReference({ start: input.selectionStart ?? input.value.length, end: input.selectionEnd ?? input.value.length })
 }
 function referenceComposition(event: CompositionEvent, composing: boolean): void {
-  referenceComposing.value = composing; captureReference(event)
+  if (composing) referenceIme.start()
+  else referenceIme.end()
+  captureReference(event)
 }
+watch(referenceComposing, active => {
+  if (!active && referenceTarget.value && !props.referenceSuspended) publishReference()
+})
 function finishReference(accept: boolean, event?: KeyboardEvent): void {
   const target = referenceTarget.value
-  if (!target || referenceComposing.value || event?.isComposing || event?.keyCode === 229 || props.referenceSuspended) return
+  if (!props.open || !target || referenceIme.blocked(event) || props.referenceSuspended || accept && props.disabled) return
   if (accept && !props.disabled) {
     if (target.slotId === undefined) draft.text = referenceValue.value
     else draft.values[target.slotId] = referenceValue.value
   }
   emit('reference-finish', target.id, accept && !props.disabled)
   referenceTarget.value = undefined; emit('reference-request')
-  void nextTick(() => { if (props.open) form.value?.focusField(target.slotId === undefined ? 'text' : ['values', target.slotId]) })
+  void nextTick(() => { if (props.open && referenceSequence === target.id && !referenceTarget.value) form.value?.focusField(target.slotId === undefined ? 'text' : ['values', target.slotId]) })
 }
 function referenceKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || referenceComposing.value) return
@@ -83,7 +97,9 @@ function referenceKeydown(event: KeyboardEvent): void {
 function changeMainOpen(open: boolean): void {
   // The main modal can still emit a closing-mask click during its exit
   // transition. The range picker already owns that gesture and its draft.
-  if (!referenceTarget.value && !mainComposing.value) emit('update:open', open)
+  if (referenceTarget.value || mainComposing.value) return
+  if (!open) invalidateConfirmation()
+  emit('update:open', open)
 }
 watch(() => props.referenceResult, result => {
   if (!result || result.id !== referenceTarget.value?.id || !props.open || props.disabled || referenceComposing.value) return
@@ -95,7 +111,8 @@ function afterReferenceOpen(open: boolean): void {
   if (open) focusReference(publishedSelection)
 }
 watch(() => [props.open, props.name] as const, () => {
-  referenceTarget.value = undefined; mainComposing.value = false; referenceComposing.value = false; emit('reference-request')
+  ++referenceSequence
+  referenceTarget.value = undefined; mainIme.reset(); referenceIme.reset(); emit('reference-request')
 })
 const entry = computed(() => SHEET_FUNCTION_CATALOG.find(value => value.name === props.name))
 const layout = computed(() => entry.value ? sheetFunctionArgumentLayout(entry.value) : undefined)
@@ -154,7 +171,12 @@ function argumentResult(id: string): string {
   return sheetFunctionPreviewText(calculationState.value?.status === 'ready' ? calculationState.value.result?.arguments[id] : undefined)
 }
 const stopPreview = watch(calculationRequest, request => emit('preview-request', request), { immediate: true, flush: 'sync' })
-onBeforeUnmount(() => { stopPreview(); emit('preview-request'); emit('reference-request') })
+// Form validation can resolve after a different argument group, function or
+// picker has taken over. Invalidate even if the previous values are restored.
+watch([() => props.open, () => props.disabled, () => props.name, () => props.category,
+  () => props.referenceSuspended, () => props.externalReferences, mode, groupCount, referenceTarget, mainComposing, draft],
+  invalidateConfirmation, { flush: 'sync' })
+onBeforeUnmount(() => { invalidateConfirmation(); stopPreview(); emit('preview-request'); emit('reference-request') })
 function hydrate(text: string): void {
   draft.text = text; draft.values = {}; localError.value = ''
   if (!entry.value) return
@@ -184,27 +206,37 @@ function changeGroups(delta: number): void {
 function useExample(): void { if (entry.value && !props.disabled && !mainComposing.value) hydrate(entry.value.example) }
 async function confirm(event?: Event): Promise<void> {
   const selected = entry.value
-  if (!props.open || props.disabled || !selected || mainComposing.value || referenceTarget.value || props.referenceSuspended
+  if (validating.value || !props.open || props.disabled || !selected || mainComposing.value || referenceTarget.value || props.referenceSuspended
     || event && 'isComposing' in event && (event.isComposing || 'keyCode' in event && event.keyCode === 229)) return
   localError.value = ''
+  const version = ++confirmation
+  validating.value = true
   try {
-    if (mode.value === 'fields') await form.value?.validateFields()
+    if (mode.value === 'fields') {
+      if (!form.value) return
+      await form.value.validateFields()
+    }
+    if (version !== confirmation) return
     if (!props.open || props.disabled || mainComposing.value || entry.value !== selected || referenceTarget.value || props.referenceSuspended) return
     const text = mode.value === 'text' ? draft.text.trim() : joinSheetFunctionArguments(selected, slots.value, draft.values, props.externalReferences)
     buildSheetFunctionFormula(selected.name, text, props.externalReferences)
     emit('update:argumentsText', text); emit('confirm')
-  } catch (error) { if (error instanceof Error) localError.value = error.message }
+  } catch (error) {
+    if (version === confirmation && error instanceof Error) localError.value = error.message
+  } finally {
+    if (version === confirmation) validating.value = false
+  }
 }
 </script>
 
 <template>
   <Modal :open="open && !referenceTarget" :mask="!referenceTarget" title="插入函数" :width="760" ok-text="插入到公式栏" cancel-text="取消"
-    :keyboard="!mainComposing" :ok-button-props="{ disabled: disabled || mainComposing }" :cancel-button-props="{ disabled: mainComposing }"
+    :keyboard="!mainComposing" :ok-button-props="{ disabled: disabled || mainComposing || validating }" :cancel-button-props="{ disabled: mainComposing }"
     :focusable="{ trap: !referenceTarget, focusTriggerAfterClose: false }"
     :styles="referenceTarget ? { wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'none' } } : undefined"
     @update:open="changeMainOpen" @ok="confirm">
     <Form ref="form" :model="formModel" layout="vertical" :disabled="disabled" class="function-form" @submit.prevent
-      @compositionstart.capture="mainComposing = true" @compositionend.capture="mainComposing = false">
+      @compositionstart.capture="mainIme.start" @compositionend.capture="mainIme.end">
       <div class="function-selectors">
         <FormItem name="category" label="函数类别"><Select v-model:value="selectedCategory" :options="categoryOptions" aria-label="函数类别" /></FormItem>
         <FormItem name="name" label="函数名称"><Select v-model:value="selectedName" :options="nameOptions" aria-label="函数名称" :show-search="{ optionFilterProp: 'label', filterSort: sortFunctionOptions }" /></FormItem>

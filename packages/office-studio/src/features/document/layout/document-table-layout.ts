@@ -6,7 +6,7 @@ import { assertDocumentTablePositioning } from '../model/document-table-position
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { documentTableEndMarkAnchor, documentTableActiveKeep, documentTableSoftKeep, documentTablePaginationContent, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
+import { topAlignDocumentTableRow, documentTableEndMarkAnchor, documentTableActiveKeep, documentTableSoftKeep, documentTablePaginationContent, insertDocumentCellLineGaps, insertDocumentTablePageGap, resizeDocumentTableRowTail, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
   type DocumentTableContinuation } from './document-table-reflow'
@@ -144,17 +144,45 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
 
 /** Locate the owning physical row on either side of a source boundary.
  * Layout gaps added above a crossing line are already in rowStarts. */
-function rowAtCut(measurement: DocumentTableMeasurement, offset: number, after: boolean) {
-  const rows = measurement.rowBoxes
-  if (!rows) return
-  let lo = 0, hi = rows.length
+function rowIndexAtCut(measurement: DocumentTableMeasurement, offset: number, after: boolean): number {
+  let lo = 0, hi = measurement.rowHeights.length
   const point = offset + (after ? EPSILON : -EPSILON)
   while (lo < hi) {
     const middle = (lo + hi) >>> 1
     if (measurement.rowStarts[middle + 1]! <= point) lo = middle + 1
     else hi = middle
   }
-  return rows[Math.min(lo, rows.length - 1)]
+  return Math.min(lo, measurement.rowHeights.length - 1)
+}
+
+function rowAtCut(measurement: DocumentTableMeasurement, offset: number, after: boolean) {
+  return measurement.rowBoxes?.[rowIndexAtCut(measurement, offset, after)]
+}
+
+// Univer 1.6.3 TRADITIONAL_DOCUMENT_COMPATIBILITY_POLICY.table.
+// The first table can be returned to the current page after precomputation.
+// Additional rows use only the row tolerance, never a fresh page allowance.
+const FIRST_TABLE_OVERFLOW = 12
+const ROW_OVERFLOW = 4
+
+function tableOverflowRoom(flow: DocumentSectionFlow, measurement: DocumentTableMeasurement, start: number,
+  room: number, prefix: number, bottomGap: (at: number) => number, initial: boolean): number {
+  if (!flow.paginationEnabled || flow.noteStoryFrame || room <= prefix + EPSILON
+    || flow.fullPageContentHeight + EPSILON < flow.page.content.height
+    || flow.column.y + flow.column.height < flow.page.content.y + flow.page.content.height - EPSILON) return room
+  const limit = start + room - prefix
+  const row = rowIndexAtCut(measurement, limit, false)
+  const origin = measurement.rowStarts[row]!, end = measurement.rowStarts[row + 1]!
+  if (origin < start - EPSILON || origin >= limit - EPSILON || measurement.rowPagination?.[row]?.trailingSpace) return room
+  const required = prefix + end - start + bottomGap(end)
+  const tolerance = initial && row === 0 ? FIRST_TABLE_OVERFLOW : ROW_OVERFLOW
+  if (required <= room || required > room + tolerance + EPSILON) return room
+  if (measurement.pageBreaks?.some(item => item.at > start + EPSILON && item.at <= end + EPSILON)) return room
+  if (measurement.lines.some(line => line.y >= start - EPSILON && line.y < end - EPSILON
+    && (line.glyphs.some(glyph => glyph.note?.role === 'reference') || line.y + line.height > limit + EPSILON))) return room
+  if (measurement.images.some(image => image.y >= start - EPSILON && image.y < end - EPSILON
+    && image.y + image.height > limit + EPSILON)) return room
+  return required
 }
 
 function atomicRoom(measurement: DocumentTableMeasurement, start: number): number {
@@ -170,22 +198,78 @@ function atomicRoom(measurement: DocumentTableMeasurement, start: number): numbe
  */
 function tableCut(measurement: DocumentTableMeasurement, start: number, room: number, fullRoom: number, freshColumn: boolean,
   relaxParagraphKeeps = false): number {
+  const forced = measurement.pageBreaks?.find(item => item.at > start + EPSILON)
+  let limit = Math.min(measurement.height, start + room, forced?.at ?? Infinity)
+  while (limit > start + EPSILON) {
+    const row = rowIndexAtCut(measurement, limit, false), origin = measurement.rowStarts[row]!
+    const trial = limit < measurement.rowStarts[row + 1]! - EPSILON && origin >= start - EPSILON
+      ? topAlignDocumentTableRow(measurement, row) : measurement
+    const end = cutAlignedTable(trial, start, limit - start, fullRoom, freshColumn, relaxParagraphKeeps)
+    if (trial === measurement) return end
+    if (end > origin + EPSILON) {
+      Object.assign(measurement, trial)
+      return end
+    }
+    // A whole-row move must not commit the provisional top alignment.
+    limit = origin
+  }
+  return start
+}
+
+function cutAlignedTable(measurement: DocumentTableMeasurement, start: number, room: number, fullRoom: number, freshColumn: boolean,
+  relaxParagraphKeeps: boolean): number {
   const respectsKeep = (interval: DocumentTableMeasurement['indivisible'][number]) => !relaxParagraphKeeps || interval.kind !== 'paragraph'
-  let end = Math.min(measurement.height, start + room)
+  const boundary = measurement.pageBreaks?.find(item => item.at > start + EPSILON)
+  const forced = boundary && boundary.at <= start + room + EPSILON
+  let end = Math.min(measurement.height, start + room, boundary?.at ?? Infinity)
+  // A structural boundary overrides soft keeps. The other cells still need
+  // a whole line on one side of it, just as for a natural cut.
+  if (forced) {
+    let first = end
+    for (let i = measurement.indivisible.length - 1; i >= 0; i--) {
+      const interval = measurement.indivisible[i]!
+      if (!documentTableSoftKeep(interval) && interval.start < first - EPSILON && interval.end > first + EPSILON) first = interval.start
+    }
+    if (first < end - EPSILON) {
+      if (first <= start + EPSILON) return start
+      const markers = measurement.pageBreaks!
+      insertDocumentTablePageGap(measurement, first, end - first)
+      measurement.pageBreaks = measurement.pageBreaks!.map((item, index) => Math.abs(markers[index]!.at - end) <= EPSILON
+        ? markers[index]! : item)
+    }
+    return end
+  }
   if (measurement.indivisible.some(interval => respectsKeep(interval) && documentTableActiveKeep(interval, start) && interval.start <= start + EPSILON
     && interval.end > end + EPSILON && (interval.end - start <= fullRoom + EPSILON
       || interval.kind === 'paragraph' && !freshColumn))) return start
   while (true) {
     const blocked = measurement.indivisible.filter(interval => respectsKeep(interval) && documentTableSoftKeep(interval) && interval.start < end - EPSILON && interval.end > end + EPSILON
       && interval.start > start + EPSILON && (interval.kind === 'paragraph' || interval.end - interval.start <= fullRoom + EPSILON))
-    if (!blocked.length) break
-    end = Math.min(...blocked.map(interval => interval.start))
+    if (blocked.length) {
+      end = Math.min(...blocked.map(interval => interval.start))
+      continue
+    }
+    // Decide before inserting a gap. Moving a first line after splitting
+    // would publish a strip containing just the top margin and a border.
+    const row = rowIndexAtCut(measurement, end, false)
+    const opening = measurement.rowPagination?.[row]?.opening ?? 0
+    const origin = measurement.rowStarts[row]!
+    if (opening <= EPSILON || origin < start - EPSILON || end >= measurement.rowStarts[row + 1]! - EPSILON
+      || measurement.rowHeights[row]! > fullRoom + EPSILON || end >= origin + opening - EPSILON) break
+    if (origin <= start + EPSILON) {
+      if (relaxParagraphKeeps && freshColumn) break
+      return start
+    }
+    end = origin
   }
   const crossing = measurement.indivisible.filter(interval => !documentTableSoftKeep(interval) && interval.start < end - EPSILON && interval.end > end + EPSILON)
   if (crossing.length) {
     const first = Math.min(...crossing.map(interval => interval.start))
-    if (first > start + EPSILON) insertDocumentTablePageGap(measurement, first, end - first)
-    else return start
+    if (first <= start + EPSILON) return start
+    const row = rowIndexAtCut(measurement, end, false)
+    if (!insertDocumentCellLineGaps(measurement, row, end, crossing)) {
+      insertDocumentTablePageGap(measurement, first, end - first)
+    }
   }
   return end
 }
@@ -225,7 +309,12 @@ function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string
   // Before publishing the first fragment, remeasure if a continuous section
   // sends the beginning of the table to a column with different margins.
   while (!position) {
-    flow.ensureRoom(Math.min(measurement.rowHeights[firstRow]!, Math.max(1, atomicRoom(measurement, sourceStart()))))
+    const initialRoom = flow.remainingContentHeight
+    const permitted = !continuation && tableOverflowRoom(flow, measurement, 0, initialRoom,
+      documentTableOuterGap(measurement.rowBoxes?.[0], 'top', flow.paginationEnabled, false),
+      at => documentTableOuterGap(rowAtCut(measurement, at, false), 'bottom', flow.paginationEnabled,
+        at < measurement.height - EPSILON), true) > initialRoom
+    if (!permitted) flow.ensureRoom(Math.min(measurement.rowHeights[firstRow]!, Math.max(1, atomicRoom(measurement, sourceStart()))))
     if (Math.abs(available - flow.column.width) <= EPSILON
       && (maximum === flow.fullPageContentHeight || Math.abs(maximum - flow.fullPageContentHeight) <= EPSILON)) break
     available = flow.column.width
@@ -249,13 +338,14 @@ function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string
         if (start >= measurement.height - EPSILON) break
       }
     }
-    const switchAt = measurement.height
     const boundary = flow.column.y + flow.column.height
     const fullRoom = flow.fullPageContentHeight
     const atomic = atomicRoom(measurement, start)
     const unsplit = measurement.indivisible.filter(interval => documentTableActiveKeep(interval, start) && interval.start <= start + EPSILON
       && interval.end > start + EPSILON && interval.end - start <= fullRoom + EPSILON)
-    const required = unsplit.reduce((height, interval) => Math.max(height, interval.end - start), atomic)
+    const manual = measurement.pageBreaks?.find(boundary => boundary.at > start + EPSILON)
+    const required = Math.min(manual ? manual.at - start : Infinity,
+      unsplit.reduce((height, interval) => Math.max(height, interval.end - start), atomic))
     const requiredFirst = Math.min(required, fullRoom)
     const traditional = flow.paginationEnabled
     const openingGap = documentTableOuterGap(rowAtCut(measurement, start, true), 'top', traditional, start > EPSILON || !!activeContinuation)
@@ -288,10 +378,30 @@ function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string
     // row can move there instead of being treated as an oversized row.
     // Oversized headers or large objects keep their full source content. Skip
     // the derived repeat when it would leave no space for the next object.
-    const repeat = continued && publishedFrame !== frameKey() && start >= header - EPSILON && header > EPSILON
+    const leadingRow = rowIndexAtCut(measurement, start, true)
+    const pagination = measurement.rowPagination?.[leadingRow]
+    const sameRow = pagination?.resumed || start > measurement.rowStarts[leadingRow]! + EPSILON
+    // A modern continuation inside a source row has no header. A new
+    // source row on a new page is still eligible in both document modes.
+    const repeat = (traditional || !sameRow) && continued && publishedFrame !== frameKey() && start >= header - EPSILON && header > EPSILON
       && headerGap + header + required + bottomGap(start + required) <= fullRoom + EPSILON
       && headerGap + header + atomic < room + EPSILON
     const before = repeat ? headerGap : openingGap, prefix = before + (repeat ? header : 0)
+    // Only a row already carried over to this column can end its split
+    // here. Account for a repeated header and the closing rule before
+    // sizing that last strip. Remeasurement resets its local source origin.
+    if (pagination && pagination.finalMinimum > EPSILON && sameRow) {
+      const rowEnd = measurement.rowStarts[leadingRow + 1]!
+      const capacity = Math.min(fullRoom, room) - prefix - bottomGap(rowEnd)
+      const extra = Math.min(capacity, pagination.finalMinimum) - (rowEnd - start)
+      if (extra > EPSILON && (!manual || manual.at >= rowEnd - EPSILON)) {
+        resizeDocumentTableRowTail(measurement, leadingRow, extra)
+      }
+    }
+    if (!future && !position) {
+      room = tableOverflowRoom(flow, measurement, start, room, prefix, bottomGap, !continued && !activeContinuation)
+    }
+    const switchAt = measurement.height
     // Reserve the closing edge of the last fitting row. Re-evaluate if the
     // boundary crosses into a row with a thicker edge. Never insert a line
     // gap until the physical frame allowance has been accounted for.
@@ -356,8 +466,8 @@ function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string
     start = end
     if (start < measurement.height - EPSILON) {
       continued = true
-      if (geometryChanged() && Math.abs(start - switchAt) <= EPSILON && flow.remainingContentHeight > EPSILON) continue
-      flow.nextColumn()
+      if (measurement.pageBreaks?.some(boundary => Math.abs(boundary.at - start) <= EPSILON)) flow.pageBreak()
+      else flow.nextColumn()
     }
   }
 }

@@ -9,7 +9,12 @@ export function useSheetMenuComposition() {
     timer = undefined
     composing.value = false
   }
-  function start() { reset(); composing.value = true }
+  function start() {
+    // Restart without publishing a false edge to synchronous popup/selection watchers.
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    composing.value = true
+  }
   function end() { start(); timer = setTimeout(reset, 0) }
   function blocked(event?: KeyboardEvent) { return composing.value || !!event?.isComposing || event?.keyCode === 229 }
   onBeforeUnmount(reset)

@@ -151,3 +151,37 @@ test('equivalent mode switches update the recent menu without changing its conte
   assert.equal(h.studio.sheetFill.getResult(h.book.getId()).changed, false)
   h.book.undo(); assert.equal(h.data.getRange('A3').getValue(), 'old'); h.book.redo(); assert.equal(h.data.getRange('A3').getValue(), 'word')
 })
+
+for (const action of ['zoom', 'activate']) test(`headless ${action} expires only the previous sheet's refill without a history entry`, async t => {
+  const h = runtime(t, (_, model) => {
+    model.sheets.push({ ...copy(model.sheets[0]), id: 'other', name: 'Other' })
+  })
+  const unitId = h.book.getId(), current = () => h.studio.sheetFill.getView(unitId)
+  assert.equal(await h.data.getRange('A1:A2').autoFill(h.data.getRange('A1:A6')), true)
+  const sessionId = current().id, cells = h.cells(), depth = h.history().undo.length
+  const zoom = (subUnitId, zoomRatio) => h.api.executeCommandSync('sheet.operation.set-zoom-ratio', { unitId, subUnitId, zoomRatio })
+  const activate = subUnitId => h.api.executeCommandSync('sheet.operation.set-active-sheet', { unitId, subUnitId })
+  assert.equal(zoom('other', 1.4), true)
+  assert.equal(zoom('data', NaN), false)
+  assert.equal(activate('missing'), false)
+  assert.equal(current().id, sessionId)
+  if (action === 'zoom') assert.equal(zoom('data', 1.2), true)
+  else { assert.equal(activate('other'), true); assert.equal(activate('data'), true) }
+  assert.equal(current(), undefined)
+  assert.equal(h.api.executeCommandSync('sheet.command.refill', { unitId, subUnitId: 'data', sessionId, applyType: 'COPY' }), false)
+  assert.deepEqual(h.cells(), cells)
+  assert.equal(h.history().undo.length, depth)
+})
+
+test('view exit distinguishes an in-flight publication and a reentrant refill with the same session id', async t => {
+  const h = runtime(t), unitId = h.book.getId(), store = h.studio.sheetFill
+  await h.data.getRange('A1:A2').autoFill(h.data.getRange('A1:A6'))
+  const session = store.getView(unitId), exit = store.captureViewExit(unitId, 'data', session.userId)
+  assert.equal(h.api.executeCommandSync('sheet.command.refill', { unitId, subUnitId: 'data', sessionId: session.id, applyType: 'COPY' }), true)
+  exit()
+  assert.equal(store.getView(unitId).applyType, 'COPY')
+  const publish = store.beginPublication(unitId, 'data', session.userId)
+  store.clearSession(unitId)
+  assert.equal(h.studio.setWorksheetZoomRatio(unitId, 'data', 1.25), true)
+  assert.equal(publish(), false)
+})

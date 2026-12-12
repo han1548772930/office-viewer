@@ -24,14 +24,17 @@ The sample-space region mapping and erasure algorithm is adapted to owned Rust
 buffers, inverse affine transforms, conservative pixel-area intersection, bounded
 lopdf 0.48.0 / jpeg-decoder 0.3.2 decoding, and a fresh lossless Image XObject.
 The original resource is retired and surviving aliases reject the atomic rewrite.
-Current sample paths cover 8-bit DeviceGray/RGB/CMYK with supported lossless
-filters and Gray/RGB JPEG. An 8-bit DeviceGray soft mask is rewritten on its own
+Current sample paths cover 1/2/4/8/16-bit DeviceGray/RGB/CMYK with supported
+lossless filters and 8-bit Gray/RGB JPEG. Packed samples follow ISO 32000-1
+8.9.3 and the bit order in core/PdfFile/lib/xpdf/Stream.cc, ImageStream::getLine
+(Glyph & Cog, Xpdf GPL v3 option below). The native output retains both bytes
+of 16-bit components. A DeviceGray soft mask is rewritten on its own
 pixel grid; both original color and alpha resources must become unreachable.
 The one-bit stencil and explicit Mask writer follows ISO 32000-1 sections
 8.9.6.2–4, including independent grids, row padding, inverted Decode and colour
 key ranges. It shares the adapted region mapping. The upstream drawMaskedImage
 body is empty at the pinned commit. No new dependency is used.
-For an 8-bit soft mask with Matte, the replacement uses the original matte
+For a soft mask with Matte, the replacement uses the original matte
 components at zero alpha on matching grids (ISO 32000-1, tables 145-146).
 ICC spaces, conflicting placements and
 unverified alternate content remain explicit unsupported cases. No C++ runtime,
@@ -104,3 +107,20 @@ Glyph & Cog, LLC. The same Xpdf GPL v3 option applies. The Rust appearance
 writer places complete Unicode characters in cells, offsets a short run by
 the inherited justification, and retains its existing padding/font metrics.
 No C++ or browser UI dependency is introduced.
+
+Native PDF image predictors for redaction
+Reference: core/PdfFile/lib/xpdf/Stream.cc, StreamPredictor::getNextLine,
+ONLYOFFICE x2t revision 17bd0351dd86be42e98382086938e18969a4e7ab.
+The Xpdf provenance and GPL v3 option described for Link.cc above apply.
+Rust security/redaction_images/predictor.rs uses the existing flate2 backend,
+checks the stream terminator and exact input/output lengths, and restores
+TIFF components or PNG bytes in the charged image buffer. ISO 32000-1
+section 7.4.4.4 defines the row and parameter semantics. No C++ dependency.
+
+Native PDF redaction of covered annotations
+Data reference: core/PdfFile/PdfEditor.cpp (DeleteAnnot and WriteRedact),
+ONLYOFFICE x2t revision 17bd0351dd86be42e98382086938e18969a4e7ab.
+The ONLYOFFICE licensing notice above applies. The Rust implementation in
+security/redaction_annotations.rs uses lopdf and ISO 32000-1 section 12.5,
+rejects dependent annotation graphs and checks retired object reachability
+instead of recursively editing replies. No C++ code dependency.

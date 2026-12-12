@@ -3487,6 +3487,43 @@ test('PDF redaction panel selection and removal share cancellation and UI locks 
   await expect(panel.getByRole('button', { name: '移除标记' })).toHaveCount(1)
 })
 
+test('partial PDF image redaction scrubs the editable source through undo, redo and reopen', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 500 }), target = pdf.getPageByIndex(0)!
+    const canvas = document.createElement('canvas')
+    canvas.width = 4; canvas.height = 1
+    const brush = canvas.getContext('2d')!
+    brush.fillStyle = '#ff0000'; brush.fillRect(0, 0, 4, 1)
+    await target.insertImage(target.newImage('photo').setAbsolutePosition(80, 100).setSize(200, 100)
+      .setSource(canvas.toDataURL('image/png')).setFlip(true, false).build())
+    const source = async () => {
+      const image = pdf.getPageByIndex(0)!.getImages().find(item => item.getId() === 'photo')!
+      const bitmap = await createImageBitmap(await image.getSource())
+      try {
+        brush.clearRect(0, 0, 4, 1); brush.drawImage(bitmap, 0, 0)
+        return [...brush.getImageData(0, 0, 4, 1).data].filter((_, i) => i % 4 === 3)
+      } finally { bitmap.close() }
+    }
+    const applied = await pdf.applyRedactions([{ pageId: target.getId(), regions: [{ x: .225, y: .22, width: .075, height: .1 }] }])
+    const erased = await source(), undo = pdf.undo(), original = await source(), redo = pdf.redo(), final = await source()
+    return { applied, erased, undo, original, redo, final }
+  })
+  expect(result).toEqual({ applied: true, erased: [255, 255, 255, 0], undo: true, original: [255, 255, 255, 255],
+    redo: true, final: [255, 255, 255, 0] })
+  await saveAndReopenPdf(page, page.locator('.pdf-workbench .pdf-viewport'))
+  expect(await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const image = officeAPI.getActivePdf()!.getPageByIndex(0)!.getImages().find(item => item.getId() === 'photo')!
+    const bitmap = await createImageBitmap(await image.getSource())
+    try {
+      const canvas = document.createElement('canvas'), brush = canvas.getContext('2d')!
+      brush.drawImage(bitmap, 0, 0)
+      image.setPosition(90, 110)
+      return { erased: [...brush.getImageData(3, 0, 1, 1).data], left: image.getTransform().left }
+    } finally { bitmap.close() }
+  })).toEqual({ erased: [0, 0, 0, 0], left: 90 })
+})
+
 test('PDF author redaction removes hidden and visible records together and retains editable neighbours', async ({ page }) => {
   await page.goto('/')
   const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
@@ -3555,6 +3592,67 @@ test('PDF redaction keeps marks in draft, removes text next to an unrelated imag
   expect(reopened).toMatch(/Public.*Confidential/)
 })
 
+test('area redaction rechecks annotate permission on apply and both directions of history', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 500 }), target = pdf.getPageByIndex(0)!
+    target.addAnnotation({ kind: 'text', bounds: [.15, .15, .25, .25], content: 'SECRET' })
+    target.addAnnotation({ kind: 'text', bounds: [.65, .65, .75, .75], content: 'KEEP' })
+    const notes = () => pdf.getPageByIndex(0)!.getAnnotations().map(note => note.content)
+    const deny = () => officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'annotate')
+    const apply = (removeCoveredAnnotations: boolean) => pdf.applyRedactions([{ pageId: target.getId(),
+      regions: [{ x: .05, y: .05, width: .4, height: .4 }], removeCoveredAnnotations }])
+    const before = pdf.getRevision(), guard = deny()
+    const denied = await apply(true).catch(() => false).finally(() => guard.dispose())
+    const malformed = await apply('true' as unknown as boolean).catch(() => false)
+    const unchanged = before === pdf.getRevision(), applied = await apply(true), kept = notes()
+    function blocked(direction: 'undo' | 'redo') {
+      const lock = deny(), revision = pdf.getRevision()
+      try {
+        const available = direction === 'undo' ? pdf.canUndo() : pdf.canRedo()
+        let changed = false
+        try { changed = pdf[direction]() } catch { /* command may reject before dispatch */ }
+        return !available && !changed && pdf.getRevision() === revision
+      } finally { lock.dispose() }
+    }
+    const noUndo = blocked('undo'), undone = pdf.undo(), restored = notes()
+    const noRedo = blocked('redo'), redone = pdf.redo(), final = notes()
+    const copy = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    try {
+      const reopened = copy.getPageByIndex(0)!.getAnnotations().map(note => note.content)
+      return { denied, malformed, unchanged, applied, kept, noUndo, undone, restored, noRedo, redone, final, reopened }
+    } finally { officeAPI.closePdf(copy.getId()) }
+  })
+  expect(result).toEqual({ denied: false, malformed: false, unchanged: true, applied: true, kept: ['KEEP'],
+    noUndo: true, undone: true, restored: ['SECRET', 'KEEP'], noRedo: true, redone: true, final: ['KEEP'], reopened: ['KEEP'] })
+})
+
+test('redaction confirmation forgets annotation removal on cancel and applies an explicit choice', async ({ page }) => {
+  await page.goto('/')
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 500 })
+    pdf.getPageByIndex(0)!.addAnnotation({ kind: 'text', bounds: [.1, .2, .25, .35], content: 'PRIVATE' })
+  })
+  const workbench = page.locator('.pdf-workbench')
+  await openPdfToolTab(workbench, '脱敏')
+  await workbench.getByRole('button', { name: '标记页码范围' }).click()
+  await page.getByRole('dialog', { name: '标记页码范围' }).getByRole('button', { name: '标记页面' }).click()
+  const apply = workbench.getByRole('button', { name: '应用脱敏' })
+  const dialog = page.getByRole('dialog', { name: '应用脱敏' })
+  const remove = dialog.getByRole('checkbox', { name: '同时移除完整覆盖的批注' })
+  await apply.click()
+  await expect(remove).not.toBeChecked()
+  await remove.check()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(dialog).toBeHidden()
+  await apply.click()
+  await expect(remove).not.toBeChecked()
+  await remove.check()
+  await dialog.getByRole('button', { name: '确认应用' }).click()
+  await expect(dialog).toBeHidden()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getAnnotations())).toEqual([])
+})
+
 test('PDF redaction retains page range marks and the original document when native application rejects an overlapping annotation', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -3580,11 +3678,13 @@ test('PDF redaction retains page range marks and the original document when nati
   await expect(marks.getByRole('button', { name: '移除标记' })).toHaveCount(0)
 })
 
-for (const inForm of [false, true]) for (const masking of ['opaque', 'soft', 'explicit', 'colour-key', 'matte', 'indexed'] as const) {
+for (const inForm of [false, true]) for (const masking of ['opaque', 'soft', 'explicit', 'colour-key', 'matte', 'indexed', 'packed-rgb', 'rgb16'] as const) {
 test(`PDF partial ${masking} image redaction ${inForm ? 'inside a transformed Form' : 'on the page'} preserves surrounding samples, history and native reopening`, async ({ page }) => {
   const indexed = masking === 'indexed'
-  const colourSpace = indexed ? '[/Indexed /DeviceRGB 1 <000000FF0000>] /BitsPerComponent 1' : '/DeviceRGB /BitsPerComponent 8'
-  const image = (indexed ? 'FFC0'.repeat(10) : 'FF0000'.repeat(100)) + '>'
+  const bits = masking === 'packed-rgb' ? 4 : masking === 'rgb16' ? 16 : 8
+  const colourSpace = indexed ? '[/Indexed /DeviceRGB 1 <000000FF0000>] /BitsPerComponent 1' : `/DeviceRGB /BitsPerComponent ${bits}`
+  const pixel = 'F'.repeat(bits / 4) + '0'.repeat(bits / 2)
+  const image = (indexed ? 'FFC0'.repeat(10) : pixel.repeat(100)) + '>'
   const placement = inForm ? '/Frame Do' : 'q 160 0 0 160 20 20 cm /Photo Do Q'
   const content = indexed ? `${placement} ${placement}` : placement
   const soft = masking === 'soft' || masking === 'matte', explicit = masking === 'explicit'

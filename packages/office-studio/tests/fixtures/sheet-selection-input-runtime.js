@@ -133,8 +133,9 @@ window.selectionInputFixture = {
     sheet.setActiveRangeList(addresses.map(address => sheet.getRange(address)), options)
   },
   switchSheet: id => { api.getActiveWorkbook().getSheetBySheetId(id).activate() },
-  seed: ({ entries = [], merges = [], hiddenRows = [], hiddenColumns = [], rowHiddenSpans, columnHiddenSpans, freeze, omitDimensions = false } = {}) => {
+  seed: ({ entries = [], definedNames, merges = [], hiddenRows = [], hiddenColumns = [], rowHiddenSpans, columnHiddenSpans, freeze, omitDimensions = false } = {}) => {
     const next = copy(current()), sheet = next.sheets.find(item => item.id === next.activeSheetId)
+    if (definedNames) next.metadata = { ...next.metadata, definedNames: copy(definedNames) }
     sheet.cells = {}
     for (const { row = 0, column = 0, value, richText, formula, style, pattern = 'General' } of entries) {
       const cell = createCell(row, column, value)

@@ -3,6 +3,7 @@ import { computed, h, inject, nextTick, onBeforeUnmount, ref, watch, type CSSPro
 import { Alert, Button, Checkbox, Form, FormItem, Input, Listy, Popover, Progress, Spin, Tag, Tooltip, theme, type ListyRef } from 'antdv-next'
 import { CalendarDays, ChevronDown, Settings } from 'lucide-vue-next'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import SheetDateValidationPicker from './SheetDateValidationPicker.vue'
 import type { SheetValidationCellEntry, SheetValidationCellPopup } from './use-sheet-validation-cell.ts'
 import type { SheetValidationListOption } from '../../features/sheet-validation/validation-list-input.ts'
@@ -13,7 +14,8 @@ import { resolveSheetValidationDropdownUi, type SheetValidationDropdownUiOptions
 
 const props = defineProps<{ entry: SheetValidationCellEntry; popup?: SheetValidationCellPopup; position: CSSProperties; region: string; currentYear: number; dropdownUi?: SheetValidationDropdownUiOptions }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback), { token } = theme.useToken()
-const query = ref(''), stableQuery = ref(''), composing = ref(false), activeIndex = ref(0)
+const query = ref(''), stableQuery = ref(''), activeIndex = ref(0)
+const ime = useSheetMenuComposition(), composing = ime.composing
 const dropdownUi = computed(() => resolveSheetValidationDropdownUi(props.dropdownUi))
 const showSearch = computed(() => dropdownUi.value.showSearchOnDropdown || composing.value)
 const list = ref<HTMLElement>(), listControl = ref<ListyRef>(), popupRoot = ref<HTMLElement>()
@@ -69,12 +71,13 @@ const callbacks = computed(() => {
     after: (value: boolean) => popup?.afterOpenChange(value),
     close: () => { if (!composing.value) popup?.setOpen(false) },
     clear: () => { if (!composing.value && !popup?.disabled) popup?.chooseList([]) },
-    composition: (value: boolean) => { if (owner.value === popup) { composing.value = value; popup?.setComposing(value) } },
-    compositionStart: () => { if (owner.value === popup) { composing.value = true; popup?.setComposing(true) } },
+    composition: (value: boolean) => { if (owner.value === popup) { if (value) ime.start(); else ime.reset() } },
+    updateQuery: (value: string) => { if (popup && owner.value === popup && popup.visible) query.value = value ?? '' },
+    compositionStart: () => { if (owner.value === popup) ime.start() },
     compositionEnd: (event: CompositionEvent) => {
       if (owner.value !== popup) return
       if (event.target instanceof HTMLInputElement) query.value = event.target.value
-      composing.value = false; popup?.setComposing(false); stableQuery.value = query.value
+      ime.end()
     },
     retry: () => { if (owner.value === popup && popup?.current() && !composing.value) void retryQuery() },
     editRule: () => {
@@ -84,11 +87,16 @@ const callbacks = computed(() => {
     keydown: (event: KeyboardEvent) => { if (owner.value === popup) keydown(event) },
   }
 })
+watch(composing, value => {
+  const popup = owner.value
+  popup?.setComposing(value)
+  if (!value && popup?.kind === 'list' && owner.value === popup) stableQuery.value = query.value
+}, { flush: 'sync' })
 watch(query, value => { if (!composing.value) stableQuery.value = value }, { flush: 'sync' })
 watch(() => [dropdownUi.value.showSearchOnDropdown, composing.value] as const, ([show, composition]) => {
   if (!show && !composition) { query.value = ''; stableQuery.value = '' }
 }, { immediate: true, flush: 'sync' })
-watch(() => owner.value?.ownerKey, () => { query.value = ''; stableQuery.value = ''; composing.value = false }, { flush: 'sync' })
+watch(() => owner.value?.ownerKey, () => { query.value = ''; stableQuery.value = ''; ime.reset() }, { flush: 'sync' })
 watch(() => [owner.value, items.value, stableQuery.value, query.value, composing.value, queryBusy.value, owner.value?.visible,
   owner.value?.queryContext()?.baseRevision] as const, (values, previous) => {
   navigation.invalidate()
@@ -197,7 +205,7 @@ function itemRender(item: SheetValidationListOption, index: number) {
   }, () => item.color ? h(Tag, { color: item.color }, () => itemLabel(item)) : h('span', itemLabel(item)))])
 }
 function keydown(event: KeyboardEvent): void {
-  if (composing.value || event.isComposing || event.keyCode === 229) { event.stopPropagation(); return }
+  if (ime.blocked(event)) { event.stopPropagation(); return }
   const popup = owner.value
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); popup?.setOpen(false); return }
   if (!(event.target instanceof HTMLInputElement) || !popup || popup.disabled || queryBusy.value || queryError.value) return
@@ -237,7 +245,7 @@ function keydown(event: KeyboardEvent): void {
         <Form v-else layout="vertical" class="sheet-validation-list-form" @submit.prevent
           @compositionstart.capture="callbacks.compositionStart" @compositionend.capture="callbacks.compositionEnd">
           <FormItem v-if="showSearch" :label="t('sheet.validation.list.search', '搜索列表项')">
-            <Input v-model:value="query" allow-clear :aria-label="t('sheet.validation.list.search', '搜索列表项')" />
+            <Input :value="query" allow-clear @update:value="callbacks.updateQuery" :aria-label="t('sheet.validation.list.search', '搜索列表项')" />
           </FormItem>
           <div v-if="queryBusy" class="sheet-validation-query-progress" role="status" aria-live="polite">
             <Spin size="small" /><span>{{ queryProgressLabel }}</span>

@@ -81,6 +81,7 @@ pub(crate) enum PdfAccess {
     Save,
     Export,
     Edit,
+    EditAndAnnotate,
     Assemble,
     CopyPage,
     Owner,
@@ -92,6 +93,7 @@ impl PdfFilePermissions {
             PdfAccess::View | PdfAccess::Save => true,
             PdfAccess::Copy | PdfAccess::Export => self.copy,
             PdfAccess::Edit => self.modify,
+            PdfAccess::EditAndAnnotate => self.modify && self.annotate,
             PdfAccess::Assemble => self.assemble,
             PdfAccess::CopyPage => self.assemble && self.copy,
             PdfAccess::Owner => self.owner,
@@ -376,6 +378,28 @@ mod tests {
 
     const WORKING: usize = 32 * 1024 * 1024;
     const LIMIT: usize = 4 * 1024 * 1024;
+
+    #[test]
+    fn covered_annotation_removal_needs_both_native_permissions() {
+        for (modify, annotate) in [(false, true), (true, false), (false, false), (true, true)] {
+            let plain = page_tree::write_pdf(
+                None,
+                &[PdfPageSpec::new(None, 240.0, 320.0, 0)],
+                WORKING,
+                LIMIT,
+            ).unwrap();
+            let settings = PdfPermissionSettings { modify, annotate, ..Default::default() };
+            let encrypted = protect_pdf(plain, "reader", "owner", settings, WORKING, LIMIT).unwrap();
+            let access = PdfAccess::EditAndAnnotate;
+            let reader = unlock_pdf(encrypted.clone(), "reader", WORKING, access, None);
+            if modify && annotate {
+                assert!(reader.is_ok());
+            } else {
+                assert!(matches!(reader, Err(PdfError::PermissionDenied)));
+            }
+            assert!(unlock_pdf(encrypted, "owner", WORKING, access, None).is_ok());
+        }
+    }
 
     #[test]
     fn copying_a_native_page_requires_both_reader_copy_and_assembly_permissions() {

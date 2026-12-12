@@ -783,9 +783,33 @@ function htmlParagraphStyle(element: HTMLElement, inherited: DocumentParagraphSt
   return style
 }
 
+// Preserve explicit false separately from absent native properties when
+// the clipboard host strips the rich wrapper but keeps the table markup.
+const cellHtmlFlags = [
+  ['tcHideMark', 'data-office-cell-hide-mark'],
+  ['tcFitText', 'data-office-cell-fit-text'],
+  ['noWrap', 'data-office-cell-no-wrap'],
+] as const
+
+function htmlCellTextAttributes(style: DocumentTableCellStyle): string {
+  let attributes = isDocumentCellTextDirection(style.textDirection)
+    ? ` data-office-cell-text-direction="${style.textDirection}"` : ''
+  for (const [key, name] of cellHtmlFlags) {
+    const value = style[key]
+    if (typeof value === 'boolean') attributes += ` ${name}="${value}"`
+  }
+  return attributes
+}
+
 function htmlTableCellStyle(element: HTMLTableCellElement): DocumentTableCellStyle {
   const css = element.style, fill = css.backgroundColor || element.getAttribute('bgcolor'), style: DocumentTableCellStyle = {}
   if (fill) style.fill = fill
+  const direction = element.dataset.officeCellTextDirection
+  if (isDocumentCellTextDirection(direction)) style.textDirection = direction
+  for (const [key, name] of cellHtmlFlags) {
+    const value = element.getAttribute(name)
+    if (value === 'true' || value === 'false') style[key] = value === 'true'
+  }
   if (css.verticalAlign === 'top' || css.verticalAlign === 'bottom') style.verticalAlign = css.verticalAlign
   else if (css.verticalAlign === 'middle' || css.verticalAlign === 'center') style.verticalAlign = 'center'
   const margin = { ...DOCUMENT_TABLE_DEFAULT_MARGIN }
@@ -943,7 +967,7 @@ function documentTableHtml(table: DocumentTable): string {
       }
       const content = documentBlocksHtml(cell.blocks) + documentTableContinuationEntries(cell).map(entry =>
         '<div data-office-table-continuation="v1" data-office-row-offset="' + entry.offset + '">' + documentBlocksHtml(entry.content.blocks) + '</div>').join('')
-      return '<td rowspan="' + cell.rowSpan + '" colspan="' + cell.colSpan + '" style="' + escapeHtml(styles.join(';')) + '">' + content + '</td>'
+      return '<td rowspan="' + cell.rowSpan + '" colspan="' + cell.colSpan + '"' + htmlCellTextAttributes(cell.style) + ' style="' + escapeHtml(styles.join(';')) + '">' + content + '</td>'
     }).join('')
     return '<tr data-office-row-height-rule="' + properties.heightRule + '" data-office-row-allow-split="' + properties.allowSplit
       + '" style="' + escapeHtml(rowStyles.join(';')) + '">' + cells + '</tr>'
