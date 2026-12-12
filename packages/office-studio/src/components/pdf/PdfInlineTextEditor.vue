@@ -47,7 +47,7 @@ const placement = computed<CSSProperties>(() => {
   const { object, scale } = props
   const box = frame.value
   return { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
-    transform: `rotate(${box.angle}deg)`,
+    transform: `rotate(${box.angle}deg) scale(${object.flipX ? -1 : 1}, ${object.flipY ? -1 : 1})`,
     '--pdf-inline-size': `${Math.max(.1, scale * object.fontSize)}px`,
     '--pdf-inline-color': annotationHex(object.textColor), '--pdf-inline-fill': props.transparentBacking ? 'transparent' : object.fill ? annotationHex(object.fill) : '#fff' }
 })
@@ -109,7 +109,7 @@ function clearPress(): void {
 function pointerHit(event: MouseEvent): PdfInlineCaret | undefined {
   if (!geometry.value || !host.value || !props.layoutCurrent) return undefined
   const rect = host.value.getBoundingClientRect(), box = frame.value
-  const point = pdfInlineLocalPoint(event.clientX, event.clientY, rect.left + rect.width / 2, rect.top + rect.height / 2, box.width, box.height, box.angle)
+  const point = pdfInlineLocalPoint(event.clientX, event.clientY, rect.left + rect.width / 2, rect.top + rect.height / 2, box.width, box.height, box.angle, props.object.flipX, props.object.flipY)
   return hitPdfInlineCanvas(geometry.value, point.x, point.y)
 }
 function pointerDown(event: PointerEvent): void {

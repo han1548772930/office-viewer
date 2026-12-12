@@ -1,7 +1,7 @@
 /** Events available to an isolated historical/preview Canvas. This does not change document permissions. */
 const READ_ONLY_EVENTS = new Set([
   'select-cell', 'extend-selection', 'selection-end', 'select-header', 'extend-header-selection',
-  'select-image', 'select-drawing', 'select-slicer', 'copy', 'open-hyperlink', 'backend-change',
+  'select-image', 'select-drawing', 'select-slicer', 'copy', 'open-hyperlink', 'copy-hyperlink', 'backend-change',
   'slicer-window', 'slicer-retry', 'chart-hover-leave',
 ])
 const READ_ONLY_COMMANDS = new Set([

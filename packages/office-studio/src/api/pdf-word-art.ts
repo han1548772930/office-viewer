@@ -1,5 +1,5 @@
 import type { FPdfPage } from './pdf-facade.ts'
-import { pdfElementPageSize, projectedPdfElementBounds, type PdfPageElementPlacement } from './pdf-structured-content.ts'
+import { FPdfTransformable, pdfElementPageSize, projectedPdfElementBounds, type PdfPageElementPlacement } from './pdf-structured-content.ts'
 import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput } from '../features/pdf/pdf-content-object-model.ts'
 import { pdfStructuredRgb, type PdfTextFill } from '../features/pdf/pdf-structured-content.ts'
 import { normalizePdfWordArt, type PdfWordArtGradient, type PdfWordArtPreset, type PdfWordArtStyle } from '../features/pdf/pdf-word-art.ts'
@@ -15,12 +15,12 @@ export interface PdfWordArtInsertOptions extends PdfPageElementPlacement {
   readonly fill?: PdfTextFill
 }
 
-type WordArtPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'removeContentObject'>
+type WordArtPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'removeContentObject'> & Partial<Pick<FPdfPage, 'moveContentObject'>>
 
 /** Editable glyph text and appearance owned by a native PDF page. */
-export class FPdfWordArt {
-  constructor(private readonly page: WordArtPage, private readonly id: string) {}
-  getId(): string { return this.id }
+export class FPdfWordArt extends FPdfTransformable<WordArtPage> {
+  getType(): 'wordArt' { return 'wordArt' }
+  protected currentObject() { return this.getData() }
 
   getData(): Readonly<PdfContentObject & { wordArt: PdfWordArtStyle }> {
     const object = this.page.getContentObjects().find(object => object.id === this.id && object.kind === 'text' && object.wordArt)
@@ -30,24 +30,11 @@ export class FPdfWordArt {
   }
   getStyle(): PdfWordArtStyle { return this.getData().wordArt }
   getText(): string { return this.getData().text }
-  getTransform(): Readonly<{ left: number; top: number; width: number; height: number; rotation: number }> {
-    const { bounds: [left, top, right, bottom], angle } = this.getData()
-    const [width, height] = pdfElementPageSize(this.page)
-    return Object.freeze({ left: left * width, top: top * height, width: (right - left) * width, height: (bottom - top) * height, rotation: angle })
-  }
-
   setText(text: string): this { return this.change({ text }) }
   setStyle(style: Partial<PdfWordArtStyle>): this { return this.change({ wordArt: normalizePdfWordArt({ ...this.getStyle(), ...style }) }) }
   setFill(color: PdfTextFill, gradient: PdfWordArtGradient | null = null): this {
     return this.change({ textColor: pdfStructuredRgb(color), wordArt: { ...this.getStyle(), gradient } })
   }
-  setPosition(left: number, top: number): this {
-    return this.change({ bounds: projectedPdfElementBounds(this.page, { ...this.getTransform(), left, top }, 1) })
-  }
-  setSize(width: number, height: number): this {
-    return this.change({ bounds: projectedPdfElementBounds(this.page, { ...this.getTransform(), width, height }, 1) })
-  }
-  setRotation(angle: number): this { return this.change({ angle }) }
   remove(): void {
     this.getData()
     if (!this.page.removeContentObject(this.id)) throw new Error('PDF WordArt removal was not accepted.')

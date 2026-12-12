@@ -28,6 +28,7 @@ const props = defineProps<{
   canFormat?: boolean
   canConvertText?: boolean
   hasHyperlink?: boolean
+  hyperlink?: SheetContextMenuContext['hyperlink']
   cellNote?: SheetContextMenuContext['cellNote']
   cellThread?: SheetContextMenuContext['cellThread']
   hasCellImages?: boolean
@@ -51,6 +52,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
+  'restore-focus': []
   command: [commandId: string, params?: unknown]
 }>()
 
@@ -173,11 +175,14 @@ function toMenuItems(source: typeof items.value): MenuItemType[] {
     : toMenuItem(item))
 }
 
-function close() { emit('update:open', false) }
+function close(restoreFocus = false) {
+  emit('update:open', false)
+  if (restoreFocus) emit('restore-focus')
+}
 function execute(item: (typeof items.value)[number] | undefined) {
   if (!props.open || !item || item.children?.length) return
   if (item.hidden || item.disabled) return
-  close()
+  close(true)
   emit('command', item.commandId, typeof item.params === 'function' ? item.params() : item.params)
 }
 function selectMenu(key: string): void {
@@ -188,7 +193,11 @@ function selectMenu(key: string): void {
   execute(itemById.value.get(key))
 }
 function onKeydown(event: KeyboardEvent) {
-  if (props.open && event.key === 'Escape') { event.preventDefault(); close() }
+  if (props.open && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+    const target = event.target instanceof Element ? event.target : null
+    if (target && !panel.value?.contains(target) && !target.closest(`.${submenuOwner}`)) return
+    event.preventDefault(); close(true)
+  }
 }
 function onOutsidePointer(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null
@@ -217,7 +226,7 @@ watch(() => [props.open, props.x, props.y] as const, async ([open]) => {
   if (!props.open) return
   alignPanel()
   menuRef.value?.focus({ preventScroll: true })
-})
+}, { immediate: true })
 onMounted(() => {
   document.addEventListener('pointerdown', onOutsidePointer)
   document.addEventListener('keydown', onKeydown)

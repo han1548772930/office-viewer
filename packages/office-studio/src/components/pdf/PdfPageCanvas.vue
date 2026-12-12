@@ -34,6 +34,7 @@ const props = defineProps<{
   height: number
   queue: PdfRasterQueue
   thumbnail?: boolean
+  preload?: boolean
   viewportRegion?: PdfRectangle
   zoomPreview?: boolean
   palettePoint?: PdfPagePoint
@@ -509,7 +510,7 @@ const raster = usePdfPageRaster({
   pdf: () => props.pdf, page: () => props.page, owner: () => props.interactionOwner ?? props.pdf,
   revision: () => props.revision, dpi: () => geometry.value.dpi,
   includeAnnotations: () => props.includeAnnotations ?? true, queue: () => props.queue,
-  background: () => !!(props.thumbnail || props.backgroundPage), enabled: () => !!surface.value,
+  preload: () => !!props.preload, thumbnail: () => !!props.thumbnail, background: () => !!(props.thumbnail || props.backgroundPage), enabled: () => !!surface.value,
   ownerDocument: () => host.value?.ownerDocument,
 })
 const painted = computed(() => !!raster.frame.value)

@@ -146,7 +146,7 @@ export function usePdfInlineText(host: {
       const layout = records.find(layout => layout.id === record.id)
       if (point && layout) {
         const box = pdfInlinePlacement(object, layout.editorBounds ?? layout.bounds, w, h, page.rotation)
-        const local = pdfInlineLocalPoint(point.x * w, point.y * h, box.left + box.width / 2, box.top + box.height / 2, box.width, box.height, box.angle)
+        const local = pdfInlineLocalPoint(point.x * w, point.y * h, box.left + box.width / 2, box.top + box.height / 2, box.width, box.height, box.angle, object.flipX, object.flipY)
         const geometry = pdfInlineCanvasGeometry(layout, box.width, box.height, object.direction)
         if (geometry) caret = hitPdfInlineCanvas(geometry, local.x, local.y)?.offset
       }

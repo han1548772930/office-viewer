@@ -1,19 +1,17 @@
 import type { FPdfPage } from './pdf-facade.ts'
-import type { PdfPageElementPlacement } from './pdf-structured-content.ts'
+import { FPdfTransformable, type PdfPageElementPlacement } from './pdf-structured-content.ts'
 import { normalizePdfChart, type PdfChartData } from '../features/pdf/pdf-chart.ts'
 
-type ChartPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'removeContentObject'>
+type ChartPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'removeContentObject'> & Partial<Pick<FPdfPage, 'moveContentObject'>>
 
-export class FPdfChart {
-  private readonly page: ChartPage
-  private readonly id: string
-  constructor(page: ChartPage, id: string) { this.page = page; this.id = id }
-  getId(): string { return this.id }
-  getData(): PdfChartData {
+export class FPdfChart extends FPdfTransformable<ChartPage> {
+  getType(): 'chart' { return 'chart' }
+  protected currentObject() {
     const object = this.page.getContentObjects().find(candidate => candidate.id === this.id)
     if (!object?.chart) throw new Error('PDF 图表已不存在。')
-    return object.chart
+    return object
   }
+  getData(): PdfChartData { return structuredClone(this.currentObject().chart!) }
   setData(data: PdfChartData): this {
     const chart = normalizePdfChart(data)
     if (JSON.stringify(chart) !== JSON.stringify(this.getData()) && !this.page.updateContentObject(this.id, { chart })) {

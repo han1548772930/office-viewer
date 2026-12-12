@@ -31,11 +31,13 @@ import DocumentTableColorControl from './DocumentTableColorControl.vue'
 import DocumentTableFloatingBorderPanel from './DocumentTableFloatingBorderPanel.vue'
 import DocumentTableFloatingTextPanel from './DocumentTableFloatingTextPanel.vue'
 import DocumentTableMobileToolbar from './DocumentTableMobileToolbar.vue'
+import { documentTableDisplayFragments } from '../../features/document/layout/document-table-touch-slice'
+import { usesCompactTableTools } from '../../features/document/layout/document-table-touch'
 import type { DocumentColorParams } from '../../features/document/services/document-colors'
 import { documentTableCellBlocks } from '../../features/document/model/document-table-continuations'
 
 const props = defineProps<{ model: DocumentModel; layout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
-  permission?: DocumentPermissionContext; hover?: DocumentTableHit; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
+  permission?: DocumentPermissionContext; hover?: DocumentTableHit; mobileFocused?: boolean; mobileTableSliceKey?: string; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
   commandLocked?: (id: string) => boolean; fontList?: OfficeFontList; locale?: string; translate?: OfficeTranslator }>()
 const emit = defineEmits<{ selection: [selection: DocumentSelection]; command: [command: DocumentCommand, restoreFocus?: boolean]; operation: [id: string, params?: unknown];
   preview: [preview?: DocumentTableGesturePreview]; 'drag-pointer': [pointer?: DocumentTableDragPointer];
@@ -70,11 +72,13 @@ const visible = (rectangle: { x: number; y: number; width: number; height: numbe
   return off.x + (rectangle.x + rectangle.width) * k > 0 && off.x + rectangle.x * k < props.viewport.width
     && off.y + (rectangle.y + rectangle.height) * k > 0 && off.y + rectangle.y * k < props.viewport.height
 }
-const fragments = computed(() => (props.layout.tableFragments ?? []).filter(fragment => fragment.tableId === tableId.value && visible(documentTableVisibleRect(fragment))))
+const fragments = computed(() => documentTableDisplayFragments(props.layout.tableFragments ?? [],
+  props.mobileFocused ? props.mobileTableSliceKey : undefined, props.selection.tableSelection)
+  .filter(fragment => fragment.tableId === tableId.value && visible(documentTableVisibleRect(fragment))))
 const selectedRange = computed<DocumentTableCellRange | undefined>(() => selected.value ? { startRow: selected.value.startRow, endRow: selected.value.endRow,
   startColumn: selected.value.startColumn, endColumn: selected.value.endColumn } : undefined)
 const target = computed(() => tableId.value && selectedRange.value ? { tableId: tableId.value, range: selectedRange.value } : undefined)
-const mobile = computed(() => props.viewport.width > 0 && props.viewport.width <= 640)
+const mobile = computed(() => usesCompactTableTools(props.viewport.width))
 const floatingAllowed = computed(() => {
   const view = props.selection.tableSelection
   if ((!mobile.value && !props.floatingToolbar) || props.disabled || props.storyActive || !view) return false
@@ -110,7 +114,7 @@ watch(floatingElement, (element, _old, cleanup) => {
   const observer = Observer && new Observer(measure)
   observer?.observe(element)
   const dismissOnOutside = (event: PointerEvent) => {
-    if (mobile.value) return
+    if (mobile.value && props.mobileFocused) return
     const path = event.composedPath()
     if (path.includes(element) || floatingPortal.value && path.includes(floatingPortal.value)) return
     if (root.value && floatingAnchor.value) {
@@ -230,11 +234,11 @@ function canGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment
   const prepared = prepareGesture(kind, fragment, index)
   return !!prepared && state(prepared.probe).available
 }
-const rowControls = computed(() => fragments.value.map(fragment => ({ fragment, key: documentTableFragmentKey(fragment), rect: documentTableVisibleRect(fragment),
+const rowControls = computed(() => props.mobileFocused ? [] : fragments.value.map(fragment => ({ fragment, key: documentTableFragmentKey(fragment), rect: documentTableVisibleRect(fragment),
   rows: documentTableFragmentRows(fragment).filter(row => visible({ x: fragment.x - 40 / scale.value, y: row.visibleTop, width: 48 / scale.value, height: row.visibleBottom - row.visibleTop })).map(row => ({ ...row,
     insertBefore: rowCommand(fragment, row.row, 'before'), insertAfter: rowCommand(fragment, row.row, 'after'),
     ownsTableEnd: documentTableFragmentOwnsLastRow(fragment, row, tableGrid.value?.rowCount ?? 0) })) })))
-const columnControls = computed(() => !tableGrid.value ? [] : fragments.value.map(fragment => ({ fragment, key: documentTableFragmentKey(fragment), rect: documentTableVisibleRect(fragment),
+const columnControls = computed(() => props.mobileFocused || !tableGrid.value ? [] : fragments.value.map(fragment => ({ fragment, key: documentTableFragmentKey(fragment), rect: documentTableVisibleRect(fragment),
   columns: documentTableFragmentColumns(fragment).filter(column => column.start < documentTableVisibleRect(fragment).x + documentTableVisibleRect(fragment).width
     && column.end > documentTableVisibleRect(fragment).x && visible({ x: column.start, y: fragment.y - 32 / scale.value, width: column.width, height: 40 / scale.value })).map(column => ({ ...column,
       insertBefore: columnCommand(fragment, column.column, 'before'), insertAfter: columnCommand(fragment, column.column, 'after') })) })))
@@ -427,7 +431,7 @@ function escape(event: KeyboardEvent) {
 }
 watch(() => props.model, () => { cancelGesture(); popup.value = undefined; deleteHovered.value = false })
 watch([() => JSON.stringify(props.permission), () => props.disabled, () => props.storyActive, () => props.viewport.zoom], cancelInteraction)
-watch([mobile, () => props.model.id, () => context.value.userId, () => tableId.value, () => JSON.stringify(selectedRange.value), () => props.selection.tableSelection?.kind,
+watch([mobile, () => props.mobileFocused, () => props.mobileTableSliceKey, () => props.model.id, () => context.value.userId, () => tableId.value, () => JSON.stringify(selectedRange.value), () => props.selection.tableSelection?.kind,
   () => props.selection.tableSelection?.pageAffinity, () => props.floatingToolbar], () => {
   floatingDismissed.value = false
   deleteHovered.value = false
@@ -728,7 +732,8 @@ function setParagraphType(value: unknown) {
 .table-cell-choice-label { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .document-table-floating-toolbar { position: absolute; z-index: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; box-sizing: border-box; width: max-content; max-height: calc(100% - 16px); overflow: auto; pointer-events: auto; padding: 5px; border: 1px solid var(--table-overlay-border); border-radius: 7px; background: var(--table-overlay-background); box-shadow: var(--table-overlay-shadow); --ribbon-selector-height: 24px; }
 .document-table-floating-popup-host { position: absolute; inset: 0; pointer-events: none; }
-.document-table-floating-popup-host :deep(:is(.ant-popover, .ant-tooltip, .ant-select-dropdown, .ant-drawer-content-wrapper)) { pointer-events: auto; }
+.document-table-floating-popup-host :deep(:is(.ant-popover, .ant-tooltip, .ant-select-dropdown, .ant-color-picker, .ant-drawer-content-wrapper)) { pointer-events: auto; }
+.document-table-floating-toolbar:has(> .ant-drawer:only-child), .document-table-floating-toolbar:not(:has(button)) { padding: 0; border: 0; box-shadow: none; }
 .table-floating-group { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }
 .table-floating-group + .table-floating-group { border-inline-start: 1px solid var(--table-overlay-border); padding-inline-start: 4px; }
 .table-floating-style { width: 106px; }

@@ -80,7 +80,8 @@ export function pdfInlinePlacement(object: PdfContentObject, bounds: readonly nu
   const w = orientation % 180 === 0 ? displayedWidth : displayedHeight
   const h = orientation % 180 === 0 ? displayedHeight : displayedWidth
   const angle = object.angle + orientation, radians = angle * Math.PI / 180
-  const x = ((bounds[0]! + bounds[2]!) / 2 - .5) * w, y = ((bounds[1]! + bounds[3]!) / 2 - .5) * h
+  const x = ((bounds[0]! + bounds[2]!) / 2 - .5) * w * (object.flipX ? -1 : 1)
+  const y = ((bounds[1]! + bounds[3]!) / 2 - .5) * h * (object.flipY ? -1 : 1)
   const boxWidth = (bounds[2]! - bounds[0]!) * w, boxHeight = (bounds[3]! - bounds[1]!) * h
   return { left: (left + right) / 2 * width + x * Math.cos(radians) - y * Math.sin(radians) - boxWidth / 2,
     top: (top + bottom) / 2 * height + x * Math.sin(radians) + y * Math.cos(radians) - boxHeight / 2,

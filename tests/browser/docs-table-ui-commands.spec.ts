@@ -1,7 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 import type { DocumentModel } from '../../packages/office-studio/src/domain/model'
-import type { DocumentTable } from '../../packages/office-studio/src/features/document/model/document-model'
+import type { DocumentLayout } from '../../packages/office-studio/src/features/document/layout/document-layout'
+import type { DocumentViewport } from '../../packages/office-studio/src/features/document/rendering/document-scene'
+import type { DocumentSelection, DocumentTable } from '../../packages/office-studio/src/features/document/model/document-model'
 
 // Deferred 1.6.3 UI/Facade drafts using the existing shared Workbench server.
 const PROPERTIES = 'doc.operation.open-table-properties' as const
@@ -14,15 +16,15 @@ const tableToolbar = (page: Page) => page.getByRole('toolbar', { name: '表格�
 const contextMenu = (page: Page) => page.locator('.document-context-menu:visible')
 const table = (model: DocumentModel): DocumentTable => model.blocks.find(block => block.id === 'table-ui-browser')!.metadata.table as DocumentTable
 
-async function seed(page: Page, variant: 'classic' | 'grid'): Promise<void> {
-  await evaluateWorkbench(page, ({ officeAPI }, variant) => {
+async function seed(page: Page, variant: 'classic' | 'grid', blankFirst = false): Promise<void> {
+  await evaluateWorkbench(page, ({ officeAPI }, { variant, blankFirst }) => {
     officeAPI.setRibbonType(variant)
     const document = officeAPI.getActiveDocument()!
-    document.insertTable(2, 3, { tableId: 'table-ui-browser', values: [['A', 'B', 'C'], ['D', 'E', 'F']] })
+    document.insertTable(2, 3, { tableId: 'table-ui-browser', values: [[blankFirst ? '' : 'A', 'B', 'C'], ['D', 'E', 'F']] })
     const source = document.getModel().blocks.find(block => block.id === 'table-ui-browser')!.metadata.table as DocumentTable
     const point = { blockId: 'table-ui-browser', row: 0, col: 0, cellBlockId: source.rows[0]!.cells[0]!.blocks[0]!.id, offset: 0 }
     document.setInputSelection({ anchor: point, focus: point })
-  }, variant)
+  }, { variant, blankFirst })
   await expect(ribbon(page).getByRole('tab', { name: '表格', exact: true })).toBeVisible()
 }
 async function snapshot(page: Page) {
@@ -224,6 +226,179 @@ test('floating paragraph format panel remains open across text and alignment cha
 test.describe('touch table tools', () => {
   test.use({ hasTouch: true })
 
+  async function firstCellCenter(page: Page, padding = false) {
+    return page.locator('.document-scroll').first().evaluate((element, padding) => {
+      let component = element.__vueParentComponent
+      while (component && component.type?.__name !== 'DocumentCanvasViewport') component = component.parent
+      const state = component?.setupState as { editingLayout?: DocumentLayout; viewport?: DocumentViewport } | undefined
+      const layout = state?.editingLayout, viewport = state?.viewport
+      if (!layout || !viewport || viewport.width > 640 || viewport.width !== element.clientWidth) return null
+      const cell = layout.cells.find(entry => entry.tableId === 'table-ui-browser' && entry.row === 0 && entry.columnIndex === 0)
+      if (!cell) return null
+      const scale = viewport.zoom / 100, rect = element.getBoundingClientRect()
+      const origin = viewport.pageAlign === 'start' ? (viewport.pagePaddingX ?? 0) - (layout.pages[0]?.x ?? 0) * scale
+        : Math.max(0, (element.clientWidth - layout.width * scale) / 2)
+      const x = origin + (cell.x + (padding ? cell.width - 2 : cell.width / 2)) * scale - element.scrollLeft
+      const y = (cell.y + cell.height / 2) * scale - element.scrollTop
+      return x > 0 && x < viewport.width && y > 0 && y < viewport.height ? { x: rect.left + x, y: rect.top + y } : null
+    }, padding)
+  }
+
+  async function bodySelection(page: Page) {
+    const state = (await snapshot(page)).input as { location?: { kind: string; selection?: DocumentSelection } }
+    return state?.location?.kind === 'body' ? state.location.selection : undefined
+  }
+
+  test('touching an actual cell selects table then cell and a repeat enters text without a content edit', async ({ page }) => {
+    await seed(page, 'grid')
+    await page.setViewportSize({ width: 560, height: 850 })
+    await expect.poll(() => firstCellCenter(page)).not.toBeNull()
+    const before = await snapshot(page), first = (await firstCellCenter(page))!
+    await page.touchscreen.tap(first.x, first.y)
+    await expect.poll(async () => (await bodySelection(page))?.tableSelection?.kind).toBe('table')
+    await expect(tableToolbar(page)).toBeVisible()
+    await expect(input(page)).not.toBeFocused()
+    const point = (await firstCellCenter(page))!
+    await page.touchscreen.tap(point.x, point.y)
+    const cell = await bodySelection(page)
+    await page.touchscreen.tap(point.x, point.y)
+    expect(cell?.tableSelection).toMatchObject({ kind: 'cell', range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 } })
+    await expect(input(page)).toBeFocused()
+    await expect(tableToolbar(page)).toBeHidden()
+    const caret = await bodySelection(page)
+    expect(caret?.tableSelection).toBeUndefined()
+    expect(caret?.focus).toMatchObject({ blockId: 'table-ui-browser', row: 0, col: 0 })
+    expect(caret?.focus).toEqual(caret?.anchor)
+    const after = await snapshot(page)
+    expect(after.model).toEqual(before.model)
+    expect(after.undo).toBe(before.undo)
+  })
+
+  test('a repeat in empty cell padding focuses its original paragraph without changing history', async ({ page }) => {
+    await seed(page, 'grid', true)
+    await page.setViewportSize({ width: 560, height: 850 })
+    await expect.poll(() => firstCellCenter(page, true)).not.toBeNull()
+    const before = await snapshot(page), original = table(before.model).rows[0]!.cells[0]!.blocks[0]!.id
+    const center = (await firstCellCenter(page))!
+    await page.touchscreen.tap(center.x, center.y)
+    await expect.poll(async () => (await bodySelection(page))?.tableSelection?.kind).toBe('table')
+    const padding = (await firstCellCenter(page, true))!
+    await page.touchscreen.tap(padding.x, padding.y)
+    await page.touchscreen.tap(padding.x, padding.y)
+    await expect(input(page)).toBeFocused()
+    await expect(tableToolbar(page)).toBeHidden()
+    const caret = await bodySelection(page), after = await snapshot(page)
+    expect(caret?.focus).toMatchObject({ blockId: 'table-ui-browser', row: 0, col: 0, cellBlockId: original, offset: 0 })
+    expect(caret?.anchor).toEqual(caret?.focus)
+    expect(caret?.tableSelection).toBeUndefined()
+    expect(after.undo).toBe(before.undo)
+    expect(after.model).toEqual(before.model)
+  })
+
+  test('touch on a continuation header selects its physical slice and never edits a repeated paragraph', async ({ page }) => {
+    await evaluateWorkbench(page, ({ officeAPI }) => {
+      officeAPI.setRibbonType('grid')
+      const doc = officeAPI.getActiveDocument()!
+      doc.insertTable(80, 2, { tableId: 'table-ui-browser', headerRowCount: 1,
+        columnWidths: [108, 108], rowHeights: Array(80).fill(46),
+        values: Array.from({ length: 80 }, (_, row) => [`L${row}`, `R${row}`]) })
+      const model = doc.getModel(), source = model.blocks.find(block => block.id === 'table-ui-browser')!.metadata.table as DocumentTable
+      const point = { blockId: 'table-ui-browser', row: 0, col: 0, cellBlockId: source.rows[0]!.cells[0]!.blocks[0]!.id, offset: 0 }
+      doc.setInputSelection({ anchor: point, focus: point })
+    })
+    await page.setViewportSize({ width: 560, height: 850 })
+    const continuation = () => page.locator('.document-scroll').first().evaluate(element => {
+      let component = element.__vueParentComponent
+      while (component && component.type?.__name !== 'DocumentCanvasViewport') component = component.parent
+      const state = component?.setupState as { editingLayout?: DocumentLayout; viewport?: DocumentViewport } | undefined
+      const layout = state?.editingLayout, viewport = state?.viewport
+      if (!layout || !viewport || viewport.width > 640 || viewport.width !== element.clientWidth) return null
+      const header = layout.cells.find(cell => cell.tableId === 'table-ui-browser' && cell.repeatedHeader && cell.columnIndex === 0)
+      if (!header) return null
+      const rows = layout.cells.filter(cell => cell.tableId === header.tableId && cell.page === header.page
+        && cell.column === header.column && !cell.repeatedHeader && cell.columnIndex === 0 && cell.row !== undefined)
+      const first = rows[0], last = rows.at(-1)
+      if (!first || !last || first.row! <= 1 || last.row! >= 79) return null
+      const scale = viewport.zoom / 100, rect = element.getBoundingClientRect()
+      const origin = viewport.pageAlign === 'start' ? (viewport.pagePaddingX ?? 0) - (layout.pages[0]?.x ?? 0) * scale
+        : Math.max(0, (element.clientWidth - layout.width * scale) / 2)
+      const scroll = Math.max(0, header.y * scale - 135)
+      if (Math.abs(element.scrollTop - scroll) > 1) { element.scrollTop = scroll; return null }
+      if (Math.abs(viewport.scrollTop - element.scrollTop) > 1) return null
+      const x = rect.left + origin + (header.x + header.width / 2) * scale - element.scrollLeft
+      const y = (cell: DocumentLayout['cells'][number]) => rect.top + (cell.y + cell.height / 2) * scale - element.scrollTop
+      return { x, headerY: y(header), bodyY: y(first), page: header.page, first: first.row!, last: last.row! }
+    })
+    await expect.poll(continuation).not.toBeNull()
+    const before = await snapshot(page), start = (await continuation())!
+    await page.touchscreen.tap(start.x, start.headerY)
+    await expect.poll(async () => (await bodySelection(page))?.tableSelection).toMatchObject({
+      tableId: 'table-ui-browser', pageAffinity: start.page, kind: 'range',
+      range: { startRow: 0, endRow: start.last, startColumn: 0, endColumn: 1 },
+    })
+    await expect.poll(continuation).not.toBeNull()
+    const repeated = (await continuation())!
+    await page.touchscreen.tap(repeated.x, repeated.headerY)
+    await page.touchscreen.tap(repeated.x, repeated.headerY)
+    await expect(input(page)).not.toBeFocused()
+    expect((await bodySelection(page))?.tableSelection).toMatchObject({ kind: 'cell', pageAffinity: start.page,
+      range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 } })
+    await expect.poll(continuation).not.toBeNull()
+    const body = (await continuation())!
+    await page.touchscreen.tap(body.x, body.bodyY)
+    await page.touchscreen.tap(body.x, body.bodyY)
+    await expect(input(page)).toBeFocused()
+    const caret = await bodySelection(page), after = await snapshot(page)
+    expect(caret?.tableSelection).toBeUndefined()
+    expect(caret?.focus).toMatchObject({ blockId: 'table-ui-browser', row: body.first, col: 0, pageAffinity: body.page })
+    expect(caret?.anchor).toEqual(caret?.focus)
+    expect(after.undo).toBe(before.undo)
+    expect(after.model).toEqual(before.model)
+  })
+
+  test('drawer snap and palette navigation keep the cell target and only applying the fill changes history', async ({ page }) => {
+    await seed(page, 'grid')
+    await page.setViewportSize({ width: 560, height: 850 })
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.selectRange({
+      startRow: 0, endRow: 0, startColumn: 0, endColumn: 1,
+    }))).toBe(true)
+    const before = await snapshot(page)
+    const open = tableToolbar(page).getByRole('button', { name: '表格样式', exact: true })
+    await open.tap()
+    await expect(open).toBeHidden()
+    const style = page.getByRole('dialog', { name: '表格样式', exact: true })
+    await style.getByRole('button', { name: '展开表格面板' }).tap()
+    await expect(style.getByRole('button', { name: '收起表格面板' })).toHaveAttribute('aria-expanded', 'true')
+    await style.getByRole('tab', { name: '单元格', exact: true }).tap()
+    const fill = style.getByRole('button', { name: '背景色', exact: true })
+    await fill.tap()
+    const palette = page.getByRole('dialog', { name: '背景色', exact: true })
+    await palette.getByRole('button', { name: '返回表格样式' }).tap()
+    await expect(fill).toBeFocused()
+    expect((await snapshot(page)).undo).toBe(before.undo)
+    await fill.tap()
+    const more = palette.getByRole('button', { name: '更多颜色', exact: true })
+    await more.tap()
+    const custom = page.locator('.document-table-floating-popup-host .document-color-custom:visible')
+    await expect(custom).toBeVisible()
+    await custom.getByRole('button', { name: /^取\s*消$/ }).tap()
+    await expect(custom).toBeHidden()
+    await expect(more).toBeFocused()
+    expect((await snapshot(page)).undo).toBe(before.undo)
+    await palette.getByRole('button', { name: '#3F83F8', exact: true }).tap()
+    await expect.poll(async () => table((await snapshot(page)).model).rows[0]!.cells[0]!.style.fill?.toLowerCase()).toBe('#3f83f8')
+    const after = await snapshot(page), painted = table(after.model).rows[0]!.cells
+    expect(painted[1]!.style.fill?.toLowerCase()).toBe('#3f83f8')
+    expect(painted[2]).toEqual(table(before.model).rows[0]!.cells[2])
+    expect(after.undo).toBe(before.undo + 1)
+    await palette.getByRole('button', { name: '返回表格样式' }).tap()
+    await style.getByRole('button', { name: '收起表格面板' }).tap()
+    await style.getByRole('button', { name: '展开表格面板' }).press('Escape')
+    await expect(open).toBeVisible()
+    await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.undo())
+    expect(table((await snapshot(page)).model).rows).toEqual(table(before.model).rows)
+  })
+
   test('narrow table selection opens style and layout drawers with the same table commands', async ({ page }) => {
     await seed(page, 'grid')
     await page.setViewportSize({ width: 560, height: 850 })
@@ -248,7 +423,11 @@ test.describe('touch table tools', () => {
     await toolbar.getByRole('button', { name: '表格布局', exact: true }).tap()
     const layout = page.getByRole('dialog', { name: '表格布局', exact: true })
     await layout.getByRole('menuitem', { name: '插入', exact: true }).tap()
-    await layout.getByRole('menuitem', { name: '在下方插入行', exact: true }).tap()
+    const insert = page.getByRole('dialog', { name: '插入', exact: true })
+    await insert.getByRole('button', { name: '返回表格布局' }).tap()
+    expect((await snapshot(page)).undo).toBe(before.undo + 1)
+    await layout.getByRole('menuitem', { name: '插入', exact: true }).tap()
+    await insert.getByRole('menuitem', { name: '在下方插入行', exact: true }).tap()
     await expect.poll(async () => table((await snapshot(page)).model).rows.length).toBe(3)
     expect((await snapshot(page)).undo).toBe(before.undo + 2)
   })

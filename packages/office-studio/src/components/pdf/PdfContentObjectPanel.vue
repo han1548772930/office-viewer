@@ -25,6 +25,7 @@ import { PDF_DIVIDER_DEFAULT_WIDTH, pdfDividerWidthOptions, pdfDividerWidthPatch
 const props = defineProps<{
   object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number; editable: boolean
   pageGeometryDisabled?: boolean
+  cropAvailable?: boolean
   fontList?: OfficeFontList
   tableCell?: PdfTableCellPosition
   interactionOwner?: unknown
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   remove: []
   layer: [direction: 'front' | 'back' | 'forward' | 'backward']
   replaceImage: []
+  cropImage: []
   selectTableCell: [cell: PdfTableCellPosition]
 }>()
 const { token } = theme.useToken()
@@ -399,6 +401,7 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
           <span>{{ object.image.width }} × {{ object.image.height }} px</span>
           <Tooltip title="替换图片"><Button type="text" size="small" aria-label="替换图片" :disabled="composing || blocked(actions.replaceImage)" @click="emit('replaceImage')"><template #icon><ImageUp :size="16" /></template></Button></Tooltip>
         </div>
+        <Button v-if="cropAvailable !== undefined" size="small" block :disabled="composing || conflicted || !cropAvailable || blocked(actions.cropImage)" @click="emit('cropImage')">裁剪图片</Button>
         <FormItem label="不透明度">
           <InputNumber v-model:value="draft.imageOpacity" :min="0" :max="100" suffix="%" aria-label="图片不透明度" size="small" />
         </FormItem>

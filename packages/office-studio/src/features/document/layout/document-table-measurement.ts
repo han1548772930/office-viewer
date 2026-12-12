@@ -40,6 +40,16 @@ export interface DocumentTableMeasurement {
 interface CellContent extends DocumentBlockContentMeasurement { owner: DocumentTableGridCell; width: number; x: number }
 const EPSILON = 1e-6
 
+/** Empty paragraphs have no ink. Keep their existing insertion line atomic
+ * during pagination without changing the measured line or its text width. */
+export function documentTableVisibleContent(item: LayoutLine | LayoutImage): LayoutRect {
+  if ('glyphs' in item && item.start === item.end && !item.glyphs.length && item.width === 0 && item.clip
+    && item.x >= item.clip.x && item.x <= item.clip.x + item.clip.width) {
+    return intersectTableRect({ ...item.clip, y: item.y, height: item.height }, item.clip)
+  }
+  return item.clip ? intersectTableRect(item, item.clip) : item
+}
+
 function translatedClipped<T extends LayoutRect & { clip?: LayoutRect }>(item: T, dx: number, dy: number, parent: LayoutRect): T {
   const shifted = translateTableRect(item, dx, dy)
   return { ...shifted, clip: item.clip ? intersectTableRect(translateTableRect(item.clip, dx, dy), parent) : { ...parent } }
@@ -140,7 +150,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
   }
   for (const item of [...result.lines, ...result.images]) {
-    const visible = item.clip ? intersectTableRect(item, item.clip) : item
+    const visible = documentTableVisibleContent(item)
     if (visible.width > 0 && visible.height > EPSILON) result.indivisible.push({ start: visible.y, end: visible.y + visible.height, kind: 'glyphs' in item ? 'line' : 'image' })
   }
   properties.forEach((row, index) => { if (!row.allowSplit) result.indivisible.push({ start: starts[index]!, end: starts[index + 1]!, kind: 'row' }) })

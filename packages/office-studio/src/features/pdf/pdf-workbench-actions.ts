@@ -87,6 +87,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   insertLine: 'pdf.ui.insert-line',
   insertImage: 'pdf.ui.insert-image',
   replaceImage: 'pdf.ui.replace-image',
+  cropImage: 'pdf.ui.crop-image',
   rotateImageLeft: 'pdf.ui.rotate-image-left',
   rotateImageRight: 'pdf.ui.rotate-image-right',
   flipImageHorizontal: 'pdf.ui.flip-image-horizontal',

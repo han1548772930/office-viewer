@@ -144,3 +144,10 @@ describe('PDF Canvas uses native scalar and caret geometry', () => {
     expect(pdfInlineContentScene([active], 'active', 200, 100, 'ltr', 2).commands).toEqual([])
   })
 })
+
+
+it('mirrored inline pointer coordinates invert rotation before reflection', () => {
+  const local = pdfInlineLocalPoint(110, 230, 100, 200, 100, 40, 90, true, true)
+  expect(local.x).toBeCloseTo(20)
+  expect(local.y).toBeCloseTo(30)
+})

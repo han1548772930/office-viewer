@@ -36,21 +36,29 @@ export { OFFICE_EXPORT_COMMANDS, assertOfficeExportPermission } from './api/offi
 export type { OfficeExportCommandInput } from './api/office-export-commands'
 export * from './features/history/unit-comparison-types'
 export { FUnitComparison } from './api/facade'
-export { FPdf, FPdfPage, PDF_COMMANDS } from './api/pdf-facade.ts'
+export { SHEET_HYPERLINK_OPERATIONS, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND,
+  type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, type SheetHyperlinkDraft,
+  type SheetHyperlinkAddress, type RemoveSheetHyperlinkInput } from './features/sheet-workbench/sheet-hyperlink.ts'
+export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
+  type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
+export { FPdf, FPdfPage, PDF_COMMANDS, type FPdfPageElement } from './api/pdf-facade.ts'
 export type { PdfContentLayoutOptions, PdfContentAutoFitOptions, PdfContentAutoFitLayout, PdfImageInsertOptions,
   PdfImageInsertCommandParams } from './api/pdf-facade.ts'
-export { PDF_IMAGE_MAX_PAGE_RATIO } from './features/pdf/pdf-image-insertion.ts'
+export { PDF_IMAGE_MAX_PAGE_RATIO, type PdfImageCropPoints, type PdfImagePlacement } from './features/pdf/pdf-image-insertion.ts'
 export type { PdfObjectClipboardData } from './features/pdf/pdf-object-clipboard.ts'
 export type { PdfNativeSignatureReport } from './features/pdf/pdf-native-client.ts'
 export { DEFAULT_PDF_PAGE_NUMBER_SETTINGS, isPdfPageNumberObject, type PdfPageNumberChange, type PdfPageNumberSettings } from './features/pdf/pdf-page-numbering.ts'
 export type { PdfServerOptions, PdfServerOpenOptions, PdfConfirmedExportOptions } from './api/pdf-server-facade.ts'
 export { OfficeServerPdfTransport, type ConfirmedOfficePdf, type OfficePdfRevisionOptions } from './features/collaboration/pdf-server-document.ts'
+export { FPdfAnnotation, type PdfAnnotationStyle, type PdfAnnotationInk, type PdfAnnotationMarkup,
+  type PdfAnnotationStroke, type PdfAnnotationInsertOptions } from './api/pdf-annotation.ts'
 export { FPdfDivider, type PdfDividerInsertOptions, type PdfDividerStroke, type PdfDividerTransform } from './api/pdf-divider.ts'
-export { FPdfTextBox, PdfTextAnchor, type PdfTextBoxInsertOptions, type PdfTextBoxRun, FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
+export { FPdfShape, type PdfShapeKind, type PdfElementTransform, type PdfElementTransformInput, FPdfTextBox, PdfTextAnchor, type PdfTextBoxInsertOptions, type PdfTextBoxRun, FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
   type PdfParagraphInsertOptions, type PdfListInsertOptions, type PdfTableInsertOptions } from './api/pdf-structured-content.ts'
 export { FPdfWordArt, type PdfWordArtInsertOptions } from './api/pdf-word-art.ts'
 export { FPdfChart } from './api/pdf-chart.ts'
-export { FPdfImage, type PdfImageContentObject } from './api/pdf-image.ts'
+export { PDF_IMAGE_CROP_RATIOS, fitPdfImageCropRatio, movePdfImageCrop, isValidPdfImageCrop, type PdfImageCropHandle, type PdfImageCropCommandParams } from './features/pdf/pdf-image-crop.ts'
+export { FPdfImage, FPdfImageBuilder, type PdfImageBuilderInfo, type PdfImageContentObject } from './api/pdf-image.ts'
 export type { PdfChartData, PdfChartSeries, PdfChartKind } from './features/pdf/pdf-chart.ts'
 export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type PdfWordArtGradient,
   type PdfWordArtOutline, type PdfWordArtShadow, type PdfWordArtGlow } from './features/pdf/pdf-word-art.ts'

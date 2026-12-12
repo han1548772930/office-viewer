@@ -2,7 +2,8 @@
 import { expect, test, vi } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor, type PdfImageInsertOptions } from '../src/api/pdf-facade.ts'
-import { pdfDefaultImageInsertionBounds } from '../src/features/pdf/pdf-image-insertion.ts'
+import { fitPdfImageCropRatio, movePdfImageCrop, PDF_FULL_IMAGE, pdfImageFrameAspect } from '../src/features/pdf/pdf-image-crop.ts'
+import { pdfDefaultImageInsertionBounds, pdfImageCropFractions } from '../src/features/pdf/pdf-image-insertion.ts'
 import type { NativePdfRequest } from '../src/features/pdf/pdf-native-client.ts'
 import type { WasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 
@@ -208,4 +209,131 @@ test.each(['cancel', 'revision', 'close', 'permission', 'user', 'lock', 'options
     expect(f.pdf.getContentObjects(f.pageId)).toHaveLength(0)
     expect(f.pdf.save().imageAssets ?? []).toHaveLength(0)
   }
+})
+
+test('crop gestures preserve the opposite corner, respect ratios, and stop at the source edges', () => {
+  const center = fitPdfImageCropRatio(PDF_FULL_IMAGE, .5)
+  expect(center).toEqual([.25, 0, .75, 1])
+  expect(movePdfImageCrop(center, 'move', -3, 2)).toEqual([0, 0, .5, 1])
+  expect(movePdfImageCrop(center, 'nw', 0, .25, .5)).toEqual([.375, .25, .75, 1])
+  expect(movePdfImageCrop(center, 'se', 1, 1, .5)).toEqual(center)
+  expect(movePdfImageCrop(PDF_FULL_IMAGE, 'ne', -2, 2)).toEqual([0, .99, .01, 1])
+  expect(movePdfImageCrop(PDF_FULL_IMAGE, 'sw', 0, -.5, 1)).toEqual([.5, 0, 1, .5])
+  expect(() => fitPdfImageCropRatio(center, 0)).toThrow(RangeError)
+})
+
+test('frame crop is one reversible edit, keeps image scale, and survives page rotation and reflection', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  const inserting = page.insertImageAsync(png(), { bounds: [.25, .25, .75, .75], opacity: .6 })
+  f.reply(await f.next())
+  const image = await inserting, assetId = image.getAssetId()
+  const original = pdfImageFrameAspect(page.getGeometry(), image.getData())
+  const revision = f.pdf.getRevision()
+  image.cropFrame([.5, 0, 1, 1])
+  expect(image.getData()).toMatchObject({ bounds: [.5, .25, .75, .75], image: { assetId, opacity: .6, crop: [.5, 0, 1, 1] } })
+  expect(pdfImageFrameAspect(page.getGeometry(), image.getData())).toBeCloseTo(original)
+  image.cropFrame([.5, 0, 1, 1])
+  expect(f.pdf.getRevision()).toBe(revision + 1)
+  expect(f.pdf.undo()).toBe(true)
+  expect(image.getCrop()).toBeNull()
+  expect(image.getData().bounds).toEqual([.25, .25, .75, .75])
+  expect(f.pdf.redo()).toBe(true)
+  page.rotate(90)
+  expect(image.getData().bounds).toEqual([.25, .5, .75, .75])
+  image.cropFrame(null)
+  page.updateContentObject(image.getId(), { flipX: true, flipY: true })
+  image.cropFrame([.5, .5, 1, 1])
+  expect(image.getData().bounds).toEqual([.5, .25, .75, .5])
+  expect(image.getAssetId()).toBe(assetId)
+})
+
+test('crop rejects stale assets and revisions, blocked updates, reentrant selection changes and rewritten edges', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  const inserting = page.insertImageAsync(png())
+  f.reply(await f.next())
+  const image = await inserting, id = image.getId(), asset = image.getAssetId(), revision = f.pdf.getRevision()
+  const edges: [number, number, number, number] = [.1, .1, .7, .8]
+  expect(page.cropImage(id, 'former-asset', edges)).toBe(false)
+  expect(page.cropImage(id, asset, edges, revision - 1)).toBe(false)
+  expect(() => image.cropFrame([.7, 0, .1, 1])).toThrow(RangeError)
+  const lock = f.studio.acquireCommandLock([PDF_COMMANDS.updateContentObject], { id: 'image-locked', message: 'locked' }, { unitId: f.pdf.getId() })
+  try { expect(page.cropImage(id, asset, edges)).toBe(false) } finally { lock.dispose() }
+  let current = true
+  const before = f.studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id !== PDF_COMMANDS.cropImage) return
+    if (current) current = false
+    else edges[0] = .2
+  })
+  context.onTestFinished(() => before.dispose())
+  expect(() => f.pdf.cropImage(f.pageId, id, asset, edges, revision, () => current)).toThrow()
+  expect(() => image.cropFrame(edges)).toThrow()
+  expect(f.pdf.getRevision()).toBe(revision)
+  expect(image.getCrop()).toBeNull()
+})
+
+
+test('detached builders insert at a point frame and layer, and retain the inspected source and crop under copy permission', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  const base = page.insertImageAsync(png(), { id: 'base' })
+  f.reply(await f.next())
+  expect((await base).getTransform()).toMatchObject({ left: 0, top: 0, width: 288, height: 162 })
+  const file = png(), points = { left: 25, top: 0, right: 75, bottom: 75 }
+  const builder = page.newImage('overlay').setSource(file).setAbsolutePosition(50, 75).setSize(100, 150)
+    .setRotation(30).setFlip(true, true).setOpacity(.25).setCrop(points)
+  const info = builder.build()
+  builder.setOpacity(1).setAbsolutePosition(0, 0)
+  const adding = page.insertImage(info, 0)
+  f.reply(await f.next())
+  const image = await adding
+  expect(page.getImages().map(candidate => candidate.getId())).toEqual(['overlay', 'base'])
+  expect(image.getTransform()).toEqual(info.element.transform)
+  expect(image.getCrop()).toEqual([.25, 0, .75, .5])
+  expect(image.getCropPoints()).toEqual(points)
+  expect(image.getOpacity()).toBe(.25)
+  expect(await image.getSource()).toBe(file)
+  expect((await page.newImage(image)).build()).toEqual(info)
+  await expect(page.insertImage(info)).rejects.toThrow(/duplicate/)
+  await expect(page.insertImage({ ...info, pageId: 'another' })).rejects.toThrow(/different page/)
+  await expect(page.insertImageAsync(file, { index: 3 })).rejects.toThrow(/index/)
+  await expect(page.insertImageAsync(file, { bounds: [0, 0, 1, 1], left: 5 })).rejects.toThrow(/combine/)
+  expect(f.workers).toHaveLength(2)
+  const lock = f.units.providePermission(f.pdf.getId(), ({ action }) => action !== 'copy')
+  try { await expect(image.toBuilder()).rejects.toThrow() } finally { lock.dispose() }
+  expect(f.pdf.undo()).toBe(true)
+  expect(page.getImages().map(candidate => candidate.getId())).toEqual(['base'])
+  expect(f.pdf.redo()).toBe(true)
+  expect(image.getCropPoints()).toEqual(points)
+})
+
+test('image replacement supports bounded data and remote sources and cancels in-flight work without publishing', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  const adding = page.insertImageAsync('data:image/png;base64,iVBORw0KGgo=', { width: 100, height: 150, opacity: .3 })
+  f.reply(await f.next())
+  const image = await adding, before = image.getAssetId(), revision = f.pdf.getRevision()
+  await expect(image.setSource('data:text/plain;base64,YQ==')).rejects.toThrow(/data URL/)
+  await expect(image.setSource('data:image/png;base64,iVBORw0KGgo=', { budget: { maxInputBytes: 4 } })).rejects.toThrow()
+  const remote = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png()))
+  try {
+    const abort = new AbortController(), url = 'https://example.test/replacement.png'
+    const replacing = image.setSource(url, { signal: abort.signal })
+    const pending = await f.next()
+    abort.abort()
+    await expect(replacing).rejects.toThrow()
+    expect(pending.worker.terminated).toBe(1)
+    expect(image.getAssetId()).toBe(before)
+    expect(f.pdf.getRevision()).toBe(revision)
+    const retry = image.replaceSource(url)
+    f.reply(await f.next(), 15, 14)
+    expect(await retry).toBe(image)
+    expect(image.getData().image).toMatchObject({ width: 15, height: 14, opacity: .3 })
+    expect(f.pdf.undo()).toBe(true)
+    expect(image.getAssetId()).toBe(before)
+  } finally { remote.mockRestore() }
+})
+
+test('image crops reject unrepresentable ratios and non-numeric point input', () => {
+  expect(() => fitPdfImageCropRatio(PDF_FULL_IMAGE, Number.MAX_VALUE)).toThrow(RangeError)
+  expect(() => fitPdfImageCropRatio(PDF_FULL_IMAGE, Number.MIN_VALUE)).toThrow(RangeError)
+  expect(() => movePdfImageCrop([.25, .5, .1, 1], 'move', .1, .1)).toThrow(RangeError)
+  expect(() => pdfImageCropFractions({ left: '0' as unknown as number, top: 0, right: 1, bottom: 1 }, 1, 1)).toThrow(RangeError)
 })

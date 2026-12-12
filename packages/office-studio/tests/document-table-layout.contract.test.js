@@ -5,7 +5,14 @@ import { createParagraph, createTable, runText, tableForBlock } from '../src/fea
 import { layoutDocument, caretRect, hitTestDocument } from '../src/features/document/layout/document-layout.ts'
 import { measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
 import { documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder,
-  documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
+  documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, documentTableSelectionFocusCell, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
+import { documentTableCornerAt, documentTableCornerSelection, documentTableSelectionFrame, documentTableInertiaStep,
+  documentTablePan, documentTableTapAction } from '../src/features/document/layout/document-table-touch.ts'
+import { documentTableDisplayFragments, documentTableTouchKey, documentTableTouchSelection,
+  documentTableTouchSlice } from '../src/features/document/layout/document-table-touch-slice.ts'
+import { documentTableTouchCaret } from '../src/features/document/layout/document-table-touch-caret.ts'
+import { createDocumentTableTouchController } from '../src/components/document/document-table-touch-controller.ts'
+import { sceneFromDocument } from '../src/features/document/rendering/document-scene.ts'
 import { documentTableAnchorOffsets } from '../src/features/document/layout/document-floating-table.ts'
 
 // DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
@@ -306,4 +313,310 @@ test('pagination gaps change derived row geometry while resize retains the measu
   assert.equal(row.contentHeight, height)
   assert.equal(measured.tables[0].rows[0].height, height + 12)
   assert.deepEqual(block, original)
+})
+
+
+test('touch table selection clips the frame without inventing handles and measures corner hits in screen pixels', () => {
+  const fragment = { tableId: 'table', page: 0, x: 10, y: 20, width: 100, height: 60, columnWidths: [50, 50],
+    rows: [{ row: 0, y: 20, height: 30 }, { row: 1, y: 50, height: 30 }] }
+  const viewport = { x: 0, y: 0, width: 300, height: 150 }
+  const view = { tableId: 'table', kind: 'table', pageAffinity: 0, range: { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 } }
+  const clipped = { ...viewport, x: 20 }
+  assert.deepEqual(documentTableSelectionFrame(fragment, view, clipped), { bounds: { x: 20, y: 20, width: 90, height: 60 },
+    handles: [{ x: 110, y: 80, corner: 'end' }] })
+  assert.equal(documentTableCornerAt([fragment], view, clipped, { x: 20, y: 20 }, 1), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 21, y: 20 }, 2), 'start')
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 21.01, y: 20 }, 2), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 60, y: 50 }, 0.05), 'start')
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 110, y: 80 }, 0), undefined)
+  assert.deepEqual(documentTableSelectionFrame(fragment, { ...view, pageAffinity: 1 }, viewport).handles, [])
+  const single = { ...view, kind: 'range', range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 } }
+  assert.equal(documentTableSelectionFrame(fragment, single, viewport), undefined)
+  assert.equal(documentTableSelectionFrame(fragment, { ...single, kind: 'cell' }, viewport).handles.length, 2)
+})
+
+test('structural selection draws one themed perimeter per visible fragment and constant-size focused handles, never in print', () => {
+  const model = documentWith([tableBlock('table', 2, 2)]), layout = layoutDocument(model, measurer)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'table-p-0-0', offset: 0 }
+  const selection = documentTableAxisSelection(model, 'table', 'table', undefined, 0, { anchor: point, focus: point })
+  const options = { selection, focused: false, caretVisible: false, composing: false, images: new Map(), tocPrimaryColor: '#336699' }
+  for (const zoom of [5, 100, 200]) {
+    const viewport = { width: 900, height: 600, zoom, scrollTop: 0, scrollLeft: 0 }
+    const draw = patch => sceneFromDocument(model, layout, viewport, { ...options, ...patch }).commands
+    const overlay = cmd => cmd.kind === 'rect' && cmd.stroke === '#336699' && cmd.fill === 'rgba(51, 102, 153, 0.07)'
+    const circle = cmd => cmd.kind === 'polygon' && cmd.fill === '#336699'
+    const ink = draw({ mobileFocusedTableId: 'table' })
+    assert.equal(ink.filter(overlay).length, 1)
+    assert.equal(ink.find(overlay).strokeWidth, 1)
+    assert.equal(ink.filter(circle).length, 2)
+    for (const command of ink.filter(circle)) {
+      const xs = command.points.map(p => p.x)
+      assert.ok(Math.abs(Math.max(...xs) - Math.min(...xs) - 10) < 1e-6)
+    }
+    assert.equal(draw({}).some(circle), false)
+    assert.equal(draw({ printing: true, mobileFocusedTableId: 'table' }).some(cmd => circle(cmd) || overlay(cmd)), false)
+  }
+})
+
+test('table corner dragging crosses its fixed endpoint, expands merged owners and refuses a different logical table', () => {
+  const block = tableBlock('table', 3, 3), table = tableForBlock(block)
+  table.rows[2].cells[1].colSpan = 2
+  table.rows[2].cells.pop()
+  const model = documentWith([block], { width: 430, height: 400 }), layout = layoutDocument(model, measurer)
+  const hit = (row, column) => {
+    const cell = layout.cells.find(item => item.row === row && item.columnIndex === column)
+    return hitTestDocumentTable(layout, cell.x + 1, cell.y + 1)
+  }
+  const initial = documentTableSelectionAtHit(model, hit(1, 1))
+  assert.deepEqual(documentTableCornerSelection(model, initial, 'start', hit(2, 1)).tableSelection.range,
+    { startRow: 1, endRow: 2, startColumn: 1, endColumn: 2 })
+  assert.deepEqual(documentTableCornerSelection(model, initial, 'end', hit(0, 0)).tableSelection.range,
+    { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 })
+  assert.equal(documentTableCornerSelection(model, initial, 'end', { ...hit(0, 0), fragment: { tableId: 'another' } }), undefined)
+})
+
+test('touch movement separates taps and pans, and modern table inertia stays vertical', () => {
+  const tap = { tableId: 'table', cellId: 'a', time: 100 }
+  assert.equal(documentTableTapAction(undefined, tap, tap), 'table')
+  assert.equal(documentTableTapAction('table', tap, { ...tap, cellId: 'b' }), 'cell')
+  assert.equal(documentTableTapAction('table', tap, { ...tap, time: 550 }), 'edit')
+  assert.equal(documentTableTapAction('table', tap, { ...tap, time: 551 }), 'cell')
+  const pan = documentTablePan({ x: 0, y: 50 }, 0, false)
+  assert.equal(pan.move({ x: 0, y: 39 }, 10), undefined)
+  assert.equal(pan.moved, false)
+  assert.deepEqual(pan.move({ x: 0, y: 38 }, 16), { x: 0, y: 12 })
+  assert.deepEqual(pan.move({ x: 90, y: 10 }, 32), { x: 0, y: 28 })
+  const velocity = pan.velocity(35), step = documentTableInertiaStep(velocity, 16)
+  assert.equal(velocity.x, 0)
+  assert.ok(step.y > 0 && step.next.y < velocity.y)
+  assert.equal(documentTableInertiaStep(velocity, 3000).next, undefined)
+  const horizontal = documentTablePan({ x: 200, y: 20 }, 0, true)
+  horizontal.move({ x: 10, y: 20 }, 1)
+  assert.deepEqual(horizontal.velocity(2), { x: 12, y: 0 })
+})
+
+test('the touch controller cancels stale capture and rechecks edit rights before publishing any selection', () => {
+  let model = documentWith([tableBlock('table', 2, 2)]), focus, readOnly = false, captured
+  const layout = layoutDocument(model, measurer), cell = layout.cells[0], point = { x: cell.x + 3, y: cell.y + 3 }
+  const hit = hitTestDocumentTable(layout, point.x, point.y), actions = []
+  const element = { setPointerCapture: id => { captured = id }, hasPointerCapture: id => captured === id,
+    releasePointerCapture: () => { captured = undefined }, scrollLeft: 0, scrollTop: 0 }
+  const controller = createDocumentTableTouchController({ element: () => element, enabled: () => true, model: () => model,
+    layout: () => layout, viewport: () => ({ width: 300, height: 300, zoom: 100 }), origin: () => ({ x: 0, y: 0 }),
+    permission: () => ({ documentId: model.id, userId: 'local', readOnly }), selection: () => actions.at(-1)?.selection ?? {},
+    publish: (selection, editing) => actions.push({ selection, editing }), setFocusedTable: id => { focus = id },
+    focusedTable: () => focus, syncScroll() {} })
+  const event = { pointerType: 'touch', pointerId: 1, clientX: point.x, clientY: point.y, preventDefault() {} }
+  const down = () => controller.begin(event, point, hit)
+  const capture = element.setPointerCapture
+  element.setPointerCapture = () => { throw new Error('Pointer no longer active') }
+  assert.equal(down(), true)
+  assert.equal(controller.pending, false)
+  assert.equal(actions.length, 0)
+  element.setPointerCapture = capture
+  const up = (type = 'pointerup') => controller.end({ ...event, type })
+  assert.equal(down(), true)
+  controller.move({ ...event, clientY: point.y - 16 }, () => point)
+  assert.equal(element.scrollTop, 16)
+  up('pointercancel')
+  assert.equal(captured, undefined)
+  down(); up('lostpointercapture')
+  down(); readOnly = true; up()
+  assert.equal(down(), false)
+  readOnly = false
+  down(); model = copy(model); up()
+  assert.equal(actions.length, 0)
+  down(); up()
+  assert.equal(actions[0].selection.tableSelection.kind, 'table')
+  controller.selectionChanged()
+  down(); up()
+  assert.equal(actions[1].selection.tableSelection.kind, 'cell')
+  down(); up()
+  assert.equal(actions[2].editing, true)
+  assert.equal(actions[2].selection.tableSelection, undefined)
+  assert.equal(actions[2].selection.focus.cellBlockId, 'table-p-0-0')
+  assert.equal(focus, undefined)
+})
+
+test('a table corner outside the page cannot be grabbed through the page margin', () => {
+  const fragment = { tableId: 'wide', page: 0, x: 70, y: 40, width: 100, height: 30, columnWidths: [100],
+    rows: [{ row: 0, y: 40, height: 30 }] }
+  const viewport = { x: 0, y: 0, width: 300, height: 180 }
+  const view = { tableId: 'wide', kind: 'cell', range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 } }
+  const page = { ...viewport, width: 160 }
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 70, y: 40 }, 1, [page]), 'start')
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 170, y: 70 }, 1, [page]), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 160, y: 70 }, 1, [page]), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 170, y: 70 }, 1, [viewport]), 'end')
+})
+
+function touchPages(headerRowCount = 1) {
+  const block = tableBlock('table', 12, 2), table = tableForBlock(block)
+  table.rows.forEach(row => { row.height = 32; row.heightRule = 'exact'; row.allowSplit = false })
+  table.headerRowCount = headerRowCount
+  const model = documentWith([block]), layout = layoutDocument(model, measurer)
+  const fragments = layout.tableFragments.filter(item => item.tableId === 'table')
+  const bodies = fragments.filter(item => !item.repeatedHeader)
+  const select = fragment => documentTableTouchSelection(model, fragments, documentTableTouchKey(fragment), {})
+  return { model, layout, fragments, bodies, select }
+}
+
+test('touch uses original first and last skeleton row indices and one perimeter across the repeat seam', () => {
+  const { model, layout, fragments, bodies, select } = touchPages()
+  const header = fragments.find(item => item.repeatedHeader), body = bodies.find(item => item.page === header.page)
+  const key = documentTableTouchKey(header), before = copy(fragments)
+  const selection = select(header), view = selection.tableSelection
+  const first = documentTableFragmentRows(body)[0], last = documentTableFragmentRows(body).at(-1)
+  assert.ok(first.row > 1)
+  assert.deepEqual(select(body), selection)
+  assert.equal(select(bodies[0]).tableSelection.kind, 'range')
+  assert.equal(select(bodies.at(-1)).tableSelection.kind, 'table')
+  assert.deepEqual(view, { tableId: 'table', kind: 'range', pageAffinity: header.page,
+    range: { startRow: 0, endRow: last.row, startColumn: 0, endColumn: 1 } })
+  const projected = documentTableDisplayFragments(fragments, key, view)
+  assert.equal(projected.length, 1)
+  assert.deepEqual(projected[0].rows.map(item => item.row), [0, ...documentTableFragmentRows(body).map(item => item.row)])
+  const window = { x: 0, y: 0, width: layout.width, height: layout.height }
+  const frame = documentTableSelectionFrame(projected[0], view, window)
+  assert.equal(frame.bounds.y, header.y)
+  assert.equal(frame.bounds.height, header.height + body.height)
+  assert.deepEqual(frame.handles.map(item => item.corner), ['start', 'end'])
+  assert.deepEqual(documentTableFloatingAnchor(projected, view, window), frame.bounds)
+  assert.deepEqual(documentTableDisplayFragments(fragments, key, { ...view, range: { ...view.range, startRow: 1 } }), [])
+  const commands = sceneFromDocument(model, layout, { width: 900, height: layout.height + 200, zoom: 100, scrollLeft: 0, scrollTop: 0 },
+    { selection, focused: false, caretVisible: false, composing: false, images: new Map(), tocPrimaryColor: '#336699',
+      mobileFocusedTableId: 'table', mobileTableSliceKey: key }).commands
+  assert.equal(commands.filter(item => item.kind === 'rect' && item.fill === 'rgba(51, 102, 153, 0.07)').length, 1)
+  assert.equal(commands.filter(item => item.kind === 'polygon' && item.fill === '#336699').length, 2)
+  assert.deepEqual(fragments, before)
+})
+
+test('continuation without repeated headers only selects its own rows and corner drag stays in the original column', () => {
+  const { model, layout, bodies, select } = touchPages(0), active = bodies[1], key = documentTableTouchKey(active)
+  const rows = documentTableFragmentRows(active), selection = select(active)
+  assert.ok(rows[0].row > 0)
+  assert.deepEqual(selection.tableSelection.range, { startRow: rows[0].row, endRow: rows.at(-1).row, startColumn: 0, endColumn: 1 })
+  assert.equal(select(bodies.at(-1)).tableSelection.kind, 'range')
+  const hit = hitTestDocumentTable(layout, active.x + 5, active.y + 5)
+  const another = { ...active, column: active.column + 1, x: active.x + active.width }
+  assert.equal(documentTableCornerSelection(model, selection, 'end', { ...hit, fragment: another }, key), undefined)
+  assert.equal(documentTableCornerSelection(model, selection, 'end', { ...hit, fragment: bodies[0] }, key), undefined)
+  assert.equal(documentTableCornerSelection(model, selection, 'end', hit, key).tableSelection.kind, 'cell')
+  const second = { ...hit.cell, column: another.column, x: another.x }
+  const cellSelection = documentTableSelectionAtHit(model, hit, selection)
+  assert.equal(documentTableSelectionFocusCell({ ...layout, cells: [second, hit.cell] }, cellSelection, undefined, active), hit.cell)
+  assert.equal(documentTableTouchSlice([active, another], documentTableTouchKey(another)).x, another.x)
+})
+
+test('split rows use the visible strip height and a one-cell continuation is a cell', () => {
+  const model = documentWith([tableBlock('table', 3, 1)])
+  const strip = { tableId: 'table', page: 1, depth: 0, x: 10, y: 30, width: 100, height: 26, columnWidths: [100],
+    rows: [{ id: 'table-row-1', row: 1, y: 10, height: 80 }], continuedBefore: true, continuedAfter: true }
+  const key = documentTableTouchKey(strip), active = documentTableTouchSlice([strip], key)
+  const view = documentTableTouchSelection(model, [strip], key, {}).tableSelection
+  assert.equal(view.kind, 'cell')
+  const frame = documentTableSelectionFrame(active, view, { x: 0, y: 0, width: 300, height: 200 })
+  assert.deepEqual(frame.handles, [{ corner: 'start', x: 10, y: 30 }, { corner: 'end', x: 110, y: 56 }])
+})
+
+test('mobile corner normalization expands merged owners before promoting a complete table', () => {
+  const block = tableBlock('table', 2, 2), table = tableForBlock(block)
+  table.rows[1].cells[0].colSpan = 2
+  table.rows[1].cells.pop()
+  const model = documentWith([block]), layout = layoutDocument(model, measurer)
+  const [first, , merged] = layout.cells
+  const hit = cell => hitTestDocumentTable(layout, cell.x + 1, cell.y + 1)
+  const initial = documentTableSelectionAtHit(model, hit(first))
+  const result = documentTableCornerSelection(model, initial, 'end', hit(merged))
+  assert.equal(result.tableSelection.kind, 'table')
+  assert.equal(documentTableSelectionAtHit(model, hit(merged)).tableSelection.kind, 'cell')
+})
+
+test('a physical header replica owns structural taps but never redirects a text caret to the original', () => {
+  const { model, layout, fragments, select } = touchPages()
+  const header = fragments.find(item => item.repeatedHeader)
+  const point = { x: header.x + 40, y: header.y + 12 }
+  const hit = hitTestDocumentTable(layout, point.x, point.y)
+  const selection = documentTableSelectionAtHit(model, hit, select(header))
+  assert.equal(selection.tableSelection.kind, 'cell')
+  assert.equal(selection.focus.pageAffinity, header.page)
+  assert.equal(selection.focus.cellBlockId, 'table-p-0-0')
+  assert.equal(documentTableTouchCaret(layout, hit, point), undefined)
+  const original = layout.cells.find(cell => !cell.repeatedHeader && cell.cellId === hit.cell.cellId)
+  const here = { x: original.x + 40, y: original.y + 12 }
+  assert.equal(documentTableTouchCaret(layout, hitTestDocumentTable(layout, here.x, here.y), here).pageAffinity, original.page)
+  const tap = { tableId: 'table', row: 0, column: 0, cellId: original.cellId, time: 10 }
+  assert.equal(documentTableTapAction('table', tap, { ...tap, cellId: 'replica', time: 460 }), 'edit')
+  assert.equal(documentTableTapAction('table', tap, { ...tap, row: 1, time: 11 }), 'cell')
+})
+
+test('blank padding keeps the original empty paragraph and cannot fall through to a neighboring owner', () => {
+  const block = tableBlock('table', 1, 2), table = tableForBlock(block)
+  table.rows[0].cells[0].blocks = [paragraph('empty', '')]
+  table.rows[0].height = 90
+  table.rows[0].heightRule = 'exact'
+  const model = documentWith([block]), before = copy(model), layout = layoutDocument(model, measurer)
+  const cell = layout.cells[0], point = { x: cell.x + cell.width - 1, y: cell.y + cell.height - 1 }
+  const hit = hitTestDocumentTable(layout, point.x, point.y)
+  const caret = documentTableTouchCaret(layout, hit, point)
+  assert.equal(caret.cellBlockId, 'empty')
+  assert.equal(caret.offset, 0)
+  assert.ok(caretRect(layout, caret))
+  const blank = layout.lines.find(line => line.tableCellId === cell.cellId)
+  const peers = layout.lines.filter(line => line !== blank)
+  const withLines = lines => ({ ...layout, lines, pageContent: [{ ...layout.pageContent[0], lines }] })
+  assert.equal(documentTableTouchCaret(withLines([{ ...blank, width: 0, glyphs: [] }, ...peers]), hit, point).offset, 0)
+  assert.equal(documentTableTouchCaret(withLines(peers), hit, point), undefined)
+  assert.equal(documentTableTouchCaret(withLines([{ ...blank, column: 10 }, ...peers]), hit, point), undefined)
+  assert.equal(documentTableTouchCaret(withLines([{ ...blank, clip: { ...blank.clip, width: 0 } }, ...peers]), hit, point), undefined)
+  assert.equal(documentTableTouchCaret(layout, hit, { ...point, x: cell.x + cell.width }), undefined)
+  assert.deepEqual(model, before)
+})
+
+test('touch capture keeps a repeated header structural and switches to addressable continuation text on the next cell pair', () => {
+  const { model, layout, fragments } = touchPages(), before = copy(model)
+  const header = fragments.find(item => item.repeatedHeader), key = documentTableTouchKey(header)
+  const body = fragments.find(item => !item.repeatedHeader && item.page === header.page)
+  const actions = []
+  let focus, activeKey
+  const element = { setPointerCapture() {}, hasPointerCapture: () => false }
+  const controller = createDocumentTableTouchController({ element: () => element, enabled: () => true, model: () => model,
+    layout: () => layout, viewport: () => ({ width: 400, height: 400, zoom: 100 }), origin: () => ({ x: 0, y: -header.y + 20 }),
+    permission: () => ({ documentId: model.id, userId: 'local' }), selection: () => actions.at(-1)?.selection ?? {},
+    publish: (selection, editing) => actions.push({ selection, editing }), focusedTable: () => focus,
+    setFocusedTable(id, slice) { focus = id; activeKey = slice }, syncScroll() {} })
+  const tap = fragment => {
+    const point = { x: fragment.x + 50, y: fragment.y + 12 }
+    const event = { pointerType: 'touch', pointerId: 1, clientX: point.x, clientY: point.y - header.y + 20, preventDefault() {} }
+    assert.equal(controller.begin(event, point, hitTestDocumentTable(layout, point.x, point.y)), true)
+    controller.end({ ...event, type: 'pointerup' })
+    controller.selectionChanged()
+    return actions.at(-1)
+  }
+  assert.equal(tap(header).selection.tableSelection.kind, 'range')
+  assert.equal(activeKey, key)
+  assert.equal(tap(header).selection.tableSelection.kind, 'cell')
+  assert.equal(tap(header).editing, false)
+  assert.equal(actions.at(-1).selection.tableSelection.pageAffinity, header.page)
+  assert.equal(activeKey, key)
+  const row = documentTableFragmentRows(body)[0].row
+  assert.equal(tap(body).selection.tableSelection.range.startRow, row)
+  const edit = tap(body)
+  assert.equal(edit.editing, true)
+  assert.equal(edit.selection.focus.cellBlockId, `table-p-${row}-0`)
+  assert.equal(edit.selection.focus.pageAffinity, body.page)
+  assert.equal(activeKey, undefined)
+  assert.deepEqual(model, before)
+})
+
+test('same-line blank space wins over a much closer glyph on a different line in the same owner', () => {
+  const block = tableBlock('table', 1, 1), table = tableForBlock(block)
+  table.columnWidths = [180]
+  table.rows[0].cells[0].blocks = [paragraph('short', 'a'), paragraph('long', 'abcdefghijklmnop')]
+  const layout = layoutDocument(documentWith([block]), measurer), [short, long] = layout.lines
+  const point = { x: long.glyphs.at(-1).x, y: short.y + short.height - 1 }
+  const hit = hitTestDocumentTable(layout, point.x, point.y)
+  assert.equal(documentTableTouchCaret(layout, hit, point).cellBlockId, 'short')
+  assert.equal(documentTableTouchCaret(layout, hit, point).offset, 1)
+  assert.equal(documentTableTouchCaret(layout, hit, { ...point, y: long.y + 1 }).cellBlockId, 'long')
 })

@@ -152,11 +152,13 @@ export function documentTableSelectionAtHit(model: DocumentModel, hit: DocumentT
 
 /** Prefer the actual logical focus cell, then the selected cells on its derived page. */
 export function documentTableSelectionFocusCell(layout: DocumentLayout, selection: DocumentSelection,
-  focus?: { row: number; column: number }): LayoutCell | undefined {
+  focus?: { row: number; column: number }, active?: LayoutTableFragment): LayoutCell | undefined {
   const view = selection.tableSelection
   if (!view) return undefined
   const row = focus?.row ?? view.range.endRow, column = focus?.column ?? view.range.endColumn
   const cells = layout.cells.filter(cell => cell.tableId === view.tableId && cell.row !== undefined && cell.columnIndex !== undefined
+    && (!active || cell.page === active.page && cell.column === active.column && cell.sectionId === active.sectionId
+      && cell.sectionFragment === active.sectionFragment && (cell.depth ?? 0) === active.depth)
     && cell.row <= view.range.endRow && cell.row + (cell.rowSpan ?? 1) > view.range.startRow
     && cell.columnIndex <= view.range.endColumn && cell.columnIndex + (cell.colSpan ?? 1) > view.range.startColumn
     && documentTableVisibleRect(cell).height > 0 && documentTableVisibleRect(cell).width > 0)

@@ -75,28 +75,82 @@ function insert(page: StructuredPage, options: PdfPageElementPlacement, body: Pd
   return inserted
 }
 
-export abstract class FPdfEditableElement<Data extends PdfContentObject> {
-  protected readonly page: StructuredPage
-  private readonly id: string
-  constructor(page: StructuredPage, id: string) { this.page = page; this.id = id }
-  getId(): string { return this.id }
-  abstract getData(): Readonly<Data>
+export interface PdfElementTransform {
+  readonly left: number
+  readonly top: number
+  readonly width: number
+  readonly height: number
+  readonly rotation: number
+  readonly flipX: boolean
+  readonly flipY: boolean
+}
 
-  getTransform(): Readonly<{ left: number; top: number; width: number; height: number; rotation: number }> {
-    const { bounds: [left, top, right, bottom], angle } = this.getData()
-    const [width, height] = pdfElementPageSize(this.page)
-    return Object.freeze({ left: left * width, top: top * height, width: (right - left) * width, height: (bottom - top) * height, rotation: angle })
+export type PdfElementTransformInput = Omit<PdfElementTransform, 'flipX' | 'flipY'> & Partial<Pick<PdfElementTransform, 'flipX' | 'flipY'>>
+type TransformPage = Pick<StructuredPage, 'getGeometry' | 'getContentObjects' | 'updateContentObject'> & Partial<Pick<StructuredPage, 'moveContentObject'>>
+
+export function pdfTransformSnapshot(page: Pick<TransformPage, 'getGeometry'>, object: PdfContentObject): PdfElementTransform {
+  const { bounds: [left, top, right, bottom], angle, flipX, flipY } = object
+  const [width, height] = pdfElementPageSize(page)
+  return Object.freeze({ left: left * width, top: top * height, width: (right - left) * width,
+    height: (bottom - top) * height, rotation: angle, flipX, flipY: flipY ?? false })
+}
+
+/** Validate and snapshot the entire request before dispatching one content edit.
+ * Keep unchanged fractional bounds intact across point conversions. */
+export function pdfTransformPatch(page: Pick<TransformPage, 'getGeometry'>, object: PdfContentObject, input: PdfElementTransformInput) {
+  const before = pdfTransformSnapshot(page, object)
+  const { left, top, width, height, rotation, flipX = before.flipX, flipY = before.flipY } = input
+  if (![left, top, width, height, rotation].every(Number.isFinite) || typeof flipX !== 'boolean' || typeof flipY !== 'boolean'
+    || (object.kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0)) {
+    throw new RangeError('Invalid PDF element transform.')
   }
+  const patch: Partial<PdfContentObjectInput> = {}
+  if (left !== before.left || top !== before.top || width !== before.width || height !== before.height) {
+    const [w, h] = pdfElementPageSize(page)
+    patch.bounds = [left / w, top / h, (left + width) / w, (top + height) / h]
+  }
+  const angle = ((rotation % 360) + 360) % 360
+  if (angle !== before.rotation) patch.angle = angle
+  if (flipX !== before.flipX) patch.flipX = flipX
+  if (flipY !== before.flipY) patch.flipY = flipY
+  return patch
+}
 
-  setPosition(left: number, top: number): this { return this.change({ bounds: projectedPdfElementBounds(this.page, { ...this.getTransform(), left, top }, 1) }) }
-  setSize(width: number, height: number): this { return this.change({ bounds: projectedPdfElementBounds(this.page, { ...this.getTransform(), width, height }, 1) }) }
-  setRotation(angle: number): this { return this.change({ angle }) }
-  setDirection(direction: PdfContentObject['direction']): this { return this.change({ direction }) }
+export abstract class FPdfTransformable<Page extends TransformPage> {
+  protected readonly page: Page
+  protected readonly id: string
+  constructor(page: Page, id: string) { this.page = page; this.id = id }
+  getId(): string { return this.id }
+  protected abstract currentObject(): Readonly<PdfContentObject>
+  getTransform(): PdfElementTransform { return pdfTransformSnapshot(this.page, this.currentObject()) }
+  setTransform(transform: PdfElementTransformInput): this {
+    const object = this.currentObject(), fingerprint = JSON.stringify(object)
+    const patch = pdfTransformPatch(this.page, object, transform)
+    if (JSON.stringify(this.currentObject()) !== fingerprint) throw new Error('PDF content changed while preparing the transform.')
+    if (Object.keys(patch).length && !this.page.updateContentObject(this.id, patch)) throw new Error('PDF transform was not accepted.')
+    return this
+  }
+  setPosition(left: number, top: number): this { return this.setTransform({ ...this.getTransform(), left, top }) }
+  setSize(width: number, height: number): this { return this.setTransform({ ...this.getTransform(), width, height }) }
+  setRotation(rotation: number): this { return this.setTransform({ ...this.getTransform(), rotation }) }
   bringForward(): this { return this.move((index, count) => Math.min(index + 1, count - 1)) }
   bringToFront(): this { return this.move((_index, count) => count - 1) }
   sendBackward(): this { return this.move(index => Math.max(index - 1, 0)) }
   sendToBack(): this { return this.move(() => 0) }
 
+  private move(destination: (index: number, count: number) => number): this {
+    this.currentObject()
+    const objects = this.page.getContentObjects(), index = objects.findIndex(object => object.id === this.id)
+    const target = destination(index, objects.length)
+    if (target !== index && !this.page.moveContentObject?.(this.id, target)) throw new Error('PDF content reorder was not accepted.')
+    return this
+  }
+}
+
+export abstract class FPdfEditableElement<Data extends PdfContentObject> extends FPdfTransformable<StructuredPage> {
+  abstract getData(): Readonly<Data>
+  protected currentObject(): Readonly<Data> { return this.getData() }
+  setDirection(direction: PdfContentObject['direction']): this { return this.change({ direction }) }
   remove(): void {
     this.getData()
     if (!this.page.removeContentObject(this.id)) throw new Error('PDF content removal was not accepted.')
@@ -117,12 +171,25 @@ export abstract class FPdfEditableElement<Data extends PdfContentObject> {
     return this
   }
 
-  private move(destination: (index: number, count: number) => number): this {
-    this.getData()
-    const objects = this.page.getContentObjects(), index = objects.findIndex(object => object.id === this.id)
-    const target = destination(index, objects.length)
-    if (target !== index && !this.page.moveContentObject(this.id, target)) throw new Error('PDF content reorder was not accepted.')
-    return this
+
+}
+
+export type PdfShapeKind = 'rectangle' | 'line' | 'ellipse'
+
+/** Live handle for the project's native vector primitives. Charts own a
+ * rectangle carrier but expose a chart handle and must never enter this list. */
+export class FPdfShape extends FPdfTransformable<StructuredPage> {
+  constructor(page: StructuredPage, id: string, private readonly kind: PdfShapeKind) { super(page, id) }
+  getType(): PdfShapeKind { return this.kind }
+  protected currentObject(): Readonly<PdfContentObject> {
+    const shape = this.page.getContentObjects().find(item => item.id === this.id && item.kind === this.kind && !item.chart)
+    if (!shape) throw new Error('PDF shape no longer exists.')
+    return shape
+  }
+  getData(): Readonly<PdfContentObject> { return structuredClone(this.currentObject()) }
+  remove(): void {
+    this.currentObject()
+    if (!this.page.removeContentObject(this.id)) throw new Error('PDF shape removal was not accepted.')
   }
 }
 

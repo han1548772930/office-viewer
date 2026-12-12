@@ -8,7 +8,9 @@ import { caretRect, documentStoryCaretRect, type DocumentLayout, type LayoutStor
 import { codeBlockData, tokenizeCode, type CodeToken, type CodeTokenKind, type DocumentCodeBlockData } from '../code-blocks/code-blocks.ts'
 import { documentTocHighlightLayout } from '../toc/document-toc-layout'
 import { appendDocumentTableCell } from './document-table-scene'
-import { documentTableCellsInRange, documentTableGrid, expandDocumentTableRange } from '../model/document-table-grid'
+import { documentTableGrid, expandDocumentTableRange } from '../model/document-table-grid'
+import { documentTableDisplayFragments } from '../layout/document-table-touch-slice'
+import { documentTableSelectionFrame } from '../layout/document-table-touch'
 import type { DocumentTableGesturePreview } from '../layout/document-table-interaction'
 import { documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -66,7 +68,7 @@ export interface DocumentSceneOptions { remotePresence?: readonly OfficePresence
 export interface DocumentSceneOptions {drawingHandles?:boolean;drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentSceneOptions { drawingControls?: ReadonlyMap<string,DocumentShapeCanvasTransformer> }
 export interface DocumentSceneOptions { imageSelectionKey?: string }
-export interface DocumentSceneOptions { tableDeleteHeaders?: readonly LayoutRect[] }
+export interface DocumentSceneOptions { tableDeleteHeaders?: readonly LayoutRect[]; mobileFocusedTableId?: string; mobileTableSliceKey?: string }
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
@@ -186,9 +188,10 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   // Univer v1.6.0 Documents._drawBorder snaps traditional table ink in the viewport, not its layout.
   const snapTableBorders = editor !== undefined && documentUsesTraditionalPagination(model)
   const tableBlock = tableView && findDocumentBlock(selectionModel, tableView.tableId), table = tableBlock && tableForBlock(tableBlock)
-  let selectedCells = new Set<string>()
-  if (table && tableView) {
-    try { const grid = documentTableGrid(table); selectedCells = new Set(documentTableCellsInRange(grid, expandDocumentTableRange(grid, tableView.range)).map(owner => owner.cell.id)) } catch { /* Stale derived input has no body highlight. */ }
+  let structuralView: typeof tableView
+  if (table && tableView && !editor?.tableGesture) {
+    try { structuralView = { ...tableView, range: expandDocumentTableRange(documentTableGrid(table), tableView.range) } }
+    catch { /* A stale structural selection has no overlay. */ }
   }
   for (const pageIndex of visiblePages) {
     const page = layout.pages[pageIndex]!
@@ -242,11 +245,6 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         background.item.clip ? rect(background.item.clip) : undefined, snapTableBorders)
       else appendDocumentContainerDecoration(commands, background.item, rect(background.item), background.item.clip
         ? intersectRect(rect(layout.pages[pageIndex]!), rect(background.item.clip)) : rect(layout.pages[pageIndex]!), scale)
-    }
-    for (const cell of content.cells) {
-      if (cell.tableId !== tableView?.tableId || !cell.cellId || !selectedCells.has(cell.cellId) || !visible(cell)) continue
-      const clip = cell.clip ? intersectRect(rect(layout.pages[pageIndex]!), rect(cell.clip)) : rect(layout.pages[pageIndex]!)
-      commands.push({ kind: 'rect', ...rect(cell), fill: `rgba(${primary}, ${options.focused ? 0.16 : 0.10})`, stroke: `rgba(${primary}, 0.65)`, strokeWidth: Math.max(1, scale), pixelSnap: true, clip })
     }
     for (const divider of content.dividers) {
       if (!visible(divider) || divider.height <= 0 || divider.width <= 0) continue
@@ -470,7 +468,28 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const selected = editor.shapeSelection
     appendDrawingOutline(shapePreview?.key === selected.key ? shapePreview.geometry : selected.geometry, editor.shapeHandles === true, 'shape:'+selected.shape.id)
   }
-  if (editor?.focused && editor.caretVisible && !story && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
+  if (structuralView) {
+    const windowRect = { x: -pageOffsetX / scale, y: -pageOffsetY / scale, width: viewport.width / scale, height: viewport.height / scale }
+    const mobileKey = editor?.mobileFocusedTableId === structuralView.tableId ? editor.mobileTableSliceKey : undefined
+    for (const fragment of documentTableDisplayFragments(selectionLayout.tableFragments ?? [], mobileKey, structuralView)) {
+      if (fragment.tableId !== structuralView.tableId || !visiblePages.has(fragment.page) || !visible(fragment)) continue
+      const bounds = intersectRect(windowRect, layout.pages[fragment.page]!)
+      const frame = documentTableSelectionFrame(fragment, structuralView, bounds)
+      if (!frame) continue
+      commands.push({ kind: 'rect', ...rect(frame.bounds), fill: `rgba(${primary}, 0.07)`, stroke: primaryColor, strokeWidth: 1, pixelSnap: true })
+      if (editor?.mobileFocusedTableId !== structuralView.tableId) continue
+      // Both editor backends consume polygons. Keep the five-pixel radius in
+      // screen space and the corner center at the original document point.
+      for (const handle of frame.handles) {
+        const cx = x(handle.x), cy = y(handle.y)
+        commands.push({ kind: 'polygon', fill: primaryColor, points: Array.from({ length: 24 }, (_, i) => {
+          const angle = i * Math.PI / 12
+          return { x: cx + Math.cos(angle) * 5, y: cy + Math.sin(angle) * 5 }
+        }) })
+      }
+    }
+  }
+  if (editor?.focused && editor.caretVisible && !story && !tableView && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
     const caret = caretRect(selectionLayout, editor.selection.focus)
     if (caret && visible(caret)) (editor.caretCommands ?? commands).push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor))
   }

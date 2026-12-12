@@ -94,7 +94,8 @@ export function usePdfObjectPointer(options: {
     const dx = owner.point.x - owner.origin.x, dy = owner.point.y - owner.origin.y
     if (owner.object) {
       if (!owner.transformable || options.transformLocked() || Math.hypot(dx * owner.width, dy * owner.height) < 3) return undefined
-      const { kind, bounds, angle, flipX } = owner.object
+      const { kind, bounds, angle, basisRotation } = owner.object
+      const flipX = kind === 'line' ? (owner.object.flipX !== !!owner.object.flipY) !== (Math.abs(owner.rotation - basisRotation) % 180 === 90) : owner.object.flipX
       if (owner.handle === 'rotate') return { kind, bounds, angle: rotatedObjectAngle(bounds, owner.origin, owner.point, owner.width, owner.height, angle), flipX, moving: true }
       return { kind, bounds: movedObjectBounds(bounds, dx, dy, owner.width, owner.height, owner.handle, angle,
         { keepRatio: true, minimumWidth: 20 / owner.pageWidth, minimumHeight: 20 / owner.pageHeight }), angle, flipX, moving: true }

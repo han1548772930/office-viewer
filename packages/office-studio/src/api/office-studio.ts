@@ -1,6 +1,7 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { captureOfficeHistoryCommandTarget, registerOfficeHistoryCommands } from './office-history-commands.ts'
 import { captureSheetActivationTarget, registerSheetActivationCommands } from './sheet-activation-commands.ts'
+import { captureSheetHyperlinkUiCommandTarget } from './sheet-hyperlink-ui-commands.ts'
 import { captureSheetTabUiCommandTarget, clearSheetTabUiHosts, isSheetTabUiCommand, registerSheetTabUiCommands } from './sheet-tab-ui-commands.ts'
 import { captureSheetPivotChartUiCommandTarget, clearSheetPivotChartUiHosts, isSheetPivotChartUiCommand,
   registerSheetPivotChartUiCommands } from './sheet-pivot-chart-ui-commands.ts'
@@ -413,7 +414,13 @@ export interface OfficeStudioOptions {
   writerFactory?: OfficeWriterFactory
   signatureFactory?: OfficeSignatureFactory
   /** Configure a PDF viewer for this instance. PDF editing is enabled by default. */
-  pdfEditor?: { readonly enabled?: boolean }
+  pdfEditor?: {
+    readonly enabled?: boolean
+    /** Module URL or host-owned dedicated Worker implementing the studio PDF native protocol. */
+    readonly thumbnailWorkerURL?: string | URL | Worker
+    /** Use the mobile page drawer and touch selection instead of the desktop rail. */
+    readonly mobilePagePanel?: boolean
+  }
   pdfOcrFactory?: PdfOcrServiceFactory
   auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
@@ -508,6 +515,14 @@ export class OfficeStudio {
   readonly signatureTrustedCertificates: readonly Uint8Array[]
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
   private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
+  private readonly instanceThumbnailWorker?: string | Worker
+  get pdfThumbnailWorkerURL(): string | Worker | undefined {
+    return this.authority === this ? this.instanceThumbnailWorker : this.authority.pdfThumbnailWorkerURL
+  }
+  private readonly instanceMobilePagePanel: boolean
+  get pdfMobilePagePanel(): boolean {
+    return this.authority === this ? this.instanceMobilePagePanel : this.authority.pdfMobilePagePanel
+  }
   private readonly instancePdfEditorEnabled: boolean
   get pdfEditorEnabled(): boolean {
     return this.authority === this ? this.instancePdfEditorEnabled : this.authority.pdfEditorEnabled
@@ -613,6 +628,20 @@ export class OfficeStudio {
     const pdfEditorEnabled = options.pdfEditor?.enabled
     if (pdfEditorEnabled !== undefined && typeof pdfEditorEnabled !== 'boolean') throw new TypeError('Invalid PDF editor configuration.')
     this.instancePdfEditorEnabled = pdfEditorEnabled ?? true
+    const mobilePagePanel = options.pdfEditor?.mobilePagePanel
+    if (mobilePagePanel !== undefined && typeof mobilePagePanel !== 'boolean') throw new TypeError('Invalid PDF page panel configuration.')
+    this.instanceMobilePagePanel = mobilePagePanel ?? false
+    const thumbnailWorker = options.pdfEditor?.thumbnailWorkerURL
+    if (typeof thumbnailWorker === 'string' || thumbnailWorker instanceof URL) {
+      if (!String(thumbnailWorker).trim()) throw new TypeError('Invalid PDF thumbnail worker URL.')
+      this.instanceThumbnailWorker = new URL(thumbnailWorker, globalThis.document?.baseURI || globalThis.location?.href || import.meta.url).href
+    } else if (thumbnailWorker !== undefined) {
+      if (!thumbnailWorker || typeof thumbnailWorker.postMessage !== 'function' || typeof thumbnailWorker.addEventListener !== 'function'
+        || typeof thumbnailWorker.removeEventListener !== 'function' || typeof thumbnailWorker.terminate !== 'function') {
+        throw new TypeError('Invalid PDF thumbnail worker.')
+      }
+      this.instanceThumbnailWorker = thumbnailWorker
+    }
     this.oleOptions = { ...options.ole }
     this.signatureTrustedCertificates = (options.signatureTrustedCertificates ?? []).map(certificate => certificate.slice())
     if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
@@ -5273,6 +5302,8 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    const hyperlinkUiTarget = captureSheetHyperlinkUiCommandTarget(this, commandId, params)
+    if (hyperlinkUiTarget) return hyperlinkUiTarget
     const pivotTableUiTarget = captureSheetPivotTableUiCommandTarget(this, commandId, params)
     if (pivotTableUiTarget) return pivotTableUiTarget
     const pivotChartUiTarget = captureSheetPivotChartUiCommandTarget(this, commandId, params)

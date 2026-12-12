@@ -1171,18 +1171,20 @@ impl ObjectPlacement {
         let (sin, cos) = spec.angle.rem_euclid(360.0).to_radians().sin_cos();
         let [mut a, mut b] = vector(cos, sin);
         let [mut c, mut d] = vector(sin, -cos);
-        // Image crop and clipping remain in the same local space. Reflect the
-        // native Form placement about its center without rewriting image bytes.
-        // Line flip_x retains its existing endpoint meaning in paint_shape.
-        if spec.kind == PdfContentObjectKind::Image {
-            if spec.flip_x {
-                a = -a;
-                b = -b;
-            }
-            if spec.flip_y {
-                c = -c;
-                d = -d;
-            }
+        // Reflect in authored coordinates before rotation. Line and divider
+        // painters already reverse endpoints for flip_x (including dash origin).
+        if spec.flip_x
+            && !matches!(
+                spec.kind,
+                PdfContentObjectKind::Line | PdfContentObjectKind::Divider
+            )
+        {
+            a = -a;
+            b = -b;
+        }
+        if spec.flip_y {
+            c = -c;
+            d = -d;
         }
         let e = center[0] - a * width / 2.0 - c * height / 2.0;
         let f = center[1] - b * width / 2.0 - d * height / 2.0;
@@ -3139,6 +3141,35 @@ mod tests {
             "AA",
             "the table cell writes native text within its clipped region"
         );
+    }
+
+    #[test]
+    fn reflected_form_axes_preserve_center_and_endpoint_direction() {
+        let Fixture { document, pages, .. } = fixture();
+        for page in pages {
+            let mut text = spec("text", PdfContentObjectKind::Text);
+            text.angle = 37.0;
+            let placement = super::ObjectPlacement::new(&document, page, &text).unwrap();
+            let [a, b, c, d, e, f] = placement.matrix;
+            let (w, h) = (placement.width, placement.height);
+            for (x, y) in [(true, false), (false, true), (true, true)] {
+                text.flip_x = x;
+                text.flip_y = y;
+                let reflected = super::ObjectPlacement::new(&document, page, &text).unwrap();
+                let [ra, rb, rc, rd, re, rf] = reflected.matrix;
+                assert_eq!([ra, rb], if x { [-a, -b] } else { [a, b] });
+                assert_eq!([rc, rd], if y { [-c, -d] } else { [c, d] });
+                assert!((re - e + ((ra - a) * w + (rc - c) * h) / 2.0).abs() < 1e-9);
+                assert!((rf - f + ((rb - b) * w + (rd - d) * h) / 2.0).abs() < 1e-9);
+            }
+            for kind in [PdfContentObjectKind::Line, PdfContentObjectKind::Divider] {
+                let mut line = spec("line", kind);
+                let base = super::ObjectPlacement::new(&document, page, &line).unwrap();
+                line.flip_x = true;
+                let reversed = super::ObjectPlacement::new(&document, page, &line).unwrap();
+                assert_eq!(base.matrix, reversed.matrix);
+            }
+        }
     }
 
     #[test]

@@ -12,9 +12,9 @@ export function pdfThumbnailSelection(pages: readonly PdfPage[], previous: Reado
 
 /** Reconcile only when the active page or document order changes, preserving a
  * deliberate Ctrl deselection until that next change (pdfs-ui 1.6.3 tf). */
-export function reconcilePdfThumbnailSelection(pages: readonly PdfPage[], previous: ReadonlySet<string>, anchor: string, currentId: string) {
+export function reconcilePdfThumbnailSelection(pages: readonly PdfPage[], previous: ReadonlySet<string>, anchor: string, currentId: string, selecting = false) {
   const ids = pages.filter(page => previous.has(page.id)).map(page => page.id)
-  if (!ids.length && pages.some(page => page.id === currentId)) ids.push(currentId)
+  if (!selecting && !ids.length && pages.some(page => page.id === currentId)) ids.push(currentId)
   return { ids: new Set(ids), anchor: pages.some(page => page.id === anchor) ? anchor : ids.at(-1) ?? '' }
 }
 
@@ -43,4 +43,30 @@ export function dropPdfPageSelection(pages: readonly PdfPage[], selected: Readon
   if (target < 0 || moved.length !== selected.size) return
   remaining.splice(target + Number(after), 0, ...moved)
   return remaining.some((id, i) => pages[i]?.id !== id) ? remaining : undefined
+}
+
+export const PDF_THUMBNAIL_ROW_HEIGHT = 210
+
+/** Sidebar scroll is independent of the document. Only reveal the active row
+ * on a navigation, order or viewport-size change, never on manual scrolling. */
+export function pdfThumbnailReveal(count: number, index: number, scrollTop: number, height: number): number {
+  if (!count) return 0
+  const row = PDF_THUMBNAIL_ROW_HEIGHT
+  const viewport = Math.max(0, height)
+  const max = Math.max(0, count * row - viewport)
+  const offset = Math.max(0, Math.min(scrollTop, max))
+  const top = Math.max(0, Math.min(index, count - 1)) * row
+  if (top < offset) return top
+  return Math.min(max, Math.max(offset, top + row - viewport))
+}
+
+/** The end indices are exclusive. Keep the visible and preload bands separate. */
+export function pdfThumbnailWindow(count: number, scrollTop: number, height: number) {
+  const row = PDF_THUMBNAIL_ROW_HEIGHT
+  const viewport = Math.max(row, height)
+  const max = Math.max(0, count * row - viewport)
+  const offset = Number.isFinite(scrollTop) ? Math.min(max, Math.max(0, scrollTop)) : max
+  const visibleStart = Math.floor(offset / row)
+  const visibleEnd = Math.min(count, Math.ceil((offset + viewport) / row))
+  return { visibleStart, visibleEnd, start: Math.max(0, visibleStart - 3), end: Math.min(count, visibleEnd + 3) }
 }

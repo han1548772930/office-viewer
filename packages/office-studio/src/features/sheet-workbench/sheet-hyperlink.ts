@@ -8,6 +8,53 @@ import { parseFormula } from '../formula/formula-parser.ts'
 export const SET_SHEET_HYPERLINK_COMMAND = 'sheet.command.set-cell-hyperlink'
 export const REMOVE_SHEET_HYPERLINK_COMMAND = 'sheet.command.remove-cell-hyperlink'
 
+export const SHEET_HYPERLINK_OPERATIONS = {
+  insert: 'sheet.operation.insert-hyperlink', open: 'sheet.operation.open-cell-hyperlink',
+  copy: 'sheet.operation.copy-cell-hyperlink',
+} as const
+
+export interface SheetHyperlinkRequest {
+  unitId?: string; sheetId: string; key: string; expectedUserId: string
+  expectedRevision?: number; expectedHistoryGeneration?: number
+}
+export interface SheetHyperlinkHit {
+  key: string; target: string; offset?: number; linkId?: string; tooltip?: string; display: string
+}
+export interface SheetHyperlinkAccess {
+  insert: boolean; remove: boolean; copy: boolean; valid: boolean; open: boolean
+}
+
+/** Fixed Univer navigation selects a range only when the hyperlink carries one. */
+export function sheetHyperlinkTargetIncludesSelection(target: string): boolean {
+  if (!target.startsWith('#')) return false
+  const query = target.slice(1)
+  if (query.includes('=')) {
+    const params = new URLSearchParams(query)
+    return params.has('range') || params.has('rangeid')
+  }
+  return query.includes('!')
+}
+
+/** Resolve the exact rich range again before acting. Adjacent runs can share a URL. */
+export function sheetHyperlinkHitSpan(hit: SheetHyperlinkHit, text: string, runs: ReadonlyArray<Record<string, unknown>> | null | undefined): SheetHyperlinkSpan | undefined {
+  const offset = hit.offset
+  if (offset === undefined) return undefined
+  const link = sheetRichTextHyperlinks(runs, text).find(item => item.start <= offset && offset < item.end)
+  if (!link || link.id !== hit.linkId || link.target !== hit.target || link.display !== hit.display) return undefined
+  return { start: link.start, end: link.end, expectedText: text, linkId: link.id }
+}
+
+/** CellLinkPopup uses the host location for an internal sheet fragment. */
+export function sheetHyperlinkCopyText(target: string, location: string): string | undefined {
+  if (!target.startsWith('#')) return normalizeExternalSheetHyperlink(target)
+  if (target.length === 1) return undefined
+  try {
+    const url = new URL(location)
+    url.hash = target.slice(1)
+    return url.href
+  } catch { return undefined }
+}
+
 // InsertLinkShortcut in sheets-hyper-link-ui binds K with CTRL_COMMAND only.
 export function isSheetHyperlinkShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey' | 'isComposing' | 'keyCode' | 'defaultPrevented'>): boolean {
   return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && !event.altKey && !event.shiftKey

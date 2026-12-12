@@ -75,7 +75,7 @@ export interface PdfContentObjectInput {
   wrap?: boolean
   direction?: PdfContentDirection
   flipX?: boolean
-  /** Image reflection in its local vertical axis; omitted in older snapshots. */
+  /** Reflection in the authored vertical axis; omitted in older snapshots. */
   flipY?: boolean
   image?: PdfContentImage | null
   dividerStyle?: PdfDividerStrokeStyle

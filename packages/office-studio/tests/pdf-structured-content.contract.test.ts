@@ -576,7 +576,10 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(tableCellAtPoint(table, { x: .52, y: .65 }, 500, 300, 90)).toEqual({ row: 1, column: 1 })
     expect(tableCellAtPoint(table, { x: .82, y: .65 }, 500, 300, 90)).toEqual({ row: 0, column: 0 })
     expect(tableCellAtPoint(table, { x: .45, y: .65 }, 500, 300, 90)).toBeUndefined()
-    const turned = { ...table, angle: 37 }
+    const reflected = { ...table, flipX: true, flipY: true }
+    expect(tableCellAtPoint(reflected, { x: .52, y: .65 }, 500, 300, 90)).toEqual({ row: 0, column: 0 })
+    expect(tableCellAtPoint(reflected, { x: .88, y: .65 }, 500, 300, 90)).toEqual({ row: 1, column: 0 })
+    const turned = { ...reflected, angle: 37 }
     const frame = tableCellFrameCommands(turned, bounds, { row: 0, column: 1 }, 500, 300, 90, '#0af', 'transparent')[0]
     if (frame?.kind !== 'polygon') throw new Error('Expected an outline spanning the merged table cells')
     const middle = frame.points.reduce(({ x, y }, point) => ({ x: x + point.x / 2000, y: y + point.y / 1200 }), { x: 0, y: 0 })

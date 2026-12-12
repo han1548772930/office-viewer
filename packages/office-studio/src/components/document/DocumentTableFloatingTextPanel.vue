@@ -40,7 +40,8 @@ function verticalCommand(value: Vertical): DocumentTableCommand {
         </Button>
       </Tooltip>
     </div>
-    <Divider v-if="part !== 'vertical'" class="document-table-text-panel-divider" />
+    <slot v-if="part === 'text'" name="fonts" />
+    <Divider v-if="!part" class="document-table-text-panel-divider" />
     <div v-if="part !== 'vertical'" class="document-table-text-panel-row">
       <Tooltip v-for="button in horizontal" :key="button.value" :title="button.label" placement="bottom">
         <Button type="text" size="small" :aria-label="button.label" :aria-pressed="(align ?? 'left') === button.value"

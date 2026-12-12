@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
-import { canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, normalizeSheetHyperlinkTarget, parseSheetHyperlinkTarget, removeSheetCellHyperlink, setSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetHyperlinkCopyText, sheetHyperlinkHitSpan, canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, normalizeSheetHyperlinkTarget, parseSheetHyperlinkTarget, removeSheetCellHyperlink, setSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetRichTextHyperlinks } from '../src/features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { createSheetCellTextCommands, hitsSheetCellTextHyperlink } from '../src/rendering/spreadsheet/cell-text.ts'
 
@@ -189,4 +189,37 @@ test('cross-workbook links resolve only through an explicitly available target w
   assert.equal(normalizeSheetHyperlinkTarget(link, source, resolver), '#gid=other-sheet&range=B2&unitid=other-book')
   setSheetCellHyperlink(source, source.sheets[0], 0, 0, { target: link, display: 'Other report' }, resolver)
   assert.equal(source.sheets[0].cells['0:0'].hyperlink, '#gid=other-sheet&range=B2&unitid=other-book')
+})
+
+test('copy link keeps the embedding path and query and replaces only the internal fragment', () => {
+  const host = 'https://host.test/view?book=one#previous'
+  assert.equal(sheetHyperlinkCopyText('#gid=tab&range=B2', host), 'https://host.test/view?book=one#gid=tab&range=B2')
+  assert.equal(sheetHyperlinkCopyText('https://example.test/docs#part', host), 'https://example.test/docs#part')
+  assert.equal(sheetHyperlinkCopyText('mailto:team@example.test', host), 'mailto:team@example.test')
+  assert.equal(sheetHyperlinkCopyText('#gid=tab', 'bad base'), undefined)
+  for (const value of ['#', 'javascript:alert(1)', 'https://user:password@host.test/']) {
+    assert.equal(sheetHyperlinkCopyText(value, host), undefined)
+  }
+})
+
+test('a hover inside a styled link resolves all runs of that ID and cannot remove a sibling at the same URL', () => {
+  const sheet = createBlankWorkbook().sheets[0], text = 'onetwo', target = 'https://example.test/report'
+  const runs = [
+    { text: 'one', hyperlink: target, hyperlinkId: 'first' },
+    { text: 't', hyperlink: target, hyperlinkId: 'second', bold: true },
+    { text: 'wo', hyperlink: target, hyperlinkId: 'second', italic: true },
+  ]
+  sheet.cells['0:0'] = { ...createCell(0, 0, text), richText: runs }
+  const hit = { key: 'A1', target, display: 'two', offset: 5, linkId: 'second' }
+  const span = sheetHyperlinkHitSpan(hit, text, runs)
+  assert.deepEqual(span, { start: 3, end: 6, linkId: 'second', expectedText: text })
+  for (const patch of [{ offset: 2 }, { offset: 6 }, { offset: undefined }, { display: 'old' }, { linkId: 'first' }, { target: '#old' }]) {
+    assert.equal(sheetHyperlinkHitSpan({ ...hit, ...patch }, text, runs), undefined)
+  }
+  assert.equal(sheetHyperlinkHitSpan(hit, 'changed', runs), undefined)
+  removeSheetCellHyperlink(sheet, 0, 0, span)
+  const cell = sheet.cells['0:0']
+  assert.equal(cell.value, text)
+  assert.deepEqual(cell.richText, [runs[0], { text: 't', bold: true }, { text: 'wo', italic: true }])
+  assert.equal(sheetHyperlinkHitSpan(hit, text, cell.richText), undefined)
 })

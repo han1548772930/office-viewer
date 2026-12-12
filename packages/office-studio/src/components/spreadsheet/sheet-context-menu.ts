@@ -1,3 +1,4 @@
+import { SHEET_HYPERLINK_OPERATIONS, type SheetHyperlinkRequest } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import type { GridHit, GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { mergeSheetAxisIntervals } from '../../domain/sheet-axis-structure.ts'
 import { sheetBorderLabels } from '../../features/sheet-workbench/sheet-cell-border.ts'
@@ -53,6 +54,7 @@ export interface SheetContextMenuContext {
   pivotTableInsert?: { disabled: boolean; input: SheetPivotChartUiInput }
   canConvertText?: boolean
   hasHyperlink?: boolean
+  hyperlink?: { params: SheetHyperlinkRequest; openParams?: SheetHyperlinkRequest; disabled: boolean; addLabel: string; openLabel: string }
   cellNote?: { present: boolean; editable: boolean; visible?: boolean; locked?: SheetCellNoteMenuLocks;
     params: { key: string; unitId?: string; sheetId: string; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string } }
   cellThread?: { present: boolean; params: NonNullable<SheetContextMenuContext['cellNote']>['params'] }
@@ -183,9 +185,14 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     params: { sheetId: options.sheetId, showSaveDialog: true } }] : []
   if (hit.kind === 'cell' && options.contextImage) imageActions.push({ id: 'edit-cell-image', label: '图片属性', commandId: SHEET_IMAGE_COMMANDS.edit, icon: 'ImageIcon', disabled: options.canFormat === false,
     params: { sheetId: options.sheetId, imageId: options.contextImage.id, row: options.contextImage.row, column: options.contextImage.column } })
-  const linkActions: SheetContextMenuItem[] = hit.kind === 'cell' && options.hasHyperlink
-    ? [{ id: 'open-hyperlink', label: '打开超链接', commandId: 'sheet.operation.open-cell-hyperlink', params: { key: hit.key }, icon: 'LinkIcon', separatorBefore: true }]
-    : []
+  const linkActions: SheetContextMenuItem[] = []
+  if (hit.kind === 'cell') {
+    const link = options.hyperlink
+    if (link && !options.readOnly) linkActions.push({ id: 'insert-hyperlink', label: link.addLabel,
+      commandId: SHEET_HYPERLINK_OPERATIONS.insert, params: link.params, disabled: link.disabled, icon: 'LinkIcon', separatorBefore: true })
+    if (options.hasHyperlink) linkActions.push({ id: 'open-hyperlink', label: link?.openLabel ?? '打开超链接',
+      commandId: SHEET_HYPERLINK_OPERATIONS.open, params: link?.openParams ?? link?.params ?? { key: hit.key }, icon: 'LinkIcon', separatorBefore: !linkActions.length })
+  }
   const threadActions: SheetContextMenuItem[] = []
   if (hit.kind === 'cell' && options.cellThread) threadActions.push({ id: 'open-cell-thread',
     label: options.cellThread.present ? '查看评论' : '新建评论', commandId: SHEET_CELL_THREAD_COMMANDS.open,

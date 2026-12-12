@@ -53,7 +53,7 @@ function onEscape(event: KeyboardEvent) {
 </script>
 
 <template>
-  <section :id="id" ref="root" class="document-table-border-panel" role="group" aria-label="表格边框" @pointerdown.stop @keydown.esc="onEscape">
+  <section :id="id" ref="root" class="document-table-border-panel" :class="{ 'is-mobile': mobile }" role="group" aria-label="表格边框" @pointerdown.stop @keydown.esc="onEscape">
     <div class="document-table-border-presets">
       <Tooltip v-for="preset in presets" :key="preset" :title="DOCUMENT_TABLE_BORDER_LABELS[preset]" placement="bottom">
         <Button type="text" size="small" :aria-label="DOCUMENT_TABLE_BORDER_LABELS[preset]" :disabled="!commandState(presetCommand(preset)).available"
@@ -67,7 +67,7 @@ function onEscape(event: KeyboardEvent) {
     <Divider class="document-table-border-divider" />
     <ConfigProvider :get-popup-container="popupContainer">
       <div class="document-table-border-fields">
-        <div data-border-field="color">
+        <div v-if="!mobile" data-border-field="color">
           <DocumentTableColorControl title="边框颜色" field="border" :icon="Palette" :default-color="DOCUMENT_TABLE_DEFAULT_BORDER.color"
             :last-color="border.color" :selected-color="border.color" :table-id="tableId" :range="range" :disabled="!commandState(colorCommand(border.color)).available"
             :open="openField === 'color'" @update:open="value => setOpenField('color', value)" @insert="params => apply(colorCommand(params.color))" />
@@ -96,6 +96,9 @@ function onEscape(event: KeyboardEvent) {
 .document-table-border-presets :deep(.ant-btn) { padding-inline: 4px; }
 .document-table-border-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .document-table-border-fields :deep(.ant-select) { min-width: 68px; }
+.document-table-border-panel.is-mobile .document-table-border-fields { order: -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.document-table-border-panel.is-mobile .document-table-border-presets { order: 1; }
+.document-table-border-panel.is-mobile :deep(:is(.ant-select, .ant-input-number)) { width: 100%; }
 .document-table-border-divider { margin: 2px 0; }
 .document-table-border-glyph { width: 15px; height: 15px; position: relative; color: inherit; display: inline-block; }
 .document-table-border-glyph i { position: absolute; opacity: .28; }

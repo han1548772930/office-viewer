@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
-import { Plus, X } from 'lucide-vue-next'
+import { Ellipsis, Plus, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
-import { pdfThumbnailSelection, reconcilePdfThumbnailSelection } from '../../features/pdf/pdf-page-selection.ts'
+import { PDF_THUMBNAIL_ROW_HEIGHT as ROW_HEIGHT, pdfThumbnailReveal, pdfThumbnailWindow, pdfThumbnailSelection, reconcilePdfThumbnailSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { validPdfVisiblePageRegion, type PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.ts'
@@ -17,6 +17,7 @@ import { usePdfThumbnailNavigation } from './use-pdf-thumbnail-navigation.ts'
 
 const props = defineProps<{
   pdf: FPdf
+  mobile?: boolean
   pageLabels?: readonly string[]
   pages: readonly PdfPage[]
   userId: string
@@ -47,7 +48,7 @@ const { start: resizeRegion, preview: resizePreview, cancel: cancelResize } = us
   return props.beginZoom?.(id)
 })
 function activeRegion(id: string) {
-  if (id !== props.currentId) return
+  if (props.mobile || id !== props.currentId) return
   const region = resizePreview.value?.id === id ? resizePreview.value.region : props.viewportRegions?.get(id)
   return region && validPdfVisiblePageRegion(region) ? region : undefined
 }
@@ -73,10 +74,8 @@ const { start: panRegion, cancel: cancelPan } = usePdfThumbnailPan(id => {
 watch([() => props.pdf, () => props.userId, () => props.revision, () => props.currentId], cancelPan, { flush: 'sync' })
 
 // pdfs-ui 1.6.3 tf uses 210px rows and an independent scroll area.
-const ROW_HEIGHT = 210
 const PREVIEW_WIDTH = 148
 const PREVIEW_HEIGHT = 156
-const MAX_PREVIEWS = 18
 const { token } = theme.useToken()
 const scroller = ref<HTMLElement>()
 const scrollTop = ref(0)
@@ -85,19 +84,23 @@ const previewWidth = ref(PREVIEW_WIDTH)
 const activeIndex = computed(() => props.pages.findIndex(page => page.id === props.currentId))
 const rasterOwner = computed(() => ({ pdf: props.pdf, userId: props.userId }))
 const selection = shallowRef<ReadonlySet<string>>(new Set())
+const selecting = ref(false)
+const firstSelected = computed(() => props.pages.find(page => selection.value.has(page.id))?.id)
 let anchor = ''
 function selectIds(id: string, toggle = false, range = false) {
   const next = pdfThumbnailSelection(props.pages, selection.value, anchor, id, toggle, range)
   selection.value = next.ids; anchor = next.anchor
 }
+watch([rasterOwner, () => props.mobile, () => props.editable], () => { selecting.value = false }, { flush: 'sync' })
 watch(rasterOwner, () => { selection.value = new Set(); anchor = '' }, { flush: 'sync' })
-watch([rasterOwner, () => props.currentId, () => props.pages], () => {
-  const next = reconcilePdfThumbnailSelection(props.pages, selection.value, anchor, props.currentId)
-  if (next.ids.size !== selection.value.size || [...next.ids].some(id => !selection.value.has(id))) selection.value = next.ids
+watch([rasterOwner, () => props.currentId, () => props.pages, selecting], () => {
+  const next = reconcilePdfThumbnailSelection(props.pages, selection.value, anchor, props.currentId, selecting.value)
+  const previous = [...selection.value]
+  if (next.ids.size !== previous.length || [...next.ids].some((id, i) => previous[i] !== id)) selection.value = next.ids
   anchor = next.anchor
 }, { flush: 'sync', immediate: true })
 const { dragId, drop, start: startDrag, over: dragOver, finish: dropPage, leave: leaveDrag, cancel: finishDrag } = usePdfThumbnailDrag({
-  context: () => ({ owner: rasterOwner.value, revision: props.revision, pages: props.pages, enabled: props.editable, selection: selection.value }),
+  context: () => ({ owner: rasterOwner.value, revision: props.revision, pages: props.pages, enabled: props.editable && !props.mobile, selection: selection.value }),
   valid: context => {
     try { return context.owner === rasterOwner.value && context.revision === props.pdf.getRevision() } catch { return false }
   },
@@ -114,10 +117,10 @@ const { key: pageKey } = usePdfThumbnailNavigation({
   navigate: id => selectThumbnail(id),
 })
 
-const first = computed(() => Math.max(0, Math.min(props.pages.length - 1, Math.floor(scrollTop.value / ROW_HEIGHT) - 3)))
+const rows = computed(() => pdfThumbnailWindow(props.pages.length, scrollTop.value, visibleHeight.value))
 const visible = computed(() => {
-  const count = Math.min(MAX_PREVIEWS, Math.ceil(visibleHeight.value / ROW_HEIGHT) + 7)
-  const entries = props.pages.slice(first.value, first.value + count).map((page, offset) => ({ page, index: first.value + offset }))
+  const { start, end } = rows.value
+  const entries = props.pages.slice(start, end).map((page, offset) => ({ page, index: start + offset }))
   // Retain the native drag source element while rows scroll out of the virtual
   // window. Removing it can end the browser's drag before the distant drop.
   const source = dragId.value ? props.pages.findIndex(page => page.id === dragId.value) : -1
@@ -132,12 +135,19 @@ const visible = computed(() => {
 })
 
 function selectThumbnail(id: string, event?: MouseEvent) {
-  if (props.navigatePage) { if (!props.navigatePage(id)) return false }
+  if (selecting.value) {
+    selectIds(id, true, event?.shiftKey)
+    return true
+  }
+  const owner = rasterOwner.value
+  if (props.navigatePage) { if (!props.navigatePage(id, !props.mobile) || owner !== rasterOwner.value) return false }
   else emit('select', id)
   selectIds(id, event?.ctrlKey || event?.metaKey, event?.shiftKey)
+  if (props.mobile) emit('close')
   return true
 }
 function beginDrag(event: DragEvent, id: string) {
+  if (!canMove(id)) { event.preventDefault(); return }
   if (!selection.value.has(id)) selectIds(id)
   startDrag(event, id)
 }
@@ -152,9 +162,8 @@ function revealActive(): void {
   const element = scroller.value
   const index = activeIndex.value
   if (!element || index < 0) return
-  const top = index * ROW_HEIGHT
-  if (top < element.scrollTop) element.scrollTop = top
-  else if (top + ROW_HEIGHT > element.scrollTop + element.clientHeight) element.scrollTop = top + ROW_HEIGHT - element.clientHeight
+  const next = pdfThumbnailReveal(props.pages.length, index, element.scrollTop, element.clientHeight)
+  if (next !== element.scrollTop) element.scrollTop = next
   scrollTop.value = element.scrollTop
 }
 
@@ -180,10 +189,9 @@ type ThumbnailMenuItem = {
   danger?: boolean
 }
 
-function menuItems(index: number, pageId: string): ThumbnailMenuItem[] {
-  const group = selection.value.has(pageId) ? selection.value : undefined
+function menuItems(index: number, pageId: string, group: ReadonlySet<string>): ThumbnailMenuItem[] {
   const atFirst = !!group?.has(props.pages[0]?.id ?? ''), atLast = !!group?.has(props.pages.at(-1)?.id ?? '')
-  const single = !group || group.size === 1
+  const single = group.size === 1
   const pageActions: ThumbnailMenuItem[] = []
   if (props.editable) pageActions.push(
     { key: actions.copyPage, label: '复制页面', disabled: !props.copyable || !single || props.pages.length >= 4000 },
@@ -207,7 +215,14 @@ function menuItems(index: number, pageId: string): ThumbnailMenuItem[] {
   return pageActions.map(item => ({ ...item, disabled: item.disabled || props.isActionDisabled?.(item.key, pageId) }))
 }
 
-interface ThumbnailMenuContext { owner: typeof rasterOwner.value; pageId: string; revision: number }
+type MenuSource = 'context' | 'single' | 'group'
+interface ThumbnailMenuContext {
+  owner: typeof rasterOwner.value
+  pageId: string
+  revision: number
+  source: MenuSource
+  ids: ReadonlySet<string>
+}
 const menuContext = shallowRef<ThumbnailMenuContext>()
 const menuOpen = ref<string>()
 function closeMenu(): void { menuOpen.value = undefined; menuContext.value = undefined }
@@ -215,6 +230,7 @@ function currentMenu(context: ThumbnailMenuContext): boolean {
   try {
     return context === menuContext.value && context.owner === rasterOwner.value && context.revision === props.pdf.getRevision()
       && props.pages.some(page => page.id === context.pageId)
+      && (context.source === 'single' || context.ids === selection.value)
   } catch { return false }
 }
 function prepareMenu(event: MouseEvent, pageId: string): void {
@@ -225,41 +241,55 @@ function prepareMenu(event: MouseEvent, pageId: string): void {
   }
   if (!props.navigatePage) emit('select', pageId)
   if (!selection.value.has(pageId)) selectIds(pageId)
-  menuContext.value = { owner, pageId, revision: props.pdf.getRevision() }
+  menuContext.value = { owner, pageId, revision: props.pdf.getRevision(), source: 'context', ids: selection.value }
 }
-function changeMenu(open: boolean, pageId: string): void {
-  if (!open) { if (menuContext.value?.pageId === pageId) closeMenu(); return }
+function changeMenu(open: boolean, pageId: string, source: MenuSource = 'context'): void {
+  if (!open) {
+    if (menuContext.value?.pageId === pageId && menuContext.value.source === source) closeMenu()
+    return
+  }
+  if (source !== 'context') {
+    if (!props.mobile || !props.editable || (source === 'group' && (!selecting.value || firstSelected.value !== pageId))) return
+    menuContext.value = { owner: rasterOwner.value, pageId, revision: props.revision, source,
+      ids: source === 'single' ? new Set([pageId]) : selection.value }
+  }
   const context = menuContext.value
-  if (context?.pageId === pageId && currentMenu(context)) menuOpen.value = pageId
+  if (context?.pageId === pageId && context.source === source && currentMenu(context)) menuOpen.value = pageId
 }
-function menuProps(index: number, pageId: string) {
+function menuProps(pageId: string, source: MenuSource = 'context') {
   const context = menuContext.value
-  return { items: menuItems(index, pageId), onClick: ({ key }: { key: string | number }) => executeAction(String(key), pageId, context) }
+  const group = source === 'single' || !selection.value.has(pageId) ? new Set([pageId]) : selection.value
+  const index = props.pages.findIndex(page => page.id === pageId)
+  return { items: menuItems(index, pageId, group), onClick: ({ key }: { key: string | number }) => {
+    if (context?.source === source && context.pageId === pageId) executeAction(String(key), context)
+  } }
 }
-watch([rasterOwner, () => props.revision, () => props.currentId], () => {
+watch([rasterOwner, () => props.revision, () => props.currentId, selection, selecting, () => props.editable], () => {
   const context = menuContext.value
-  if (context && (!currentMenu(context) || props.currentId !== context.pageId)) closeMenu()
+  if (context && (!currentMenu(context) || (context.source === 'context' ? props.currentId !== context.pageId : !props.editable))) closeMenu()
 }, { flush: 'sync' })
+watch(selecting, closeMenu, { flush: 'sync' })
 onBeforeUnmount(closeMenu)
 
-function executeAction(action: string, pageId: string, context?: ThumbnailMenuContext): void {
-  if (!context || context.pageId !== pageId || !currentMenu(context) || props.currentId !== pageId) return
+function executeAction(action: string, context: ThumbnailMenuContext): void {
+  const { pageId, ids } = context
+  if (!currentMenu(context) || (context.source === 'context' && props.currentId !== pageId)) return
   const index = props.pages.findIndex(page => page.id === pageId)
   if (index < 0) return
-  const item = menuItems(index, pageId).find(item => item.key === action)
+  const item = menuItems(index, pageId, ids).find(item => item.key === action)
   if (!item || item.disabled) return
   const batch = action === actions.rotateLeft || action === actions.rotateRight || action === actions.remove
     || action === actions.moveEarlier || action === actions.moveLater
-  emit('execute', action, pageId, batch && selection.value.has(pageId) && selection.value.size > 1 ? Array.from(selection.value) : undefined)
   closeMenu()
+  emit('execute', action, pageId, batch && ids.size > 1 ? Array.from(ids) : undefined)
 }
 
 function canMove(pageId: string): boolean {
-  return props.editable && props.pages.length > 1 && props.pages.some(page => page.id === pageId)
+  return !props.mobile && props.editable && props.pages.length > 1 && props.pages.some(page => page.id === pageId)
     && !props.isActionDisabled?.(selection.value.has(pageId) && selection.value.size > 1 ? actions.reorderPages : actions.movePage, pageId)
 }
 
-watch([() => props.currentId, activeIndex], revealActive, { flush: 'post' })
+watch([() => props.currentId, activeIndex, () => props.pages.length, visibleHeight], revealActive, { flush: 'post' })
 onMounted(() => {
   measureViewport()
   revealActive()
@@ -272,32 +302,44 @@ onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <template>
-  <aside class="pdf-thumbnails" aria-label="页面缩略图">
+  <aside class="pdf-thumbnails" data-pdf-page-thumbnail-bar="true" :class="{ 'pdf-thumbnails-mobile': mobile }" aria-label="页面缩略图">
     <header class="pdf-thumbnails-header">
-      <Button type="primary" size="small" aria-label="新建页面" :disabled="!editable || pages.length >= 4000 || isActionDisabled?.(actions.insertAfter, currentId)"
+      <Button type="primary" :size="mobile ? 'large' : 'small'" aria-label="新建页面" :disabled="!editable || pages.length >= 4000 || isActionDisabled?.(actions.insertAfter, currentId)"
         class="pdf-thumbnail-add" @click="emit('insert')"><template #icon><Plus :size="14" /></template>新建</Button>
-      <Tooltip title="关闭缩略图">
+      <Tooltip v-if="!mobile" title="关闭缩略图">
         <Button size="small" type="text" aria-label="关闭缩略图" :disabled="isActionDisabled?.(actions.thumbnails, currentId)" @click="emit('close')"><template #icon><X :size="15" /></template></Button>
       </Tooltip>
     </header>
+    <div v-if="mobile && editable" class="pdf-thumbnail-mobile-actions">
+      <Button :aria-pressed="selecting" @click="selecting = !selecting">{{ selecting ? '完成' : '选择页面' }}</Button>
+      <Dropdown v-if="selecting" :trigger="['click']" :disabled="!firstSelected" :open="!!firstSelected && menuOpen === firstSelected && menuContext?.source === 'group'"
+        :menu="menuProps(firstSelected ?? '', 'group')" @open-change="open => changeMenu(open, firstSelected ?? '', 'group')">
+        <Button :disabled="!firstSelected">更多({{ selection.size }})</Button>
+      </Dropdown>
+    </div>
     <div ref="scroller" class="pdf-thumbnails-scroll" @scroll.passive="updateScroll"
       @dragover="dragOver" @dragleave="leaveDrag" @drop="dropPage">
-      <ol class="pdf-thumbnail-list" :style="{ height: `${pages.length * ROW_HEIGHT}px` }">
+      <ol class="pdf-thumbnail-list" :data-pdf-thumbnail-virtual-start="rows.start" :data-pdf-thumbnail-virtual-end="rows.end" :style="{ height: `${pages.length * ROW_HEIGHT}px` }">
         <li v-for="item in visible" :key="item.page.id" class="pdf-thumbnail-item" :style="{ top: `${item.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
           :class="{ 'pdf-drop-before': drop?.index === item.index && !drop.after, 'pdf-drop-after': drop?.index === item.index && drop.after }"
           :aria-posinset="item.index + 1" :aria-setsize="pages.length" :draggable="canMove(item.page.id)" @dragstart="beginDrag($event, item.page.id)"
           @dragend="finishDrag">
+          <Dropdown v-if="mobile && editable" :trigger="['click']" :open="menuOpen === item.page.id && menuContext?.source === 'single'"
+            :menu="menuProps(item.page.id, 'single')" @open-change="open => changeMenu(open, item.page.id, 'single')">
+            <Button class="pdf-thumbnail-more" :aria-label="`${item.caption.title}，更多`"><template #icon><Ellipsis :size="16" /></template></Button>
+          </Dropdown>
           <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable"
-            :open="menuOpen === item.page.id" @open-change="open => changeMenu(open, item.page.id)" :menu="menuProps(item.index, item.page.id)">
+            :open="menuOpen === item.page.id && menuContext?.source === 'context'" @open-change="open => changeMenu(open, item.page.id)" :menu="menuProps(item.page.id)">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
-              :disabled="isActionDisabled?.(actions.goToPage, item.page.id)"
+               :data-pdf-page-thumbnail-active="item.page.id === currentId" :data-pdf-page-thumbnail-selected="selection.has(item.page.id)"
+              :disabled="!selecting && isActionDisabled?.(actions.goToPage, item.page.id)"
               @keydown="onPageKey($event, item.index)" :aria-pressed="selection.has(item.page.id)"
               @contextmenu.capture="prepareMenu($event, item.page.id)"
               :aria-label="item.caption.title" :title="item.caption.title" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="selectThumbnail(item.page.id, $event)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">
-                <span class="pdf-region-control" :style="{ width: item.width + 'px', height: item.height + 'px' }">
+                <span class="pdf-region-control" :data-pdf-thumbnail-page-id="item.page.id" :style="{ width: item.width + 'px', height: item.height + 'px' }">
                 <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"
-                  :interaction-owner="rasterOwner" :include-annotations="includeAnnotations" :viewport-region="activeRegion(item.page.id)" thumbnail />
+                  :interaction-owner="rasterOwner" :include-annotations="includeAnnotations" :viewport-region="activeRegion(item.page.id)" :preload="item.index < rows.visibleStart || item.index >= rows.visibleEnd" thumbnail />
                 <span v-if="navigateRegion && activeRegion(item.page.id)" class="pdf-region-pan" data-pdf-thumbnail-viewport-selection="true"
                   :style="panPosition(activeRegion(item.page.id)!)" @pointerdown="panRegion($event, item.page.id, activeRegion(item.page.id))"
                   @click.stop.prevent @dragstart.stop.prevent />
@@ -316,8 +358,8 @@ onBeforeUnmount(() => observer?.disconnect())
 </template>
 
 <style scoped>
-.pdf-thumbnails { flex: 0 0 clamp(104px, 24vw, 220px); width: clamp(104px, 24vw, 220px); display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
-.pdf-thumbnails-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); }
+.pdf-thumbnails { box-sizing: border-box; flex: 0 0 220px; width: 220px; padding: 10px; display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
+.pdf-thumbnails-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 12px; }
 .pdf-thumbnail-add { flex: 1; }
 .pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; overflow-anchor: none; }
 .pdf-thumbnail-list { position: relative; margin: 0; padding: 0; list-style: none; }
@@ -334,4 +376,9 @@ onBeforeUnmount(() => observer?.disconnect())
 .pdf-thumbnail-paper :deep(.pdf-page-canvas) { max-width: 100%; box-shadow: v-bind('token.boxShadowTertiary'); }
 .pdf-thumbnail-number { overflow: hidden; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; border-radius: v-bind('`${token.borderRadiusSM}px`'); padding: 0 6px; font-size: 12px; line-height: 16px; }
 .pdf-thumbnail-current .pdf-thumbnail-number { color: v-bind('token.colorPrimary'); }
+.pdf-thumbnails-mobile { width: 100%; height: 100%; border: none; }
+.pdf-thumbnails-mobile .pdf-thumbnail[aria-pressed="true"] { outline: 2px solid v-bind('token.colorPrimary'); outline-offset: -2px; }
+.pdf-thumbnail-mobile-actions { display: flex; gap: 8px; margin-bottom: 8px; }
+.pdf-thumbnail-mobile-actions > *, .pdf-thumbnails-mobile .pdf-thumbnail-add { flex: 1; min-height: 44px; }
+.pdf-thumbnails-mobile .pdf-thumbnail-more { position: absolute; inset-inline-end: 0; top: 0; z-index: 1; width: 44px; height: 44px; }
 </style>

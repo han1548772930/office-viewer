@@ -16,6 +16,9 @@ import * as clipboard from '../src/features/document/services/document-clipboard
 import * as toolbar from '../src/components/document/document-toolbar-state.ts'
 import * as ribbon from '../src/components/document/document-ribbon.ts'
 import * as tableInsertion from '../src/features/document/commands/table-insertion.ts'
+import { createDocumentTableRibbon } from '../src/components/document/document-table-ribbon.ts'
+import { documentTableMobileActions, tableDrawerPercent, tableDrawerRelease } from '../src/components/document/document-table-mobile-tools.ts'
+import { createRibbonMenuModel, ribbonMenuInvocation } from '../src/platform/ribbon/ribbon-command-menu.ts'
 import * as ribbonSchema from '../src/platform/ribbon/ribbon-schema.ts'
 import { useEditorStore } from '../src/stores/editorStore.ts'
 const studios = new Set()
@@ -784,3 +787,47 @@ function tablePersistence(table) {
       cells: row.cells.map(cell => ({ id: cell.id, rowSpan: cell.rowSpan, colSpan: cell.colSpan, style: Object.fromEntries(Object.entries(cell.style).filter(([key]) => key !== 'univerBodyCellSource' && key !== 'univerBodyCellSectionSource')),
         blocks: cell.blocks.map(block => ({ id: block.id, type: block.type, level: block.level, text: models.runText(block.runs), style: { hanging: 0, indentEnd: 0, indentFirstLine: 0, indentStart: 0, spacingRule: 'auto', ...block.style } })) })) })) }
 }
+
+test('mobile drawer uses viewport height and strict travel, velocity and dismissal boundaries', () => {
+  assert.equal(tableDrawerPercent('expanded', -120, 800), 80)
+  assert.equal(tableDrawerPercent('compact', 400, 800), 0)
+  assert.equal(tableDrawerPercent('compact', -160, 800), 60)
+  const release = (snap, delta, ms = 500) => tableDrawerRelease(snap, delta, ms, tableDrawerPercent(snap, delta, 800))
+  assert.equal(release('compact', -24), 'compact')
+  assert.equal(release('compact', -25), 'expanded')
+  assert.equal(release('expanded', 24), 'expanded')
+  assert.equal(release('expanded', 25), 'compact')
+  assert.equal(release('compact', 48), 'compact')
+  assert.equal(release('compact', 49), 'closed')
+  assert.equal(release('expanded', 55, 100), 'compact')
+  assert.equal(release('expanded', 56, 100), 'closed')
+  assert.equal(release('expanded', 480, 1200), 'compact')
+  assert.equal(release('expanded', 481, 1200), 'closed')
+})
+
+test('mobile table layout preserves schema order and rechecks parent and command locks on the child page', () => {
+  const { model } = fixture()
+  const range = { startRow: 1, endRow: 1, startColumn: 0, endColumn: 1 }
+  const view = createDocumentTableViewSelection(model, 'table', range)
+  const menu = (mode, disabledCommands = []) => {
+    const tab = createDocumentTableRibbon({ model, selection: view, mode, floatingToolbarOpen: false,
+      permission: { documentId: model.id ?? '', userId: 'local-user' }, disabledCommands })
+    return createRibbonMenuModel(documentTableMobileActions(tab.groups.flatMap(group => group.items)))
+  }
+  const all = menu('traditional'), keys = ['doc-table-insert', 'doc-table-delete', 'doc-table-merge', 'doc-table-unmerge', 'doc-table-title', 'doc-table-header']
+  assert.deepEqual(all.items.map(item => item.key), keys)
+  assert.deepEqual(menu('modern').items.map(item => item.key), keys.slice(0, 4))
+  const key = 'doc-table-row-after'
+  const insert = ribbonMenuInvocation(all, key)
+  assert.equal(insert.commandId, 'doc.command.table-insert-row')
+  assert.deepEqual(insert.params.range, range)
+  assert.equal(insert.params.position, 'after')
+  const locked = menu('traditional', [insert.commandId])
+  assert.equal(ribbonMenuInvocation(locked, key), undefined)
+  assert.equal(ribbonMenuInvocation(locked, 'doc-table-column-after').commandId, 'doc.command.table-insert-column')
+  all.source[0].disabled = true
+  assert.equal(ribbonMenuInvocation(all, key), undefined)
+  all.source[0].disabled = false
+  all.source[0].children = []
+  assert.equal(ribbonMenuInvocation(all, key), undefined)
+})

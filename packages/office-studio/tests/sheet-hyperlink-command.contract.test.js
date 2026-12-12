@@ -179,3 +179,66 @@ test('defined-name Facade and cross-unit navigation use live targets and target 
     assert.throws(() => target.getUrlOfDefineName('missing'), /Defined name/)
   } finally { studio.dispose() }
 })
+
+test('one hyperlink UI command set resolves focus, honors cancellation and expires with the final view', async () => {
+  const { bindSheetHyperlinkUiHost, captureSheetHyperlinkUiCommandTarget } = await server.ssrLoadModule('/packages/office-studio/src/api/sheet-hyperlink-ui-commands.ts')
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  const workbook = api.createWorkbook({ sheets: [{ id: 'links', name: 'Links' }] })
+  const unitId = workbook.getId(), calls = [], input = { unitId, sheetId: 'links', key: 'B2' }
+  let focus, selected = 'A1'
+  const bind = id => bindSheetHyperlinkUiHost(studio, unitId, {
+    id, active: () => true, focused: () => focus === id, selectionKey: () => selected,
+    run(command, request) { calls.push([id, command, request.key, request.offset]); return true },
+  })
+  const insert = 'sheet.operation.insert-hyperlink', open = 'sheet.operation.open-cell-hyperlink', copy = 'sheet.operation.copy-cell-hyperlink'
+  const a = bind('a'), b = bind('b')
+  try {
+    assert.equal(studio.executeCommandSync(open, input), false)
+    focus = 'a'
+    assert.equal(studio.executeCommandSync(insert, undefined), true)
+    assert.equal(await studio.executeCommand(copy, { ...input, hostId: 'b', offset: 3 }), true)
+    assert.deepEqual(calls, [['a', insert, 'A1', undefined], ['b', copy, 'B2', 3]])
+    const captured = captureSheetHyperlinkUiCommandTarget(studio, insert, { unitId })
+    selected = 'C3'
+    assert.throws(() => captured.assertCurrent(), /更改/)
+    assert.equal(studio.executeCommandSync(open, { ...input, expectedUserId: 'other' }), false)
+    assert.equal(studio.executeCommandSync(open, { ...input, expectedRevision: studio.getWorkbookRevision(unitId) + 1 }), false)
+    assert.equal(studio.executeCommandSync(open, { ...input, expectedHistoryGeneration: studio.editor.history.captureSavepoint(unitId).generation + 1 }), false)
+    const skip = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === open) event.cancel = true })
+    assert.equal(studio.executeCommandSync(open, input), false)
+    skip.dispose()
+    const lock = studio.acquireCommandLock([open], { id: 'link-open', message: '禁止打开' }, { unitId })
+    try { assert.throws(() => studio.executeCommandSync(open, input)) } finally { lock.dispose() }
+    assert.equal(calls.length, 2)
+    a.dispose()
+    assert.equal(studio.executeCommandSync(open, { ...input, hostId: 'a' }), false)
+    assert.equal(studio.executeCommandSync(open, input), true)
+    assert.deepEqual(calls.at(-1), ['b', open, 'B2', undefined])
+    b.dispose()
+    assert.throws(() => studio.executeCommandSync(open, input), /Unknown command/)
+  } finally { a.dispose(); b.dispose(); studio.dispose() }
+})
+
+test('rich preview removal changes one ID, with one undo and redo and a reopenable snapshot', async () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const workbook = api.createWorkbook({ sheets: [{ id: 'links', name: 'Links' }] })
+    const unitId = workbook.getId(), range = workbook.getActiveSheet().getRange('A1'), text = 'one; two'
+    range.setValue(text)
+    await range.setRichTextHyperLink({ start: 0, end: 3 }, 'https://example.test/report')
+    await range.setRichTextHyperLink({ start: 5, end: 8 }, 'https://example.test/report')
+    const before = range.getRichTextHyperLinks(), history = () => studio.editor.history.units[unitId].undo.length
+    const count = history(), span = { start: 5, end: 8, linkId: before[1].id, expectedText: text }
+    const remove = () => studio.executeCommandSync('sheet.command.remove-cell-hyperlink', { unitId, sheetId: 'links', row: 0, col: 0, span })
+    remove()
+    assert.equal(history(), count + 1)
+    assert.deepEqual(range.getRichTextHyperLinks(), [before[0]])
+    assert.equal(studio.getWorkbookModel(unitId).sheets[0].cells['0:0'].value, text)
+    workbook.undo()
+    assert.deepEqual(range.getRichTextHyperLinks(), before)
+    workbook.redo()
+    assert.deepEqual(range.getRichTextHyperLinks(), [before[0]])
+    const reopened = api.createWorkbook({ ...studio.getWorkbookModel(unitId), id: 'preview-reopened' })
+    assert.deepEqual(reopened.getActiveSheet().getRange('A1').getRichTextHyperLinks(), [before[0]])
+  } finally { studio.dispose() }
+})

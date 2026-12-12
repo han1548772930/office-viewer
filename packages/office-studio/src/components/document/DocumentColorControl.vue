@@ -9,7 +9,7 @@ import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme'
 const props = withDefaults(defineProps<{
   title: string; field: DocumentColorField; icon: Component; defaultColor: string; lastColor?: string;
   selectedColor?: string; mixed?: boolean; open?: boolean; disabled?: boolean; measurement?: boolean;
-  grid?: boolean; overflow?: boolean; iconSize?: number;
+  grid?: boolean; overflow?: boolean; iconSize?: number; customOnly?: boolean;
 }>(), { mixed: false, open: false, disabled: false, measurement: false, grid: false, overflow: false, iconSize: 16 })
 const emit = defineEmits<{ insert: [params: DocumentColorParams]; 'update:open': [value: boolean] }>()
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
@@ -40,7 +40,7 @@ const PanelNode = ({ node }: { node: VNode }) => node
 
 watch(() => [props.open, selectedPreview.value, props.mixed] as const, async ([open], previous) => {
   resetDraft()
-  if (!open || !previous[0]) { custom.value = false; format.value = 'hex' }
+  if (!open || !previous[0]) { custom.value = open && !!props.customOnly; format.value = 'hex' }
   if (open && custom.value) { await nextTick(); refreshDraftFields() }
 })
 watch(format, async () => { draftTouched.value = false; await nextTick(); refreshDraftFields() })
@@ -140,6 +140,7 @@ function confirmCustom() {
 }
 async function cancelCustom() {
   resetDraft()
+  if (props.customOnly) { closePalette(); return }
   custom.value = false
   await nextTick()
   more.value?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
@@ -194,16 +195,19 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
 </script>
 
 <template>
-  <span ref="root" class="document-color-control" :class="{ 'is-grid': grid, 'is-overflow': overflow }" :style="themeStyle">
-    <Tooltip :title="measurement ? undefined : title" :open="open || measurement ? false : undefined" :mouse-enter-delay="0.6">
+  <span ref="root" class="document-color-control" :class="{ 'is-grid': grid, 'is-overflow': overflow, 'is-custom-only': customOnly }" :style="themeStyle">
+    <Tooltip v-if="!customOnly" :title="measurement ? undefined : title" :open="open || measurement ? false : undefined" :mouse-enter-delay="0.6">
       <Button type="text" size="small" class="document-color-main" :styles="{ root: { border: 0 } }" :disabled="unavailable" :aria-label="title" @mousedown.prevent @click="apply({ patch: { [field]: mainColor } })">
         <span class="document-color-icon" aria-hidden="true"><component :is="icon" :size="iconSize" /><span class="document-color-bar" :style="{ backgroundColor: documentColorPreview(field, mainColor, defaultColor) }" /></span>
         <span v-if="overflow" class="document-color-main-label">{{ title }}</span>
       </Button>
     </Tooltip>
     <ColorPicker :value="draft" :open="open" value-format="hex" v-model:format="format" :disabled-alpha="true" :disabled="unavailable" :placement="overflow ? 'bottom' : direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :styles="{ popup: { root: { minWidth: 0, maxWidth: 'calc(100vw - 16px)' }, container: { minWidth: 0, maxWidth: 'calc(100vw - 16px)', padding: 8, boxSizing: 'border-box' } } }" :arrow="false" :destroy-on-hidden="true" @update:value="updateDraft" @update:open="setOpen">
-      <span ref="arrow" class="document-color-arrow">
-        <Tooltip :title="measurement ? undefined : optionsTitle" :open="open || measurement ? false : undefined" :mouse-enter-delay="0.6">
+      <span ref="arrow" :class="customOnly ? 'document-color-custom-trigger' : 'document-color-arrow'">
+        <Button v-if="customOnly" block :disabled="unavailable" aria-haspopup="dialog" :aria-expanded="open" :aria-controls="popupId" @keydown="onTriggerKeydown">
+          {{ translate('document.color.more', '更多颜色') }}
+        </Button>
+        <Tooltip v-else :title="measurement ? undefined : optionsTitle" :open="open || measurement ? false : undefined" :mouse-enter-delay="0.6">
           <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="unavailable" :aria-label="optionsTitle" aria-haspopup="dialog" :aria-expanded="open" :aria-controls="popupId" @mousedown.prevent @keydown="onTriggerKeydown"><ChevronDown :size="12" /></Button>
         </Tooltip>
       </span>
@@ -282,4 +286,5 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
 .document-color-more :deep(button) { display: flex; justify-content: space-between; width: 100%; height: 32px; padding-inline: 8px; }
 .document-color-more .document-color-swatch { width: 20px; height: 20px; }
 .document-color-state { display: block; margin-bottom: 8px; color: var(--ribbon-text-secondary); }
+.document-color-control.is-custom-only, .document-color-custom-trigger { display: block; width: 100%; height: auto; }
 </style>

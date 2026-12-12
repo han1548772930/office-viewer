@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { dropPdfPageSelection, pdfThumbnailSelection, reconcilePdfThumbnailSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
+import { createPdfRasterQueue } from '../src/components/pdf/pdf-raster-queue.ts'
+import { pdfThumbnailWindow, pdfThumbnailReveal, dropPdfPageSelection, pdfThumbnailSelection, reconcilePdfThumbnailSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
 describe('PDF organizer selected-page movement', () => {
@@ -46,5 +47,37 @@ describe('PDF organizer selected-page movement', () => {
     expect(stepPdfPageSelection(pages, ['a', 'c'], -1)).toBeUndefined()
     expect(stepPdfPageSelection(pages, ['b', 'e'], 1)).toBeUndefined()
     expect(stepPdfPageSelection(pages, pages.map(page => page.id), 1)).toBeUndefined()
+  })
+})
+
+
+describe('PDF thumbnail viewport and mobile selection', () => {
+  it('clips overscan on each edge and clamps stale positions when the page count shrinks', () => {
+    expect(pdfThumbnailWindow(0, 5000, 420)).toEqual({ start: 0, end: 0, visibleStart: 0, visibleEnd: 0 })
+    expect(pdfThumbnailWindow(40, 0, 420)).toEqual({ start: 0, end: 5, visibleStart: 0, visibleEnd: 2 })
+    expect(pdfThumbnailWindow(40, 2101, 420)).toEqual({ start: 7, end: 16, visibleStart: 10, visibleEnd: 13 })
+    expect(pdfThumbnailWindow(8, 2101, 420)).toEqual({ start: 3, end: 8, visibleStart: 6, visibleEnd: 8 })
+    expect(pdfThumbnailReveal(40, 11, 2101, 420)).toBe(2101)
+    expect(pdfThumbnailReveal(40, 10, 2101, 420)).toBe(2100)
+    expect(pdfThumbnailReveal(40, 12, 2101, 420)).toBe(2310)
+    expect(pdfThumbnailReveal(8, 7, 2101, 420)).toBe(1260)
+    expect(pdfThumbnailReveal(8, 7, 1260, 2000)).toBe(0)
+  })
+  it('allows the mobile selection to stay empty until Done', () => {
+    const pages = [{ id: 'a', sourceIndex: 0, width: 100, height: 100, rotation: 0 }] satisfies PdfPage[]
+    const empty = reconcilePdfThumbnailSelection(pages, new Set(['removed']), 'removed', 'a', true)
+    expect(empty.ids.size).toBe(0)
+    expect([...reconcilePdfThumbnailSelection(pages, empty.ids, empty.anchor, 'a', false).ids]).toEqual(['a'])
+  })
+  it('reprioritizes pending thumbnails after scrolling without preempting the running page', async () => {
+    const queue = createPdfRasterQueue(), signal = new AbortController().signal, order: string[] = []
+    let release!: () => void, visible = 'a'
+    const busy = queue.run(() => new Promise<void>(resolve => { release = resolve }), signal, false)
+    const append = (id: string) => queue.run(async () => order.push(id), signal, true, () => visible !== id)
+    const renders = [append('a'), append('b'), append('c'), queue.run(async () => order.push('main'), signal, false)]
+    visible = 'c'
+    release()
+    await Promise.all([busy, ...renders])
+    expect(order).toEqual(['main', 'c', 'a', 'b'])
   })
 })

@@ -187,10 +187,10 @@ export function pdfInlineContentScene(records: readonly PdfContentRecordLayout[]
 }
 
 /** Inverse CSS rotation around the editor's center; its bounding rect is not its local frame. */
-export function pdfInlineLocalPoint(x: number, y: number, centerX: number, centerY: number, width: number, height: number, angle: number) {
+export function pdfInlineLocalPoint(x: number, y: number, centerX: number, centerY: number, width: number, height: number, angle: number, flipX = false, flipY = false) {
   const radians = -angle * Math.PI / 180, dx = x - centerX, dy = y - centerY
-  return { x: dx * Math.cos(radians) - dy * Math.sin(radians) + width / 2,
-    y: dx * Math.sin(radians) + dy * Math.cos(radians) + height / 2 }
+  return { x: (dx * Math.cos(radians) - dy * Math.sin(radians)) * (flipX ? -1 : 1) + width / 2,
+    y: (dx * Math.sin(radians) + dy * Math.cos(radians)) * (flipY ? -1 : 1) + height / 2 }
 }
 
 export function pdfInlineWord(text: string, offset: number): { start: number; end: number } {

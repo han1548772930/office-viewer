@@ -120,6 +120,7 @@ import SheetFooter from './spreadsheet/SheetFooter.vue'
 import { SHEET_TAB_MENU_IDS } from './spreadsheet/sheet-tab-menu.ts'
 import { bindSheetTabUiHost, isSheetTabUiCommand, sheetTabUiContentCommand, sheetTabUiInput, SHEET_TAB_UI_COMMANDS,
   type SheetTabUiCommandId, type SheetTabUiInput, type SheetTabUiRequest } from '../api/sheet-tab-ui-commands.ts'
+import { bindSheetHyperlinkUiHost, captureSheetHyperlinkUiCommandTarget, type SheetHyperlinkUiCommand, type SheetHyperlinkUiInput } from '../api/sheet-hyperlink-ui-commands.ts'
 import { isSheetPivotChartUiCommand, SHEET_PIVOT_CHART_UI_COMMANDS, type SheetPivotChartUiRequest } from '../api/sheet-pivot-chart-ui-commands.ts'
 import { readPivotChartMenuSource } from '../features/pivot/services/pivot-chart-menu-source.ts'
 import { useSheetPivotChartUi, type SheetPivotTableRangePreview } from './spreadsheet/use-sheet-pivot-chart-ui.ts'
@@ -310,7 +311,12 @@ import type { SheetFillCommitContext } from '../features/sheet-workbench/sheet-f
 import { registerSheetFilterPanelEditor, SHEET_FILTER_PANEL_COMMANDS } from '../api/sheet-filter-panel-commands.ts'
 import { registerSheetFunctionEditor, SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION, SHEET_MORE_FUNCTIONS_OPERATION } from '../api/sheet-function-commands.ts'
 import { isSheetQuickSumShortcut } from './spreadsheet/sheet-function-shortcuts.ts'
-import { canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetHyperlinkFormLocales, sheetHyperlinkLocales } from '../i18n/sheets/locales/hyperlink.ts'
+import SheetHyperlinkEditor from './spreadsheet/SheetHyperlinkEditor.vue'
+import { hyperlinkEditorOptions } from '../features/sheet-workbench/sheet-hyperlink-editor.ts'
+import type { SheetLinkAnchor } from '../rendering/spreadsheet/hyperlink-anchor.ts'
+import { SHEET_HYPERLINK_OPERATIONS, sheetHyperlinkHitSpan, sheetHyperlinkCopyText,
+  type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, sheetHyperlinkTargetIncludesSelection, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 
 defineOptions({ inheritAttrs: false })
@@ -574,11 +580,31 @@ function publishChartCommands(commands: DrawCommand[], frameReady = false): void
 }
 const focusedChartId = ref<string | null>(null)
 const hyperlinkDialogOpen = ref(false)
+const hyperlinkForm = computed(() => sheetHyperlinkFormLocales[officeLocale.value] ?? sheetHyperlinkFormLocales['en-US']!)
+const hyperlinkSelection = shallowRef<SheetLinkAnchor['selection']>()
+const hyperlinkShowLabel = ref(true)
+let restoreHyperlinkFocus = true
+function dismissHyperlinkEditor(restore: boolean) {
+  restoreHyperlinkFocus = restore
+  hyperlinkDialogOpen.value = false
+}
+const hyperlinkOptions = computed(() => {
+  const target = hyperlinkCell.value
+  const empty = { worksheet: [], definedName: [] }
+  if (!target || !hyperlinkDialogCurrent(target) || !canReadSheetContentOwner()) return empty
+  const model = target.studio.getWorkbookModel(target.unitId)
+  if (!model) return empty
+  const allowed = new Set(model.sheets.filter(sheet => sheet.visible !== false && canViewWorksheetProtection(sheet, userId.value)).map(sheet => sheet.id))
+  return hyperlinkEditorOptions(model, id => allowed.has(id))
+})
+const hyperlinkEditor = computed<SheetLinkAnchor | undefined>(() => hyperlinkDialogOpen.value && hyperlinkCell.value
+  ? { key: hyperlinkCell.value.key, span: hyperlinkSpan.value, selection: hyperlinkSelection.value } : undefined)
 const hyperlinkTarget = ref('')
 const hyperlinkDisplay = ref('')
 const hyperlinkTooltip = ref('')
 const hyperlinkError = ref('')
-const hyperlinkCell = ref<{ unitId: string; sheetId: string; key: string; revision: number; userId: string } | null>(null)
+const hyperlinkLabels = computed(() => sheetHyperlinkLocales[officeLocale.value] ?? sheetHyperlinkLocales['en-US']!)
+const hyperlinkCell = shallowRef<(SheetHyperlinkRequest & { unitId: string; studio: OfficeStudio }) | null>(null)
 const hyperlinkSpan = ref<SheetHyperlinkSpan>()
 const hyperlinkLinks = shallowRef<SheetRichTextHyperlink[]>([])
 const editingHyperlink = ref<string>()
@@ -854,16 +880,19 @@ watch(() => {
   const current = () => props.studio === studio && workbook.value.id === unitId && workbenchActive.value && !studio.isDisposed
     && studio.getWorkbookModel(unitId) === source && studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook'
     && Boolean(workbenchRef.value?.isConnected)
-  const binding = bindSheetTabUiHost(studio, unitId, { id: ribbonEditorOwner, active: current,
-    focused: () => {
-      const root = workbenchRef.value, element = root?.ownerDocument.activeElement
-      if (!root || !element) return false
-      const owner = element.closest('[data-ribbon-editor-owner]')?.getAttribute('data-ribbon-editor-owner')
-      return owner ? owner === ribbonEditorOwner : root.contains(element)
-    },
+  const focused = () => {
+    const root = workbenchRef.value, element = root?.ownerDocument.activeElement
+    if (!root || !element) return false
+    const owner = element.closest('[data-ribbon-editor-owner]')?.getAttribute('data-ribbon-editor-owner')
+    return owner ? owner === ribbonEditorOwner : root.contains(element)
+  }
+  const binding = bindSheetTabUiHost(studio, unitId, { id: ribbonEditorOwner, active: current, focused,
     run: request => { if (!current()) return false; request.assertCurrent(); return runSheetTabUiRequest(request) },
   })
   onCleanup(() => binding.dispose())
+  const links = bindSheetHyperlinkUiHost(studio, unitId, { id: ribbonEditorOwner, active: current, focused,
+    selectionKey: hyperlinkSelectionKey, run: runHyperlinkUiCommand })
+  onCleanup(() => links.dispose())
 }, { immediate: true })
 function executeTabUiCommand(commandId: SheetTabUiCommandId, raw: SheetTabUiInput): boolean {
   try {
@@ -1251,8 +1280,8 @@ function beginPivotTableRangePreview(request: Pick<SheetPivotChartUiRequest, 'un
 const activeDate1904 = computed(() => resolveSheetDate1904(activeSheet.value, workbook.value))
 const activeRenderSheet = computed(() => activeSheet.value
   ? { ...activeSheet.value, date1904: activeDate1904.value,
-    cellNotes: canReadSheetNoteOwner() ? activeSheet.value.cellNotes : undefined,
-    cellThreads: canReadSheetNoteOwner() ? activeSheet.value.cellThreads : undefined,
+    cellNotes: canReadSheetContentOwner() ? activeSheet.value.cellNotes : undefined,
+    cellThreads: canReadSheetContentOwner() ? activeSheet.value.cellThreads : undefined,
     ...(props.studio && workbook.value.id && props.studio.getWorkbookModel(workbook.value.id)
       ? { zoomToFit: props.studio.getWorksheetZoomToFit(workbook.value.id, activeSheet.value.id) } : {}) } : undefined)
 const sparklineSourceEpoch = ref(0)
@@ -2735,7 +2764,7 @@ const persistentHistoryState = computed(() => {
 const shortcutPanelOpen = ref(false)
 const threadPanelOpen = ref(false)
 const canOpenThreadPanel = computed(() => !!activeSheet.value && workbenchActive.value && !editComposing.value
-  && canReadSheetNoteOwner() && canViewWorksheetProtection(activeSheet.value, userId.value))
+  && canReadSheetContentOwner() && canViewWorksheetProtection(activeSheet.value, userId.value))
 function toggleThreadPanel(): boolean {
   if (!canOpenThreadPanel.value || !finishEdit()) return false
   threadPanelOpen.value = !threadPanelOpen.value
@@ -3203,6 +3232,54 @@ function openChartDialog(type?: unknown) {
     position: chartPositionForRange(bounds, sheet), size: { width: 480, height: 300 }, categoryField: 0, valueFields: [] })
 }
 
+function hyperlinkRequest(key: string): SheetHyperlinkRequest {
+  const studio = props.studio, unitId = workbook.value.id
+  const identity = { key, unitId, sheetId: activeSheetId.value, expectedUserId: userId.value }
+  if (studio && !studio.isDisposed && unitId && studio.getWorkbookModel(unitId)) return { ...identity,
+    expectedRevision: studio.getWorkbookRevision(unitId), expectedHistoryGeneration: studio.editor.history.captureSavepoint(unitId).generation }
+  return { ...identity, expectedRevision: standaloneInputGeneration, expectedHistoryGeneration: standaloneInputGeneration + 1 }
+}
+function hyperlinkRequestCurrent(request: SheetHyperlinkRequest): boolean {
+  if (!workbenchActive.value || props.studio?.isDisposed || editComposing.value) return false
+  const current = hyperlinkRequest(request.key)
+  return request.unitId === current.unitId && request.sheetId === current.sheetId && request.expectedUserId === current.expectedUserId
+    && request.expectedRevision === current.expectedRevision && request.expectedHistoryGeneration === current.expectedHistoryGeneration
+}
+function hyperlinkAccess(key: string, target?: string): SheetHyperlinkAccess | undefined {
+  const studio = props.studio, unitId = workbook.value.id, sheet = activeSheet.value, position = parseCellKey(key)
+  if (!sheet || !position || !workbenchActive.value || sheet.chartSheet || editComposing.value || !canReadSheetContentOwner()) return undefined
+  const { row, col } = position, merge = selectionMergeGeometry.value?.mergeAt(row, col)
+  if (row < 0 || col < 0 || row >= sheet.rowCount || col >= sheet.columnCount) return undefined
+  if (merge && (row !== merge.startRow || col !== merge.startColumn)) return undefined
+  const range = { startRow: row, startCol: col, endRow: merge?.endRow ?? row, endCol: merge?.endColumn ?? col }
+  const user = userId.value
+  if (!canViewWorksheetProtection(sheet, user) || !canViewProtectedRanges(sheet, [range], user)) return undefined
+  const model = studio && unitId ? studio.getWorkbookModel(unitId) : undefined
+  if (studio && unitId) {
+    try { studio.assertCanViewRange(unitId, sheet.id, range) } catch { return undefined }
+  }
+  const locked = (command: string) => !!studio?.getCommandDisabledReasons(command, unitId).length
+  const resolved = target ? parseSheetHyperlinkTarget(target, model ?? workbook.value, id => studio?.getWorkbookModel(id)) : undefined
+  const valid = !!resolved
+  let editable = !!model && !contextReadOnly.value && !pivotRangePreviewActive.value && !conditionalRangePickerActive.value
+    && nativeCellAllowed(key, 'edit') && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'insertHyperlinks')
+    && canSetSheetHyperlink(sheet, row, col, sheet.cells[key]?.formula)
+    && canEditWorksheetProtection(sheet, user) && canEditProtectedRanges(sheet, [range], user)
+  if (editable && studio && unitId) {
+    try { studio.assertContentEditAllowed(unitId); studio.assertCanEditRange(unitId, sheet.id, range) } catch { editable = false }
+  }
+  const insert = editable && !locked(SHEET_HYPERLINK_OPERATIONS.insert) && !locked(SET_SHEET_HYPERLINK_COMMAND)
+  const remove = editable && !locked(REMOVE_SHEET_HYPERLINK_COMMAND)
+  let copy = false
+  if (valid && typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function'
+    && !locked('sheet.command.copy') && !locked(SHEET_HYPERLINK_OPERATIONS.copy)) {
+    const capability = evaluateSheetClipboardCapabilities({ workbook: workbook.value, sheetId: sheet.id, selection: { ranges: [range] },
+      userId: user, systemClipboardAvailable: true, active: workbenchActive.value, editing: !!editingKey.value,
+      permission: props.clipboardPermission }).copy
+    copy = !capability.disabled && !capability.hidden
+  }
+  return { insert, remove, valid, copy, open: valid && !locked(SHEET_HYPERLINK_OPERATIONS.open) }
+}
 function openHyperlinkDialog(): void {
   const studio = props.studio, sheet = activeSheet.value, unitId = workbook.value.id
   const key = hyperlinkSelectionKey()
@@ -3211,9 +3288,15 @@ function openHyperlinkDialog(): void {
   const element = document.activeElement
   const fromInput = element instanceof HTMLTextAreaElement && element.closest('.canvas-cell-input, .formula-toolbar')
   const start = fromInput ? element.selectionStart : selection.start, end = fromInput ? element.selectionEnd : selection.end
-  if (!finishEdit() || !workbenchActive.value || studio !== props.studio || sheet.id !== activeSheetId.value || unitId !== workbook.value.id) return
+  const textAnchor = session?.key === key ? spreadsheetCanvas.value?.captureLinkSelection(key, start, end) : undefined
+  const user = studio.currentUserId
+  if (!finishEdit() || !workbenchActive.value || studio !== props.studio || sheet.id !== activeSheetId.value || unitId !== workbook.value.id
+    || studio.currentUserId !== user || editingKey.value || hyperlinkSelectionKey() !== key || !hyperlinkAccess(key)?.insert) return
   const cell = activeSheet.value?.cells[key], raw = cell?.rawValue ?? cell?.value, text = String(raw ?? '')
-  hyperlinkCell.value = { unitId, sheetId: sheet.id, key, revision: studio.getWorkbookRevision(unitId), userId: studio.currentUserId }
+  hyperlinkCell.value = { ...hyperlinkRequest(key), unitId, studio }
+  hyperlinkSelection.value = textAnchor
+  restoreHyperlinkFocus = true
+  hyperlinkShowLabel.value = !text
   const links = sheetRichTextHyperlinks(cell?.richText, text)
   hyperlinkLinks.value = links
   hyperlinkSpan.value = undefined
@@ -3234,7 +3317,9 @@ function openHyperlinkDialog(): void {
       hyperlinkTooltip.value = ''
     } else if (links[0]) loadRichHyperlink(links[0], text)
   } else if (links[0]) loadRichHyperlink(links[0], text)
+  hyperlinkShowLabel.value = !!editingHyperlink.value || !text
   hyperlinkError.value = ''
+  spreadsheetCanvas.value?.ensureVisible(key)
   hyperlinkDialogOpen.value = true
 }
 
@@ -3250,7 +3335,11 @@ function loadRichHyperlink(link: SheetRichTextHyperlink, text: string): void {
 function selectRichHyperlink(value: unknown): void {
   const target = hyperlinkCell.value, link = hyperlinkLinks.value.find(item => item.start === value)
   const cell = target && activeSheet.value?.id === target.sheetId ? activeSheet.value.cells[target.key] : undefined
-  if (link && cell) loadRichHyperlink(link, String(cell.rawValue ?? cell.value))
+  if (link && cell) {
+    hyperlinkSelection.value = undefined
+    hyperlinkShowLabel.value = true
+    loadRichHyperlink(link, String(cell.rawValue ?? cell.value))
+  }
 }
 
 function confirmHyperlinkDialog(): void {
@@ -3266,18 +3355,67 @@ function openSelectedHyperlink(): void {
   if (target && hyperlinkDialogCurrent(target)) openCellHyperlink(target.key, hyperlinkSpan.value?.start)
 }
 
-function openCellHyperlink(key: string, offset?: number): void {
-  const sheet = activeSheet.value, position = parseCellKey(key), unitId = workbook.value.id
-  if (!sheet || !position || !workbenchActive.value) return
-  const range = { startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }
-  if (!canViewProtectedRanges(sheet, [range], userId.value)) return
-  try { if (props.studio && unitId) props.studio.assertCanViewRange(unitId, sheet.id, range) }
-  catch { return }
+function linkAtAddress(key: string, offset?: number): SheetHyperlinkHit | undefined {
+  const sheet = activeSheet.value
+  if (!sheet || !hyperlinkAccess(key)) return
   const cell = sheet.cells[key], text = String(cell?.rawValue ?? cell?.value ?? '')
+  const target = effectiveFormulaHyperlink(cell)
+  if (offset === undefined && target) return { key, target, display: text }
   const links = sheetRichTextHyperlinks(cell?.richText, text)
-  const target = offset === undefined ? effectiveFormulaHyperlink(cell) ?? (links.length === 1 ? links[0]?.target : undefined)
-    : links.find(link => link.start <= offset && offset < link.end)?.target
-  if (target) navigateSheetHyperlink(target)
+  const link = offset === undefined ? links.length === 1 ? links[0] : undefined
+    : links.find(item => item.start <= offset && offset < item.end)
+  if (link) return { key, target: link.target, offset: link.start, linkId: link.id, display: link.display, tooltip: link.tooltip }
+}
+function runHyperlinkUiCommand(command: SheetHyperlinkUiCommand, request: SheetHyperlinkRequest & SheetHyperlinkUiInput): boolean | Promise<boolean> {
+  if (!hyperlinkRequestCurrent(request)) return false
+  const { key, offset } = request
+  if (command === SHEET_HYPERLINK_OPERATIONS.insert && !request.preview && offset === undefined) {
+    if (hyperlinkDialogOpen.value || hyperlinkSelectionKey() !== key || !canOpenHyperlinkDialog()) return false
+    openHyperlinkDialog()
+    return hyperlinkDialogOpen.value
+  }
+  const hit = linkAtAddress(key, offset)
+  if (!hit || !hyperlinkRequestCurrent(request)) return false
+  if (command === SHEET_HYPERLINK_OPERATIONS.copy) return writeHyperlinkClipboard(hit, request)
+  if (command === SHEET_HYPERLINK_OPERATIONS.insert) {
+    if (hyperlinkDialogOpen.value) return false
+    editLinkAtHit(hit, request)
+    return hyperlinkDialogOpen.value
+  }
+  if (request.preview && !currentHoverLink(hit, request)?.access.open) return false
+  if (!hyperlinkAccess(key) || props.studio?.getCommandDisabledReasons(SHEET_HYPERLINK_OPERATIONS.open, request.unitId).length) return false
+  if (!hyperlinkRequestCurrent(request)) return false
+  return navigateSheetHyperlink(hit.target)
+}
+async function dispatchHyperlinkUi(command: SheetHyperlinkUiCommand, request: SheetHyperlinkRequest, offset?: number, hit?: SheetHyperlinkHit): Promise<boolean> {
+  try {
+    if (!hyperlinkRequestCurrent(request)) return false
+    const studio = props.studio
+    const { key, unitId, sheetId, expectedUserId, expectedRevision, expectedHistoryGeneration } = request
+    const input = Object.freeze({ key, unitId, sheetId, expectedUserId, expectedRevision, expectedHistoryGeneration,
+      hostId: ribbonEditorOwner, offset, preview: !!hit })
+    if (hit && (hit.key !== request.key || hit.offset !== offset || !currentHoverLink(hit, request))) return false
+    if (!studio) return await runHyperlinkUiCommand(command, input)
+    const target = captureSheetHyperlinkUiCommandTarget(studio, command, input)
+    if (!target) return false
+    bindWorkbookCommandGuard(input, target.assertCurrent)
+    return command === SHEET_HYPERLINK_OPERATIONS.copy
+      ? await studio.executeCommand<SheetHyperlinkUiInput, boolean>(command, input)
+      : studio.executeCommandSync<SheetHyperlinkUiInput, boolean>(command, input)
+  } catch (error) {
+    if (hyperlinkRequestCurrent(request)) emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '无法执行超链接操作。' })
+    return false
+  }
+}
+function openCellHyperlink(key: string, offset?: number, hit?: SheetHyperlinkHit, request?: SheetHyperlinkRequest): void {
+  if (hit && !request || request && request.key !== key || !activeSheet.value) return
+  void dispatchHyperlinkUi(SHEET_HYPERLINK_OPERATIONS.open, request ?? hyperlinkRequest(sheetCellContentKey(activeSheet.value, key)), offset, hit)
+}
+function editHoveredHyperlink(key: string, offset: number | undefined, hit: SheetHyperlinkHit, request: SheetHyperlinkRequest): void {
+  if (request.key === key) void dispatchHyperlinkUi(SHEET_HYPERLINK_OPERATIONS.insert, request, offset, hit)
+}
+function copyHoveredHyperlink(hit: SheetHyperlinkHit, request: SheetHyperlinkRequest): void {
+  void dispatchHyperlinkUi(SHEET_HYPERLINK_OPERATIONS.copy, request, hit.offset, hit)
 }
 
 function executeSheetContextCommand(commandId: string, params?: unknown): void {
@@ -3289,10 +3427,6 @@ function executeSheetContextCommand(commandId: string, params?: unknown): void {
       && props.studio && 'expectedRevision' in params && params.expectedRevision === props.studio.getWorkbookRevision(workbook.value.id!)
       && 'expectedUserId' in params && params.expectedUserId === props.studio.currentUserId
       && 'expectedHistoryGeneration' in params && params.expectedHistoryGeneration === props.studio.editor.history.captureSavepoint(workbook.value.id!).generation) openDataPanel('filter', undefined, params.tableId)
-    return
-  }
-  if (commandId === 'sheet.operation.open-cell-hyperlink' && typeof params === 'object' && params !== null && 'key' in params && typeof params.key === 'string') {
-    openCellHyperlink(params.key)
     return
   }
   void executeRibbon(commandId, params)
@@ -3327,55 +3461,96 @@ const tableInputConfirmation = useSheetTableInputConfirmation({
   notify: message => emit('notify', { type: 'error', message }),
 })
 
-function navigateSheetHyperlink(target: string): void {
+function navigateSheetHyperlink(target: string): boolean {
   const studio = props.studio
   const source = studio?.getWorkbookModel(workbook.value.id ?? '') ?? workbook.value
   const resolved = parseSheetHyperlinkTarget(target, source, id => studio?.getWorkbookModel(id))
   if (!resolved) {
     emit('notify', { type: 'warning', message: '此超链接目标不存在或无效。' })
-    return
+    return false
   }
   if (resolved.type === 'external') {
     const safeUrl = normalizeExternalSheetHyperlink(resolved.url)
-    if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer')
-    return
+    if (!safeUrl) return false
+    window.open(safeUrl, '_blank', 'noopener,noreferrer')
+    return true
   }
   if (resolved.unitId && resolved.unitId !== workbook.value.id) {
-    try { FOffice.newAPI(studio!).getWorkbook(source.id!)?.navigateToSheetHyperlink(target) }
+    try { return !!studio && !!source.id && !!FOffice.newAPI(studio).getWorkbook(source.id)?.navigateToSheetHyperlink(target) }
     catch (error) { emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '无法打开目标工作簿。' }) }
-    return
+    return false
   }
   const sheet = workbook.value.sheets.find(candidate => candidate.id === resolved.sheetId)
   if (!sheet || sheet.visible === false) {
     emit('notify', { type: 'warning', message: '超链接目标工作表当前不可用。' })
-    return
+    return false
   }
-  if (!canViewWorksheetProtection(sheet, userId.value) || !canViewProtectedRanges(sheet, [resolved.range], userId.value)) {
+  const selectsRange = sheetHyperlinkTargetIncludesSelection(target)
+  if (!canViewWorksheetProtection(sheet, userId.value)
+    || selectsRange && !canViewProtectedRanges(sheet, [resolved.range], userId.value)) {
     emit('notify', { type: 'warning', message: '当前用户没有查看目标工作表的权限。' })
-    return
+    return false
   }
-  activateSheet(sheet.id)
-  if (activeSheetId.value !== sheet.id) return
-  const { startRow, endRow, startCol, endCol } = resolved.range
+  if (!activateSheet(sheet.id) || activeSheetId.value !== sheet.id) return false
+  if (!selectsRange) return true
+  const expanded = selectionMergeGeometry.value?.expandMergedRange(resolved.range) ?? resolved.range
+  const { startRow, endRow, startCol, endCol } = expanded
   selectedKey.value = `${columnName(startCol)}${startRow + 1}`
   selectionAnchor.value = selectedKey.value
   selectedRanges.value = [{ startRow, endRow, startColumn: startCol, endColumn: endCol }]
   syncApiSelection()
   void nextTick(() => spreadsheetCanvas.value?.ensureVisible(selectedKey.value))
+  return true
 }
 
-function editHoveredHyperlink(key: string, offset?: number): void {
-  const sheet = activeSheet.value, position = parseCellKey(key)
-  if (!sheet || !position || editingKey.value || editComposing.value || hyperlinkDialogOpen.value || !workbenchActive.value) return
-  selectedKey.value = key
-  selectionAnchor.value = key
-  activeSelectionIndex.value = 0
-  selectedRanges.value = [{ startRow: position.row, endRow: position.row, startColumn: position.col, endColumn: position.col }]
-  syncApiSelection()
+function currentHoverLink(hit: SheetHyperlinkHit, request: SheetHyperlinkRequest) {
+  if (editingKey.value || hyperlinkDialogOpen.value || request.key !== hit.key || !hyperlinkRequestCurrent(request)) return undefined
+  const cell = activeSheet.value?.cells[hit.key]
+  if (!cell) return undefined
+  const text = String(cell.rawValue ?? cell.value ?? '')
+  const span = sheetHyperlinkHitSpan(hit, text, cell.richText)
+  if (hit.offset === undefined ? effectiveFormulaHyperlink(cell) !== hit.target : !span) return undefined
+  const access = hyperlinkAccess(hit.key, hit.target)
+  if (!access || !hyperlinkRequestCurrent(request)) return undefined
+  return { access, span }
+}
+function editLinkAtHit(hit: SheetHyperlinkHit, request: SheetHyperlinkRequest): void {
+  const { key, offset } = hit
+  if (!currentHoverLink(hit, request)?.access.insert) return
+  selectCell(key)
+  if (!hyperlinkRequestCurrent(request) || hyperlinkSelectionKey() !== key) return
   openHyperlinkDialog()
-  const text = String(sheet.cells[key]?.rawValue ?? sheet.cells[key]?.value ?? '')
-  const link = offset === undefined ? undefined : hyperlinkLinks.value.find(item => item.start <= offset && offset < item.end)
-  if (hyperlinkDialogOpen.value && link) loadRichHyperlink(link, text)
+  if (!hyperlinkDialogOpen.value || offset === undefined) return
+  const link = hyperlinkLinks.value.find(item => item.start === offset && item.id === hit.linkId && item.target === hit.target)
+  if (!link) { hyperlinkDialogOpen.value = false; return }
+  const cell = activeSheet.value?.cells[key]
+  loadRichHyperlink(link, String(cell?.rawValue ?? cell?.value ?? ''))
+}
+async function writeHyperlinkClipboard(hit: SheetHyperlinkHit, request: SheetHyperlinkRequest): Promise<boolean> {
+  const studio = props.studio
+  if (!currentHoverLink(hit, request)?.access.copy || studio !== props.studio) return false
+  const text = sheetHyperlinkCopyText(hit.target, window.location.href)
+  if (!text) return false
+  try {
+    if (studio && request.unitId) studio.assertCanCopyContent(request.unitId)
+    if (studio !== props.studio || !currentHoverLink(hit, request)?.access.copy) return false
+    await navigator.clipboard.writeText(text)
+    if (studio === props.studio && hyperlinkRequestCurrent(request)) emit('notify', { type: 'info', message: hyperlinkLabels.value.copied })
+    return true
+  } catch (error) {
+    if (studio === props.studio && hyperlinkRequestCurrent(request)) emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法复制链接。' })
+    return false
+  }
+}
+function removeHoveredHyperlink(hit: SheetHyperlinkHit, request: SheetHyperlinkRequest): void {
+  const studio = props.studio, unitId = request.unitId
+  if (!studio || !unitId) return
+  const current = currentHoverLink(hit, request)
+  if (!current?.access.remove || props.studio !== studio) return
+  try {
+    if (publishHyperlink({ ...request, studio, unitId }, REMOVE_SHEET_HYPERLINK_COMMAND, current.span)
+      && !editingKey.value && !editComposing.value) spreadsheetCanvas.value?.focus()
+  } catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法移除链接。' }) }
 }
 
 function hyperlinkSelectionKey(): string {
@@ -3388,34 +3563,50 @@ function canOpenHyperlinkDialog(): boolean {
   const sheet = activeSheet.value
   if (!props.studio || !workbook.value.id || !sheet || !workbenchActive.value || editComposing.value) return false
   if (sheet.chartSheet || editingKey.value && editTextSelection.value.host === 'formula') return false
-  const key = hyperlinkSelectionKey()
-  const [col, row] = splitKey(key)
-  const range = { startRow: row - 1, endRow: row - 1, startCol: col, endCol: col }
-  return canSetSheetHyperlink(sheet, row - 1, col, sheet.cells[key]?.formula)
-    && canEditWorksheetProtection(sheet, userId.value) && canEditProtectedRanges(sheet, [range], userId.value)
-    && canViewProtectedRanges(sheet, [range], userId.value)
+  return !!hyperlinkAccess(hyperlinkSelectionKey())?.insert
 }
 
-function hyperlinkDialogCurrent(target: NonNullable<typeof hyperlinkCell.value>): boolean {
-  const studio = props.studio
-  return Boolean(studio && workbenchActive.value && workbook.value.id === target.unitId && activeSheetId.value === target.sheetId
-    && studio.currentUserId === target.userId && studio.getWorkbookRevision(target.unitId) === target.revision)
+type HyperlinkEditorTarget = NonNullable<typeof hyperlinkCell.value>
+type HyperlinkMutation = typeof SET_SHEET_HYPERLINK_COMMAND | typeof REMOVE_SHEET_HYPERLINK_COMMAND
+function hyperlinkDialogCurrent(target: HyperlinkEditorTarget): boolean {
+  return target.studio === props.studio && hyperlinkRequestCurrent(target) && !editingKey.value
 }
-
-function runHyperlinkCommand(commandId: typeof SET_SHEET_HYPERLINK_COMMAND | typeof REMOVE_SHEET_HYPERLINK_COMMAND): void {
+function publishHyperlink(target: HyperlinkEditorTarget, commandId: HyperlinkMutation, span?: SheetHyperlinkSpan): boolean {
+  const { studio, unitId, sheetId, key } = target, position = parseCellKey(key)
+  if (!position || !hyperlinkDialogCurrent(target)) return false
+  const access = hyperlinkAccess(key)
+  if (!(commandId === SET_SHEET_HYPERLINK_COMMAND ? access?.insert : access?.remove) || !hyperlinkDialogCurrent(target)) return false
+  const frozenSpan = span && Object.freeze({ ...span })
+  const navigation = studio.workbenchNavigationGeneration
+  const params = Object.freeze({ unitId, sheetId, row: position.row, col: position.col,
+    ...(commandId === SET_SHEET_HYPERLINK_COMMAND ? { draft: Object.freeze({ target: hyperlinkTarget.value,
+      display: hyperlinkDisplay.value, tooltip: hyperlinkTooltip.value, span: frozenSpan }) } : { span: frozenSpan }),
+  })
+  const updated = studio.executeCommandSync(commandId, bindWorkbookCommandGuard(params, () => {
+    const allowed = hyperlinkDialogCurrent(target) && hyperlinkAccess(key)
+    if (!allowed || !(commandId === SET_SHEET_HYPERLINK_COMMAND ? allowed.insert : allowed.remove)
+      || studio.workbenchNavigationGeneration !== navigation || studio.activeWorkbookId !== unitId
+      || studio.editor.state.activeKind !== 'workbook' || studio.getWorkbookModel(unitId)?.activeSheetId !== sheetId
+      || !hyperlinkDialogCurrent(target)) throw new Error('超链接的工作表、用户、权限或内容已更改。')
+  }))
+  const current = () => workbenchActive.value && !studio.isDisposed && props.studio === studio && unitId === workbook.value.id
+    && studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook' && studio.workbenchNavigationGeneration === navigation
+    && sheetId === activeSheetId.value && studio.currentUserId === target.expectedUserId
+  if (!updated || !current()) return false
+  const model = studio.getWorkbookModel(unitId)
+  if (!model) return false
+  applyExternalWorkbook(readStudioWorkbookView(model, studio))
+  commitHistory({ prepared: commandId === REMOVE_SHEET_HYPERLINK_COMMAND, syncSelection: false, current })
+  return current()
+}
+function runHyperlinkCommand(commandId: HyperlinkMutation): void {
   const target = hyperlinkCell.value
-  if (!props.studio || !target) return
-  if (!hyperlinkDialogCurrent(target)) { hyperlinkError.value = '单元格已更改，请重新打开超链接。'; return }
-  const [col, row] = splitKey(target.key)
+  if (!target) return
   try {
-    props.studio.executeCommandSync(commandId, {
-      unitId: target.unitId, sheetId: target.sheetId, row: row - 1, col,
-      ...(commandId === SET_SHEET_HYPERLINK_COMMAND ? { draft: { target: hyperlinkTarget.value, display: hyperlinkDisplay.value,
-        tooltip: hyperlinkTooltip.value, span: hyperlinkSpan.value } } : { span: hyperlinkSpan.value }),
-    })
-    const model = props.studio.getWorkbookModel(target.unitId)
-    if (model) workbook.value = readStudioWorkbookView(model)
-    commitHistory()
+    if (!publishHyperlink(target, commandId, hyperlinkSpan.value)) {
+      hyperlinkError.value = '单元格或权限已更改，请重新打开超链接。'
+      return
+    }
     hyperlinkDialogOpen.value = false
   } catch (error) {
     hyperlinkError.value = error instanceof Error ? error.message : '无法修改超链接。'
@@ -5601,7 +5792,7 @@ function insertFunction(): void {
   } catch (error) { functionError.value = error instanceof Error ? error.message : '无法插入函数。' }
 }
 
-function canReadSheetNoteOwner(): boolean {
+function canReadSheetContentOwner(): boolean {
   sparklineSourceEpoch.value // Recheck content guards on permission/revision publication.
   const api = props.studio, unitId = workbook.value.id
   if (!api || !unitId) return true
@@ -5610,7 +5801,7 @@ function canReadSheetNoteOwner(): boolean {
 }
 function selectedCellCommentAccess(key: string) {
   const sheet = activeSheet.value, point = parseCellKey(key)
-  if (!sheet || sheet.chartSheet || !point || !workbenchActive.value || editComposing.value || !canReadSheetNoteOwner()) return undefined
+  if (!sheet || sheet.chartSheet || !point || !workbenchActive.value || editComposing.value || !canReadSheetContentOwner()) return undefined
   const merge = selectionMergeGeometry.value?.mergeAt(point.row, point.col), row = merge?.startRow ?? point.row, col = merge?.startColumn ?? point.col
   const range = { startRow: row, startCol: col, endRow: merge?.endRow ?? row, endCol: merge?.endColumn ?? col }
   if (!canViewWorksheetProtection(sheet, userId.value) || !canViewProtectedRanges(sheet, [range], userId.value)) return undefined
@@ -5942,7 +6133,13 @@ async function executeRibbon(commandId: string, params?: unknown) {
     || [...Object.values(SHEET_NUMBER_FORMAT_COMMANDS), 'sheet.operation.open-custom-number-format', 'sheet.operation.open.numfmt.panel'].includes(commandId))) return
   if (SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) && runInlineFontFormatCommand(commandId, params)) return
   if (commandId === 'sheet.command.set-range-subscript' || commandId === 'sheet.command.set-range-superscript') return
-  if (commandId === 'sheet.operation.insert-hyperlink') { openHyperlinkDialog(); return }
+  if (commandId === SHEET_HYPERLINK_OPERATIONS.insert || commandId === SHEET_HYPERLINK_OPERATIONS.open || commandId === SHEET_HYPERLINK_OPERATIONS.copy) {
+    if (params === undefined) return dispatchHyperlinkUi(commandId, hyperlinkRequest(hyperlinkSelectionKey()))
+    if (!params || typeof params !== 'object' || !('key' in params) || typeof params.key !== 'string') return false
+    const request = Object.keys(params).length === 1 ? hyperlinkRequest(params.key) : params as SheetHyperlinkRequest
+    if (commandId === SHEET_HYPERLINK_OPERATIONS.insert && editingKey.value) return false
+    return dispatchHyperlinkUi(commandId, request)
+  }
   if (SHEET_CLEAR_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
   if (SHEET_MERGE_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
   if ([...Object.values(SHEET_NUMBER_FORMAT_COMMANDS), 'sheet.operation.open-custom-number-format', 'sheet.operation.open.numfmt.panel'].includes(commandId)
@@ -6248,8 +6445,20 @@ watch(customNumberFormatOpen, async numberFormatOpen => {
   await nextTick()
   if (workbenchActive.value && !customNumberFormatOpen.value && !validationPanelOpen.value && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
 })
-watch(hyperlinkDialogOpen, open => { if (!open) void nextTick(() => { if (workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
-watch(() => workbook.value.id, id => { if (hyperlinkCell.value?.unitId !== id) hyperlinkDialogOpen.value = false })
+watch(hyperlinkDialogOpen, open => {
+  if (open) return
+  const previous = hyperlinkCell.value, restore = restoreHyperlinkFocus
+  hyperlinkSelection.value = undefined
+  hyperlinkCell.value = null
+  hyperlinkLinks.value = []
+  hyperlinkSpan.value = undefined
+  void nextTick(() => { if (restore && previous && previous.studio === props.studio && !previous.studio.isDisposed && previous.unitId === workbook.value.id
+    && previous.sheetId === activeSheetId.value && previous.expectedUserId === userId.value && !hyperlinkDialogOpen.value
+    && !editingKey.value && !editComposing.value && workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
+watch(() => [props.studio, workbook.value.id, activeSheetId.value, userId.value, workbenchActive.value, contextReadOnly.value, sparklineSourceEpoch.value], () => {
+  const target = hyperlinkCell.value
+  if (target && (!hyperlinkDialogCurrent(target) || !hyperlinkAccess(target.key)?.insert)) dismissHyperlinkEditor(false)
+})
 defineExpose({ save: saveWorkbook, focus: () => spreadsheetCanvas.value?.focus(), activateSheet })
 
 onMounted(() => {
@@ -6405,7 +6614,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
       :pivot-table-selector-available="studio && workbook.id ? pivotChartUi.canOpenPivotTableSelector.value : undefined"
-      :cell-note-locks="cellNoteLocks"
+      :cell-note-locks="cellNoteLocks" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
       :pivot-controls-blocked="sheetPivotChartUiBlocked() || pivotFilterBusy || pivotCollapseBusy || Boolean(pivotFilterSession) || pivotRangePreviewActive"
       @pivot-command="executeCanvasPivotCommand"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
@@ -6439,11 +6648,22 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
       @selection-end="finishCanvasSelection" @selection-cancel="stopSelecting" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
       @input-event="handleCellNativeInput" @editor-keydown="handleGridKeydown" @copy="handleSheetCopy" @cut="event => handleSheetCopy(event, true)" @paste="handleSheetPaste"
-      @context-command="executeSheetContextCommand" @open-hyperlink="openCellHyperlink" @edit-hyperlink="editHoveredHyperlink" @select-slicer="selectSlicer"
+      @context-command="executeSheetContextCommand" @open-hyperlink="openCellHyperlink" @edit-hyperlink="editHoveredHyperlink"
+      @copy-hyperlink="copyHoveredHyperlink" @remove-hyperlink="removeHoveredHyperlink" @select-slicer="selectSlicer"
       @slicer-item="handleSlicerItem" @slicer-clear="clearSlicer" @slicer-range="setSlicerTimelineRange" @slicer-scroll-to="scrollSlicerTo"
       @slicer-window="requestSlicerWindow" @slicer-retry="slicerCanvasData.retry"
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"
       @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer">
+      <template #hyperlink="{ anchor }">
+        <SheetHyperlinkEditor v-if="hyperlinkDialogOpen && hyperlinkCell" :anchor="anchor" :owner="ribbonEditorOwner"
+          :cell-key="hyperlinkCell.key" :sheet-id="hyperlinkCell.sheetId" :labels="hyperlinkLabels" :form="hyperlinkForm"
+          :editing="!!editingHyperlink" :show-label="hyperlinkShowLabel" :links="hyperlinkLinks" :offset="hyperlinkSpan?.start"
+          :options="hyperlinkOptions" :error="hyperlinkError" :disabled="!hyperlinkDialogCurrent(hyperlinkCell) || !hyperlinkAccess(hyperlinkCell.key)?.insert"
+          :removable="hyperlinkDialogCurrent(hyperlinkCell) && !!hyperlinkAccess(hyperlinkCell.key)?.remove"
+          v-model:target="hyperlinkTarget" v-model:display="hyperlinkDisplay" v-model:tooltip="hyperlinkTooltip"
+          @select="selectRichHyperlink" @clear-error="hyperlinkError = ''" @cancel="dismissHyperlinkEditor" @submit="confirmHyperlinkDialog"
+          @open="openSelectedHyperlink" @remove="deleteSelectedHyperlink" />
+      </template>
       <template #overlay="{ geometry, viewport, scrollHost, cancelGesture, focusGrid, hostPointer }">
         <OfficeOleSheetOverlay v-if="studio && workbook.id && embeddedDrawingSheet && drawingScene" :studio="studio" :unit-id="workbook.id"
           :sheet="embeddedDrawingSheet" :scene="drawingScene" :selected="selectedDrawingRefs" :geometry="geometry" :viewport="viewport"
@@ -6494,27 +6714,6 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <ChartEditorPanel v-if="chartEditorContext" :key="chartEditorContext.key" :open="chartEditorOpen" :chart="chartEditorChart" :sheet="chartEditorSheet" :sheets="chartEditorSheets" :source-revision="chartSourceRevision" :load-source="chartEditorContext.loadSource" :load-statistics="chartEditorContext.loadStatistics" :route="chartEditorRoute" :route-key="chartEditorRouteKey" :navigation-current="chartEditorContext.navigationCurrent" :date1904="activeDate1904" :busy="chartEditorBusy" :error="chartEditorError" @update:open="chartEditorContext.setOpen" @apply="chartEditorContext.apply" @closed="chartEditorContext.closed" />
     <ChartInsertDialog v-if="chartInsertContext" :key="chartInsertContext.key" :open="chartModalOpen" :config="chartInsertContext.config" :sheets="chartInsertSheets" :host-sheet-id="chartInsertContext.sheetId" :source-revision="chartSourceRevision" :load-source="chartInsertContext.loadSource" :load-statistics="chartInsertContext.loadStatistics" :date1904="activeDate1904" :busy="chartInsertBusy" :error="chartError" @update:open="chartInsertContext.setOpen" @apply="chartInsertContext.apply" @closed="chartInsertContext.closed" />
 
-    <Modal v-model:open="hyperlinkDialogOpen" :title="editingHyperlink ? '编辑超链接' : '插入超链接'" ok-text="确定" cancel-text="取消" :width="440" @ok="confirmHyperlinkDialog">
-      <Form layout="vertical" @submit.prevent>
-        <FormItem v-if="hyperlinkLinks.length > 1 || hyperlinkLinks.length && !editingHyperlink" label="已有链接">
-          <Select :value="editingHyperlink ? hyperlinkSpan?.start : undefined" aria-label="已有链接" placeholder="选择已有链接"
-            :options="hyperlinkLinks.map(link => ({ value: link.start, label: `${link.display} · ${link.target}` }))" @change="selectRichHyperlink" />
-        </FormItem>
-        <FormItem label="链接地址" :validate-status="hyperlinkError ? 'error' : undefined" :help="hyperlinkError || undefined">
-          <Input v-model:value="hyperlinkTarget" aria-label="链接地址" placeholder="https://example.com" allow-clear @press-enter="confirmHyperlinkDialog" />
-        </FormItem>
-        <FormItem label="显示文字">
-          <Input v-model:value="hyperlinkDisplay" aria-label="显示文字" placeholder="留空时保留所选文字" @press-enter="confirmHyperlinkDialog" />
-        </FormItem>
-        <FormItem label="屏幕提示">
-          <Input v-model:value="hyperlinkTooltip" aria-label="屏幕提示" :maxlength="255" @press-enter="confirmHyperlinkDialog" />
-        </FormItem>
-      </Form>
-      <div class="hyperlink-actions">
-        <Button v-if="editingHyperlink" danger @click="deleteSelectedHyperlink">移除超链接</Button>
-        <Button v-if="editingHyperlink" type="text" @click="openSelectedHyperlink">打开链接</Button>
-      </div>
-    </Modal>
 
     <SheetTableRowDialog :open="!!uiTableRowsPending" :count="uiTableRowsPending?.count ?? 0" :blocked="editComposing || tableHostBlocked"
       @confirm="uiTableRowsConfirm" @cancel="uiTableRowsCancel" />
@@ -6693,7 +6892,6 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
 .sheet-canvas-layout :deep(.sheet-context-panel .validation-sidebar) { width: 100%; min-width: 0; flex: 1; }
 .chart-insert-form { display: flex; flex-direction: column; gap: 14px; padding: 12px 0 4px; }
 .chart-insert-form :deep(.ant-form-item) { margin-bottom: 0; }
-.hyperlink-actions { display: flex; justify-content: space-between; gap: 8px; }
 .chart-insert-error { margin: 8px 0 0; color: v-bind('sheetThemeToken.colorError'); }
 .chart-insert-hint { margin: 0; color: v-bind('sheetThemeToken.colorTextSecondary'); font-size: 11px; }
 .sheet-find-panel { display: flex; flex: 0 0 auto; flex-direction: column; gap: 5px; box-sizing: border-box; min-width: 0; border-bottom: 1px solid v-bind('sheetThemeToken.colorBorderSecondary'); padding: 6px 12px; color: v-bind('sheetThemeToken.colorTextSecondary'); background: v-bind('sheetThemeToken.colorBgContainer'); }

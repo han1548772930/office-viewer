@@ -52,6 +52,8 @@ import PdfAnnotationDialog from './PdfAnnotationDialog.vue'
 import PdfAnnotationPanel from './PdfAnnotationPanel.vue'
 import type { PdfPanelAnnotation } from '../../features/pdf/pdf-comment-threads.ts'
 import { pdfObjectMenuItems } from './pdf-object-menu.ts'
+import PdfImageCropper from './PdfImageCropper.vue'
+import { pdfImageFrameAspect } from '../../features/pdf/pdf-image-crop.ts'
 import PdfContentObjectPanel from './PdfContentObjectPanel.vue'
 import PdfDownloadDialog from './PdfDownloadDialog.vue'
 import PdfFindBar from './PdfFindBar.vue'
@@ -69,6 +71,7 @@ import { pdfRangeScrollDelta, usePdfPanelReveal } from './use-pdf-panel-reveal.t
 import PdfPageOrganizer from './PdfPageOrganizer.vue'
 import PdfOutlineEditDialog from './PdfOutlineEditDialog.vue'
 import type { PdfThumbnailZoomSession } from './use-pdf-thumbnail-resize.ts'
+import PdfThumbnailHost from './PdfThumbnailHost.vue'
 import PdfPageThumbnails from './PdfPageThumbnails.vue'
 import PdfPrintDialog from './PdfPrintDialog.vue'
 import PdfProtectionDialog from './PdfProtectionDialog.vue'
@@ -201,7 +204,7 @@ const pageNumberError = ref('')
 const chartRequest = shallowRef<{ pdf: FPdf; studio: OfficeStudio; revision: number; userId: string; pageId: string; objectId?: string; chart?: PdfChartData }>()
 const chartError = ref('')
 const fullscreen = ref(false)
-const sidebar = ref<'thumbnails' | 'outline' | null>(props.studio.pdfEditorEnabled ? 'thumbnails' : null)
+const sidebar = ref<'thumbnails' | 'outline' | null>(props.studio.pdfEditorEnabled && !props.studio.pdfMobilePagePanel ? 'thumbnails' : null)
 const shortcutPanelOpen = ref(false)
 const zoom = ref<PdfZoom>(props.studio.pdfEditorEnabled ? 'fit-page' : 'fit-width')
 const layout = ref<PdfPageLayout>('continuous')
@@ -478,6 +481,27 @@ watch(canCopy, value => { if (!value && isPdfMarker(annotationMode.value)) annot
 const canvasInteractionOwner = computed(() => ({ pdf: props.pdf, studio: props.studio, userId: props.studio.currentUserId }))
 const redactionReveal = usePdfPanelReveal(() => viewport.value)
 const contentPropertyGeneration = ref(0)
+const imageCrop = shallowRef<ReturnType<typeof createImageCrop>>()
+const cropAvailable = computed(() => canEditContent.value && canCopy.value && !imageBusy.value && !imageRequest.value
+  && !actionLocked(PDF_COMMANDS.copyContentObject) && !actionLocked(PDF_COMMANDS.updateContentObject)
+  && !actionLocked(actions.cropImage) && !actionLocked(actions.objectProperties))
+function createImageCrop(page: PdfPage, object: PdfContentObject, initial: PdfAnnotationBounds, assetId: string) {
+  const owner = canvasInteractionOwner.value, version = revision.value, pdf = props.pdf
+  const current = (): boolean => imageCrop.value?.load === load && commandHost.current() && canvasInteractionCurrent(owner, version, page.id)
+    && contentPanelOpen.value && !annotationPanelOpen.value && !fillMode.value && cropAvailable.value
+    && selectedObject.value?.id === object.id && selectedObject.value?.image?.assetId === assetId
+  async function load(signal: AbortSignal): Promise<Blob | undefined> {
+    if (!current()) return
+    const data = await pdf.copyContentObject(page.id, object.id, { signal })
+    if (current() && !signal.aborted && data?.object.image?.assetId === assetId) return data.image
+  }
+  function apply(crop: PdfAnnotationBounds | null): boolean {
+    return current() && pdf.cropImage(page.id, object.id, assetId, crop, version, current)
+  }
+  return { initial, aspect: pdfImageFrameAspect(page, object), load, apply }
+}
+watch([contentPropertyGeneration, revision, contentPanelOpen, annotationPanelOpen, fillMode, canView, canCopy, canEditContent],
+  () => { imageCrop.value = undefined }, { flush: 'sync' })
 watch([canvasInteractionOwner, currentId, () => selectedObject.value?.id], () => { contentPropertyGeneration.value++ }, { flush: 'sync' })
 function canvasInteractionCurrent(owner: unknown, sourceRevision: number, pageId: string): boolean {
   return owner === canvasInteractionOwner.value && currentId.value === pageId && sourceRevision === revision.value
@@ -549,7 +573,7 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
     layout.value = 'continuous'
     editingMode.value = studio.pdfEditorEnabled
     readingTool.value = 'select'
-    sidebar.value = studio.pdfEditorEnabled ? 'thumbnails' : null
+    sidebar.value = studio.pdfEditorEnabled && !studio.pdfMobilePagePanel ? 'thumbnails' : null
     tab.value = studio.pdfEditorEnabled ? 'home' : 'view'
     auxiliaryTab.value = undefined
     organizerOpen.value = false
@@ -638,7 +662,7 @@ function objectContextItems(hit: PdfContentObject): RibbonItem[] {
   const objects = contentObjects.value, index = objects.findIndex(object => object.id === hit.id)
   if (index < 0) return []
   return pdfObjectMenuItems(objects[index]!, { index, count: objects.length, unitId: unitId.value, pageId: currentId.value,
-    editable: canEditContent.value, copy: canCopyObject(), imageBusy: imageBusy.value, locked: actionLocked })
+    editable: canEditContent.value, copy: canCopyObject(), imageBusy: imageBusy.value, cropAvailable: cropAvailable.value, locked: actionLocked })
 }
 function visibleObjectMenu(hit: PdfContentObject): RibbonItem[] {
   const items = objectContextItems(hit)
@@ -2117,9 +2141,22 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       annotationPanelOpen.value = !annotationPanelOpen.value
       if (!annotationPanelOpen.value) void nextTick(captureWorkbenchFocus())
       return true
+    case actions.cropImage: {
+      const target = selectedObject.value
+      if (!target?.image || params.value !== undefined && params.value !== target.id || params.objectId !== undefined && params.objectId !== target.id
+        || !prepareTool(command, () => cropAvailable.value && !!selected.value && !annotationPanelOpen.value && !fillMode.value
+          && selectedObject.value?.id === target.id && selectedObject.value?.image?.assetId === target.image?.assetId
+          && (params.pageId === undefined || params.pageId === currentId.value))) return false
+      const object = selectedObject.value
+      if (!object?.image || !selected.value) return false
+      contentPanelOpen.value = true
+      imageCrop.value = createImageCrop(selected.value, object, object.image.crop, object.image.assetId)
+      return true
+    }
     case actions.objectProperties:
       if (!prepareTool(command, () => canView.value && !!selected.value && !fillMode.value
         && (params.pageId === undefined || params.pageId === currentId.value))) return false
+      imageCrop.value = undefined
       contentPanelOpen.value = params.value === 'open' || !contentPanelOpen.value
       if (!contentPanelOpen.value) void nextTick(captureWorkbenchFocus())
       return true
@@ -2626,6 +2663,7 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject, [actions.textAlign]: PDF_COMMANDS.updateContentObject,
   [actions.textUnderline]: PDF_COMMANDS.updateContentObject, [actions.textStrikeout]: PDF_COMMANDS.updateContentObject, [actions.textColor]: PDF_COMMANDS.updateContentObject,
   [actions.tableTheme]: PDF_COMMANDS.updateContentObject, [actions.tableVerticalAlign]: PDF_COMMANDS.updateContentObject, [actions.tableCellFill]: PDF_COMMANDS.updateContentObject,
+  [actions.cropImage]: PDF_COMMANDS.cropImage,
   [actions.rotateImageLeft]: PDF_COMMANDS.updateContentObject, [actions.rotateImageRight]: PDF_COMMANDS.updateContentObject,
   [actions.flipImageHorizontal]: PDF_COMMANDS.updateContentObject, [actions.flipImageVertical]: PDF_COMMANDS.updateContentObject,
   [actions.navigateTableCell]: PDF_COMMANDS.updateContentObject,
@@ -2947,7 +2985,10 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-table-properties', title: '属性', items: [placed({ ...item(actions.objectProperties, '对象属性', Info, !editing, true), activated: contentPanelOpen.value }, 1, 1, 2)] },
     ] },
     { id: 'image', title: '图片', order: 4.3, hidden: selectedObject.value?.kind !== 'image', contextual: true, groups: [
-      { id: 'pdf-image-source', title: '图片', items: [placed(item(actions.replaceImage, '替换图片', ImageUp, !editing || imageBusy.value, true), 1, 1, 2)] },
+      { id: 'pdf-image-source', title: '图片', items: [
+        placed(item(actions.replaceImage, '替换图片', ImageUp, !editing || imageBusy.value, true), 1, 1, 2),
+        placed(item(actions.cropImage, '裁剪图片', Crop, !editing || !cropAvailable.value, true), 1, 2, 2),
+      ] },
       { id: 'pdf-image-transform', title: '变换', items: [
         placed(item(actions.rotateImageLeft, '图片向左旋转', RotateCcw, !editing || imageBusy.value, true), 1, 1),
         placed(item(actions.rotateImageRight, '图片向右旋转', RotateCw, !editing || imageBusy.value, true), 2, 1),
@@ -3176,12 +3217,15 @@ defineExpose({ save, saveCopy, focus })
         <WorkbenchUIPart part="custom-left" :unit-id="unitId" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="unitId" />
         <template v-if="extensions?.isUIVisible('left-sidebar') !== false">
-          <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
-            :viewport-regions="visiblePageRegions"
-            :queue="queue" :editable="canOrganizePages" :copyable="nativeCopyEnabled" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
-            :begin-zoom="beginThumbnailZoom" :navigate-region="navigateThumbnailRegion" :navigate-page="selectThumbnailPage"
-            :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
-            @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
+          <PdfThumbnailHost v-if="sidebar === 'thumbnails' && !organizerOpen" :mobile="studio.pdfMobilePagePanel"
+            :locked="actionLocked(actions.thumbnails)" @close="execute(actions.thumbnails)">
+            <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" :mobile="studio.pdfMobilePagePanel" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
+              :viewport-regions="visiblePageRegions"
+              :queue="queue" :editable="canOrganizePages" :copyable="nativeCopyEnabled" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
+              :begin-zoom="beginThumbnailZoom" :navigate-region="navigateThumbnailRegion" :navigate-page="selectThumbnailPage"
+              :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
+              @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
+          </PdfThumbnailHost>
           <PdfPageOutline v-show="sidebar === 'outline'" :visible="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
             :interaction-owner="canvasInteractionOwner" :revision="revision" :interaction-current="canvasInteractionCurrent"
             :is-action-disabled="actionLocked" @close="execute(actions.outline)"
@@ -3273,13 +3317,18 @@ defineExpose({ save, saveCopy, focus })
         <PdfFormPanel v-if="fillMode && formProperties" :fields="formNavigationFields" :selected="activeField" :page-number="linkedPageNumber"
           :close-disabled="actionLocked(actions.formProperties)" :select-disabled="actionLocked(actions.selectFormField)" :reachable="form.reachable"
           @select="value => execute(actions.selectFormField, { value })" @close="execute(actions.formProperties)" />
-        <PdfContentObjectPanel v-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" :key="contentPropertyGeneration" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
+        <aside v-if="imageCrop && contentPanelOpen && !fillMode && !annotationPanelOpen" class="pdf-image-crop-panel" aria-label="裁剪图片">
+          <strong>裁剪图片</strong>
+          <PdfImageCropper v-bind="imageCrop" :disabled="!cropAvailable || modalOpen" @close="imageCrop = undefined" />
+        </aside>
+        <PdfContentObjectPanel v-else-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" :key="contentPropertyGeneration" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
           :font-list="pdfFontList"
           :interaction-owner="canvasInteractionOwner" :interaction-current="canvasInteractionCurrent"
           :index="selectedObjectIndex" :count="contentObjects.length" :focus-text="contentFocusText" :table-cell="content.selectedCell.value"
           :editable="canEditContent" :page-geometry-disabled="!frameEnabled" :apply-patch="content.patch" :is-action-disabled="actionLocked" @select-table-cell="content.selectCell"
           @insert-text="execute(actions.insertTextBox, { value: 'horizontal-tb' })" @page-geometry="execute(actions.pageSize)"
           @layer="direction => execute(({ front: actions.objectFront, forward: actions.objectForward, backward: actions.objectBackward, back: actions.objectBack })[direction])"
+          :crop-available="cropAvailable" @crop-image="execute(actions.cropImage)"
           @remove="execute(actions.removeObject)" @replace-image="execute(actions.replaceImage)" @close="execute(actions.objectProperties)" />
         <WorkbenchUIPart part="custom-right" :unit-id="unitId" />
       </main>
@@ -3354,6 +3403,8 @@ defineExpose({ save, saveCopy, focus })
 .pdf-titlebar svg { flex: none; color: v-bind('token.colorTextSecondary'); }
 .pdf-titlebar > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
 .pdf-content { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
+.pdf-image-crop-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 0 0 min(320px, 48%); border-inline-start: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
+.pdf-image-crop-panel > strong { padding: 8px 10px; color: v-bind('token.colorText'); }
 .pdf-image-progress { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 34px; }
 .pdf-viewport { flex: 1 1 0; min-height: 0; min-width: 0; overflow: auto; outline: none; background: v-bind('token.colorFillSecondary'); scrollbar-gutter: stable; }
 .pdf-viewport:focus-visible { box-shadow: inset 0 0 0 2px v-bind('token.colorPrimary'); }

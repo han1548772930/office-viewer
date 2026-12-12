@@ -5,7 +5,7 @@ import { assertDocumentTablePositioning } from '../model/document-table-position
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { documentTableActiveKeep, documentTableSoftKeep, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
+import { documentTableActiveKeep, documentTableSoftKeep, documentTableVisibleContent, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
   type DocumentTableContinuation } from './document-table-reflow'
@@ -14,15 +14,11 @@ import { documentFloatingTableObstacle, documentFloatingTableOrigin, documentFlo
 
 const EPSILON = 1e-6
 
-function visiblePart(item: LayoutRect & { clip?: LayoutRect }): LayoutRect {
-  return item.clip ? intersectTableRect(item, item.clip) : item
-}
-
 /** Map one measured source strip to a physical page/column, retaining cell owners. */
 function appendSlice(measurement: DocumentTableMeasurement, start: number, end: number, flow: DocumentSectionFlow,
   result: DocumentLayout, left: number, repeatedHeader: boolean, sourceContinuation?: DocumentTableContinuation, positionedTop?: number): void {
   const top = positionedTop ?? flow.cursor, dx = left, dy = top - start
-  const band = { x: left, y: top, width: measurement.width, height: end - start }
+  const band: LayoutRect = { x: left, y: top, width: measurement.width, height: end - start }
   const location = { ...flow.location, page: flow.page.index }
   for (const cell of measurement.cells) {
     const from = Math.max(start, cell.y), to = Math.min(end, cell.y + cell.height)
@@ -33,7 +29,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     result.cells.push(rectangle)
   }
   for (const source of measurement.lines) {
-    const visible = visiblePart(source)
+    const visible = documentTableVisibleContent(source)
     if (visible.width <= 0 || visible.height <= 0 || visible.y < start - EPSILON || visible.y + visible.height > end + EPSILON) continue
     const line = translateTableLine(source, dx, dy)
     if (repeatedHeader) line.glyphs = line.glyphs.filter(glyph => glyph.note?.role !== 'bodyLabel')
@@ -43,7 +39,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     result.lines.push(line)
   }
   for (const source of measurement.images) {
-    const visible = visiblePart(source)
+    const visible = documentTableVisibleContent(source)
     if (visible.width <= 0 || visible.height <= 0 || visible.y < start - EPSILON || visible.y + visible.height > end + EPSILON) continue
     result.images.push({ ...translateTableRect(source, dx, dy), ...location, repeatedHeader,
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })

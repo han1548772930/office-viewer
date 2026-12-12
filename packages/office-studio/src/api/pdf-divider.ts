@@ -1,3 +1,4 @@
+import { FPdfTransformable } from './pdf-structured-content.ts'
 import type { FPdfPage } from './pdf-facade.ts'
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
 import { pdfDefaultElementInsertionPlacement } from '../features/pdf/pdf-content-placement.ts'
@@ -31,6 +32,7 @@ export interface PdfDividerTransform {
   readonly height: number
   readonly rotation: number
   readonly flipX: boolean
+  readonly flipY?: boolean
 }
 
 type DividerPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'moveContentObject' | 'removeContentObject'>
@@ -47,16 +49,8 @@ function boundsInPage(page: DividerPage, { left, top, width, height }: Omit<PdfD
 }
 
 /** A live handle to one editable PDF vector divider. */
-export class FPdfDivider {
-  private readonly page: DividerPage
-  private readonly id: string
-
-  constructor(page: DividerPage, id: string) {
-    this.page = page
-    this.id = id
-  }
-
-  getId(): string { return this.id }
+export class FPdfDivider extends FPdfTransformable<DividerPage> {
+  protected currentObject() { return this.getData() }
   getType(): 'path' { return 'path' }
 
   getData(): Readonly<PdfContentObject> {
@@ -82,26 +76,6 @@ export class FPdfDivider {
     return this.update({ stroke: enabled ? normalizedColor : null, lineWidth: width, dividerStyle: normalizePdfDividerStyle(style) })
   }
 
-  getTransform(): PdfDividerTransform {
-    const { bounds: [left, top, right, bottom], angle, flipX } = this.getData()
-    const [width, height] = displayedSize(this.page)
-    return { left: left * width, top: top * height, width: (right - left) * width, height: (bottom - top) * height, rotation: angle, flipX }
-  }
-
-  setTransform(transform: PdfDividerTransform): this {
-    return this.update({ bounds: boundsInPage(this.page, transform), angle: transform.rotation, flipX: transform.flipX })
-  }
-
-  setPosition(left: number, top: number): this { return this.setTransform({ ...this.getTransform(), left, top }) }
-  setSize(width: number, height: number): this { return this.setTransform({ ...this.getTransform(), width, height }) }
-
-  setRotation(angle: number): this { return this.update({ angle }) }
-
-  bringForward(): this { return this.move((index, count) => Math.min(index + 1, count - 1)) }
-  bringToFront(): this { return this.move((_index, count) => count - 1) }
-  sendBackward(): this { return this.move(index => Math.max(index - 1, 0)) }
-  sendToBack(): this { return this.move(() => 0) }
-
   remove(): void {
     this.getData()
     if (!this.page.removeContentObject(this.id)) throw new Error('PDF divider removal was not accepted.')
@@ -116,14 +90,7 @@ export class FPdfDivider {
     return this
   }
 
-  private move(destination: (index: number, count: number) => number): this {
-    const objects = this.page.getContentObjects()
-    const index = objects.findIndex(object => object.id === this.id && object.kind === 'divider')
-    if (index < 0) throw new Error('PDF divider no longer exists.')
-    const target = destination(index, objects.length)
-    if (target !== index && !this.page.moveContentObject(this.id, target)) throw new Error('PDF divider move was not accepted.')
-    return this
-  }
+
 }
 
 // The PDF Facade documents explicit geometry, stroke and z-order for dividers.

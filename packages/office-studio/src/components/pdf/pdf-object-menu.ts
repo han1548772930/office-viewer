@@ -5,7 +5,7 @@ import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction } from '../..
 /** Built-ins use the hit object for a pointer menu and the selected object for
  * feature search. Neither lookup changes the Canvas selection. */
 export function pdfObjectMenuItems(object: PdfContentObject, context: {
-  unitId: string; pageId: string; index: number; count: number; editable: boolean; copy: boolean; imageBusy: boolean
+  unitId: string; pageId: string; index: number; count: number; editable: boolean; copy: boolean; imageBusy: boolean; cropAvailable?: boolean
   locked: (command: PdfWorkbenchAction) => boolean
 }): RibbonItem[] {
   if (context.index < 0 || context.index >= context.count) return []
@@ -26,6 +26,7 @@ export function pdfObjectMenuItems(object: PdfContentObject, context: {
     item('backward', '下移一层', actions.objectBackward, editable && index > 0),
     item('remove-object', '删除对象', actions.removeObject, editable),
     ...(object.kind === 'image' ? [item('replace-image', '替换图片', actions.replaceImage, editable && !context.imageBusy),
+      item('crop-image', '裁剪图片', actions.cropImage, editable && !context.imageBusy && (context.cropAvailable ?? context.copy), object.id),
       item('flip-image-horizontal', '水平翻转图片', actions.flipImageHorizontal, editable && !context.imageBusy),
       item('flip-image-vertical', '垂直翻转图片', actions.flipImageVertical, editable && !context.imageBusy)] : []),
   ]

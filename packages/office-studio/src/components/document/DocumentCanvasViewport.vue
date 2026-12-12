@@ -61,6 +61,9 @@ import { documentTableCommandState } from '../../features/document/commands/tabl
 import { assertDocumentTextSelectionEditable } from '../../features/document/services/document-text-formatting'
 import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import DocumentTableOverlay from './DocumentTableOverlay.vue'
+import { createDocumentTableTouchController } from './document-table-touch-controller'
+import { documentTableTouchKeyForView, documentTableTouchSlice } from '../../features/document/layout/document-table-touch-slice'
+import { usesCompactTableTools } from '../../features/document/layout/document-table-touch'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
 import { documentModelForBlockHost, documentModelForInspectionBlockHost } from '../../features/document/services/document-block-host'
 import { documentLayoutForBlockHost } from '../../features/document/layout/document-auxiliary-layout'
@@ -244,6 +247,13 @@ const tableOverlay = ref<{ cancelGesture: () => void; cancelInteraction: () => v
 const contentControlOverlay = ref<{ cancelInteraction: () => void; openSelectedValue: () => boolean }>()
 const contentControlActive = ref(true)
 const hoverTable = shallowRef<DocumentTableHit>()
+const mobileFocusedTableId = ref<string>(), mobileTableSliceKey = ref<string>()
+const mobileTableSliceKeyResolved = computed(() => {
+  const view = displaySelection.value.tableSelection
+  return view ? documentTableTouchKeyForView(editingLayout.value.tableFragments ?? [], view, mobileTableSliceKey.value) : undefined
+})
+const mobileTableSlice = computed(() => mobileTableSliceKeyResolved.value
+  ? documentTableTouchSlice(editingLayout.value.tableFragments ?? [], mobileTableSliceKeyResolved.value) : undefined)
 const noteHover = shallowRef<{ source: DocumentModel; glyph: DocumentNoteGlyphHit; preview: DocumentNotePreview }>()
 let hyperlinkHoverTimer: ReturnType<typeof setTimeout> | undefined
 let hyperlinkHoverKey: string | undefined
@@ -785,7 +795,7 @@ function selectCanvasImage(imageId: string, page: number, after?: (target: Docum
 function cancelImageGesture() {
   const gesture=imageGesture.value
   imageGesture.value = undefined; imageGesturePreview.value = undefined; drawingCursor.value = undefined
-  if (gesture?.pointerId === selectionPointerId.value) cancelSelectionDrag()
+  if (gesture && gesture.pointerId === selectionPointerId.value) cancelSelectionDrag()
   else if (gesture && scrollRef.value?.hasPointerCapture(gesture.pointerId)) scrollRef.value.releasePointerCapture(gesture.pointerId)
   if (dragScrollSource === 'image') cancelDragAutoscroll()
   requestDraw()
@@ -1025,7 +1035,7 @@ const scrollbarTooltipLabel = computed(() => {
 const inputStyle = computed(() => {
   const caret = caretRect(editingLayout.value, displaySelection.value.focus)
   const view = displaySelection.value.tableSelection
-  const selectedCell = view && documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus)
+  const selectedCell = view && documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus, mobileTableSlice.value)
   const offset = sceneOffset(layout.value, viewport.value)
   return {
     left: `${offset.x + (selectedCell?.x ?? caret?.x ?? 0) * viewZoom.value / 100}px`,
@@ -1037,7 +1047,7 @@ const pasteOptionsPosition = computed(() => {
   if (!props.pasteOptionsMode || readOnly.value || composing.value || storyComposing.value) return
   const selection = displaySelection.value, view = viewport.value
   const rectangle = selection.tableSelection
-    ? documentTableSelectionFocusCell(editingLayout.value, selection, tableKeyboardCursor?.focus)
+    ? documentTableSelectionFocusCell(editingLayout.value, selection, tableKeyboardCursor?.focus, mobileTableSlice.value)
     : lineForPoint(editingLayout.value, selection.focus) && caretRect(editingLayout.value, selection.focus)
   if (!rectangle) return
   const offset = sceneOffset(layout.value, view), scale = viewZoom.value / 100
@@ -1088,7 +1098,36 @@ watch([() => props.host, () => props.inspectionHost], ([nextHost, nextInspection
     if (restoreVersion === viewportRestoreVersion) ensureCaretVisible()
   })
 }, { deep: true })
+const compactTableTools = computed(() => usesCompactTableTools(viewport.value.width))
+const tableTouchEnabled = computed(() => compactTableTools.value && contentControlActive.value && documentVisible.value
+  && !legacyStoryActive.value && !readOnly.value && !composing.value && !storyComposing.value && !freehandMode.value)
+const tableTouch = createDocumentTableTouchController({
+  element: () => scrollRef.value,
+  enabled: () => active && !disposed && tableTouchEnabled.value && layoutSource === displayModel.value,
+  model: () => editingModel.value, layout: () => editingLayout.value, viewport: () => viewport.value,
+  origin: () => sceneOffset(layout.value, viewport.value),
+  permission: () => props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' },
+  selection: () => props.selection, focusedTable: () => mobileFocusedTableId.value,
+  setFocusedTable(id, key) {
+    mobileFocusedTableId.value = id
+    mobileTableSliceKey.value = key
+  },
+  syncScroll: () => syncViewport('scroll'),
+  publish(selection, editing) {
+    if (!editing) {
+      inputElement()?.blur()
+      focused.value = false
+    }
+    select(selection, editing)
+    if (editing) focus()
+  },
+})
+// Equivalent host permission objects can be republished with the selection.
+// Only an actual context change should break the same-cell tap sequence.
+watch([tableTouchEnabled, () => props.model.id, () => JSON.stringify(props.permissionContext), () => props.model.permissionRules],
+  () => tableTouch.cancel(true), { deep: true })
 watch(() => props.selection, () => {
+  tableTouch.selectionChanged()
   clearNoteHover()
   const view = props.selection.tableSelection, range = tableKeyboardCursor?.range
   if (tableKeyboardCursor && (!view || view.tableId !== tableKeyboardCursor.tableId || view.range.startRow !== range!.startRow
@@ -1137,7 +1176,7 @@ watch(() => props.activeContentControlId, () => {
   if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(false)
   requestDraw()
 }, { flush: 'sync' })
-watch([tablePreview, tableDeleteHeaders], requestDraw)
+watch([tablePreview, tableDeleteHeaders, mobileFocusedTableId, mobileTableSliceKeyResolved], requestDraw)
 watch(watermarkCanvas.sceneOptions, requestDraw)
 watch(authorWatermarkCanvas.sources, requestDraw)
 watch(shapeRaster.sources, requestDraw)
@@ -1250,6 +1289,7 @@ onDeactivated(() => {
   chartContentHover.clear()
   clearHyperlinkHover()
   active = false
+  tableTouch.cancel(true)
   disconnectFitContainer()
   clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress()
@@ -1323,6 +1363,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  tableTouch.cancel(true)
   closeObjectContexts()
   viewportDocument?.defaultView?.removeEventListener('blur',cancelObjectUiOnBlur)
   drawingControlOwner.clear()
@@ -1430,7 +1471,7 @@ function onDocumentVisibilityChange() {
   if(!documentVisible.value)cancelObjectUiOnBlur()
   if (documentVisible.value) scheduleDraw()
 }
-function cancelObjectUiOnBlur(){closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();documentScrollbars.cancel()}
+function cancelObjectUiOnBlur(){tableTouch.cancel();closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();documentScrollbars.cancel()}
 
 function relayout() {
   if (disposed || !active || !hostRef.value) return
@@ -1569,7 +1610,8 @@ function prepareScene() {
         rectangle: imageGesturePreview.value.rectangle, wrappingStyle: imageGesturePreview.value.patch.wrappingStyle }] } : {}),
     searchMatches: props.searchMatches,
     spellingMatches: !preview.value && !composing.value && !storyComposing.value ? props.spellingMatches : undefined, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
-    tableDeleteHeaders: tableDeleteHeaders.value,
+    tableDeleteHeaders: tableDeleteHeaders.value, mobileFocusedTableId: tableTouchEnabled.value ? mobileFocusedTableId.value : undefined,
+    mobileTableSliceKey: tableTouchEnabled.value ? mobileTableSliceKeyResolved.value : undefined,
     host: props.host, selectionModel: displayEditingModel.value, selectionLayout: editingLayout.value,
     ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
   if (!legacyStoryActive.value) {
@@ -1613,6 +1655,7 @@ function onScroll() {
 }
 
 function onWheel(event: WheelEvent) {
+  tableTouch.stopInertia()
   if (documentScrollbars.dragging.value) { event.preventDefault(); return }
   const root = viewportRootRef.value
   if (!active || !props.wheelZoomEnabled || event.defaultPrevented || !(event.ctrlKey || event.metaKey)
@@ -1769,6 +1812,12 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
 }
 
 function pointerDown(event: PointerEvent) {
+  tableTouch.stopInertia()
+  if (tableTouch.pending || event.pointerType === 'touch' && !event.isPrimary) {
+    tableTouch.cancel()
+    if (event.pointerType === 'touch') return
+  }
+  if (event.pointerType !== 'touch') tableTouch.cancel(true)
   if (documentScrollbars.pointerDown(event)) return
   chartContentHover.clear()
   clearContentControlHover()
@@ -1859,6 +1908,10 @@ function pointerDown(event: PointerEvent) {
   }
   imageSelectionRequest++; emit('image-selection', undefined); imageContextPoint.value = undefined
   const tableHit = coordinates && hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y)
+  if (coordinates && tableTouch.begin(event, coordinates, tableHit)) {
+    hoverTable.value = undefined
+    return
+  }
   hoverTable.value = tableHit
   const point = pointFromEvent(event)
   const line = point && lineForPoint(editingLayout.value, point)
@@ -1916,6 +1969,7 @@ function tableHeaderContextMenu(selection: DocumentSelection, event: MouseEvent)
 }
 
 function contextMenu(event: MouseEvent) {
+  if (tableTouch.pending) { event.preventDefault(); return }
   if (freehandMode.value) { event.preventDefault(); return }
   if (!active || disposed) return
   if(composing.value||storyComposing.value){event.preventDefault();return}
@@ -2024,6 +2078,7 @@ function contextMenu(event: MouseEvent) {
 }
 
 function pointerMove(event: PointerEvent) {
+  if (tableTouch.move(event, () => coordinatesFromEvent(event, true))) return
   if ((documentScrollbars.dragging.value || !drawingGesture.value && !shapeGesture.value && !imageGesture.value
     && selectionPointerId.value === undefined && !freehandMode.value) && documentScrollbars.pointerMove(event)) {
     drawingCursor.value = undefined; chartContentHover.clear(); clearContentControlHover(); clearHyperlinkHover(); clearNoteHover(); hoverTable.value = undefined
@@ -2120,6 +2175,7 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
 }
 
 function cancelSelectionDrag() {
+  tableTouch.cancel()
   if (selectionPointerId.value !== undefined && scrollRef.value?.hasPointerCapture(selectionPointerId.value)) scrollRef.value.releasePointerCapture(selectionPointerId.value)
   selectionPointerId.value = undefined; dragAnchor = undefined; latexDragSelection = undefined; tableDragAnchor = undefined; storyDragAnchor = undefined; dragSelectionSource = undefined; lastDragSelection = undefined
   if (dragScrollSource === 'selection') cancelDragAutoscroll()
@@ -2161,6 +2217,7 @@ function overlayDragPointer(pointer?: DocumentTableDragPointer) {
 }
 
 function onLostCapture(event: PointerEvent) {
+  if (tableTouch.end(event)) return
   documentScrollbars.lostCapture(event)
   freehand.end(event)
   if (drawingGesture.value?.pointerId === event.pointerId) cancelDrawingGesture()
@@ -2168,6 +2225,7 @@ function onLostCapture(event: PointerEvent) {
   if (imageGesture.value?.pointerId === event.pointerId) cancelImageGesture()
 }
 function pointerUp(event: PointerEvent) {
+  if (tableTouch.end(event)) return
   if (documentScrollbars.pointerUp(event)) return
   if (freehand.end(event)) return
   if (event.type === 'pointercancel') clearContentControlHover()
@@ -2196,7 +2254,15 @@ function pointerUp(event: PointerEvent) {
   focus()
 }
 
+function hitTableFromTouch(event: MouseEvent) {
+  const point = coordinatesFromEvent(event, true)
+  return point && hitTestDocumentTable(editingLayout.value, point.x, point.y)
+}
 function doubleClick(event: MouseEvent) {
+  // Ignore the compatibility dblclick after a touch pair, including the tap
+  // that has just collapsed a structural selection into a text caret.
+  if (compactTableTools.value && (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities?.firesTouchEvents
+    && hitTableFromTouch(event)) { event.preventDefault(); return }
   if (freehandMode.value) { event.preventDefault(); return }
   const initialPoint=coordinatesFromEvent(event)
   if (imageControlAt(initialPoint)) { event.preventDefault(); return }
@@ -2294,7 +2360,7 @@ function ensureCaretVisible() {
     const code = documentCodeCaretScrollOffset(sourceEditingLayout.value, displaySelection.value.focus, codeScrollOffsets.value, sourceCodeScrollRegions.value)
     if (code && Math.abs(code.offset - (codeScrollOffsets.value[code.key] ?? 0)) > 1e-6) codeScrollOffsets.value = { ...codeScrollOffsets.value, [code.key]: code.offset }
   }
-  const cell = documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus)
+  const cell = documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus, mobileTableSlice.value)
   const rectangle = cell && documentTableVisibleRect(cell)
   const caret = rectangle ? { ...rectangle, width: Math.min(30, rectangle.width), height: Math.min(30, rectangle.height) } : caretRect(editingLayout.value, displaySelection.value.focus)
   if (!caret) { pendingCaretReveal = true; return }
@@ -2752,7 +2818,7 @@ function revealStory(target: StoryLocation) {
 }
 /** SDT navigation closes value UI without canceling the document's text/IME session. */
 function cancelContentControlPopup() { pendingContentControlFocus = undefined; contentControlOverlay.value?.cancelInteraction() }
-function cancelInput(refocus = true) { clearHyperlinkHover(); clearContentControlHover(); cancelDrawingGesture(); cancelShapeGesture(); freehand.cancel(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
+function cancelInput(refocus = true) { tableTouch.cancel(true); clearHyperlinkHover(); clearContentControlHover(); cancelDrawingGesture(); cancelShapeGesture(); freehand.cancel(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
 defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, getLayoutOwner: () => canvasOwner, isBodyComposing: () => composing.value })
 </script>
 
@@ -2799,7 +2865,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       :inactive="legacyStoryActive || !contentControlActive || !!imageGesture" :context-point="imageContextPoint" :target="imageToolbarTarget" :owner="accessibilityId" @close-context="closeImageContext" @focus="restoreDrawingUiFocus" @edit="imageOperation"
       @remove="removeCanvasImages" @reset="resetCanvasImage"
       @arrange="arrangeCanvasImages" @align="alignCanvasImages" />
-    <DocumentTableOverlay ref="tableOverlay" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable"
+    <DocumentTableOverlay ref="tableOverlay" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable" :mobile-focused="!!mobileFocusedTableId" :mobile-table-slice-key="mobileTableSliceKeyResolved"
       :font-list="tableFonts" :locale="locale" :translate="translate" :floating-toolbar="tableFloatingToolbar" :command-locked="tableCommandLocked"
       :disabled="!contentControlActive || !documentVisible || readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive"
       @selection="select" @command="dispatchCommand" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @context-menu="tableHeaderContextMenu" @preview="value => tablePreview = value" @delete-preview="value => tableDeleteHeaders = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />

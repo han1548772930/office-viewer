@@ -409,6 +409,70 @@ test('PDF bookmark command locking retains the Ant draft for a later native save
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getOutline().some(entry => entry.title === 'Retained native bookmark'))).toBe(true)
 })
 
+test('PDF mobile page menu isolates a single-page action from selection and preserves zoom on navigation', async ({ page }) => {
+  await page.goto('/')
+  await evaluateWorkbench(page, ({ studio }) => {
+    Object.defineProperty(studio, 'pdfMobilePagePanel', { configurable: true, value: true })
+  })
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: 'touch.pdf', mimeType: 'application/pdf', buffer: nativePdfFixture() })
+  const root = page.locator('.pdf-workbench'), viewport = root.getByRole('region', { name: /^PDF 第/ })
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+  await zoomPdf(page, root, '100%')
+  await root.getByRole('button', { name: '页面导航', exact: true }).click()
+  const rail = page.getByRole('complementary', { name: '页面缩略图' })
+  const second = rail.getByRole('button', { name: '第 2 页', exact: true })
+  await expect(rail.locator('[draggable="true"],.pdf-region-pan,.pdf-region-resize')).toHaveCount(0)
+  await rail.getByRole('button', { name: '选择页面' }).click()
+  await second.click()
+  await expect(rail.getByRole('button', { name: '更多(2)' })).toBeEnabled()
+  await expect(rail.getByRole('button', { name: '第 1 页', exact: true })).toHaveAttribute('aria-current', 'page')
+  await rail.getByRole('button', { name: '第 1 页，更多' }).click()
+  await page.getByRole('menuitem', { name: '向右旋转' }).click()
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(p => p.rotation))).toEqual([90, 0])
+  await rail.getByRole('button', { name: '更多(2)' }).click()
+  await page.getByRole('menuitem', { name: '向左旋转' }).click()
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(p => p.rotation))).toEqual([0, 270])
+  await rail.getByRole('button', { name: '完成' }).click()
+  await second.click()
+  await expect(rail).toHaveCount(0)
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+  await expect(viewport.locator(activePaperSelector)).toHaveCSS('width', '400px')
+})
+
+test('PDF sidebar and organizer select the thumbnail transport while the viewport stays on the default Worker', async ({ page }) => {
+  await page.goto('/')
+  await evaluateWorkbench(page, ({ studio }) => {
+    const makeWorker = studio.createAuxiliaryWorker.bind(studio)
+    const log: string[] = []
+    Object.assign(window, { pdfRasterRoutes: log })
+    Object.defineProperty(studio, 'pdfThumbnailWorkerURL', { configurable: true, value: new URL('/test-thumbnail.js', location.href).href })
+    studio.createAuxiliaryWorker = (request, unitId) => {
+      if (typeof request !== 'string' && request.kind === 'pdfNative' && request.url.pathname === '/test-thumbnail.js') {
+        log.push('thumbnail')
+        return makeWorker('pdfNative', request.unitId)
+      }
+      if (request === 'pdfNative') log.push('native')
+      return makeWorker(request, unitId)
+    }
+  })
+  const routes = () => page.evaluate(() => (window as Window & { pdfRasterRoutes: string[] }).pdfRasterRoutes)
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: 'routes.pdf', mimeType: 'application/pdf', buffer: nativePdfFixture() })
+  const root = page.locator('.pdf-workbench')
+  const side = root.getByRole('complementary', { name: '页面缩略图' })
+  await expect(side.locator('.pdf-page-canvas').first()).toHaveAttribute('aria-busy', 'false')
+  await expect(root.locator(activePaperSelector)).toHaveAttribute('aria-busy', 'false')
+  await expect.poll(routes).toContain('thumbnail')
+  const before = (await routes()).filter(route => route === 'native').length
+  await evaluateWorkbench(page, async ({ officeAPI }) => { await officeAPI.getActivePdf()!.getPageByIndex(0)!.render({ dpi: 12 }) })
+  const calls = await routes()
+  expect(calls.filter(route => route === 'native').length).toBeGreaterThanOrEqual(before)
+  expect(calls.at(-1)).toBe('native')
+  await root.getByRole('button', { name: '组织页面', exact: true }).click()
+  const organizer = page.getByRole('dialog', { name: '组织页面', exact: true })
+  await expect(organizer.locator('.pdf-page-canvas').first()).toHaveAttribute('aria-busy', 'false')
+  await expect.poll(async () => (await routes()).slice(calls.length)).toContain('thumbnail')
+})
+
 test('PDF page organizer honors cancelled commands and locks before one-transaction batch edits', async ({ page }) => {
   await openSource(page, preciseDestinationFixture())
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
@@ -2371,6 +2435,80 @@ test('PDF image insertion, crop and replacement keep the native object geometry 
   await expect(panel.getByText('8 × 12 px')).toBeVisible()
   await saveAndReopenPdf(page, viewport)
   await expect.poll(async () => (await pdfContentObjects(page))[0]?.image).toMatchObject({ width: 8, height: 12, crop: [.25, 0, 1, .875] })
+})
+
+test('point-based markup and ink stay editable after a native save and reopen', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  const inserted = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const target = officeAPI.getActivePdf()!.getPageByIndex(0)!
+    const highlight = target.insertAnnotation({ annotationType: 'highlight', left: 36, top: 60, width: 120, height: 20 })
+    highlight.setStyle({ fill: { color: '#ffd400' }, opacity: .5 })
+    const ink = target.insertAnnotation({ annotationType: 'ink', left: 30, top: 120, width: 100, height: 40,
+      ink: { paths: [[[32, 125], [64, 145], [120, 150]]], stroke: { color: '#334455', width: 2 } } })
+    return [highlight, ink].map(element => target.getElementById(element.getId())?.getType())
+  })
+  expect(inserted).toEqual(['annotation', 'annotation'])
+  await saveAndReopenPdf(page, viewport)
+  const reopened = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const annotations = target.getAnnotationElements()
+    const mark = annotations.find(item => item.getAnnotationType() === 'highlight')!
+    const ink = annotations.find(item => item.getAnnotationType() === 'ink')!
+    const originalOpacity = mark.getStyle().opacity
+    mark.setStyle({ opacity: .25 })
+    const applied = mark.getStyle().opacity
+    pdf.undo()
+    return { originalOpacity, applied, restored: mark.getStyle().opacity, point: ink.getInk()?.paths[0]?.[1],
+      quad: mark.getMarkup()?.quadPoints?.[0]?.[0] }
+  })
+  expect(reopened.originalOpacity).toBeCloseTo(.5)
+  expect(reopened.applied).toBeCloseTo(.25)
+  expect(reopened.restored).toBeCloseTo(.5)
+  expect(reopened.point?.[0]).toBeCloseTo(64)
+  expect(reopened.point?.[1]).toBeCloseTo(145)
+  expect(reopened.quad?.[0]).toBeCloseTo(36)
+  expect(reopened.quad?.[1]).toBeCloseTo(60)
+})
+
+test('PDF frame cropping supports keyboard preview, cancellation, undo and native reopen', async ({ page }) => {
+  await openSource(page)
+  const source = await pngPdfFixture(page, 320, 160), workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入图片', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入 PDF 图片' })
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'frame.png', mimeType: 'image/png', buffer: source })
+  await dialog.getByRole('button', { name: '插入图片', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await workbench.getByRole('tab', { name: '图片', exact: true }).click()
+  const open = workbench.getByRole('button', { name: '裁剪图片', exact: true }).first()
+  const editor = workbench.locator('[data-pdf-image-cropper]')
+  const nw = editor.locator('[data-crop-handle=nw]')
+  const first = (await pdfContentObjects(page))[0]!
+  await open.click()
+  await expect(nw).toBeEnabled()
+  await nw.press('Shift+ArrowRight')
+  await nw.press('Escape')
+  await expect(editor).toBeHidden()
+  expect((await pdfContentObjects(page))[0]!.bounds).toEqual(first.bounds)
+  await open.click()
+  await expect(nw).toBeEnabled()
+  await nw.press('Shift+ArrowRight')
+  await editor.getByRole('button', { name: /^完\s*成$/ }).click()
+  await expect(editor).toBeHidden()
+  const result = (await pdfContentObjects(page))[0]!
+  expect(result.image!.crop[0]).toBeCloseTo(.1)
+  expect(result.bounds[0]).toBeCloseTo(first.bounds[0] + (first.bounds[2] - first.bounds[0]) * .1)
+  expect(result.bounds[2]).toBeCloseTo(first.bounds[2])
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await pdfContentObjects(page))[0]?.bounds).toEqual(first.bounds)
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(async () => (await pdfContentObjects(page))[0]?.bounds).toEqual(result.bounds)
+  await saveAndReopenPdf(page, viewport)
+  const reopened = (await pdfContentObjects(page))[0]!
+  expect(reopened.image!.crop[0]).toBeCloseTo(.1)
+  expect(reopened.bounds[0]).toBeCloseTo(result.bounds[0])
 })
 
 test('PDF image manual placement remains an explicit canvas option', async ({ page }) => {

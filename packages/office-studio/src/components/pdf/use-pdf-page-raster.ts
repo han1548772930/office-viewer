@@ -8,18 +8,19 @@ import { pdfContentBodyBackdrop } from '../../features/pdf/pdf-content-text-prev
 
 export interface PdfPageRasterFrame { readonly canvas: HTMLCanvasElement; readonly version: number; readonly editingTextBoxId?: string; readonly editingContentObjectId?: string }
 interface FrameOwner {
-  pdf: FPdf; page: PdfPage; owner: unknown; revision: number; dpi: number; includeAnnotations: boolean
+  pdf: FPdf; page: PdfPage; owner: unknown; revision: number; dpi: number; thumbnail: boolean; includeAnnotations: boolean
   editingTextBoxId?: string; editingContentObjectId?: string; editingContentObjectBody?: PdfStructuredContent; editingBodyKey?: string; editingContentObjectBounds?: PdfAnnotationBounds; editingBoundsKey?: string; queue: PdfRasterQueue; document: Document
 }
 
 /** A page edit keeps the last visible frame until its replacement is complete. */
 export function usePdfPageRaster(options: {
   pdf: () => FPdf; page: () => PdfPage; owner: () => unknown; revision: () => number; dpi: () => number
-  includeAnnotations: () => boolean; queue: () => PdfRasterQueue; background: () => boolean
+  includeAnnotations: () => boolean; queue: () => PdfRasterQueue; background: () => boolean; thumbnail?: () => boolean; preload?: () => boolean
   editingTextBoxId?: () => string | undefined; editingContentObjectId?: () => string | undefined; editingContentObjectBody?: () => PdfStructuredContent | undefined
   editingContentObjectBounds?: () => PdfAnnotationBounds | undefined
   enabled: () => boolean; ownerDocument: () => Document | undefined
 }) {
+  const thumbnail = () => options.thumbnail?.() ?? false
   const frame = shallowRef<PdfPageRasterFrame>()
   const loading = ref(false), error = ref('')
   const dpiRequest = ref(0)
@@ -45,7 +46,7 @@ export function usePdfPageRaster(options: {
     const document = options.ownerDocument()
     if (!document || !options.enabled()) return
     return { pdf: options.pdf(), page: options.page(), owner: options.owner(), revision: options.revision(),
-      dpi: options.dpi(), editingTextBoxId: options.editingTextBoxId?.(), editingContentObjectId: options.editingContentObjectId?.(),
+      dpi: options.dpi(), thumbnail: thumbnail(), editingTextBoxId: options.editingTextBoxId?.(), editingContentObjectId: options.editingContentObjectId?.(),
       editingContentObjectBody: options.editingContentObjectBody?.(),
       editingBodyKey: editingBodyKey.value,
       editingContentObjectBounds: options.editingContentObjectBounds?.(),
@@ -59,7 +60,7 @@ export function usePdfPageRaster(options: {
       && context.editingContentObjectId === options.editingContentObjectId?.()
       && context.editingBodyKey === editingBodyKey.value
       && context.editingBoundsKey === editingBoundsKey.value
-      && context.includeAnnotations === options.includeAnnotations() && context.queue === options.queue()
+      && context.thumbnail === thumbnail() && context.includeAnnotations === options.includeAnnotations() && context.queue === options.queue()
       && context.document === options.ownerDocument()
   }
 
@@ -72,14 +73,14 @@ export function usePdfPageRaster(options: {
   function compatible(context: FrameOwner): boolean {
     const before = displayed
     return !!before && before.pdf === context.pdf && before.owner === context.owner && before.document === context.document
-      && before.includeAnnotations === context.includeAnnotations && before.page.id === context.page.id
+      && before.thumbnail === context.thumbnail && before.includeAnnotations === context.includeAnnotations && before.page.id === context.page.id
       && before.page.sourceIndex === context.page.sourceIndex && before.page.blankFrameSourceIndex === context.page.blankFrameSourceIndex
       && before.page.width === context.page.width && before.page.height === context.page.height && before.page.rotation === context.page.rotation
   }
 
   // Identity and permission-owner changes remove pixels synchronously, including
   // during a queued/late native completion. Content changes keep the same page.
-  watch([options.pdf, options.owner, options.enabled, options.ownerDocument], () => {
+  watch([options.pdf, options.owner, options.enabled, options.ownerDocument, thumbnail], () => {
     pending?.abort()
     clear()
     loading.value = false
@@ -92,7 +93,7 @@ export function usePdfPageRaster(options: {
   watch(options.dpi, () => { if (!pending) dpiRequest.value++ }, { flush: 'sync' })
 
   watch([options.pdf, options.page, options.owner, options.revision, dpiRequest,
-    options.includeAnnotations, options.queue, options.enabled, options.ownerDocument, () => options.editingTextBoxId?.(), () => options.editingContentObjectId?.(),
+    thumbnail, options.includeAnnotations, options.queue, options.enabled, options.ownerDocument, () => options.editingTextBoxId?.(), () => options.editingContentObjectId?.(),
     () => editingBodyKey.value, () => editingBoundsKey.value], (_value, _previous, cleanup) => {
     const context = capture()
     if (!context || !owns(context)) { clear(); loading.value = false; error.value = ''; return }
@@ -109,10 +110,10 @@ export function usePdfPageRaster(options: {
     error.value = ''
     void context.queue.run(() => {
       if (signal.aborted || !owns(context)) throw new DOMException('PDF page render is stale.', 'AbortError')
-      return context.pdf.renderPage(context.page.id, { dpi: context.dpi, signal, includeAnnotations: context.includeAnnotations,
+      return context.pdf.renderPage(context.page.id, { dpi: context.dpi, signal, thumbnail: context.thumbnail, includeAnnotations: context.includeAnnotations,
         editingTextBoxId: context.editingTextBoxId, editingContentObjectId: context.editingContentObjectId, editingContentObjectBody: context.editingContentObjectBody,
         editingContentObjectBounds: context.editingContentObjectBounds })
-    }, signal, options.background()).then(raster => {
+    }, signal, options.background(), options.preload).then(raster => {
       if (signal.aborted || !owns(context)) return
       const { width, height, pixels } = raster
       if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0 || pixels.byteLength !== width * height * 4) {

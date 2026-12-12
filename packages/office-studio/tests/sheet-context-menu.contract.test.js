@@ -271,3 +271,24 @@ test('feature-search outline commands retain revision, history generation, user 
   assert.deepEqual(action.params, { value: 'row', unitId: 'context-book', subUnitId: 'sheet-a', ranges, host: 'workbench',
     expectedRevision: 7, expectedHistoryGeneration: 2, expectedUserId: 'local-user' })
 })
+
+test('cell link actions keep the selection start separate from the clicked cell across menu and search', () => {
+  const hit = { kind: 'cell', row: 1, column: 1, key: 'B2' }
+  const params = { key: 'A1', sheetId: options.sheetId, unitId: 'book', expectedRevision: 5, expectedHistoryGeneration: 9, expectedUserId: 'editor' }
+  const openParams = { ...params, key: 'B2' }
+  const hyperlink = { params, openParams, addLabel: '添加链接', openLabel: '打开链接', disabled: false }
+  const state = { ...options, hasHyperlink: true, hyperlink }
+  const linkItems = items => flattenItems(items).filter(item => ['insert-hyperlink', 'open-hyperlink'].includes(item.id))
+  const menu = linkItems(createSheetContextMenuItems(hit, state))
+  assert.deepEqual(menu.map(item => item.commandId), ['sheet.operation.insert-hyperlink', 'sheet.operation.open-cell-hyperlink'])
+  assert.deepEqual(menu.map(item => item.params), [params, openParams])
+  const search = sheetContextMenuFeatureSearchContext(hit, state, (_key, fallback) => fallback)
+  assert.deepEqual(linkItems(search[0].items).map(item => item.params), [params, openParams])
+  assert.deepEqual(linkItems(createSheetContextMenuItems(hit, { ...state, readOnly: true })).map(item => item.params), [openParams])
+  const locked = linkItems(createSheetContextMenuItems(hit, { ...state, hyperlink: { ...hyperlink, disabled: true } }))
+  assert.equal(locked[0].disabled, true)
+  assert.ok(!locked[1].disabled)
+  for (const header of [{ kind: 'row', row: 1 }, { kind: 'column', column: 1 }]) {
+    assert.deepEqual(linkItems(createSheetContextMenuItems(header, state)), [])
+  }
+})

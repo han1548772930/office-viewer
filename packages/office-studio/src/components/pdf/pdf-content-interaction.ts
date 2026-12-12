@@ -57,13 +57,17 @@ function rotateFraction({ x, y }: PdfPagePoint, degrees: number): PdfPagePoint {
   }
 }
 
+function reflectFraction(point: PdfPagePoint, object: PdfContentObject): PdfPagePoint {
+  return { x: object.flipX ? 1 - point.x : point.x, y: object.flipY ? 1 - point.y : point.y }
+}
+
 export function tableCellAtPoint(object: PdfContentObject, point: PdfPagePoint, width: number, height: number, pageRotation: number): PdfTableCellPosition | undefined {
   const table = object.body
   if (table?.kind !== 'table') return
   const { x, y } = rotatedPoint(point, object.bounds, -object.angle, width, height)
   const [left, top, right, bottom] = object.bounds
   if (x < left || x > right || y < top || y > bottom) return
-  const local = rotateFraction({ x: (x - left) / (right - left), y: (y - top) / (bottom - top) }, object.basisRotation - pageRotation)
+  const local = reflectFraction(rotateFraction({ x: (x - left) / (right - left), y: (y - top) / (bottom - top) }, object.basisRotation - pageRotation), object)
   const row = pdfTableCellAtOffset(table.rowSizes, local.y), column = pdfTableCellAtOffset(table.columnSizes, local.x)
   const cell = pdfTableRangeAtCell(table, { row, column })
   return { row: cell.top, column: cell.left }
@@ -86,7 +90,7 @@ export function tableCellFrameCommands(object: PdfContentObject, bounds: PdfObje
   const [top, bottom] = fraction(table.rowSizes, range.top, range.bottom)
   const [x1, y1, x2, y2] = bounds
   const points = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }].map(point => {
-    const { x, y } = rotateFraction(point, pageRotation - object.basisRotation)
+    const { x, y } = rotateFraction(reflectFraction(point, object), pageRotation - object.basisRotation)
     const projected = rotatedPoint({ x: x1 + x * (x2 - x1), y: y1 + y * (y2 - y1) }, bounds, object.angle, width, height)
     return { x: projected.x * width, y: projected.y * height }
   })
@@ -189,7 +193,7 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
     if (object.wordArt && object.text.trim() && !object.fill && !object.stroke) {
       const horizontal = (pageRotation - object.basisRotation) % 180 === 0
       const w = (right - left) * width, h = (bottom - top) * height
-      const authored = rotateFraction({ x: (local.x - left) / (right - left), y: (local.y - top) / (bottom - top) }, object.basisRotation - pageRotation)
+      const authored = reflectFraction(rotateFraction({ x: (local.x - left) / (right - left), y: (local.y - top) / (bottom - top) }, object.basisRotation - pageRotation), object)
       if (!hitPdfWordArt(object.wordArt, [authored.x, authored.y], horizontal ? w : h, horizontal ? h : w, tolerance)) continue
     }
     if (object.kind === 'ellipse') {
@@ -198,7 +202,7 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
       if (x * x + y * y > 1) continue
     }
     if (object.kind === 'line') {
-      const flipped = object.flipX !== (Math.abs(pageRotation - object.basisRotation) % 180 === 90)
+      const flipped = (object.flipX !== !!object.flipY) !== (Math.abs(pageRotation - object.basisRotation) % 180 === 90)
       const startX = flipped ? right : left, endX = flipped ? left : right
       const dx = (endX - startX) * width, dy = (bottom - top) * height
       const px = (local.x - startX) * width, py = (local.y - top) * height
