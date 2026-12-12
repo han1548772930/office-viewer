@@ -39,6 +39,7 @@ function state() {
     history: historyState(), commands: json(commands), notices: json(notices) }
 }
 async function release() {
+  pickerLock?.dispose(); pickerLock = undefined; confirmations = []
   pending.splice(0).forEach(resolve => resolve()); FSheetSlicer.prototype.getConnectionCandidates = originalCandidates
   mutations.splice(0).forEach(value => value.resolve())
   FSheetSlicer.prototype.setConnections = originalConnections; FSheetSlicer.prototype.updatePresentation = originalPresentation
@@ -65,7 +66,25 @@ async function mount(options = {}) {
   }) }).use(studio().pinia).provide(WorkbenchDisplayKey, display)
   app.mount('#app'); await settled(); return state()
 }
+let confirmations = [], pickerLock
 const readyFixture = { ids, mount, state, history: historyState,
+  async openPicker(target, outcomes, control) {
+    const replies = outcomes && [...outcomes]
+    const opened = book().openSlicerInsertDialog({ control, target: target && { unitId: unitId(), subUnitId: ids.host, ...target },
+      ...(replies && { onConfirm: async selection => {
+        confirmations.push(json(selection))
+        const value = replies.shift()
+        if (value === 'throw') throw new Error('拒绝此次插入')
+        return value === true
+      } }) })
+    await settled(); return opened
+  },
+  confirmations: () => json(confirmations),
+  async lockPicker(id) {
+    pickerLock?.dispose()
+    pickerLock = id ? studio().acquireCommandLock([id], { id, message: '锁定' }, { unitId: unitId() }) : undefined
+    await settled()
+  },
   async select(id = ids.slicer) {
     const control = book().getSlicerControl(id).getModel()
     setSheetDrawingSelection(studio(), unitId(), control.hostSheetId, [{ kind: control.type, id }]); await settled(); return state()

@@ -96,17 +96,68 @@ pub fn redact_pdf(
     output_bytes: usize,
 ) -> Result<Vec<u8>, PdfError> {
     validate_plan(pages)?;
+    let document = page_tree::load_pdf(bytes, working_bytes)?;
+    rewrite_document(document, bytes, Some(pages), working_bytes, output_bytes)
+}
+
+/// Remove page content outside the intersection of inherited MediaBox and
+/// CropBox. Reuse the bounded native operator, image and Form rewrite. Internal
+/// empty region lists describe the exterior, never accepted by redact_pdf.
+pub(super) fn clean_cropped_content(
+    document: Document,
+    bytes: &[u8],
+    working_bytes: usize,
+    output_bytes: usize,
+) -> Result<Vec<u8>, PdfError> {
+    rewrite_document(document, bytes, None, working_bytes, output_bytes)
+}
+
+fn rewrite_document(
+    mut document: Document,
+    bytes: &[u8],
+    requested: Option<&[PdfRedactionPage]>,
+    working_bytes: usize,
+    output_bytes: usize,
+) -> Result<Vec<u8>, PdfError> {
     let output_limit = output_bytes.min(working_bytes / 6);
     let page_limit = MAX_PAGE_CONTENT.min(working_bytes / 256);
     if output_limit == 0 || page_limit == 0 {
         return Err(PdfError::Limit);
     }
-    let mut document = page_tree::load_pdf(bytes, working_bytes)?;
     if page_tree::has_signatures(&document) {
         return Err(PdfError::Signed);
     }
     validate_catalog(&document)?;
     let native_pages = page_tree::source_pages(&document, page_tree::page_root(&document)?)?;
+    let mut cropped = Vec::new();
+    let pages = if let Some(requested) = requested {
+        requested
+    } else {
+        for (index, &id) in native_pages.iter().enumerate() {
+            let Some(crop) = page_tree::inherited(&document, id, b"CropBox")? else {
+                continue;
+            };
+            let crop = page_tree::box_coordinates(&document, crop)?;
+            let media = page_tree::inherited(&document, id, b"MediaBox")?
+                .ok_or(PdfError::Invalid("Missing PDF MediaBox"))?;
+            let media = page_tree::box_coordinates(&document, media)?;
+            if crop[0].max(media[0]) >= crop[2].min(media[2])
+                || crop[1].max(media[1]) >= crop[3].min(media[3])
+            {
+                return Err(PdfError::Invalid("Empty PDF crop intersection"));
+            }
+            if page_tree::visible_page_box(&document, id)? != media {
+                if cropped.len() >= MAX_PAGES || (cropped.len() + 1) * 4 > MAX_REGIONS {
+                    return Err(PdfError::Limit);
+                }
+                cropped.push(PdfRedactionPage::new(index, 0, Vec::new()));
+            }
+        }
+        if cropped.is_empty() {
+            return page_tree::serialize(&mut document, output_limit);
+        }
+        cropped.as_slice()
+    };
     // FontInfo supplies the standard PDF font widths. It is given only a
     // synthetic dictionary of verified standard-font fields from the native graph.
     let font_document = PdfDocument::from_bytes(bytes.to_vec()).map_err(PdfError::Render)?;
@@ -257,6 +308,27 @@ fn rewrite_page(
     let mut regions = RegionSet::new(page.source_index);
     let mut area_regions = RegionSet::new(page.source_index);
     let mut text_regions = Vec::new();
+    if page.regions.is_empty() {
+        // PDF page rotation never changes the crop in default user space.
+        // Cover the full accepted coordinate range, including off-media marks.
+        if !geometry.iter().all(|&value| valid_coordinate(value)) {
+            return Err(PdfError::Invalid("Unsupported PDF crop coordinates"));
+        }
+        let [l, b, r, t] = geometry.map(|value| value as f32);
+        if r <= l || t <= b {
+            return Err(PdfError::Invalid("Degenerate PDF crop"));
+        }
+        let m = MAX_COORDINATE as f32;
+        for [x0, y0, x1, y1] in [
+            [-m, -m, l, m], [r, -m, m, m], [l, -m, r, b], [l, t, r, m],
+        ] {
+            if x0 < x1 && y0 < y1 {
+                let exterior = RedactionRegion::from_rect(x0, y0, x1, y1, None);
+                regions.push(exterior.clone());
+                area_regions.push(exterior);
+            }
+        }
+    }
     for area in &page.regions {
         let region = native_region(*area, geometry, page.rotation)?;
         regions.push(region.clone());
@@ -316,7 +388,11 @@ fn rewrite_page(
     let resources = rewrite.detach_resources(resources, xobjects, context.retired)?;
     let objects = std::mem::take(&mut rewrite.rewritten_objects);
     Ok(RewrittenPage {
-        data: rewrite.finish()?,
+        data: if page.regions.is_empty() {
+            rewrite.finish_content()?
+        } else {
+            rewrite.finish()?
+        },
         resources,
         objects,
     })
@@ -429,7 +505,7 @@ fn resolved_dictionary<'document>(
     Ok(document.dereference(object)?.1.as_dict()?)
 }
 
-fn content_streams(
+pub(super) fn content_streams(
     document: &Document,
     page: &Dictionary,
     retired: &mut BTreeSet<ObjectId>,
@@ -463,7 +539,7 @@ fn content_streams(
     Ok(ids)
 }
 
-fn decode_content(stream: &Stream, remaining: usize) -> Result<Vec<u8>, PdfError> {
+pub(super) fn decode_content(stream: &Stream, remaining: usize) -> Result<Vec<u8>, PdfError> {
     // Alternate contents and non-stream metadata cannot be detached safely here.
     if stream
         .dict
@@ -1770,6 +1846,72 @@ mod tests {
         let mut data = Vec::new();
         document.save_to(&mut data).expect("write the fixture PDF");
         data
+    }
+
+    #[test]
+    fn crop_cleanup_erases_exterior_text_without_adding_a_redaction_overlay() {
+        use crate::security::sanitize::{self, PdfSanitizeOptions};
+        let mut input = fixture(
+            b"BT /F1 10 Tf 5 160 Td (HIDE) Tj ET BT /F1 10 Tf 120 160 Td (KEEP) Tj ET",
+        );
+        let bytes = serialize(&mut input.document);
+        let selected = PdfSanitizeOptions { cropped_content: true, ..Default::default() };
+        let output = sanitize::sanitize_pdf(&bytes, selected, WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let document = Document::load_mem(&output).unwrap();
+        assert!(!document.objects.contains_key(&input.first_content));
+        assert!(document.objects.contains_key(&input.second_content));
+        let data = document.get_page_content(input.first).unwrap();
+        let content = Content::decode_strict(&data).unwrap();
+        let mut text = Vec::new();
+        for op in content.operations {
+            assert_ne!(op.operator, "re");
+            if op.operator == "Tj" {
+                text.extend_from_slice(op.operands[0].as_str().unwrap());
+            }
+        }
+        assert_eq!(text, b"KEEP");
+        assert!(!output.windows(4).any(|bytes| bytes == b"HIDE"));
+        input.document.get_dictionary_mut(input.second).unwrap().set("Contents", input.first_content);
+        let shared = serialize(&mut input.document);
+        assert!(sanitize::sanitize_pdf(&shared, selected, WORKING_BYTES, OUTPUT_BYTES).is_err());
+    }
+
+    #[test]
+    fn layer_cleanup_retains_visible_artwork_and_refuses_unresolved_originals() {
+        use crate::security::sanitize::{self, PdfSanitizeOptions};
+        let mut input = fixture(
+            b"/OC /Private BDC q BT /F1 10 Tf 100 120 Td (SECRET) Tj ET Q EMC\n\
+              /OC /Public BDC q BT /F1 10 Tf 100 160 Td (VISIBLE) Tj ET Q EMC",
+        );
+        let doc = &mut input.document;
+        let hidden = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("CONFIDENTIAL") });
+        let shown = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Public") });
+        doc.catalog_mut().unwrap().set("OCProperties", dictionary! {
+            "OCGs" => vec![Object::Reference(hidden), Object::Reference(shown)],
+            "D" => dictionary! { "BaseState" => "OFF", "ON" => vec![Object::Reference(shown)] },
+        });
+        let parent = doc.get_dictionary(input.first).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+        let mut resources = doc.get_dictionary(parent).unwrap().get(b"Resources").unwrap().as_dict().unwrap().clone();
+        resources.set("Properties", dictionary! { "Private" => hidden, "Public" => shown });
+        doc.get_dictionary_mut(input.first).unwrap().set("Resources", resources);
+        let selected = PdfSanitizeOptions { hidden_layers: true, ..Default::default() };
+        let bytes = serialize(doc);
+        let output = sanitize::sanitize_pdf(&bytes, selected, WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let cleaned = Document::load_mem(&output).unwrap();
+        assert!(!cleaned.objects.contains_key(&hidden));
+        assert!(cleaned.objects.contains_key(&shown));
+        assert!(!cleaned.objects.contains_key(&input.first_content));
+        let data = cleaned.get_page_content(input.first).unwrap();
+        assert!(data.windows(7).any(|bytes| bytes == b"VISIBLE"));
+        assert!(!data.windows(6).any(|bytes| bytes == b"SECRET"));
+        assert!(!output.windows(12).any(|bytes| bytes == b"CONFIDENTIAL"));
+        doc.get_dictionary_mut(input.second).unwrap().set("Alias", hidden);
+        let bytes = serialize(doc);
+        assert!(sanitize::sanitize_pdf(&bytes, selected, WORKING_BYTES, OUTPUT_BYTES).is_err());
+        doc.get_dictionary_mut(input.second).unwrap().remove(b"Alias");
+        doc.get_dictionary_mut(hidden).unwrap().set("Usage", Dictionary::new());
+        let bytes = serialize(doc);
+        assert!(sanitize::sanitize_pdf(&bytes, selected, WORKING_BYTES, OUTPUT_BYTES).is_err());
     }
 
     fn rotated_region() -> PdfRedactionPage {

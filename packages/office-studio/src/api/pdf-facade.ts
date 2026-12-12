@@ -1,3 +1,4 @@
+import { pdfLinkAppearancePlan, pdfLinkTranslation, type PdfLinkTransformPreview } from '../features/pdf/pdf-link-appearance.ts'
 import { previewAnnotationTransform, withAnnotationReplacement, type PdfAnnotationTransformPreview } from '../features/pdf/pdf-annotation-transform.ts'
 import { shallowRef, type ShallowRef } from 'vue'
 import type { Disposable } from './events.ts'
@@ -13,7 +14,7 @@ import type {
   PdfRenderedPage, PdfSearchOutcome, PdfTextSpan, PdfContentRecordLayout, NativePdfContentAutoFitLayout,
 } from '../features/pdf/pdf-native-client.ts'
 import { pdfPageLabel } from '../features/pdf/pdf-page-labels.ts'
-import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, translatedPdfLinkGeometry, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
+import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, pdfLinkPositionBounds, translatedPdfLinkGeometry, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
 import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 import { annotationThread, authoredPdfInkIds, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
@@ -154,6 +155,10 @@ export interface PdfSanitizeOptions extends NativePdfTaskOptions {
   annotations?: boolean
   attachments?: boolean
   forms?: boolean
+  /** Remove native page marks beyond a reduced CropBox in the downloaded copy. */
+  croppedContent?: boolean
+  /** Remove default-off optional content from the downloaded copy. */
+  hiddenLayers?: boolean
   fileName?: string
 }
 export interface PdfRenderOptions extends NativePdfTaskOptions {
@@ -165,6 +170,8 @@ export interface PdfRenderOptions extends NativePdfTaskOptions {
   contentObjectPreview?: PdfContentObjectTransformPreview
   /** Temporary native annotation appearance. Requires view and annotation update permissions. */
   annotationPreview?: PdfAnnotationTransformPreview
+  /** Temporary normalized position in the rotated page. */
+  linkPreview?: PdfLinkTransformPreview
   /** Render the original page without one editable text box’s glyphs for a transparent input bridge. */
   editingTextBoxId?: string
   /** Native backing without one object's story text/markers; table fills and borders remain. */
@@ -215,6 +222,7 @@ export { PDF_BUILTIN_STAMPS } from '../features/pdf/pdf-stamps.ts'
 export type { PdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
 export type { PdfFormDesignChange, PdfFormDesignField, PdfFormDesignWidget, PdfFormField, PdfFormKind, PdfFormValue } from '../features/pdf/pdf-form-model.ts'
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from '../features/pdf/pdf-content-object-model.ts'
+export type { PdfLinkTransformPreview } from '../features/pdf/pdf-link-appearance.ts'
 export type { PdfAnnotationTransformPreview } from '../features/pdf/pdf-annotation-transform.ts'
 export type { PdfContentObjectTransformPreview } from '../features/pdf/pdf-content-object-model.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from '../features/pdf/pdf-content-object-model.ts'
@@ -408,8 +416,7 @@ function pagePlan(pages: readonly PdfPage[], sourceLinks: PdfUnit['links'], sour
       for (const { id, bounds, target, preserveSourceTarget } of links) {
         const original = source.find(link => link.id === id)
         const replaceOrdinal = original?.ordinal
-        const translation = original && (original.bounds[0] !== bounds[0] || original.bounds[1] !== bounds[1])
-          ? [bounds[0] - original.bounds[0], bounds[1] - original.bounds[1]] as const : undefined
+        const translation = original && pdfLinkTranslation(original.bounds, bounds)
         const replacement = replaceOrdinal === undefined ? {} : { replaceOrdinal, ...(translation && { translation }) }
         if (preserveSourceTarget && original) {
           const sourceTarget = original.target
@@ -1229,6 +1236,7 @@ export class PdfUnits {
       const authored = links?.map((link: PdfAuthoredLink) => {
         if (!link || typeof link.id !== 'string'
           || !/^(?:office-link-\d+|link-\d+-\d+|native-link-\d+-\d+(?:-\d+)?)$/.test(link.id) || link.id.length > 256
+          || link.preserveSourceTarget !== undefined && link.preserveSourceTarget !== true
           || !isPdfLinkBounds(link.bounds)) throw new TypeError('Invalid PDF snapshot link.')
         return Object.freeze({ id: link.id, bounds: Object.freeze([...link.bounds]) as PdfAuthoredLink['bounds'],
           ...(link.preserveSourceTarget === true && { preserveSourceTarget: true as const }),
@@ -2077,7 +2085,7 @@ export class PdfUnits {
     for (const link of page.sourceIndex === null ? [] : unit.links.get(page.sourceIndex) ?? []) {
       const replacement = edits.get(link.id)
       if (removed.has(link.id) && !replacement) continue
-      const geometry = translatedPdfLinkGeometry(link.bounds, replacement?.bounds ?? link.bounds, link.quads, page.rotation)
+      const geometry = translatedPdfLinkGeometry(link.bounds, replacement?.bounds ?? link.bounds, link.quads, page.rotation, link.unclippedBounds)
       if (replacement) edits.delete(link.id)
       if (replacement && !replacement.preserveSourceTarget) {
         const target = replacement.target
@@ -2137,8 +2145,11 @@ export class PdfUnits {
     if (!existing) return false
     if (target === undefined && position === undefined) throw new TypeError('Missing PDF link update.')
     const normalized = normalizePdfLinkTarget(target === undefined ? existing.target : target)
-    const bounds = position === undefined ? undefined : pdfLinkBounds({ ...existing.rectangle, x: position.x, y: position.y }, page.rotation)
-    const moved = !!position && (Math.abs(position.x - existing.rectangle.x) > 1e-12 || Math.abs(position.y - existing.rectangle.y) > 1e-12)
+    const native = page.sourceIndex === null ? undefined : unit.links.get(page.sourceIndex)?.find(link => link.id === linkId)
+    const current = page.links?.find(link => link.id === linkId)?.bounds ?? native?.bounds
+    if (!current) return false
+    const bounds = position === undefined ? undefined : pdfLinkPositionBounds(native?.bounds ?? current, current, page.rotation, position, native?.unclippedBounds)
+    const moved = !!bounds && !!pdfLinkTranslation(current, bounds)
     if (normalized.kind === 'page' && !sourcePages.some(page => page.id === normalized.pageId)) throw new RangeError('PDF link target page not found.')
     if (!moved && (existing.target.kind === 'page' && normalized.kind === 'page' && existing.target.pageId === normalized.pageId
       && JSON.stringify(existing.target.destination) === JSON.stringify(normalized.destination)
@@ -2151,7 +2162,6 @@ export class PdfUnits {
         ...(target === undefined && authored.preserveSourceTarget && { preserveSourceTarget: true as const }) })
       links = links.map(link => link === authored ? next : link)
     } else {
-      const native = page.sourceIndex === null ? undefined : unit.links.get(page.sourceIndex)?.find(link => link.id === linkId)
       if (!native) return false
       const edited = sourcePages.reduce((count, page) => count + (page.links?.length ?? 0) + (page.removedLinks?.length ?? 0), 0)
       if (edited + 2 > MAX_AUTHORED_LINKS) throw new RangeError('PDF edit link limit exceeded.')
@@ -2261,6 +2271,10 @@ export class PdfUnits {
     // An explicit replacement of native points supersedes any prior editing frame.
     const resetFrame = !('frame' in patch) && ('bounds' in patch || 'quads' in patch || 'strokes' in patch)
     const normalized = normalizeAnnotation({ ...previous, ...patch, ...(resetFrame ? { frame: undefined } : {}) })
+    if (previous.stampTransformable === false && normalized.stampName === previous.stampName
+      && (normalized.frame?.angle || normalized.frame?.flipX || normalized.frame?.flipY)) {
+      throw new RangeError('Missing or invalid PDF stamp appearance.')
+    }
     if (normalized.kind === 'stamp' && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
       throw new TypeError('Unknown PDF stamp preset.')
     }
@@ -2702,8 +2716,9 @@ export class PdfUnits {
     this.assert(unit, 'view')
     if (options.thumbnail !== undefined && typeof options.thumbnail !== 'boolean') throw new TypeError('Invalid PDF thumbnail flag.')
     const preview = options.contentObjectPreview, editing = options.editingContentObjectId ?? options.editingTextBoxId
-    const annotation = options.annotationPreview
-    if (annotation !== undefined && (preview !== undefined || editing !== undefined) || preview !== undefined && editing !== undefined || options.editingContentObjectId !== undefined && options.editingTextBoxId !== undefined) {
+    const annotation = options.annotationPreview, link = options.linkPreview
+    const previews = [annotation, link, preview, options.editingContentObjectId, options.editingTextBoxId].filter(value => value !== undefined)
+    if (previews.length > 1) {
       throw new TypeError('Conflicting PDF edit previews.')
     }
     if (editing !== undefined && !contentObjectId(editing)) throw new TypeError('Invalid PDF editing object ID.')
@@ -2719,11 +2734,15 @@ export class PdfUnits {
         return
       }
       this.assert(unit, 'edit')
+      if (link !== undefined) {
+        if (this.commands.getCommandDisabledReasons(PDF_COMMANDS.updateLink, unit.id).length) throw new Error('PDF link updates are locked.')
+        return
+      }
       if (this.commands.getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, unit.id).length) {
         throw new Error('PDF content object updates are locked.')
       }
     }
-    if (annotation !== undefined || preview !== undefined || editing !== undefined) verifyPreview()
+    if (previews.length) verifyPreview()
     const page = unit.pages.find(candidate => candidate.id === pageId)
     if (!page) throw new RangeError('PDF page not found.')
     const dpi = options.dpi ?? 96
@@ -2732,7 +2751,11 @@ export class PdfUnits {
     if (typeof includeAnnotations !== 'boolean') throw new TypeError('Invalid PDF annotation display setting.')
     const revision = unit.revision, userId = this.commands.currentUserId
     let renderPage = page
-    if (annotation !== undefined) {
+    if (link !== undefined) {
+      if (!link || !includeAnnotations || !this.links(unit, pageId).some(item => item.id === link.linkId)) {
+        throw new TypeError('The PDF link must be visible to preview its appearance.')
+      }
+    } else if (annotation !== undefined) {
       if (!includeAnnotations) throw new TypeError('Annotation preview requires visible annotations.')
       renderPage = previewAnnotationTransform(page, this.nativeAnnotations(unit, page), annotation)
       validateAnnotationEdits(unit.pages.map(candidate => candidate === page ? renderPage : candidate))
@@ -2761,6 +2784,7 @@ export class PdfUnits {
         && (!!renderPage.contentObjects?.length || includeAnnotations && !!renderPage.annotations?.length)
       const usesSource = sourceIndex !== null || retainFrame
       const plan = { ...textPagePlan(renderPage),
+        ...(includeAnnotations && pdfLinkAppearancePlan(renderPage, sourceIndex === null ? [] : unit.links.get(sourceIndex) ?? [], link)),
         ...(page.formValues?.length ? { formValues: page.formValues } : {}),
         ...annotationPlan(renderPage, this.nativeAnnotations(unit, page)) }
       if (!usesSource) delete plan.blankFrameSourceIndex
@@ -2769,7 +2793,7 @@ export class PdfUnits {
           input: { page: plan, dpi, includeAnnotations }, images: contentImageAssets([renderPage], unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'view')
-      if (annotation !== undefined || preview !== undefined || editing !== undefined) verifyPreview()
+      if (previews.length) verifyPreview()
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return image
     } finally { unit.tasks.delete(controller) }
@@ -3105,8 +3129,8 @@ export class PdfUnits {
   private async sanitizeUnit(unit: PdfUnit, options: PdfSanitizeOptions): Promise<File> {
     this.assert(unit, 'export')
     options.signal?.throwIfAborted()
-    const { metadata = false, annotations = false, attachments = false, forms = false } = options
-    if (![metadata, annotations, attachments, forms].every(value => typeof value === 'boolean')) {
+    const { metadata = false, annotations = false, attachments = false, forms = false, croppedContent = false, hiddenLayers = false } = options
+    if (![metadata, annotations, attachments, forms, croppedContent, hiddenLayers].every(value => typeof value === 'boolean')) {
       throw new TypeError('Invalid PDF cleanup options.')
     }
     const base = capturePdfContent(unit)
@@ -3118,7 +3142,7 @@ export class PdfUnits {
     try {
       const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision, {
         type: 'sanitize', source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
-        images: contentImageAssets(base.pages, base.imageAssets), flags: { metadata, annotations, attachments, forms },
+        images: contentImageAssets(base.pages, base.imageAssets), flags: { metadata, annotations, attachments, forms, ...(croppedContent && { croppedContent }), ...(hiddenLayers && { hiddenLayers }) },
       }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'export')

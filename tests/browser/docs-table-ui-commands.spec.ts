@@ -865,3 +865,15 @@ test('Escape cancels corner dragging before the offset command or click can chan
   expect(after.undo).toBe(before.undo)
   expect(table(after.model)).toEqual(table(before.model))
 })
+
+for (const mode of ['classic', 'grid'] as const) test(`dropdown column type applies directly and undoes once in ${mode}`, async ({ page }) => {
+  await seed(page, mode)
+  const before = await snapshot(page)
+  await ribbon(page).locator('[data-ribbon-item="doc-table-column-type"]:visible').getByRole('button').first().click()
+  await page.getByText('下拉列表', { exact: true }).last().click()
+  await expect.poll(async () => table((await snapshot(page)).model).columnTypes?.[0]).toEqual({ type: 'dropdown', dropdownOptions: [] })
+  await expect(page.getByRole('dialog', { name: '列类型选项' })).toHaveCount(0)
+  expect((await snapshot(page)).undo).toBe(before.undo + 1)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.undo())
+  expect(table((await snapshot(page)).model).columnTypes).toEqual(table(before.model).columnTypes)
+})

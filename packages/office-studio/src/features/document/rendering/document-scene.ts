@@ -9,7 +9,8 @@ import { codeBlockData, tokenizeCode, type CodeToken, type CodeTokenKind, type D
 import { documentTocHighlightLayout } from '../toc/document-toc-layout'
 import { documentTablePageBounds } from '../layout/document-table-interaction'
 import { appendDocumentTableCell } from './document-table-scene'
-import { documentTableGrid, expandDocumentTableRange } from '../model/document-table-grid'
+import { documentTableGrid } from '../model/document-table-grid'
+import { documentTableViewRange } from '../model/document-table-selection'
 import { documentTableDesktopSelectionSlices } from '../layout/document-table-controls'
 import { documentTableDisplayFragments } from '../layout/document-table-touch-slice'
 import { documentTableSelectionFrame } from '../layout/document-table-touch'
@@ -192,7 +193,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const tableBlock = tableView && findDocumentBlock(selectionModel, tableView.tableId), table = tableBlock && tableForBlock(tableBlock)
   let structuralView: typeof tableView
   if (table && tableView && (!editor?.tableGesture || editor.tableGesture.resize === 'hover')) {
-    try { structuralView = { ...tableView, range: expandDocumentTableRange(documentTableGrid(table), tableView.range) } }
+    try { structuralView = { ...tableView, range: documentTableViewRange(documentTableGrid(table), tableView) } }
     catch { /* A stale structural selection has no overlay. */ }
   }
   for (const pageIndex of visiblePages) {

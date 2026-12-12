@@ -1,3 +1,4 @@
+import { documentTableSplitContents } from './document-table-merge-origin'
 import type { DocumentBlock } from '../../../domain/model'
 import type { DocumentTable } from './document-model'
 import { assertDocumentTableRange, documentTableGrid, documentTableWholeRange, expandDocumentTableRange, type DocumentTableCellRange } from './document-table-grid'
@@ -21,6 +22,26 @@ export function documentTableTextMatrix(table: DocumentTable, requested?: Docume
       const row = selected.startRow + y, column = selected.startColumn + x, owner = grid.cellAt(row, column)!
       return owner.row === row && owner.column === column ? documentTableCellBlocks(owner.cell).map(block => blockText(block, projection)).join('\n') : ''
     }))
+}
+
+/** Clipboard rows use the original stream slots when their live partition is still available. */
+export function documentTableClipboardMatrix(table: DocumentTable, projection?: DocumentTableBlockText): string[][] {
+  const grid = documentTableGrid(table)
+  const result = Array.from({ length: grid.rowCount }, () => Array<string>(grid.columnCount).fill(''))
+  let occupied: Set<string> | undefined
+  for (const owner of grid.anchors) {
+    const parts = owner.cell.mergeOrigin && documentTableSplitContents(grid, owner,
+      occupied ??= new Set(grid.anchors.map(entry => entry.cell.id)))
+    if (parts) {
+      parts.forEach((part, index) => {
+        const row = owner.row + Math.floor(index / owner.colSpan), column = owner.column + index % owner.colSpan
+        result[row]![column] = part.blocks.map(block => blockText(block, projection)).join('\n')
+      })
+    } else {
+      result[owner.row]![owner.column] = documentTableCellBlocks(owner.cell).map(block => blockText(block, projection)).join('\n')
+    }
+  }
+  return result
 }
 
 export function documentTableValuesToTsv(values: readonly (readonly string[])[]): string {

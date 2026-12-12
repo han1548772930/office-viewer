@@ -164,7 +164,7 @@ export function usePdfPagePointer(options: {
   }
 
   function stampBounds(owner: Gesture): PdfAnnotationBounds {
-    return movedObjectBounds(owner.stamp!.bounds, owner.point.x - owner.origin.x, owner.point.y - owner.origin.y, owner.context.width, owner.context.height)
+    return projectAnnotationGesture(owner.stamp!, undefined, owner.origin, owner.point, owner.context.width, owner.context.height).bounds
   }
 
   function move(event: PointerEvent): boolean {

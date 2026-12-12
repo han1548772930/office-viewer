@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::page_tree::{self, PdfError};
 use crate::navigation::link_write;
+use super::{hidden_layers, redaction};
 
 const MAX_GRAPH_NODES: usize = 1_000_000;
 const MAX_DEPTH: usize = 100;
@@ -28,11 +29,15 @@ pub struct PdfSanitizeOptions {
     pub annotations: bool,
     pub attachments: bool,
     pub forms: bool,
+    /// Erase verified page content outside a reduced page CropBox.
+    pub cropped_content: bool,
+    /// Remove default-off optional content in verified page streams.
+    pub hidden_layers: bool,
 }
 
 impl PdfSanitizeOptions {
     pub(crate) fn is_empty(self) -> bool {
-        !self.metadata && !self.annotations && !self.attachments && !self.forms
+        !self.metadata && !self.annotations && !self.attachments && !self.forms && !self.cropped_content && !self.hidden_layers
     }
 }
 
@@ -657,6 +662,12 @@ pub fn sanitize_pdf(
     }
     let mut document = page_tree::load_pdf(bytes, working_bytes)?;
     sanitize_document(&mut document, options)?;
+    if options.hidden_layers {
+        hidden_layers::remove(&mut document, working_bytes, limit)?;
+    }
+    if options.cropped_content {
+        return redaction::clean_cropped_content(document, bytes, working_bytes, limit);
+    }
     page_tree::serialize(&mut document, limit)
 }
 
@@ -1419,6 +1430,7 @@ mod tests {
             annotations: true,
             attachments: true,
             forms: true,
+            ..Default::default()
         };
         let output = sanitize_pdf(&source, selected, WORKING_BYTES, OUTPUT_BYTES)
             .expect("write the combined native cleanup");

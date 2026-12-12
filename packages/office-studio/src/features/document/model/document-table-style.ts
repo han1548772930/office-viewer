@@ -54,6 +54,10 @@ export function documentTableCommonValue<T>(values: readonly T[]): DocumentTable
   return { value: mixed ? undefined : value, mixed }
 }
 
+export function documentTableCheckboxChecked(text: string): boolean {
+  return /^(?:true|1|yes|checked)$/i.test(text.trim())
+}
+
 export function assertDocumentTableColumnType(config: DocumentTableColumnTypeConfig): void {
   if (!config || !['text', 'number', 'date', 'checkbox', 'dropdown'].includes(config.type)) throw new TypeError('表格列类型无效')
   if (config.dropdownOptions !== undefined) {

@@ -327,3 +327,20 @@ test('the fixed table panel operation captures table ID and absolute header coor
     editor.dispose()
   } finally { state.studio.dispose() }
 })
+
+
+test('table header triggers follow theme and column identity without changing filter state for sort alone', () => {
+  const model = sample(), table = model.tables[0]
+  table.styleDefinition = { name: 'Custom', headerRowStyle: { font: { color: '#ddeeff' }, fill: '#112233' } }
+  table.sortInfo = { criteria: [{ columnId: table.columns[0].id, direction: 'descending' }] }
+  const geometry = new SpreadsheetGeometry(toExcelWorkbookView(model).sheets[0])
+  const viewport = { width: 900, height: 400, scrollLeft: 0, scrollTop: 0, zoom: 1.5, headerWidth: geometry.headerWidth, headerHeight: geometry.headerHeight }
+  const controls = sheetTableFilterHeaderControls(geometry, viewport, [table], () => true)
+  const control = controls.find(item => item.column === table.range.startCol)
+  assert.equal(control.tableColumnId, table.columns[0].id)
+  assert.equal(control.tableIconColor, '#ddeeff'); assert.equal(control.tableHoverColor, '#112233')
+  assert.equal(control.rect.width, 24); assert.equal(control.active, false)
+  table.styleDefinition = { name: 'Empty' }
+  const fallback = sheetTableFilterHeaderControls(geometry, viewport, [table], () => false)[0]
+  assert.equal(fallback.tableIconColor, '#fff'); assert.equal(fallback.tableHoverColor, '#202124'); assert.equal(fallback.disabled, true)
+})

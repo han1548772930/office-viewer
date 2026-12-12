@@ -1341,3 +1341,24 @@ for (const variant of ['classic', 'grid']) for (const type of ['whole', 'checkbo
     assert.equal((await history()).undo, 2)
   },
 )
+
+
+test('conditional formula canvas pick keeps the draft range, caret, storage form and one history entry', async () => {
+  await page.evaluate(() => window.painterFixture.seed('conditional-value-formula'))
+  await select('G7'); await openConditionalPanel(); await editConditionalRule()
+  const panel = conditionalPanel(), formula = panel.getByRole('textbox', { name: '公式', exact: true })
+  const range = panel.getByRole('textbox', { name: '应用范围', exact: true })
+  const originalRange = await range.inputValue()
+  await formula.fill('=$A1>8')
+  await formula.evaluate(input => { input.setSelectionRange(1, 4); input.dispatchEvent(new Event('select')) })
+  await clickCell('C4')
+  await expect(formula).toHaveValue('=$C4>8')
+  await expect(formula).toBeFocused()
+  assert.equal(await formula.evaluate(input => input.selectionStart), 4)
+  await expect(range).toHaveValue(originalRange)
+  assert.equal((await history()).undo, 0)
+  await applyConditionalPanel(); await expectConditionalClosed()
+  const [rule] = await conditionalRules()
+  assert.equal(rule.formula1, ''); assert.equal(rule.value, '$C4>8')
+  assert.equal((await history()).undo, 1)
+})

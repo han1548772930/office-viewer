@@ -1,3 +1,8 @@
+import { legacyRecordCandidateKey, usesLegacyTableItems } from '../sheet-tables/sheet-table-legacy-filter-draft.ts'
+import { compilePivotRecordSelection } from '../pivot/services/pivot-filter-predicate.ts'
+import { compileRecordSelection, getRecordValueKey, recordValueScalar, type RecordValue } from '../../domain/record-value.ts'
+import { isTableRecordFilter } from '../sheet-tables/sheet-table-record-filter-draft.ts'
+import { sheetTableRecordValue } from '../sheet-tables/sheet-table-record-value.ts'
 import { normalizeSheetSortPredicate, sheetSortLevelKey } from './sheet-sort-predicate.ts'
 import type { CellRange, CellScalar, SheetFilterCriteria, SheetSortCriterion, SheetSortOrientation, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
@@ -23,7 +28,7 @@ export interface ConfigureSheetFilterInput {
   expectedRevision?: number
 }
 export interface DataPanelField { column: number; label: string }
-export type DataPanelValue = SheetFilterValueCandidate
+export type DataPanelValue = SheetFilterValueCandidate & { recordValue?: RecordValue }
 export interface DataPanelColor { key: string; label: string; value: string | null }
 export type PanelSortKey = SheetSortCriterion
 export type PanelSortRangeChoice = 'keep' | 'extend'
@@ -136,11 +141,13 @@ export function readDataPanelSortDraft(sheet: SpreadsheetSheet, range: CellRange
 export function dataPanelValueKey(value: CellScalar): string { return JSON.stringify([typeof value, value]) }
 
 /** Read sparse cells without materializing the full rectangle or coercing typed values. */
-export function readDataPanelValues(sheet: SpreadsheetSheet, range: CellRange, column: number, workbook?: WorkbookModel, dataRows?: SheetFilterDataRows): DataPanelValue[] {
+export function readDataPanelValues(sheet: SpreadsheetSheet, range: CellRange, column: number, workbook?: WorkbookModel, dataRows?: SheetFilterDataRows, manualTableItems = false): DataPanelValue[] {
   if (!Number.isInteger(column) || column < range.startCol || column > range.endCol) throw new RangeError('筛选字段必须位于数据区域内。')
   const values = new Map<string, DataPanelValue>()
-  const criterion = sheet.autoFilter?.columns[column], tableText = criterion?.kind === 'values' && criterion.comparison === 'tableText'
+  const criterion = sheet.autoFilter?.columns[column], tableText = manualTableItems || criterion?.kind === 'values' && criterion.comparison === 'tableText'
   const rowAllowed = dataPanelOtherColumnPredicate(sheet, range, column, workbook, dataRows)
+  const recordFilter = dataRows && isTableRecordFilter(criterion) ? criterion : undefined
+  const legacyRecord = dataRows && usesLegacyTableItems(criterion) && criterion.recordSelection ? criterion : undefined
   const add = (value: CellScalar, count: number, calendar?: SheetFilterValueCandidate['calendar'], dateLabel?: string) => {
     const key = dataPanelValueKey(value)
     const existing = values.get(key)
@@ -151,6 +158,19 @@ export function readDataPanelValues(sheet: SpreadsheetSheet, range: CellRange, c
     let count = 0
     for (let offset = 0; offset < entry.rowSpan; offset++) if (rowAllowed(entry.row + offset)) count++
     if (!count) continue
+    if (recordFilter || legacyRecord) {
+      const recordValue = sheetTableRecordValue(sheet, entry.cell, workbook, (recordFilter ?? legacyRecord)?.recordDate1904)
+      const raw = entry.cell?.value ?? null
+      const key = legacyRecord ? legacyRecordCandidateKey(raw, recordValue) : getRecordValueKey(recordValue)
+      const existing = values.get(key)
+      if (existing) existing.count += count
+      else {
+        const label = sheetTableFilterText(entry.cell)
+        values.set(key, { key, recordValue, count, value: legacyRecord ? raw : recordValueScalar(recordValue),
+          label: label === SHEET_TABLE_FILTER_EMPTY_VALUE ? '（空白）' : label })
+      }
+      continue
+    }
     const value = tableText ? sheetTableFilterText(entry.cell) : readCellValue(entry.cell)
     if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value))) continue
     const style = resolveSheetCellStyle(sheet, entry.row, entry.column, entry.cell, workbook)
@@ -175,6 +195,14 @@ export function parseDataPanelScalar(value: string, type: 'text' | 'number' | 'b
 export function readDataPanelSelectedValueKeys(sheet: SpreadsheetSheet, range: CellRange, column: number,
   values: readonly DataPanelValue[], criteria: SheetFilterCriteria | undefined, workbook?: WorkbookModel, dataRows?: SheetFilterDataRows): string[] {
   if (criteria?.kind !== 'values') return values.map(item => item.key)
+  if (dataRows && isTableRecordFilter(criteria)) {
+    const accepts = compileRecordSelection(criteria.recordSelection)
+    return values.filter(item => item.recordValue && accepts(item.recordValue)).map(item => item.key)
+  }
+  if (dataRows && criteria.recordSelection) {
+    const accepts = compilePivotRecordSelection(criteria.recordSelection)
+    return values.filter(item => accepts(item.value, item.recordValue)).map(item => item.key)
+  }
   const matches = compileSheetCellFilterCriteria(criteria, { sheet, workbook, range, column, dataRows }), selected = new Set<string>()
   for (const entry of sheetFilterColumnEntries(sheet, range, column, false, dataRows)) {
     if (!matches(entry.cell, entry.row, entry.column)) continue

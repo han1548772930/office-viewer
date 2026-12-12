@@ -1,12 +1,12 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
-import type { FPdf, PdfAnnotation, PdfAnnotationTransformPreview, PdfContentObject, PdfContentObjectTransformPreview } from '../../api/pdf-facade.ts'
+import type { FPdf, PdfLinkTransformPreview, PdfAnnotation, PdfAnnotationTransformPreview, PdfContentObject, PdfContentObjectTransformPreview } from '../../api/pdf-facade.ts'
 import type { PdfRenderedPage } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfObjectPreview } from './use-pdf-object-pointer.ts'
 import { createPdfTransformPreview } from './pdf-transform-preview.ts'
 
-type Transform = PdfContentObjectTransformPreview | PdfAnnotationTransformPreview
+type Transform = PdfContentObjectTransformPreview | PdfAnnotationTransformPreview | PdfLinkTransformPreview
 interface PreviewRequest {
   pdf: FPdf; page: PdfPage; owner: unknown; revision: number; dpi: number; includeAnnotations: boolean
   width: number; height: number; queue: PdfRasterQueue; transform: Transform
@@ -50,6 +50,21 @@ export function usePdfAnnotationPreview(options: PreviewContext & {
   })
 }
 
+export function usePdfLinkPreview(options: PreviewContext & {
+  selected: () => string | undefined
+  preview: () => { x: number; y: number } | undefined
+}) {
+  return useNativePreview(options, options.selected, () => {
+    const value = options.preview(), linkId = options.selected()
+    if (value && linkId && options.includeAnnotations()) return { linkId, x: value.x, y: value.y }
+  })
+}
+
+function transformId(transform: Transform): string {
+  if ('linkId' in transform) return transform.linkId
+  return 'objectId' in transform ? transform.objectId : transform.annotationId
+}
+
 function useNativePreview(options: PreviewContext, selected: () => string | undefined, transform: () => Transform | undefined) {
   const frame = shallowRef<{ canvas: HTMLCanvasElement; version: number; transform: Transform }>()
   const error = shallowRef('')
@@ -60,14 +75,15 @@ function useNativePreview(options: PreviewContext, selected: () => string | unde
     && request.revision === options.revision() && request.dpi === options.dpi()
     && request.width === options.width() && request.height === options.height() && request.queue === options.queue()
     && request.document === options.ownerDocument()
-    && request.includeAnnotations === options.includeAnnotations() && ('objectId' in request.transform ? request.transform.objectId : request.transform.annotationId) === selected()
+    && request.includeAnnotations === options.includeAnnotations() && transformId(request.transform) === selected()
   const owns = (request: PreviewRequest) => current(request) && request.pdf.can('view') && request.pdf.can('annotationId' in request.transform ? 'annotate' : 'edit') && current(request)
   const preview = createPdfTransformPreview<PreviewRequest, PdfRenderedPage>({
     render: (request, signal) => request.queue.run(() => {
       if (!owns(request)) throw new DOMException('PDF object preview is stale.', 'AbortError')
       return request.pdf.renderPage(request.page.id, { dpi: request.dpi, signal,
         includeAnnotations: request.includeAnnotations,
-        ...('annotationId' in request.transform ? { annotationPreview: request.transform } : { contentObjectPreview: request.transform }) })
+        ...('annotationId' in request.transform ? { annotationPreview: request.transform }
+          : 'linkId' in request.transform ? { linkPreview: request.transform } : { contentObjectPreview: request.transform }) })
     }, signal, false),
     apply: (request, raster) => {
       if (!owns(request)) return

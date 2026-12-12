@@ -4,7 +4,7 @@ import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 
-export interface PdfSanitizeSelection { metadata: boolean; attachments: boolean; annotations: boolean; forms: boolean }
+export interface PdfSanitizeSelection { metadata: boolean; attachments: boolean; annotations: boolean; forms: boolean; croppedContent?: boolean; hiddenLayers?: boolean }
 interface Context { pdf: FPdf; studio: OfficeStudio; user: string; revision: number }
 
 export function usePdfSanitize(options: {

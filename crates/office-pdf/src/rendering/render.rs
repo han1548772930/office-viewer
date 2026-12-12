@@ -170,7 +170,9 @@ pub(crate) fn needs_page_appearance(page: &PdfPageSpec, include_annotations: boo
     !page.text_edits.is_empty()
         || page.content_objects.is_some()
         || include_annotations
-            && (!page.annotations.is_empty()
+            && (!page.links.is_empty()
+                || !page.remove_link_ordinals.is_empty()
+                || !page.annotations.is_empty()
                 || !page.remove_annotation_ordinals.is_empty()
                 || !page.annotation_order.is_empty()
                 || !page.form_values.is_empty())
@@ -241,7 +243,26 @@ pub(crate) fn render_pdf_page_from_document(
 
 #[cfg(test)]
 mod tests {
-    use super::PdfRaster;
+    use super::{PdfPageSpec, PdfRaster, needs_page_appearance};
+    use crate::navigation::link_write::{PdfLinkSpec, PdfLinkTargetSpec};
+
+    #[test]
+    fn source_link_moves_and_removals_invalidate_the_visible_annotation_raster() {
+        let mut page = PdfPageSpec::new(Some(0), 200.0, 300.0, 0);
+        assert!(!needs_page_appearance(&page, true));
+        let mut link = PdfLinkSpec::new(
+            "link-0-2".into(), [0.2, 0.2, 0.4, 0.4], PdfLinkTargetSpec::Original,
+        );
+        link.replace_ordinal = Some(2);
+        link.translation = Some([0.1, 0.1]);
+        page.links.push(link);
+        assert!(needs_page_appearance(&page, true));
+        assert!(!needs_page_appearance(&page, false));
+        page.links.clear();
+        page.remove_link_ordinals.push(2);
+        assert!(needs_page_appearance(&page, true));
+        assert!(!needs_page_appearance(&page, false));
+    }
 
     #[test]
     fn raster_quarter_turns_preserve_top_left_pixel_order() {

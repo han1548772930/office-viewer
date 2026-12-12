@@ -126,6 +126,19 @@ export function documentTableCellsInRange(grid: DocumentTableGrid, range: Docume
     && owner.column <= range.endColumn && owner.column + owner.colSpan > range.startColumn)
 }
 
+/** A covered top-left slot resolves to its owner. Other merged cells do not enable split. */
+export function documentTableMergeState(grid: DocumentTableGrid, range: DocumentTableCellRange) {
+  assertDocumentTableRange(grid, range)
+  const first = grid.cellAt(range.startRow, range.startColumn)!
+  const splitRange = first.rowSpan > 1 || first.colSpan > 1 ? {
+    startRow: first.row, endRow: first.row + first.rowSpan - 1,
+    startColumn: first.column, endColumn: first.column + first.colSpan - 1,
+  } : undefined
+  const canMergeCells = !splitRange && (range.startRow !== range.endRow || range.startColumn !== range.endColumn)
+    && documentTableCellsInRange(grid, range).every(owner => owner.rowSpan === 1 && owner.colSpan === 1)
+  return { canMergeCells, canUnmergeCells: !!splitRange, splitRange }
+}
+
 /** A rectangular selection includes the complete extent of every merged cell it touches. */
 export function expandDocumentTableRange(grid: DocumentTableGrid, source: DocumentTableCellRange): DocumentTableCellRange {
   assertDocumentTableRange(grid, source)

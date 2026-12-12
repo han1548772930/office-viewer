@@ -16,16 +16,28 @@ const emit = defineEmits<{ changed: [structure?: SheetTableColumnPublication]; e
 const rowNumber = ref<number | null>(null), count = ref<number | null>(1), formula = ref(''), array = ref(false)
 const confirmation = ref<{ action: 'insert' | 'remove'; input: SheetTableRowCommandInput; merges: number }>()
 const rows = computed(() => sheetTableDataRows(props.table)), controlsDisabled = computed(() => props.disabled || props.blocked)
+const field = computed(() => props.table.columns[props.column - props.table.range.startCol])
+const dataCount = computed(() => Math.max(0, rows.value.endRow - rows.value.startRow + 1))
+const composing = ref(false), saving = ref(false)
+const applied = ref<{ id: string; value: string; array: boolean }>()
+const formulaDisabled = computed(() => controlsDisabled.value || composing.value || saving.value || !field.value || !!confirmation.value)
+const canStop = computed(() => !formulaDisabled.value && !!field.value?.formula?.trim())
 let generation = 0, stopped = false
 watch(() => [props.unitId, props.sheetId, props.table.id, props.revision], () => {
   generation++; confirmation.value = undefined
   rowNumber.value = Math.max(rows.value.startRow, Math.min(props.primary?.row ?? rows.value.startRow, Math.max(rows.value.startRow, rows.value.endRow))) + 1
 }, { immediate: true })
-watch(() => [props.column, props.table.columns[props.column - props.table.range.startCol]?.formula,
-  props.table.columns[props.column - props.table.range.startCol]?.formulaIsArray], () => {
-  const column = props.table.columns[props.column - props.table.range.startCol]
-  formula.value = column?.formula ?? ''; array.value = column?.formulaIsArray === true
+watch([() => props.studio, () => props.unitId, () => props.sheetId, () => props.table.id, () => props.column, () => field.value?.id], () => {
+  applied.value = undefined; composing.value = false
+  formula.value = field.value?.formula ?? ''; array.value = field.value?.formulaIsArray === true
 }, { immediate: true })
+watch([() => field.value?.formula, () => field.value?.formulaIsArray], () => {
+  formula.value = field.value?.formula ?? ''; array.value = field.value?.formulaIsArray === true
+  if (applied.value?.value !== formula.value || applied.value?.array !== array.value) applied.value = undefined
+})
+watch([formula, array], () => {
+  if (applied.value?.value !== formula.value || applied.value?.array !== array.value) applied.value = undefined
+})
 onBeforeUnmount(() => { stopped = true; generation++; confirmation.value = undefined })
 function validCount(): number {
   if (count.value === null || !Number.isSafeInteger(count.value) || count.value < 1 || count.value > 1_048_576) throw new RangeError('请输入有效的表格行数。')
@@ -83,22 +95,34 @@ function confirm(): void {
   catch (failure) { confirmation.value = undefined; emit('error', failure instanceof Error ? failure.message : String(failure)) }
 }
 function applyFormula(stop = false): void {
-  if (controlsDisabled.value) return
+  if (formulaDisabled.value || (stop ? !canStop.value : !formula.value.trim())) return
+  const draft = formula.value, asArray = array.value
+  saving.value = true; applied.value = undefined
   try {
     const column = props.table.columns[props.column - props.table.range.startCol]
     if (!column) throw new Error('计算列字段已更改。')
     const version = generation, studio = props.studio, unitId = props.unitId, sheetId = props.sheetId, tableId = props.table.id, revision = props.revision
     const current = () => {
       if (stopped || version !== generation || studio !== props.studio || unitId !== props.unitId || sheetId !== props.sheetId || tableId !== props.table.id
-        || controlsDisabled.value) throw new Error('计算列宿主已更改。')
+        || controlsDisabled.value || composing.value || field.value?.id !== column.id || formula.value !== draft || array.value !== asArray) throw new Error('计算列宿主已更改。')
       props.assertCurrent(revision)
     }
     current()
     const changed = studio.executeCommandSync(SHEET_TABLE_CALCULATED_COLUMN_COMMAND, bindWorkbookCommandGuard({ unitId, sheetId, tableId,
-      calculatedColumn: { columnId: column.id, formula: stop ? '' : formula.value, formulaIsArray: array.value }, expectedRevision: revision,
+      calculatedColumn: { columnId: column.id, formula: stop ? '' : draft, formulaIsArray: asArray }, expectedRevision: revision,
       expectedHistoryGeneration: studio.editor.history.captureSavepoint(unitId).generation, expectedUserId: studio.currentUserId, host: 'workbench' }, current))
-    if (changed && !stopped && version === generation && studio === props.studio && unitId === props.unitId && sheetId === props.sheetId) emit('changed')
+    if (changed && !stopped && version === generation && studio === props.studio && unitId === props.unitId && sheetId === props.sheetId
+      && props.table.id === tableId && field.value?.id === column.id) {
+      const stored = studio.getWorkbookModel(unitId)?.tables?.find(item => item.id === tableId && item.sheetId === sheetId)
+        ?.columns.find(item => item.id === column.id)
+      if (stored) {
+        formula.value = stored.formula ?? ''; array.value = stored.formulaIsArray === true
+        applied.value = { id: column.id, value: formula.value, array: array.value }
+      }
+      emit('changed')
+    }
   } catch (failure) { emit('error', failure instanceof Error ? failure.message : String(failure)) }
+  finally { saving.value = false }
 }
 </script>
 
@@ -106,10 +130,13 @@ function applyFormula(stop = false): void {
   <FormItem label="目标工作表行号"><InputNumber v-model:value="rowNumber" :min="rows.startRow + 1" :max="Math.max(rows.startRow, rows.endRow) + 1" :precision="0" :disabled="controlsDisabled" aria-label="表格数据行号" /></FormItem>
   <FormItem label="编辑行数"><InputNumber v-model:value="count" :min="1" :max="1048576" :precision="0" :disabled="controlsDisabled" aria-label="表格编辑行数" /></FormItem>
   <div class="table-row-actions"><Button :disabled="controlsDisabled" @click="run('before')">在上方插入表格行</Button><Button :disabled="controlsDisabled || rows.endRow < rows.startRow" @click="run('after')">在下方插入表格行</Button><Button :disabled="controlsDisabled" @click="run('append')">在表末追加数据行</Button><Button danger :disabled="controlsDisabled || rows.endRow < rows.startRow" @click="run('remove')">删除表格数据行</Button></div>
-  <FormItem label="此字段计算列公式"><Input.TextArea v-model:value="formula" :rows="2" :maxlength="32768" :disabled="controlsDisabled" aria-label="表格计算列公式" placeholder="例如：=[@单价]*[@数量]" /></FormItem>
-  <FormItem :label="null"><Checkbox v-model:checked="array" :disabled="controlsDisabled">每行使用单格数组公式</Checkbox></FormItem>
-  <div class="table-row-actions"><Button :disabled="controlsDisabled || !formula.trim()" @click="applyFormula()">应用到此表格列</Button><Button :disabled="controlsDisabled" @click="applyFormula(true)">停止此列自动填充</Button></div>
-  <p>计算列从首数据行向下复制，保留标题和汇总行；停止自动填充会保留已有公式。</p>
+  <div :key="field?.id" @compositionstart.capture="composing = true" @compositionend.capture="composing = false">
+    <FormItem label="此字段计算列公式"><Input.TextArea v-model:value="formula" :rows="2" :maxlength="32768" :disabled="controlsDisabled" aria-label="表格计算列公式" placeholder="例如：=[@单价]*[@数量]" /></FormItem>
+  </div>
+  <FormItem :label="null"><Checkbox v-model:checked="array" :disabled="formulaDisabled">每行使用单格数组公式</Checkbox></FormItem>
+  <p>应用后立即覆盖此列的 {{ dataCount }} 个数据单元格，不包含表头和汇总行。停止自动填充会保留现有单元格。操作可撤销。</p>
+  <div class="table-row-actions"><Button :disabled="formulaDisabled || !formula.trim()" @click="applyFormula()">应用到此表格列</Button><Button :disabled="!canStop" @click="applyFormula(true)">停止此列自动填充</Button></div>
+  <p v-if="applied && applied.id === field?.id" role="status">列设置已应用</p>
   <Modal :open="!!confirmation" title="拆分合并并移动表格行" :footer="null" :width="420" :keyboard="!blocked" @cancel="!blocked && (confirmation = undefined)">
     <p>下方移动区域需要拆分 {{ confirmation?.merges }} 个跨越表格列带的合并单元格。拆分和行编辑共用一次撤销。</p>
     <div class="table-row-actions"><Button :disabled="blocked" @click="confirmation = undefined">取消</Button><Button type="primary" :disabled="controlsDisabled" @click="confirm">确认拆分并继续</Button></div>

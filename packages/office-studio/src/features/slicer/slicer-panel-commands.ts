@@ -17,8 +17,8 @@ type SlicerCommand<Id extends string, Payload extends object = Record<never, nev
   id: Id; input: PivotChartCommandContext & { unitId: string; slicerId: string; hostSheetId?: string } & Payload
 }
 export type SlicerPanelCommand =
-  | SlicerCommand<typeof SLICER_PUBLIC_COMMANDS.insert, { hostSheetId: string; info: ISheetSlicerInfo }>
-  | SlicerCommand<typeof SLICER_PUBLIC_COMMANDS.insertTimeline, { hostSheetId: string; info: ISheetTimelineInfo }>
+  | SlicerCommand<typeof SLICER_PUBLIC_COMMANDS.insert, { hostSheetId: string; workbenchSheetId?: string; info: ISheetSlicerInfo }>
+  | SlicerCommand<typeof SLICER_PUBLIC_COMMANDS.insertTimeline, { hostSheetId: string; workbenchSheetId?: string; info: ISheetTimelineInfo }>
   | SlicerCommand<typeof SLICER_PUBLIC_COMMANDS.update, { info: ISheetSlicerInfo }>
   | SlicerCommand<typeof SLICER_PUBLIC_COMMANDS.updateTimeline, { info: ISheetTimelineInfo }>
   | SlicerCommand<typeof SLICER_PUBLIC_COMMANDS.timelineSettings, { patch: TimelineSettingsInputPatch }>

@@ -288,3 +288,25 @@ test('annotation paint is independent of fill, copied, validated, removable and 
   mark.setStyle({ opacity: .6 })
   expect(mark.getStyle().stroke?.opacity).toBe(.8)
 })
+
+
+test('rotated stamps hit the artwork frame, preserve dimensions on moves and reset without drift', context => {
+  const { pdf, page } = fixture(context.onTestFinished)
+  page.addAnnotation({ kind: 'stamp', stampName: 'SB_Draft', bounds: [.25, .25, .75, .375] }, { id: 'stamp' })
+  const stamp = new FPdfAnnotation(page, 'stamp'), initial = stamp.getTransform()
+  const revision = pdf.getRevision()
+  stamp.setTransform({ ...initial, rotation: 45, flipX: true })
+  const hit = (x: number, y: number) => hitPdfAnnotation(page.getAnnotations(), [x / 200, y / 400], page.getGeometry(), 200, 400)?.id
+  expect(hit(100, 125)).toBe('stamp')
+  expect(hit(50, 75)).toBeUndefined()
+  expect(pdf.getRevision()).toBe(revision + 1)
+  stamp.setPosition(60, 120)
+  expect(stamp.getTransform()).toMatchObject({ left: 60, top: 120, width: 100, height: 50, rotation: 45, flipX: true })
+  expect(pdf.undo()).toBe(true)
+  expect(stamp.getTransform()).toEqual({ ...initial, rotation: 45, flipX: true })
+  expect(() => stamp.setPosition(0, 0)).toThrow(RangeError)
+  expect(pdf.redo()).toBe(true)
+  stamp.setTransform(initial)
+  expect(stamp.getData().bounds).toEqual([.25, .25, .75, .375])
+  expect(stamp.getTransform()).toEqual(initial)
+})

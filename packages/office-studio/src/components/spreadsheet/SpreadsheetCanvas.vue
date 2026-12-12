@@ -88,6 +88,7 @@ import { layoutSheetCellRichText } from '../../features/sheet-workbench/sheet-ce
 import { measureSpreadsheetText } from '../../rendering/spreadsheet/text-metrics.ts'
 import { ArrowDownAZ, ArrowUpAZ, ChevronDown, ChevronsLeftRight, ChevronsUpDown, ClipboardPaste, Filter, ListFilter, Minus, Plus } from 'lucide-vue-next'
 import { sheetHiddenHeaderControls, type SheetHiddenHeaderControl } from '../../rendering/spreadsheet/header-hidden.ts'
+import { registerSheetTableFilterAnchor } from './use-sheet-table-filter-anchor.ts'
 import { sheetFilterHeaderControls, sheetTableFilterHeaderControls, type SheetFilterHeaderControl } from '../../features/sheet-sort-filter/sheet-filter-header.ts'
 import { sheetFilterPermissionRanges } from '../../features/sheet-sort-filter/sheet-filter-column.ts'
 import { sheetPivotTableCanvasControls, SHEET_PIVOT_TABLE_BUTTON_SIZE, SHEET_PIVOT_TABLE_FILTER_DELAY_MS, type SheetPivotTableCanvasControl,
@@ -306,6 +307,14 @@ const tableFilterHeaderControls = computed(() => sheetTableFilterHeaderControls(
   && canEditProtectedRanges(props.sheet, [table.range], props.currentUserId ?? '')))
 const filterHeaderControls = computed(() => [...worksheetFilterHeaderControls.value.filter(control => !tableFilterHeaderControls.value
   .some(tableControl => tableControl.row === control.row && tableControl.column === control.column)), ...tableFilterHeaderControls.value])
+registerSheetTableFilterAnchor(target => {
+  const element = root.value
+  if (!element || target.unitId !== props.workbookId || target.sheetId !== props.sheet.id) return
+  if (!tableFilterHeaderControls.value.some(control => control.tableId === target.tableId && control.row === target.row && control.column === target.column)) return
+  const cell = geometry.value.cellRect(target.row, target.column, viewport.value, false)
+  const bounds = element.getBoundingClientRect()
+  return { right: bounds.left + cell.x + cell.width, top: bounds.top + cell.y, bottom: bounds.top + cell.y + cell.height }
+})
 const pivotDirection = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
 const pivotTableControls = computed(() => sheetPivotTableCanvasControls(geometry.value, viewport.value, props.pivotTables ?? [], {
   direction: pivotDirection.value,
@@ -363,8 +372,32 @@ watch(() => [props.workbookId, props.pivotUnitId, props.sheet.id, props.readOnly
   props.currentUserId, props.pivotControlsBlocked, props.editingKey, props.editSessionId, pivotDirection.value,
   JSON.stringify(props.selectedRanges ?? [])] as const, clearPivotFilter, { flush: 'sync' })
 onUnmounted(clearPivotFilter)
+let pendingTableHeader: ReturnType<typeof setTimeout> | undefined
+function cancelTableHeaderOpen(): void {
+  if (pendingTableHeader !== undefined) clearTimeout(pendingTableHeader)
+  pendingTableHeader = undefined
+}
+function pressFilterHeader(control: SheetFilterHeaderControl, event: PointerEvent): void {
+  cancelTableHeaderOpen()
+  if (!control.tableId || control.disabled || event.button === 2 || props.readOnly) return
+  pendingTableHeader = setTimeout(() => {
+    pendingTableHeader = undefined
+    openFilterHeader(control)
+  }, 200)
+}
+function clickFilterHeader(control: SheetFilterHeaderControl, event: MouseEvent): void {
+  if (control.tableId && event.detail !== 0) return
+  cancelTableHeaderOpen()
+  openFilterHeader(control)
+}
+watch([() => props.workbookOwner, () => props.workbookId, () => props.sheet.id, () => props.workbookRevision,
+  () => props.workbookHistoryGeneration, () => props.currentUserId, () => props.filterHeaderBlocked, () => props.readOnly],
+  cancelTableHeaderOpen, { flush: 'sync' })
+onDeactivated(cancelTableHeaderOpen)
+onUnmounted(cancelTableHeaderOpen)
 function openFilterHeader(control: SheetFilterHeaderControl): void {
-  if (props.readOnly || control.disabled || !filterHeaderControls.value.some(item => item.key === control.key && item.tableId === control.tableId && !item.disabled)) return
+  if (props.readOnly || control.disabled || !filterHeaderControls.value.some(item => item.key === control.key && item.tableId === control.tableId
+    && item.tableColumnId === control.tableColumnId && item.row === control.row && item.column === control.column && !item.disabled)) return
   if (control.tableId) emit('open-table-filter-column', control.tableId, control.column, control.row)
   else emit('open-filter-column', control.column)
 }
@@ -3673,10 +3706,13 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     </Tooltip>
     <Tooltip v-for="control in filterHeaderControls" :key="`filter-${control.key}`" :title="control.active ? '筛选条件已应用' : '筛选'">
       <Button class="sheet-filter-header" type="default" size="small" :data-filter-column="control.column" :data-filter-table="control.tableId"
-        :style="{ left: `${control.rect.x}px`, top: `${control.rect.y}px`, width: `${control.rect.width}px`, height: `${control.rect.height}px`, clipPath: control.clipPath }"
+        :class="{ 'sheet-table-header-trigger': !!control.tableId }"
+        :style="{ left: `${control.rect.x}px`, top: `${control.rect.y}px`, width: `${control.rect.width}px`, height: `${control.rect.height}px`, clipPath: control.clipPath,
+          '--table-filter-ink': control.tableIconColor, '--table-filter-rollover': control.tableHoverColor, '--table-filter-radius': `${4 * viewport.zoom}px` }"
         :aria-label="control.tableId ? `表格筛选第 ${control.column + 1} 列` : `筛选第 ${control.column + 1} 列`" :aria-pressed="control.active" :disabled="control.disabled"
-        @pointerdown.stop.prevent @keydown.stop @dblclick.stop @contextmenu.prevent.stop @click.stop="openFilterHeader(control)">
-        <component :is="control.active ? Filter : ListFilter" :size="Math.max(8, 12 * viewport.zoom)" aria-hidden="true" />
+        @pointerdown.stop.prevent="pressFilterHeader(control, $event)" @pointercancel="cancelTableHeaderOpen" @keydown.stop @dblclick.stop
+        @contextmenu.prevent.stop @click.stop="clickFilterHeader(control, $event)">
+        <component :is="control.active ? Filter : control.tableId ? ChevronDown : ListFilter" :size="control.tableId ? control.rect.width : Math.max(8, 12 * viewport.zoom)" aria-hidden="true" />
       </Button>
     </Tooltip>
     <Tooltip v-for="control in outlineLevelButtons" :key="`outline-${control.axis}-level-${control.level}`" :title="control.label">
@@ -3747,6 +3783,12 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
 .sheet-filter-header { position: absolute; z-index: 4; min-width: 0; min-height: 0; padding: 0; border-radius: 1px; box-shadow: none; }
 .sheet-filter-header:not(:disabled) { color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); border-color: var(--sheet-canvas-border); }
 .sheet-filter-header[aria-pressed="true"]:not(:disabled) { color: var(--sheet-canvas-primary); }
+.sheet-filter-header.sheet-table-header-trigger, .sheet-filter-header.sheet-table-header-trigger[aria-pressed]:not(:disabled) {
+  color: var(--table-filter-ink); background: transparent; border: none; border-radius: var(--table-filter-radius);
+}
+.sheet-filter-header.sheet-table-header-trigger[aria-pressed]:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--table-filter-rollover); background: var(--table-filter-ink);
+}
 .sheet-filter-header :deep(.ant-btn-icon) { display: inline-flex; align-items: center; justify-content: center; }
 .sheet-pivot-control { position: absolute; z-index: 4; min-width: 0; min-height: 0; padding: 0; border-radius: 1px; box-shadow: none; }
 .sheet-pivot-control:not(:disabled) { color: var(--sheet-canvas-primary); background: var(--sheet-canvas-background); }

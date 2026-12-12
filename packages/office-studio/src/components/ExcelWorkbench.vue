@@ -150,7 +150,7 @@ import { canConfigurePanelSlicer, readSlicerPanelSourceFields } from '../feature
 import { OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
 import { SHEET_ACTIVATION_OPERATION, SHEET_ACTIVATION_COMMAND_IDS, SET_WORKSHEET_ACTIVATE_COMMAND } from '../api/sheet-activation-commands.ts'
 import { sameSheetTabOwner, sameSheetTabContext, snapshotSheetTabContext, type SheetTabContext } from '../features/sheet-workbench/sheet-tab-navigation.ts'
-import { resolveExplicitSlicerSource, resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource, type SheetSlicerInsertSource } from '../features/sheet-workbench/sheet-slicer-insert-context.ts'
+import { canInsertSlicerDrawing, slicerDialogPlacement, resolveExplicitSlicerSource, resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource, type SheetSlicerInsertSource } from '../features/sheet-workbench/sheet-slicer-insert-context.ts'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
 import { applySheetCrosshairOperation, DEFAULT_SHEET_CROSSHAIR_STATE, SHEET_CROSSHAIR_OPERATIONS, sheetCrosshairPalette,
   type SheetCrosshairOperation } from '../features/sheet-crosshair/crosshair-highlight.ts'
@@ -2929,9 +2929,9 @@ function canOpenSlicerInsertion(kind: 'slicer' | 'timeline', input?: Readonly<Sh
     || ['sheet.operation.open-slicer-insert-dialog', `sheet.operation.open-${kind}`, kind === 'slicer' ? SLICER_PUBLIC_COMMANDS.insert : SLICER_PUBLIC_COMMANDS.insertTimeline]
       .some(command => studio.getCommandDisabledReasons(command, unitId).length))) return false
   if (kind === 'timeline' && source.kind === 'table') return false
-  if (input?.target) {
+  if (input?.target || source.sheetId !== sheet.id) {
     const model = readWorkbookModel()
-    if (!model) return false
+    if (!model || !canInsertSlicerDrawing(model, source.sheetId, userId.value)) return false
     try { return readSlicerPanelSourceFields(toRaw(model), source).some(field => field.available && field.controls.includes(kind)) }
     catch { return false }
   }
@@ -3960,7 +3960,17 @@ function slicerRibbonIntentId(params: unknown): string | undefined {
   if (typeof params !== 'object' || !params || !('slicerId' in params) || typeof params.slicerId !== 'string') return undefined
   return slicerRibbonControl.value?.id === params.slicerId ? params.slicerId : undefined
 }
-async function handleSlicerPanelChanged(id: string) { selectedSlicerId.value = id; await refreshSlicerView() }
+function slicerInsertionPlacement(kind: 'slicer' | 'timeline') {
+  return slicerDialogPlacement(kind, spreadsheetCanvas.value?.getViewport(), selectionMergeGeometry.value)
+}
+async function handleSlicerPanelChanged(id: string) {
+  const insertion = slicerInsertionOptions.value, unitId = workbook.value.id, sheetId = activeSheetId.value, studio = props.studio
+  if (!insertion) selectedSlicerId.value = id
+  await refreshSlicerView()
+  if (!insertion || studio !== props.studio || studio?.isDisposed || !workbenchActive.value || unitId !== workbook.value.id
+    || sheetId !== activeSheetId.value || !workbook.value.slicers?.some(view => view.id === id && view.hostSheetId === sheetId)) return
+  selectSlicer(id)
+}
 function handleSlicerPanelClosed(owner?: SlicerPanelOwner): void {
   if (!owner) return
   void nextTick(() => {
@@ -7184,7 +7194,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @busy="(value, owner) => { if (pivotFilterSession?.owner === owner) pivotFilterBusy = value }"
       @close="(restore, published, owner) => { if (pivotFilterSession?.owner === owner) closeCanvasPivotFilter(pivotFilterSession.key, restore, published) }"
       @notify="message => emit('notify', { type: 'error', message })" />
-    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerInsertionTarget || selectedSlicerId ? undefined : slicerSourceRange" :initial-source="slicerInsertionTarget" :insert-options="slicerInsertionOptions" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" :member-data="slicerControls.find(({ model }) => model.id === selectedSlicerId)?.dataStatus" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
+    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerInsertionTarget || selectedSlicerId ? undefined : slicerSourceRange" :initial-source="slicerInsertionTarget" :insert-options="slicerInsertionOptions" :insert-placement="slicerInsertionPlacement" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" :member-data="slicerControls.find(({ model }) => model.id === selectedSlicerId)?.dataStatus" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
     <SheetLegacyQueryDialog :open="!!legacyQueryRequest" :options="legacyQueryCandidates" :busy="legacyQueryBusy"
       :status="legacyQueryStatus" :error="legacyQueryError" @refresh="legacyQueryUi.run" @close="legacyQueryUi.close"

@@ -9,7 +9,7 @@ use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 use crate::navigation::link_write;
 use crate::PdfDividerStrokeStyle;
 
-use super::stamp;
+use super::{stamp, stamp_transform};
 
 const MAX_PAGE_ANNOTATIONS: usize = 1_024;
 const MAX_ANNOTATIONS: usize = 16_000;
@@ -190,7 +190,7 @@ pub struct PdfAnnotationFrame {
 
 impl PdfAnnotationFrame {
     fn valid(self, kind: PdfAnnotationKind) -> bool {
-        (kind.is_text_markup() || kind == PdfAnnotationKind::Ink)
+        (kind.is_text_markup() || matches!(kind, PdfAnnotationKind::Ink | PdfAnnotationKind::Stamp))
             && valid_bounds(self.bounds)
             && self.angle.abs() < 360.0
     }
@@ -233,6 +233,8 @@ impl PdfAnnotationFrame {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PdfNativeAnnotation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stamp_transformable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paint: Option<PdfAnnotationPaint>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -585,7 +587,7 @@ fn read_strokes(
     Ok(strokes)
 }
 
-fn charge(remaining: &mut usize, requested: usize) -> Result<(), PdfError> {
+pub(super) fn charge(remaining: &mut usize, requested: usize) -> Result<(), PdfError> {
     *remaining = remaining.checked_sub(requested).ok_or(PdfError::Limit)?;
     Ok(())
 }
@@ -725,6 +727,10 @@ pub(crate) fn read_annotations(
             let parent_ordinal =
                 ref_id(document, annotation, b"IRT").and_then(|id| refs.get(&id).copied());
             output.push(PdfNativeAnnotation {
+                stamp_transformable: (kind == PdfAnnotationKind::Stamp
+                    && stamp::own_preset(document, annotation).is_none()
+                    && !stamp_transform::supports_transform(document, annotation))
+                    .then_some(false),
                 paint: PdfAnnotationPaint::read(document, annotation, kind)
                     .or_else(|| PdfAnnotationPaint::native_dash(document, annotation, frame, kind)),
                 frame: PdfAnnotationFrame::read(document, annotation, frame, kind),
@@ -1067,7 +1073,7 @@ fn appearance(
     ))
 }
 
-fn copy_dictionary(original: &Dictionary, budget: &mut usize) -> Result<Dictionary, PdfError> {
+pub(super) fn copy_dictionary(original: &Dictionary, budget: &mut usize) -> Result<Dictionary, PdfError> {
     let mut copy = Dictionary::new();
     for (key, value) in original.iter() {
         charge(
@@ -1398,12 +1404,12 @@ impl AnnotationGraph {
     }
 }
 
-struct WriteBudget {
+pub(super) struct WriteBudget {
     objects: u32,
     point_count: usize,
     text_bytes: usize,
-    copy_bytes: usize,
-    ap_bytes: usize,
+    pub(super) copy_bytes: usize,
+    pub(super) ap_bytes: usize,
 }
 
 impl WriteBudget {
@@ -1417,7 +1423,7 @@ impl WriteBudget {
         }
     }
 
-    fn object_id(&mut self) -> Result<ObjectId, PdfError> {
+    pub(super) fn object_id(&mut self) -> Result<ObjectId, PdfError> {
         self.objects = self.objects.checked_add(1).ok_or(PdfError::Limit)?;
         Ok((self.objects, 0))
     }
@@ -1699,20 +1705,34 @@ fn plan_page(
         let appearance = if spec.review_state.is_some() {
             None
         } else if spec.kind == PdfAnnotationKind::Stamp {
+            let placement = spec.frame.map(|transform| {
+                let [l, t, r, b] = transform.bounds;
+                let basis = point_bounds(frame.user([l, t]), frame.user([r, b]));
+                stamp_transform::Placement::new(transform, frame.rotation(), basis, geometry.rect)
+            }).transpose()?;
             if let Some((preset, date)) = &stamp_update {
+                original.remove(b"OfficeViewerStampSourceAP");
                 let [left, bottom, right, top] = geometry.rect;
-                let normal = stamp::appearance(
+                let size = placement.map_or([right - left, top - bottom], |p| p.size());
+                let mut normal = stamp::appearance(
                     preset,
-                    [right - left, top - bottom],
+                    size,
                     frame.rotation(),
                     spec.color,
                     spec.opacity,
                     &spec.author,
                     date.as_deref(),
                 )?;
+                if let Some(placement) = placement {
+                    placement.preset(&mut normal)?;
+                }
                 charge(&mut budget.ap_bytes, normal.content.len())?;
                 Some(normal)
             } else {
+                let active = spec.frame.is_some_and(|p| p.angle != 0.0 || p.flip_x || p.flip_y);
+                stamp_transform::imported(
+                    document, &mut original, placement.filter(|_| active), objects, budget,
+                )?;
                 None
             }
         } else {
@@ -2314,6 +2334,78 @@ mod tests {
             .find(|annotation| annotation.id == "foreign-stamp")
             .unwrap();
         assert_eq!(moved.bounds, [0.5, 0.4, 0.65, 0.55]);
+    }
+
+    #[test]
+    fn transformed_stamp_preserves_shared_state_forms_and_resets_after_reopening() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let source_form = document.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => rectangle([10, 20, 110, 40]),
+            "Matrix" => vec![0, 1, -1, 0, 15, 5].into_iter().map(Object::from).collect::<Vec<_>>(),
+        }, b"10 20 100 20 re f".to_vec()));
+        let source_ap = document.add_object(dictionary! {
+            "N" => dictionary! { "Ready" => source_form, "Other" => source_form },
+            "R" => source_form, "D" => source_form,
+        });
+        let mut entries = native_ids(&document, pages[0]);
+        for name in ["target", "sibling"] {
+            entries.push(document.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Stamp", "Name" => "Vendor",
+                "NM" => lopdf::text_string(name), "P" => pages[0],
+                "Rect" => rectangle([80, 80, 140, 110]), "AS" => "Ready", "AP" => source_ap,
+            }));
+        }
+        let target = entries[entries.len() - 2];
+        let sibling = entries[entries.len() - 1];
+        document.get_dictionary_mut(pages[0]).unwrap().set(
+            "Annots", entries.into_iter().map(Object::Reference).collect::<Vec<_>>(),
+        );
+        let mut source = pdf_bytes(&mut document);
+        for angle in [90.0, -90.0, 0.0] {
+            let native = read_annotations(&document, &pages).unwrap();
+            let stamp = native.iter().find(|item| item.id == "target").unwrap();
+            assert_ne!(stamp.stamp_transformable, Some(false));
+            let mut edit = spec("target", PdfAnnotationKind::Stamp);
+            edit.replace_ordinal = Some(stamp.ordinal);
+            edit.stamp_name = stamp.stamp_name.clone();
+            edit.color = stamp.color;
+            edit.opacity = stamp.opacity;
+            let basis = [0.3, 0.35, 0.7, 0.65];
+            edit.frame = Some(PdfAnnotationFrame {
+                bounds: basis, angle, flip_x: angle != 0.0, flip_y: false,
+            });
+            // The rotated page is 600 by 400 points. A 240 by 120 frame turns
+            // into a 120 by 240 envelope, independent of the form's Matrix.
+            edit.bounds = if angle == 0.0 { basis } else { [0.4, 0.2, 0.6, 0.8] };
+            let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+            first.annotations.push(edit);
+            let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+            source = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES)
+                .expect("save the transformed stamp");
+            document = Document::load_mem(&source).unwrap();
+            let annotation = document.get_dictionary(target).unwrap();
+            assert_eq!(annotation.get(b"AS").unwrap().as_name().unwrap(), b"Ready");
+            let sibling_ap = document.get_dictionary(sibling).unwrap().get(b"AP").unwrap();
+            assert_eq!(sibling_ap.as_reference().unwrap(), source_ap);
+            if angle == 0.0 {
+                assert_eq!(annotation.get(b"AP").unwrap().as_reference().unwrap(), source_ap);
+                assert!(!annotation.has(b"OfficeViewerStampSourceAP"));
+                continue;
+            }
+            let ap = annotation.get(b"AP").unwrap().as_dict().unwrap();
+            let states = ap.get(b"N").unwrap().as_dict().unwrap();
+            for (dictionary, key) in [(states, "Ready"), (states, "Other"), (ap, "R"), (ap, "D")] {
+                let form = dictionary.get_deref(key.as_bytes(), &document).unwrap().as_stream().unwrap();
+                let resources = form.dict.get(b"Resources").unwrap().as_dict().unwrap();
+                let objects = resources.get(b"XObject").unwrap().as_dict().unwrap();
+                assert_eq!(objects.get(b"Original").unwrap().as_reference().unwrap(), source_form);
+            }
+            let reopened = read_annotations(&document, &pages).unwrap();
+            let target = reopened.iter().find(|entry| entry.id == "target").unwrap();
+            assert_eq!(target.frame.unwrap().angle, angle);
+            assert!(target.frame.unwrap().flip_x);
+        }
     }
 
     #[test]

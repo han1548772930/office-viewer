@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { changeTableConditionComparison, sheetTableConditionDraft, sheetTableConditionInfoFromDraft,
+  tableConditionComparison, tableNumberInput } from '../src/features/sheet-tables/sheet-table-condition-draft.ts'
+
+test('number draft retains unfinished input outside the finite comparison value', () => {
+  for (const raw of ['-', '1e', '1e-', 'Infinity']) assert.deepEqual(tableNumberInput(raw), { invalid: true })
+  assert.deepEqual(tableNumberInput(' '), { invalid: false })
+  assert.deepEqual(tableNumberInput('1.20e+2'), { invalid: false, value: '120' })
+  const old = { ...sheetTableConditionDraft(), type: 'number', compare: 'between', first: '10', second: '20' }
+  const single = changeTableConditionComparison(old, 'lessThan')
+  assert.equal(single.first, '0'); assert.equal(single.second, '')
+  const pair = changeTableConditionComparison(single, 'notBetween')
+  assert.throws(() => sheetTableConditionInfoFromDraft(pair))
+  assert.equal(old.second, '20')
+})
+
+test('date group choices round-trip concrete month or quarter and initialize local calendar ranges', () => {
+  const saved = sheetTableConditionDraft({ conditionType: 'date', compareType: 'm12' })
+  assert.equal(tableConditionComparison(saved.compare), 'month')
+  const quarter = changeTableConditionComparison(saved, 'quarter')
+  assert.deepEqual(sheetTableConditionInfoFromDraft(quarter), { conditionType: 'date', compareType: 'q1' })
+  assert.equal(tableConditionComparison('q3'), 'quarter')
+  assert.equal(changeTableConditionComparison(quarter, 'month').compare, 'm1')
+  const range = changeTableConditionComparison(quarter, 'between', new Date(2028, 1, 29, 23, 45))
+  assert.deepEqual([range.first, range.second], ['2028-02-29', '2028-02-29'])
+  assert.equal(saved.compare, 'm12')
+})

@@ -98,7 +98,7 @@ export function readSlicerPanelSourceFields(model: WorkbookModel,
 
 /** Every list and selection is derived from the current workbook, including after undo. */
 export function readSlicerPanelState(host: SlicerPanelHost, target: SlicerPanelTarget,
-  options: { includeItems?: boolean } = {}): SlicerPanelSnapshot {
+  options: { includeItems?: boolean; tableSheetId?: string } = {}): SlicerPanelSnapshot {
   const owner = captureSlicerPanelOwner(host, target), model = owner.getWorkbook(), userId = owner.userId
   const pivots = (model.pivotTables ?? []).filter(pivot => canReadReportSource(model, pivot, pivot.anchor.subUnitId, userId)).map((pivot, index) => ({
     id: pivot.id, label: `${model.sheets.find(sheet => sheet.id === pivot.anchor.subUnitId)?.name ?? '工作表'} · 透视表 ${index + 1}`,
@@ -112,7 +112,7 @@ export function readSlicerPanelState(host: SlicerPanelHost, target: SlicerPanelT
   }))
   const tables = (model.tables ?? []).filter(table => {
     const sheet = model.sheets.find(sheet => sheet.id === table.sheetId)
-    return table.sheetId === target.sheetId && sheet && canViewWorksheetProtection(sheet, userId) && canViewProtectedRanges(sheet, [table.range], userId)
+    return table.sheetId === (options.tableSheetId ?? target.sheetId) && sheet && canViewWorksheetProtection(sheet, userId) && canViewProtectedRanges(sheet, [table.range], userId)
   }).map(table => ({
     id: table.id, label: `${model.sheets.find(sheet => sheet.id === table.sheetId)?.name ?? '工作表'} · ${table.name}`,
     kind: 'table' as const, sheetId: table.sheetId, range: { ...table.range },
@@ -189,12 +189,12 @@ function panelCommandContext(studio: OfficeStudio, target: SlicerPanelTarget, co
 }
 
 export async function insertPanelSlicer(host: SlicerPanelHost, target: SlicerPanelTarget, input: SlicerPanelInsert,
-  context: SlicerCommandContext = {}, session?: { owner: SlicerPanelOwner; current(): boolean }): Promise<string> {
+  context: SlicerCommandContext = {}, session?: { owner: SlicerPanelOwner; current(): boolean; insertionSheetId?: string }): Promise<string> {
   if (input.type !== 'slicer' && input.type !== 'timeline') throw new SlicerPanelError('INVALID_SLICER_TYPE', '请选择切片器或时间线。')
-  const state = readSlicerPanelState(host, target, { includeItems: false })
+  const state = readSlicerPanelState(host, target, { includeItems: false, tableSheetId: session?.insertionSheetId })
   const pivot = state.pivots.find((candidate) => candidate.kind === 'pivot' && candidate.id === input.pivotTableId
     || candidate.kind === 'table' && candidate.id === input.tableId || candidate.kind === 'ownedPivotChart' && candidate.id === input.ownedPivotChartId)
-  if (!pivot) throw new SlicerPanelError('PIVOT_NOT_FOUND', '请选择现有的数据透视表或表格。')
+  if (!pivot || session?.insertionSheetId !== undefined && pivot.sheetId !== session.insertionSheetId) throw new SlicerPanelError('PIVOT_NOT_FOUND', '请选择现有的数据透视表或表格。')
   const field = pivot.fields.find((candidate) => candidate.id === input.sourceFieldId)
   if (!field) throw new SlicerPanelError('SOURCE_FIELD_NOT_FOUND', '请选择有效的源字段。')
   if (!field.available) throw new SlicerPanelError('SOURCE_FIELD_UNAVAILABLE', field.reason ?? '所选字段暂不可用。')
@@ -203,7 +203,8 @@ export async function insertPanelSlicer(host: SlicerPanelHost, target: SlicerPan
   owner.assertCurrent()
   if (owner.unitId !== target.workbookId || owner.sheetId !== target.sheetId
     || context.expectedRevision !== undefined && context.expectedRevision !== owner.revision) throw new SlicerPanelError('STALE_PANEL_HOST', '切片器插入会话已更改。')
-  const commandContext = { ...owner.context(), ...context }
+  const hostSheetId = session?.insertionSheetId ?? owner.sheetId
+  const commandContext = { ...owner.context(), ...context, ...(hostSheetId !== owner.sheetId && { workbenchSheetId: owner.sheetId }) }
   const model = owner.getWorkbook(), slicerId = randomId(input.type)
   const current = () => session?.current() ?? true
   const reference = pivot.kind === 'table' ? { subUnitId: pivot.sheetId, tableId: pivot.id }
@@ -221,7 +222,7 @@ export async function insertPanelSlicer(host: SlicerPanelHost, target: SlicerPan
       if (Object.hasOwn(input, key)) Object.assign(settings, { [key]: input[key] })
     }
     const accepted = await owner.execute({ id: SLICER_PUBLIC_COMMANDS.insertTimeline, input: { ...commandContext, unitId: owner.unitId,
-      hostSheetId: owner.sheetId, slicerId, info: normalizeSheetTimelineInfo({ dataSource, settings, ...placement }) } }, current)
+      hostSheetId, slicerId, info: normalizeSheetTimelineInfo({ dataSource, settings, ...placement }) } }, current)
     if (!accepted) throw new SlicerPanelError('SLICER_COMMAND_REFUSED', '时间线插入未提交，请检查权限和来源。')
     return slicerId
   }
@@ -230,7 +231,7 @@ export async function insertPanelSlicer(host: SlicerPanelHost, target: SlicerPan
     if (Object.hasOwn(input, key)) Object.assign(settings, { [key]: input[key] })
   }
   const accepted = await owner.execute({ id: SLICER_PUBLIC_COMMANDS.insert, input: { ...commandContext, unitId: owner.unitId,
-    hostSheetId: owner.sheetId, slicerId, info: normalizeSheetSlicerInfo({ dataSource, settings, ...placement }) } }, current)
+    hostSheetId, slicerId, info: normalizeSheetSlicerInfo({ dataSource, settings, ...placement }) } }, current)
   if (!accepted) throw new SlicerPanelError('SLICER_COMMAND_REFUSED', '切片器插入未提交，请检查权限和来源。')
   return slicerId
 }

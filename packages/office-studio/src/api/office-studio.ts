@@ -4701,10 +4701,10 @@ export class OfficeStudio {
       }, input, input.hostSheetId)
     })
     for (const [commandId, kind] of [[SLICER_PUBLIC_COMMANDS.insert, 'slicer'], [SLICER_PUBLIC_COMMANDS.insertTimeline, 'timeline']] as const) {
-      this.registerCommand<{ unitId: string; hostSheetId: string; slicerId: string; info: ISheetSlicerInfo | ISheetTimelineInfo } & SlicerCommandContext, boolean>(commandId, ({ unitId, hostSheetId, slicerId, info, expectedRevision, host, ...context }) => {
+      this.registerCommand<{ unitId: string; hostSheetId: string; workbenchSheetId?: string; slicerId: string; info: ISheetSlicerInfo | ISheetTimelineInfo } & SlicerCommandContext, boolean>(commandId, ({ unitId, hostSheetId, workbenchSheetId, slicerId, info, expectedRevision, host, ...context }) => {
         const detached = cloneModel(info)
         return this.commitSlicerChange(unitId, slicerId, hostSheetId, commandId, kind === 'timeline' ? '插入时间线' : '插入切片器',
-          model => { createSheetSlicerFromInfo(model, hostSheetId, slicerId, kind, detached) }, expectedRevision, host, true, context)
+          model => { createSheetSlicerFromInfo(model, hostSheetId, slicerId, kind, detached) }, expectedRevision, host, true, context, workbenchSheetId)
       })
     }
     for (const [commandId, kind] of [[SLICER_PUBLIC_COMMANDS.update, 'slicer'], [SLICER_PUBLIC_COMMANDS.updateTimeline, 'timeline']] as const) {
@@ -5002,6 +5002,7 @@ export class OfficeStudio {
     host?: 'workbench',
     ordinaryRefusals = false,
     runtime: SlicerCommandContext = {},
+    workbenchSheetId?: string,
   ): boolean | Promise<boolean> {
     const context = slicerCommandContext({ expectedRevision, host,
       expectedHistoryGeneration: runtime.expectedHistoryGeneration,
@@ -5027,7 +5028,7 @@ export class OfficeStudio {
       this.assertAlive()
       if (context.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '切片器准备已取消')
       if (host === 'workbench' && (this.workbenchNavigationGeneration !== navigation || this._activeWorkbookId !== unitId || this.editor.state.activeKind !== 'workbook'
-        || current.activeSheetId !== (hostSheetId ?? currentSlicer?.hostSheetId))) throw new Error('切片器工作台宿主已更改。')
+        || current.activeSheetId !== (workbenchSheetId ?? hostSheetId ?? currentSlicer?.hostSheetId))) throw new Error('切片器工作台宿主已更改。')
       if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision
         || JSON.stringify(current) !== sourceSignature
         || this.editor.history.units[unitId] !== historyOwner

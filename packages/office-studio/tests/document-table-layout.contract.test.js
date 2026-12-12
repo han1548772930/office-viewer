@@ -1,3 +1,6 @@
+import { documentTableCommandState as axisCommandState, documentTableSelection as readAxisSelection, executeDocumentTableCommand as runAxisCommand } from '../src/features/document/commands/table-commands.ts'
+import { documentTableSelectedTextTargets as axisTextTargets, createDocumentTableViewSelection as makeAxisView } from '../src/features/document/model/document-table-selection.ts'
+import { documentTableContextContains as axisContextContains } from '../src/features/document/layout/document-table-interaction.ts'
 import { documentTableDesktopSelectionSlices, documentTableControlSlices as desktopControlSlices } from '../src/features/document/layout/document-table-controls.ts'
 import { documentTableColumnOffsets, documentTableColumnScroll, reconcileDocumentTableOffsets, documentTableCaretOffsets } from '../src/features/document/layout/document-table-viewport.ts'
 import assert from 'node:assert/strict'
@@ -332,7 +335,9 @@ test('touch table selection clips the frame without inventing handles and measur
   const clipped = { ...viewport, x: 20 }
   assert.deepEqual(documentTableSelectionFrame(fragment, view, clipped), { bounds: { x: 20, y: 20, width: 90, height: 60 },
     handles: [{ x: 110, y: 80, corner: 'end' }] })
-  assert.equal(documentTableCornerAt([fragment], view, clipped, { x: 20, y: 20 }, 1), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, clipped, { x: 20, y: 20 }, 1), 'start')
+  assert.equal(documentTableCornerAt([fragment], view, clipped, { x: 20, y: 20 }, 2.21), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, clipped, { x: 19, y: 20 }, 1), undefined)
   assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 21, y: 20 }, 2), 'start')
   assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 21.01, y: 20 }, 2), undefined)
   assert.equal(documentTableCornerAt([fragment], view, viewport, { x: 60, y: 50 }, 0.05), 'start')
@@ -1308,4 +1313,585 @@ test('keyboard follows the clicked repeated strip until the next logical row lea
   assert.equal(documentTableKeyboardDestination(layout, selection, { row: 0, column: 1 }, second).fragment, second)
   assert.equal(documentTableKeyboardDestination(layout, selection, { row: 6, column: 1 }, second).fragment, next)
   assert.equal(documentTableKeyboardDestination(layout, selection, { row: 5, column: 1 }, second), undefined)
+})
+
+function mergedHeaderFixture() {
+  const block = tableBlock('axis-table', 3, 3), table = tableForBlock(block)
+  Object.assign(table.rows[0].cells[0], { rowSpan: 2, colSpan: 2 })
+  table.rows[0].cells.splice(1, 1)
+  table.rows[1].cells.splice(0, 2)
+  const model = documentWith([block, paragraph('tail', 'tail')])
+  const point = { blockId: 'tail', offset: 0 }
+  return { model, select: axis => documentTableAxisSelection(model, block.id, axis, 1, 0, { anchor: point, focus: point }) }
+}
+
+for (const axis of ['row', 'column']) test(`covered ${axis} header keeps only the selected slots through deletion`, () => {
+  const { model, select } = mergedHeaderFixture(), selection = select(axis), row = axis === 'row'
+  const range = row ? { startRow: 1, endRow: 1, startColumn: 0, endColumn: 2 }
+    : { startRow: 0, endRow: 2, startColumn: 1, endColumn: 1 }
+  assert.deepEqual(selection.tableSelection.range, range)
+  const context = readAxisSelection(model, selection)
+  for (const key of Object.keys(range)) assert.equal(context[key], range[key])
+  assert.deepEqual(axisTextTargets(model, selection.tableSelection).map(t => t.cellBlockId),
+    ['axis-table-p-0-0', row ? 'axis-table-p-1-2' : 'axis-table-p-2-1'])
+  assert.equal(axisContextContains(selection.tableSelection, { fragment: { tableId: 'axis-table' }, cell: { row: 0, columnIndex: 0 } }), false)
+  assert.equal(documentTableHeaderContextSelection(model, 'axis-table', axis, 1, 0, selection), selection)
+  const ordinary = makeAxisView(model, 'axis-table', range, 'range')
+  assert.deepEqual(ordinary.tableSelection.range, { ...range, startRow: 0, startColumn: 0 })
+  const next = runAxisCommand(model, selection, { id: row ? 'doc.command.table-delete-rows' : 'doc.command.table-delete-columns' })
+  const table = tableForBlock(model.blocks[0]), owner = table.rows[0].cells[0]
+  assert.equal(next.tableSelection.kind, axis)
+  assert.deepEqual(next.tableSelection.range, range)
+  assert.equal(next.tableSelection.pageAffinity, undefined)
+  assert.equal(table.rows.length, row ? 2 : 3)
+  assert.equal(table.columnWidths.length, row ? 3 : 2)
+  assert.equal(owner.rowSpan, row ? 1 : 2)
+  assert.equal(owner.colSpan, row ? 2 : 1)
+  assert.equal(runText(owner.blocks[0].runs), 'Row0Col0')
+})
+
+test('covered column follows insert and delete even when its owner starts in another column', () => {
+  const { model, select } = mergedHeaderFixture()
+  const inserted = runAxisCommand(model, select('column'), { id: 'doc.command.table-insert-column', position: 'before', column: 0 })
+  assert.deepEqual(inserted.tableSelection.range, { startRow: 0, endRow: 2, startColumn: 2, endColumn: 2 })
+  assert.equal(inserted.tableSelection.pageAffinity, undefined)
+  const deleted = runAxisCommand(model, inserted, { id: 'doc.command.table-delete-columns',
+    range: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 } })
+  assert.deepEqual(deleted.tableSelection.range, { startRow: 0, endRow: 2, startColumn: 1, endColumn: 1 })
+})
+
+test('axis format affects intersecting owners without painting the other row of a merged rectangle', () => {
+  const { model, select } = mergedHeaderFixture(), initial = select('row')
+  const fill = { id: 'doc.command.table-set-background', color: '#123456' }
+  const next = runAxisCommand(model, initial, fill)
+  const aligned = runAxisCommand(model, next, { id: 'doc.command.table-set-vertical-align', value: 'bottom' })
+  assert.deepEqual(aligned.tableSelection, initial.tableSelection)
+  const table = tableForBlock(model.blocks[0])
+  for (const cell of [table.rows[0].cells[0], table.rows[1].cells[0]]) {
+    assert.equal(cell.style.fill, fill.color)
+    assert.equal(cell.style.verticalAlign, 'bottom')
+  }
+  assert.notEqual(table.rows[0].cells[1].style.fill, fill.color)
+  assert.notEqual(table.rows[0].cells[1].style.verticalAlign, 'bottom')
+})
+
+test('axis border patches leave the far side of a merge alone and protect replacement neighbours', () => {
+  const { model, select } = mergedHeaderFixture(), selection = select('row')
+  const owner = tableForBlock(model.blocks[0]).rows[0].cells[0]
+  const top = { color: '#123456', width: 4, style: 'dash' }
+  owner.style.borders = { top }
+  const next = runAxisCommand(model, selection, { id: 'doc.command.table-set-border-width', width: 2 })
+  const borders = tableForBlock(model.blocks[0]).rows[0].cells[0].style.borders
+  assert.deepEqual(borders.top, top)
+  assert.equal(borders.bottom.width, 2)
+  model.permissionRules = [{ id: 'protect-adjacent', scope: 'paragraph', targetId: 'axis-table-p-2-2',
+    action: 'edit', effect: 'deny', userIds: ['local-user'] }]
+  const replace = { id: 'doc.command.table-set-border', preset: 'top', replacePreset: true }
+  assert.equal(axisCommandState(model, next, replace).available, false)
+  const before = copy(model)
+  assert.throws(() => runAxisCommand(model, next, replace), /permission denied/)
+  assert.deepEqual(model, before)
+})
+
+test('mobile corner capture measures against original endpoints in a scrolled repeat slice', () => {
+  const window = { x: 20, y: 0, width: 90, height: 200 }
+  const fragment = { tableId: 'repeat', x: 9, y: 40, width: 130, height: 60, page: 1, columnWidths: [50, 80],
+    tableViewportBounds: window, clip: { ...window, y: 40, height: 60 },
+    rows: [{ row: 0, y: 40, height: 20 }, { row: 7, y: 60, height: 40 }] }
+  const view = { tableId: 'repeat', kind: 'range', pageAffinity: 1, range: { startRow: 0, endRow: 7, startColumn: 0, endColumn: 1 } }
+  const pages = [window, window], start = { x: 20, y: 40 }
+  assert.deepEqual(documentTableSelectionFrame(fragment, view, window).handles, [])
+  assert.equal(documentTableCornerAt([fragment], view, window, start, 2, pages), 'start')
+  assert.equal(documentTableCornerAt([fragment], view, window, { x: 20.1, y: 40 }, 2, pages), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, window, { x: 110, y: 100 }, 1, pages), undefined)
+  assert.equal(documentTableCornerAt([fragment], view, window, start, 1, [window, { ...window, isParityBlank: true }]), undefined)
+  assert.equal(documentTableCornerAt([fragment], { ...view, range: { ...view.range, endRow: 6 } }, window, start, 1, pages), undefined)
+})
+
+test('a stationary tap on an empty part of the mobile handle leaves the same-cell edit sequence intact', () => {
+  const model = documentWith([tableBlock('handle', 2, 2)]), layout = layoutDocument(model, measurer)
+  const fixture = touchFixture(model, layout), cell = layout.cells[0]
+  const text = { x: cell.x + 38, y: cell.y + 10 }, outside = { x: cell.x - 5, y: cell.y + 1 }
+  fixture.tap(text)
+  assert.equal(fixture.tap(text).tableSelection.kind, 'cell')
+  assert.equal(hitTestDocumentTableTouch(layout, outside), undefined)
+  assert.equal(fixture.down(outside), true)
+  fixture.up(outside)
+  assert.equal(fixture.log.length, 2)
+  assert.equal(fixture.tap(text).tableSelection, undefined)
+  assert.equal(fixture.log.at(-1).editing, true)
+  assert.equal(fixture.log.at(-1).value.focus.cellBlockId, 'handle-p-0-0')
+  assert.equal(fixture.captured, undefined)
+})
+
+test('dragging an empty part of the mobile handle consumes the pending edit tap', () => {
+  const model = documentWith([tableBlock('handle', 2, 2)]), layout = layoutDocument(model, measurer)
+  const fixture = touchFixture(model, layout), cell = layout.cells[0]
+  const text = { x: cell.x + 38, y: cell.y + 10 }, outside = { x: cell.x - 5, y: cell.y + 1 }
+  fixture.tap(text); fixture.tap(text)
+  assert.equal(fixture.down(outside), true)
+  const dragged = { ...outside, y: outside.y + 14 }
+  fixture.move(dragged); fixture.up(dragged)
+  assert.equal(fixture.tap(text).tableSelection.kind, 'cell')
+  assert.equal(fixture.log.at(-1).editing, false)
+})
+
+test('merge and split actions use the top-left owner, including a covered start slot', () => {
+  const { model, select } = mergedHeaderFixture(), table = tableForBlock(model.blocks[0])
+  table.rows[2].cells[0].colSpan = 2
+  table.rows[2].cells.splice(1, 1)
+  const selection = select('column'), context = readAxisSelection(model, selection)
+  const merge = { id: 'doc.command.table-merge-cells' }, split = { id: 'doc.command.table-unmerge-cells' }
+  assert.equal(context.canMergeCells, false)
+  assert.equal(context.canUnmergeCells, true)
+  assert.equal(axisCommandState(model, selection, merge).available, false)
+  assert.equal(axisCommandState(model, selection, split).available, true)
+  const before = copy(model)
+  assert.throws(() => runAxisCommand(model, selection, merge))
+  assert.deepEqual(model, before)
+  const next = runAxisCommand(model, selection, split)
+  assert.equal(next.tableSelection.kind, 'range')
+  assert.deepEqual(next.tableSelection.range, { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 })
+  assert.equal(tableForBlock(model.blocks[0]).rows[2].cells[0].colSpan, 2)
+  const merged = runAxisCommand(model, next, merge)
+  assert.equal(merged.tableSelection.kind, 'cell')
+  assert.deepEqual(merged.tableSelection.range, next.tableSelection.range)
+})
+
+test('a later merge cannot enable split for an ordinary top-left slot', () => {
+  const model = documentWith([tableBlock('mixed', 2, 3)])
+  const table = tableForBlock(model.blocks[0])
+  table.rows[0].cells[1].colSpan = 2
+  table.rows[0].cells.pop()
+  const selection = makeAxisView(model, 'mixed', { startRow: 0, endRow: 0, startColumn: 0, endColumn: 2 }, 'row')
+  const state = readAxisSelection(model, selection)
+  assert.equal(state.canMergeCells, false)
+  assert.equal(state.canUnmergeCells, false)
+  const split = { id: 'doc.command.table-unmerge-cells' }
+  assert.equal(axisCommandState(model, selection, split).available, false)
+  assert.throws(() => runAxisCommand(model, selection, split))
+  assert.equal(tableForBlock(model.blocks[0]).rows[0].cells[1].colSpan, 2)
+})
+
+test('merge then split restores original cell identities and live edited paragraphs in row order', () => {
+  const model = documentWith([tableBlock('parts', 2, 3)])
+  const table = tableForBlock(model.blocks[0])
+  table.rows[1].cells[1].blocks.push(paragraph('extra', 'old'))
+  const selection = makeAxisView(model, 'parts', { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 })
+  const merged = runAxisCommand(model, selection, { id: 'doc.command.table-merge-cells' })
+  const anchor = tableForBlock(model.blocks[0]).rows[0].cells[0]
+  assert.deepEqual(anchor.blocks.map(block => block.id), ['parts-p-0-0', 'parts-p-0-1', 'parts-p-1-0', 'parts-p-1-1', 'extra'])
+  anchor.blocks.at(-1).runs[0].text = 'live'
+  runAxisCommand(model, merged, { id: 'doc.command.table-unmerge-cells' })
+  const rows = tableForBlock(model.blocks[0]).rows
+  assert.deepEqual(rows.map(row => row.cells.map(cell => cell.id)), [
+    ['parts-cell-0-0', 'parts-cell-0-1', 'parts-cell-0-2'], ['parts-cell-1-0', 'parts-cell-1-1', 'parts-cell-1-2']])
+  assert.deepEqual(rows[1].cells[1].blocks.map(block => runText(block.runs)), ['Row1Col1', 'live'])
+  assert.ok(rows.every(row => row.cells.every(cell => cell.mergeOrigin === undefined)))
+})
+
+test('split after replacing merged paragraphs never resurrects discarded blocks', () => {
+  const model = documentWith([tableBlock('parts', 1, 2)])
+  const merged = runAxisCommand(model, makeAxisView(model, 'parts', { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }),
+    { id: 'doc.command.table-merge-cells' })
+  tableForBlock(model.blocks[0]).rows[0].cells[0].blocks = [paragraph('replacement', 'current')]
+  const result = runAxisCommand(model, merged, { id: 'doc.command.table-unmerge-cells' })
+  assert.equal(result.tableSelection.kind, 'table')
+  const cells = tableForBlock(model.blocks[0]).rows[0].cells
+  assert.deepEqual(cells.map(cell => cell.blocks.map(block => runText(block.runs))), [['current'], ['']])
+  assert.equal(cells[0].blocks[0].id, 'replacement')
+})
+
+for (const axis of ['row', 'column']) test(`deleting the last selected ${axis} falls back to its predecessor`, () => {
+  const model = documentWith([tableBlock('last', 4, 4)])
+  const range = axis === 'row' ? { startRow: 2, endRow: 3, startColumn: 0, endColumn: 3 }
+    : { startRow: 0, endRow: 3, startColumn: 2, endColumn: 3 }
+  const selection = makeAxisView(model, 'last', range, axis, 3)
+  const next = runAxisCommand(model, selection, { id: `doc.command.table-delete-${axis}s` })
+  assert.deepEqual(next.tableSelection, { tableId: 'last', kind: axis, range: axis === 'row'
+    ? { startRow: 1, endRow: 1, startColumn: 0, endColumn: 3 } : { startRow: 0, endRow: 3, startColumn: 1, endColumn: 1 } })
+  assert.equal(next.anchor.cellBlockId, axis === 'row' ? 'last-p-1-0' : 'last-p-0-1')
+})
+
+for (const axis of ['row', 'column']) test(`deleting the first ${axis} of a local merge promotes the first surviving cell and its live paragraphs`, () => {
+  const model = documentWith([tableBlock('trim', 3, 3)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'trim', range), { id: 'doc.command.table-merge-cells' })
+  const selected = documentTableAxisSelection(model, 'trim', axis, 0, 0, merged)
+  const next = runAxisCommand(model, selected, { id: `doc.command.table-delete-${axis}s` })
+  const owner = tableForBlock(model.blocks[0]).rows[0].cells[0]
+  assert.equal(owner.id, axis === 'row' ? 'trim-cell-1-0' : 'trim-cell-0-1')
+  assert.deepEqual(owner.blocks.map(block => block.id), [axis === 'row' ? 'trim-p-1-0' : 'trim-p-0-1', 'trim-p-1-1'])
+  runAxisCommand(model, next, { id: 'doc.command.table-unmerge-cells' })
+  const rows = tableForBlock(model.blocks[0]).rows
+  const last = axis === 'row' ? rows[0].cells[1] : rows[1].cells[0]
+  assert.equal(last.id, 'trim-cell-1-1')
+  assert.equal(last.blocks[0].id, 'trim-p-1-1')
+})
+
+test('modern column insertion grows from the previous slot while traditional layout preserves total width', () => {
+  for (const modern of [true, false]) {
+    const model = documentWith([tableBlock('insert', 2, 3)]), table = tableForBlock(model.blocks[0])
+    model.metadata = { documentStyle: { documentFlavor: modern ? 2 : 1 } }
+    table.style.width = 300
+    table.columnWidths = [60, 90, 150]
+    const selection = makeAxisView(model, 'insert', { startRow: 0, endRow: 1, startColumn: 1, endColumn: 2 }, 'column')
+    const result = runAxisCommand(model, selection, { id: 'doc.command.table-insert-column', position: 'before' })
+    const updated = tableForBlock(model.blocks[0])
+    assert.equal(updated.style.width, modern ? 420 : 300)
+    assert.deepEqual(updated.columnWidths, modern ? [60, 60, 60, 90, 150] : [37.5, 56.25, 56.25, 56.25, 93.75])
+    assert.deepEqual(result.tableSelection.range, { startRow: 0, endRow: 1, startColumn: 3, endColumn: 4 })
+    if (modern) {
+      runAxisCommand(model, result, { id: 'doc.command.table-insert-column', position: 'before', column: 0, count: 1 })
+      assert.deepEqual(tableForBlock(model.blocks[0]).columnWidths, [100, 60, 60, 60, 90, 150])
+    }
+  }
+})
+
+test('multi-row command defaults to selection size while an explicit seam insertion adds only one row', () => {
+  const model = documentWith([tableBlock('insert', 4, 2)])
+  const initial = makeAxisView(model, 'insert', { startRow: 1, endRow: 2, startColumn: 0, endColumn: 1 }, 'row')
+  const next = runAxisCommand(model, initial, { id: 'doc.command.table-insert-row', position: 'before' })
+  assert.equal(tableForBlock(model.blocks[0]).rows.length, 6)
+  assert.deepEqual(next.tableSelection.range, { startRow: 3, endRow: 4, startColumn: 0, endColumn: 1 })
+  runAxisCommand(model, next, { id: 'doc.command.table-insert-row', position: 'before', row: 1, count: 1 })
+  assert.equal(tableForBlock(model.blocks[0]).rows.length, 7)
+})
+
+test('inserting inside a local merge preserves the four original corners and splits into editable blank slots', () => {
+  const model = documentWith([tableBlock('stretch', 2, 2)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'stretch', range), { id: 'doc.command.table-merge-cells' })
+  const rows = runAxisCommand(model, merged, { id: 'doc.command.table-insert-row', position: 'before', row: 1, count: 1 })
+  const columns = runAxisCommand(model, rows, { id: 'doc.command.table-insert-column', position: 'before', column: 1, count: 1 })
+  assert.equal(tableForBlock(model.blocks[0]).rows[0].cells[0].blocks.length, 4)
+  runAxisCommand(model, columns, { id: 'doc.command.table-unmerge-cells' })
+  const table = tableForBlock(model.blocks[0])
+  assert.deepEqual(table.rows.map(row => row.cells.map(cell => runText(cell.blocks[0].runs))),
+    [['Row0Col0', '', 'Row0Col1'], ['', '', ''], ['Row1Col0', '', 'Row1Col1']])
+  assert.equal(new Set(table.rows.flatMap(row => row.cells.map(cell => cell.id))).size, 9)
+  assert.equal(table.rows[2].cells[2].id, 'stretch-cell-1-1')
+})
+
+for (const axis of ['row', 'column']) test(`partial ${axis} deletion protects locked paragraphs inside covered slots`, () => {
+  const model = documentWith([tableBlock('locked', 3, 3)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'locked', range), { id: 'doc.command.table-merge-cells' })
+  model.contentControls = [{ id: 'protected', type: 'text', blockId: 'locked-p-1-1', startOffset: 0, endOffset: 2, lock: 'sdtLocked' }]
+  const command = { id: `doc.command.table-delete-${axis}s` }
+  const covered = documentTableAxisSelection(model, 'locked', axis, 1, 1, merged)
+  const before = copy(model)
+  assert.equal(axisCommandState(model, covered, command).available, false)
+  assert.throws(() => runAxisCommand(model, covered, command), /锁定内容控件/)
+  assert.deepEqual(model, before)
+  const first = documentTableAxisSelection(model, 'locked', axis, 0, 0, merged)
+  runAxisCommand(model, first, command)
+  assert.equal(model.contentControls[0].blockId, 'locked-p-1-1')
+  assert.equal(tableForBlock(model.blocks[0]).rows[0].cells[0].blocks.at(-1).id, 'locked-p-1-1')
+})
+
+function typedSortFixture(type, values) {
+  const model = documentWith([tableBlock('sort', values.length, 2)])
+  const table = tableForBlock(model.blocks[0])
+  table.columnTypes = { 1: { type } }
+  table.rowStyles = values.map((_, index) => ({ height: 30 + index }))
+  values.forEach((value, index) => { table.rows[index].cells[1].blocks = [paragraph(`sort-p-${index}-1`, value)] })
+  const selection = makeAxisView(model, 'sort', { startRow: 0, endRow: values.length - 1, startColumn: 1, endColumn: 1 }, 'column')
+  return { model, selection }
+}
+
+for (const [type, values, direction, order] of [
+  ['number', ['bad', '2', ' ', '-1', '002', 'NaN'], 'ascending', [3, 2, 1, 4, 0, 5]],
+  ['number', ['bad', '2', ' ', '-1', '002', 'NaN'], 'descending', [0, 5, 1, 4, 2, 3]],
+  ['date', ['2020-02-01', 'bad', 'January 1, 2020', ''], 'ascending', [2, 0, 1, 3]],
+  ['checkbox', ['✓', ' CHECKED ', 'Yes', '☑', '1', 'true', '0'], 'descending', [1, 2, 4, 5, 0, 3, 6]],
+  ['text', ['a2', ' a10 ', 'a1', 'a2'], 'ascending', [2, 1, 0, 3]],
+]) test(`typed table sort preserves equal rows and style identities for ${type} ${direction}`, () => {
+  const { model, selection } = typedSortFixture(type, values)
+  runAxisCommand(model, selection, { id: 'doc.command.table-sort', direction, locale: 'en' })
+  const table = tableForBlock(model.blocks[0])
+  assert.deepEqual(table.rows.map(row => row.id), order.map(index => `sort-row-${index}`))
+  assert.deepEqual(table.rowStyles.map(style => style.height), order.map(index => 30 + index))
+})
+
+for (const axis of ['row', 'column']) test(`sort preflight rejects local ${axis} merges even outside the active column`, () => {
+  const { model } = typedSortFixture('text', ['Z', 'B', 'A'])
+  const range = { startRow: 0, endRow: axis === 'row' ? 1 : 0, startColumn: 0, endColumn: axis === 'column' ? 1 : 0 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'sort', range), { id: 'doc.command.table-merge-cells' })
+  const before = copy(model), sort = { id: 'doc.command.table-sort', column: 1, direction: 'ascending' }
+  assert.equal(axisCommandState(model, merged, sort).available, false)
+  assert.throws(() => runAxisCommand(model, merged, sort))
+  assert.deepEqual(model, before)
+})
+
+test('a title above an existing horizontal merge can split into editable cells without pinning an unpinned table', () => {
+  const model = documentWith([tableBlock('title', 3, 3)])
+  const merge = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'title', merge), { id: 'doc.command.table-merge-cells' })
+  const selection = runAxisCommand(model, merged, { id: 'doc.command.table-insert-title-row', text: 'Report' })
+  const table = tableForBlock(model.blocks[0])
+  assert.equal(table.titleRow, true)
+  assert.equal(table.headerRowCount, 0)
+  assert.equal(table.rows[0].cells[0].colSpan, 3)
+  assert.equal(table.rows[1].cells[0].colSpan, 2)
+  runAxisCommand(model, selection, { id: 'doc.command.table-unmerge-cells', range: { ...merge, endColumn: 2 } })
+  const split = tableForBlock(model.blocks[0])
+  assert.equal(split.titleRow, false)
+  assert.deepEqual(split.rows[0].cells.map(cell => runText(cell.blocks[0].runs)), ['Report', '', ''])
+  assert.equal(split.rows[1].cells[0].id, 'title-cell-0-0')
+})
+
+test('title and repeat flags are counted independently when ordering a single-column table', () => {
+  const model = documentWith([tableBlock('titlesort', 4, 1)])
+  const table = tableForBlock(model.blocks[0])
+  table.headerRowCount = 1
+  ;['Z', 'B', 'A', 'C'].forEach((text, row) => { table.rows[row].cells[0].blocks = [paragraph(`item-${row}`, text)] })
+  const selected = makeAxisView(model, 'titlesort', { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 })
+  const title = runAxisCommand(model, selected, { id: 'doc.command.table-insert-title-row', text: 'Title' })
+  assert.equal(tableForBlock(model.blocks[0]).headerRowCount, 2)
+  runAxisCommand(model, title, { id: 'doc.command.table-sort', column: 0, direction: 'descending' })
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows.map(row => runText(row.cells[0].blocks[0].runs)), ['Title', 'Z', 'B', 'C', 'A'])
+})
+
+test('inserting after the last pinned row inherits its repeat flag while inserting before the first body row does not', () => {
+  for (const position of ['before', 'after']) {
+    const model = documentWith([tableBlock('pin', 4, 2)])
+    tableForBlock(model.blocks[0]).headerRowCount = 2
+    const selected = makeAxisView(model, 'pin', { startRow: 1, endRow: 1, startColumn: 0, endColumn: 1 }, 'row')
+    runAxisCommand(model, selected, { id: 'doc.command.table-insert-row', position, row: position === 'before' ? 2 : 1, count: 2 })
+    assert.equal(tableForBlock(model.blocks[0]).headerRowCount, position === 'after' ? 4 : 2)
+  }
+})
+
+test('column changes preserve live labels and clear obsolete option identities without rewriting text', () => {
+  const model = documentWith([tableBlock('options', 2, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }
+  let selection = makeAxisView(model, 'options', range)
+  const execute = command => { selection = runAxisCommand(model, selection, { tableId: 'options', range, ...command }) }
+  const configure = config => execute({ id: 'doc.command.table-set-column-type', column: 0, config })
+  const cell = () => tableForBlock(model.blocks[0]).rows[0].cells[0]
+  const config = { type: 'dropdown', dropdownOptions: [{ id: 'a', label: 'same' }, { id: 'b', label: 'same' }] }
+  configure(config)
+  execute({ id: 'doc.command.table-set-cell-text', row: 0, column: 0, text: 'same', optionId: 'b' })
+  configure({ ...config, dropdownOptions: [...config.dropdownOptions].reverse() })
+  assert.equal(cell().style.selectedDropdownOptionId, 'b')
+  configure({ type: 'dropdown', dropdownOptions: [{ id: 'b', label: 'renamed' }] })
+  assert.equal(cell().style.selectedDropdownOptionId, undefined)
+  assert.equal(runText(cell().blocks[0].runs), 'same')
+  configure(config)
+  execute({ id: 'doc.command.table-set-cell-text', row: 0, column: 0, text: 'same', optionId: 'a' })
+  configure({ type: 'text' })
+  assert.equal(cell().style.selectedDropdownOptionId, undefined)
+  assert.equal(runText(cell().blocks[0].runs), 'same')
+})
+
+test('row distribution averages stored sizes in the selected interval and keeps split preferences', () => {
+  const model = documentWith([tableBlock('dist', 4, 2)])
+  const table = tableForBlock(model.blocks[0])
+  table.rows[0].height = 100
+  table.rows[1].allowSplit = false
+  table.rows[2].height = 42
+  table.rows[2].heightRule = 'exact'
+  const selection = makeAxisView(model, 'dist', { startRow: 1, endRow: 2, startColumn: 0, endColumn: 1 }, 'row')
+  const next = runAxisCommand(model, selection, { id: 'doc.command.table-distribute-rows' })
+  const rows = tableForBlock(model.blocks[0]).rows
+  assert.deepEqual(rows.map(row => row.height), [100, 21, 21, undefined])
+  assert.equal(rows[1].allowSplit, false)
+  assert.equal(rows[2].heightRule, 'atLeast')
+  runAxisCommand(model, next, { id: 'doc.command.table-distribute-rows', heights: [55, 22, 40, 66] })
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows.map(row => row.height), [100, 31, 31, undefined])
+})
+
+test('column distribution retains the layout policy and changes only selected model widths', () => {
+  const model = documentWith([tableBlock('dist', 2, 4)])
+  const table = tableForBlock(model.blocks[0])
+  table.columnWidths = [70, 35, 95, 120]
+  table.style = { layout: 'auto', width: 360 }
+  const selection = makeAxisView(model, 'dist', { startRow: 0, endRow: 1, startColumn: 1, endColumn: 2 }, 'column')
+  runAxisCommand(model, selection, { id: 'doc.command.table-distribute-columns' })
+  const after = tableForBlock(model.blocks[0])
+  assert.deepEqual(after.style, { layout: 'auto', width: 360 })
+  assert.deepEqual(after.columnWidths, [70, 65, 65, 120])
+})
+
+import { prepareDocumentTablePasteMutation as planMergedPaste } from '../src/features/document/commands/table-mutations.ts'
+import { copyDocumentBlocksForPaste as copyMergedBlocks } from '../src/features/document/services/document-block-paste.ts'
+
+for (const mode of ['source', 'destination']) test(`pasted local merges split into independent live cells in ${mode} mode`, () => {
+  const source = documentWith([tableBlock('from', 2, 2)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  runAxisCommand(source, makeAxisView(source, 'from', range), { id: 'doc.command.table-merge-cells' })
+  const before = copy(source), destination = documentWith([tableBlock('to', 3, 3)])
+  const target = makeAxisView(destination, 'to', { startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 }, 'cell')
+  const plan = planMergedPaste(destination, target, source.blocks, { documentId: destination.id, userId: 'local-user' }, mode)
+  const owner = tableForBlock(plan.model.blocks[0]).rows[1].cells[1]
+  assert.deepEqual(owner.mergeOrigin.rows, ['to-row-1', 'to-row-2'])
+  assert.equal(owner.mergeOrigin.cells[0].id, 'to-cell-1-1')
+  assert.deepEqual(owner.mergeOrigin.cells.flatMap(part => part.blockIds), owner.blocks.map(block => block.id))
+  runAxisCommand(plan.model, plan.selection, { id: 'doc.command.table-unmerge-cells' })
+  const copied = tableForBlock(plan.model.blocks[0]).rows.slice(1).flatMap(row => row.cells.slice(1))
+  assert.deepEqual(copied.map(cell => runText(cell.blocks[0].runs)), ['Row0Col0', 'Row0Col1', 'Row1Col0', 'Row1Col1'])
+  assert.equal(copied.some(cell => cell.id.startsWith('from-') || cell.blocks[0].id.startsWith('from-')), false)
+  assert.deepEqual(source, before)
+})
+
+test('copying an edited merge never replays obsolete source block identifiers', () => {
+  const source = documentWith([tableBlock('changed', 1, 2)])
+  const selection = makeAxisView(source, 'changed', { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 })
+  runAxisCommand(source, selection, { id: 'doc.command.table-merge-cells' })
+  tableForBlock(source.blocks[0]).rows[0].cells[0].blocks = [paragraph('rewritten', 'live')]
+  const copied = tableForBlock(copyMergedBlocks(source.blocks)[0]).rows[0].cells[0]
+  assert.equal(copied.mergeOrigin, undefined)
+  assert.equal(runText(copied.blocks[0].runs), 'live')
+})
+
+import { documentTableClipboardData as copyAxisClipboard } from '../src/features/document/services/document-clipboard.ts'
+
+for (const axis of ['row', 'column']) test(`copying a middle ${axis} retains only the live slots of a clipped local merge`, () => {
+  const model = documentWith([tableBlock('clip', 3, 3)])
+  const range = { startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'clip', range), { id: 'doc.command.table-merge-cells' })
+  const selected = documentTableAxisSelection(model, 'clip', axis, 1, 1, merged)
+  const before = copy(model), data = copyAxisClipboard(model, selected.tableSelection)
+  assert.equal(data.text, axis === 'row' ? 'Row1Col0\tRow1Col1\tRow1Col2' : 'Row0Col1\nRow1Col1\nRow2Col1')
+  assert.match(data.html, /Row1Col1/)
+  assert.doesNotMatch(data.html, /Row0Col0|Row2Col2/)
+  assert.deepEqual(model, before)
+})
+
+test('copying an inserted blank slot in a merge does not require an original paragraph', () => {
+  const model = documentWith([tableBlock('blank', 1, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'blank', range), { id: 'doc.command.table-merge-cells' })
+  const inserted = runAxisCommand(model, merged, { id: 'doc.command.table-insert-column', column: 1, position: 'before', count: 1 })
+  const selected = documentTableAxisSelection(model, 'blank', 'column', 1, 1, inserted)
+  const data = copyAxisClipboard(model, selected.tableSelection)
+  assert.equal(data.text, '')
+  assert.doesNotMatch(data.html, /Row0Col0|Row0Col1/)
+})
+
+import { documentTablePasteCommand as plainAxisPaste } from '../src/features/document/services/document-clipboard.ts'
+
+test('plain clipboard clips at the destination edge and distinguishes missing TSV fields from empty ones', () => {
+  const model = documentWith([tableBlock('tsv', 4, 3)])
+  const selection = makeAxisView(model, 'tsv', { startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 }, 'cell')
+  const command = plainAxisPaste(model, selection, { text: 'A\tB\tC\r\nD\r\nE\t\r\nF' }, true)
+  assert.deepEqual(command.values, [['A', 'B'], ['D'], ['E', '']])
+  assert.deepEqual(command.range, { startRow: 1, endRow: 3, startColumn: 1, endColumn: 2 })
+  runAxisCommand(model, selection, command)
+  const values = tableForBlock(model.blocks[0]).rows.slice(1).map(row => row.cells.slice(1).map(cell => runText(cell.blocks[0].runs)))
+  assert.deepEqual(values, [['A', 'B'], ['D', 'Row2Col2'], ['E', '']])
+  const before = copy(model)
+  assert.throws(() => runAxisCommand(model, selection, { ...command, values: [['A', 'B', 'C']] }), /超出目标范围/)
+  assert.deepEqual(model, before)
+})
+
+test('plain paste from a whole row selection addresses the supplied cells only', () => {
+  const model = documentWith([tableBlock('one', 2, 3)])
+  const selection = makeAxisView(model, 'one', { startRow: 0, endRow: 0, startColumn: 0, endColumn: 2 }, 'row')
+  const command = plainAxisPaste(model, selection, { text: 'only' }, true)
+  assert.deepEqual(command.range, { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 })
+  runAxisCommand(model, selection, command)
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows[0].cells.map(cell => runText(cell.blocks[0].runs)), ['only', 'Row0Col1', 'Row0Col2'])
+})
+
+test('matrix paste into merged slots preserves neighbouring cells through multiline replacements and split', () => {
+  const model = documentWith([tableBlock('matrix', 2, 2)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const selection = runAxisCommand(model, makeAxisView(model, 'matrix', range), { id: 'doc.command.table-merge-cells' })
+  const command = plainAxisPaste(model, selection, { text: '"alpha\nbeta"\tsecond\nthird' }, true)
+  const next = runAxisCommand(model, selection, command)
+  const merged = tableForBlock(model.blocks[0]).rows[0].cells[0]
+  assert.deepEqual(merged.mergeOrigin.cells.map(part => part.blockIds.length), [2, 1, 1, 1])
+  assert.deepEqual(merged.blocks.map(block => runText(block.runs)), ['alpha', 'beta', 'second', 'third', 'Row1Col1'])
+  runAxisCommand(model, next, { id: 'doc.command.table-unmerge-cells' })
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows.flatMap(row => row.cells.map(cell => cell.blocks.map(block => runText(block.runs)))),
+    [['alpha', 'beta'], ['second'], ['third'], ['Row1Col1']])
+})
+
+test('a single covered slot accepts text without rewriting a locked neighbouring paragraph', () => {
+  const model = documentWith([tableBlock('bound', 1, 3)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 2 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'bound', range), { id: 'doc.command.table-merge-cells' })
+  model.contentControls = [{ id: 'protected', type: 'text', blockId: 'bound-p-0-2', startOffset: 0, endOffset: 1, lock: 'sdtContentLocked' }]
+  const column = documentTableAxisSelection(model, 'bound', 'column', 1, 1, merged)
+  const blocked = plainAxisPaste(model, column, { text: 'a\tb' }, true), before = copy(model)
+  assert.equal(axisCommandState(model, column, blocked).available, false)
+  assert.throws(() => runAxisCommand(model, column, blocked))
+  assert.deepEqual(model, before)
+  runAxisCommand(model, column, plainAxisPaste(model, column, { text: 'ok' }, true))
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows[0].cells[0].blocks.map(block => runText(block.runs)), ['Row0Col0', 'ok', 'Row0Col2'])
+})
+
+test('newly inserted covered slots materialize their own paragraphs on paste', () => {
+  const model = documentWith([tableBlock('inserted', 1, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'inserted', range), { id: 'doc.command.table-merge-cells' })
+  const expanded = runAxisCommand(model, merged, { id: 'doc.command.table-insert-column', column: 1, position: 'before', count: 1 })
+  const column = documentTableAxisSelection(model, 'inserted', 'column', 1, 1, expanded)
+  const next = runAxisCommand(model, column, plainAxisPaste(model, column, { text: 'middle' }, true))
+  runAxisCommand(model, next, { id: 'doc.command.table-unmerge-cells' })
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows[0].cells.map(cell => runText(cell.blocks[0].runs)), ['Row0Col0', 'middle', 'Row0Col1'])
+})
+
+for (const axis of ['row', 'column']) test(`clearing an interior ${axis} of a local merge leaves all other slots intact`, () => {
+  const model = documentWith([tableBlock('clear', 3, 3)])
+  const range = { startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'clear', range), { id: 'doc.command.table-merge-cells' })
+  const selected = documentTableAxisSelection(model, 'clear', axis, 1, 1, merged)
+  const cleared = runAxisCommand(model, selected, { id: 'doc.command.table-set-range-text', mode: 'clear' })
+  runAxisCommand(model, cleared, { id: 'doc.command.table-unmerge-cells' })
+  const table = tableForBlock(model.blocks[0])
+  table.rows.forEach((row, r) => row.cells.forEach((cell, c) => {
+    assert.equal(cell.id, `clear-cell-${r}-${c}`)
+    assert.equal(runText(cell.blocks[0].runs), (axis === 'row' ? r : c) === 1 ? '' : `Row${r}Col${c}`)
+  }))
+})
+
+test('a partial clear without a reliable text partition is atomic', () => {
+  const model = documentWith([tableBlock('lost', 2, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'lost', range), { id: 'doc.command.table-merge-cells' })
+  tableForBlock(model.blocks[0]).rows[0].cells[0].blocks.push(paragraph('added', 'keep'))
+  const selected = documentTableAxisSelection(model, 'lost', 'column', 1, 1, merged), before = copy(model)
+  const command = { id: 'doc.command.table-set-range-text', mode: 'clear' }
+  assert.equal(axisCommandState(model, selected, command).available, false)
+  assert.throws(() => runAxisCommand(model, selected, command))
+  assert.deepEqual(model, before)
+})
+
+import { documentContentControlBindingSources as slotBindingSources } from '../src/features/document/services/content-control-bindings.ts'
+import { documentTableTextInputEdits as planSlotInput } from '../src/features/document/commands/table-mutations.ts'
+import { documentClipboardPermissions as slotClipboardPermissions } from '../src/features/document/services/document-clipboard.ts'
+
+test('merged slot edit provenance keeps adjacent insertions ordered at the same UTF-16 position', () => {
+  const model = documentWith([tableBlock('origin', 1, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'origin', range), { id: 'doc.command.table-merge-cells' })
+  const inserted = runAxisCommand(model, merged, { id: 'doc.command.table-insert-column', column: 1, position: 'before', count: 2 })
+  const selected = documentTableAxisSelection(model, 'origin', 'column', 1, 2, inserted)
+  const command = plainAxisPaste(model, selected, { text: 'one\ttwo' }, true)
+  const edits = planSlotInput(model, command, { blockId: 'origin', range: command.range })
+  assert.deepEqual(edits.map(edit => edit.tableCell.slotIndex), [1, 2])
+  assert.equal(edits[0].startOffset, edits[1].startOffset)
+  const before = copy(model)
+  runAxisCommand(model, selected, command)
+  assert.deepEqual(slotBindingSources(before, model, { originTextEdits: edits }), [])
+  const bad = copy(edits)
+  bad[0].tableCell.slotIndex = 2
+  assert.throws(() => slotBindingSources(before, model, { originTextEdits: bad }))
+})
+
+test('selection endpoints and copy permissions cover only the selected original column', () => {
+  const model = documentWith([tableBlock('access', 2, 2)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'access', range), { id: 'doc.command.table-merge-cells' })
+  model.permissionRules = [{ id: 'deny-left', scope: 'paragraph', targetId: 'access-p-0-0', action: 'copy', effect: 'deny', userIds: ['local-user'] }]
+  const context = { documentId: model.id, userId: 'local-user' }
+  const first = documentTableAxisSelection(model, 'access', 'column', 0, 0, merged)
+  const second = documentTableAxisSelection(model, 'access', 'column', 1, 1, merged)
+  assert.equal(second.anchor.cellBlockId, 'access-p-0-1')
+  assert.equal(second.focus.cellBlockId, 'access-p-1-1')
+  assert.equal(slotClipboardPermissions(model, first, context).copy, false)
+  assert.equal(slotClipboardPermissions(model, second, context).copy, true)
 })

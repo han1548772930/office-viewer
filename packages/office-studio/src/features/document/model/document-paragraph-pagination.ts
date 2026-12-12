@@ -14,10 +14,20 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 /** Public 0 means unspecified. Older project snapshots used 0 for traditional;
  * retain that local meaning only when no public mode provenance is present. */
-export function documentUsesTraditionalPagination(model: Pick<DocumentModel, 'metadata'>): boolean {
+function documentPaginationFlavor(model: Pick<DocumentModel, 'metadata'>) {
   const metadata = model.metadata ?? {}, publicStyle = record(record(record(metadata.univerDocumentSource)?.snapshot)?.documentStyle)
     ?? record(metadata.documentStyle) ?? record(record(metadata.source)?.documentStyle)
   const flavor = metadata.documentFlavor ?? publicStyle?.documentFlavor ?? metadata.mode
+  return { flavor, publicStyle, metadata }
+}
+
+export function documentUsesModernFlavor(model: Pick<DocumentModel, 'metadata'>): boolean {
+  const { flavor } = documentPaginationFlavor(model)
+  return flavor === 2 || flavor === 'modern'
+}
+
+export function documentUsesTraditionalPagination(model: Pick<DocumentModel, 'metadata'>): boolean {
+  const { flavor, publicStyle, metadata } = documentPaginationFlavor(model)
   if (flavor === 1 || flavor === 'traditional') return true
   if (flavor === undefined) return true
   return flavor === 0 && publicStyle?.documentFlavor === undefined && metadata.documentFlavorContract !== 'univer'

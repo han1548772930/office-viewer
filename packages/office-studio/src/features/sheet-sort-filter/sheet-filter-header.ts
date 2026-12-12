@@ -1,3 +1,4 @@
+import { sheetTableThemeByName } from '../sheet-tables/sheet-table-style.ts'
 import type { SheetAutoFilter, SheetTableModel } from '../../domain/model.ts'
 import { sheetTableHeaderFilterVisible } from '../sheet-tables/sheet-table-filter.ts'
 import type { RenderRect } from '../../rendering/contracts.ts'
@@ -16,15 +17,22 @@ export interface SheetFilterHeaderControl {
   rect: RenderRect
   clipPath: string
   tableId?: string
+  tableColumnId?: string
+  tableIconColor?: string
+  tableHoverColor?: string
 }
 
 export function sheetTableFilterHeaderControls(geometry: SpreadsheetGeometry, viewport: GridViewport, tables: readonly SheetTableModel[],
   canOpen: (table: SheetTableModel, column: number) => boolean): SheetFilterHeaderControl[] {
   return tables.flatMap(table => {
     if (!table.showHeaderRow || table.showAutoFilter === false) return []
+    const theme = table.styleDefinition ?? (table.nativeStyleSource ? undefined : sheetTableThemeByName(table.styleName, geometry.sheet))
+    const header = theme?.headerRowStyle
     return sheetFilterHeaderControls(geometry, viewport, { range: table.range, columns: table.autoFilter?.columns ?? {}, filteredRows: [] },
       column => canOpen(table, column)).filter(control => sheetTableHeaderFilterVisible(table, control.column))
-      .map(control => ({ ...control, key: `table:${table.id}:${control.key}`, tableId: table.id }))
+      .map(control => ({ ...control, key: `table:${table.id}:${control.key}`, tableId: table.id,
+        tableColumnId: table.columns[control.column - table.range.startCol]?.id,
+        tableIconColor: header?.font?.color ?? '#fff', tableHoverColor: header?.fill ?? '#202124' }))
   })
 }
 

@@ -22,7 +22,7 @@ import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
 import { usePdfObjectPointer } from './use-pdf-object-pointer.ts'
 import { usePdfPagePointer } from './use-pdf-page-pointer.ts'
-import { usePdfAnnotationPreview, usePdfObjectPreview } from './use-pdf-object-preview.ts'
+import { usePdfAnnotationPreview, usePdfLinkPreview, usePdfObjectPreview } from './use-pdf-object-preview.ts'
 import { usePdfPageRaster } from './use-pdf-page-raster.ts'
 import { createPdfPageActivation } from './pdf-page-activation.ts'
 import { bindPdfPointerLifetime, pdfPointerElement } from './pdf-pointer-lifetime.ts'
@@ -244,9 +244,9 @@ function currentInteraction(owner: unknown, revision: number, pageId: string): b
 }
 const annotationPlacement = computed(() => {
   const item = props.selectedAnnotation
-  if (!props.annotationTransformable || !item || item.kind === 'stamp' || item.kind === 'text' || item.parentId
+  if (!props.annotationTransformable || !item || item.stampTransformable === false || item.kind === 'text' || item.parentId
     || item.visible === false || item.readOnly || item.locked || props.objectTool || props.filling) return
-  return pagePointer.annotationPreview.value ?? { bounds: item.frame?.bounds ?? item.bounds, angle: item.frame?.angle ?? 0 }
+  return pagePointer.annotationPreview.value ?? { bounds: stampPreview.value ?? item.frame?.bounds ?? item.bounds, angle: item.frame?.angle ?? 0 }
 })
 const annotationControls = computed(() => {
   const frame = annotationPlacement.value
@@ -256,7 +256,7 @@ function selectedAnnotationHit(point: PdfPagePoint, pointerType: string) {
   const controls = annotationControls.value, item = props.selectedAnnotation
   if (!item || !controls) return
   const handle = objectControlAt(controls, point, pointerType)
-  if (handle || hitPdfAnnotation(props.annotations ?? [], [point.x, point.y], props.page, props.width, props.height)?.id === item.id) {
+  if (handle || item.kind !== 'stamp' && hitPdfAnnotation(props.annotations ?? [], [point.x, point.y], props.page, props.width, props.height)?.id === item.id) {
     return { item, handle }
   }
 }
@@ -574,12 +574,17 @@ const objectRaster = usePdfObjectPreview({
   enabled: () => !props.thumbnail && props.objectTool === 'select-object' && !props.transformLocked && !props.paintingFormat,
   selected: () => props.selectedObject, preview: () => objectPointer.preview.value,
 })
+const linkRaster = usePdfLinkPreview({
+  ...previewContext,
+  enabled: () => !!props.linkMovable && !props.backgroundPage && !props.thumbnail && props.objectTool === 'select-object' && !props.paintingFormat,
+  selected: () => props.selectedLinkId, preview: () => objectPointer.linkPreview.value,
+})
 const annotationRaster = usePdfAnnotationPreview({
   ...previewContext,
   enabled: () => !props.thumbnail && !props.backgroundPage && !props.objectTool && !props.filling &&
-    (props.selectedAnnotation?.kind === 'stamp' ? !!props.stampMovable : !!props.annotationTransformable),
+    (!!props.annotationTransformable || props.selectedAnnotation?.kind === 'stamp' && !!props.stampMovable),
   selected: () => props.selectedAnnotation,
-  preview: () => stampPreview.value ? { bounds: stampPreview.value, angle: 0 } : pagePointer.annotationPreview.value,
+  preview: () => stampPreview.value ? { bounds: stampPreview.value, angle: props.selectedAnnotation?.frame?.angle ?? 0 } : pagePointer.annotationPreview.value,
 })
 
 function transformObject(id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown): void {
@@ -615,7 +620,7 @@ function paint(current: RenderSurface): void {
   }
   const { width, height } = geometry.value
   current.resize(width, height, 1)
-  const previewRaster = objectRaster.frame.value ?? annotationRaster.frame.value
+  const previewRaster = objectRaster.frame.value ?? annotationRaster.frame.value ?? linkRaster.frame.value
   const commands: DrawCommand[] = [{
     kind: 'image', source: previewRaster?.canvas ?? base.canvas, sourceVersion: previewRaster?.version ?? base.version, x: 0, y: 0, width, height,
   }]
@@ -708,7 +713,7 @@ watch([() => geometry.value.width, () => geometry.value.height, () => props.high
   draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationTransformable, () => props.markerKind, () => props.markingText, () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
-  raster.frame, () => props.placementSpec, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, annotationRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
+  raster.frame, () => props.placementSpec, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, annotationRaster.frame, linkRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
   if (surface.value) paint(surface.value)
 }, { flush: 'post' })
 
@@ -743,6 +748,7 @@ onBeforeUnmount(() => {
     :data-pdf-selected-link="linkFrame && selectedLinkId" :data-pdf-link-frame="linkFrame && JSON.stringify(linkFrame.bounds)"
     :data-pdf-annotation-controls="annotationControls ? JSON.stringify(annotationControls) : undefined"
     :data-pdf-object-controls="objectControls ? JSON.stringify(objectControls) : undefined"
+    :data-pdf-link-preview="linkRaster.frame.value ? JSON.stringify(linkRaster.frame.value.transform) : undefined"
     :data-pdf-annotation-preview="annotationRaster.frame.value ? JSON.stringify(annotationRaster.frame.value.transform) : undefined"
     :data-pdf-object-preview="objectRaster.frame.value ? JSON.stringify(objectRaster.frame.value.transform) : undefined"
     :data-pdf-viewport-region="viewportRegion ? JSON.stringify(viewportRegion) : undefined"
@@ -753,7 +759,7 @@ onBeforeUnmount(() => {
     @click="onPageClick" @dblclick="editTextObject" @contextmenu="openPageMenu">
     <div ref="host" class="pdf-raster" :style="canvasStyle" />
     <div v-if="loading && !painted && !thumbnail" class="pdf-raster-state" role="status" aria-label="正在绘制 PDF 页面"><Spin /></div>
-    <Alert v-if="(error || raster.error.value || objectRaster.error.value || annotationRaster.error.value) && !thumbnail" class="pdf-raster-error" type="error" :title="error || raster.error.value || objectRaster.error.value || annotationRaster.error.value" show-icon />
+    <Alert v-if="(error || raster.error.value || objectRaster.error.value || annotationRaster.error.value || linkRaster.error.value) && !thumbnail" class="pdf-raster-error" type="error" :title="error || raster.error.value || objectRaster.error.value || annotationRaster.error.value || linkRaster.error.value" show-icon />
     <PdfPageLinkFocus v-if="painted && links?.length && !drawingRegion && !selectionRegion && !annotationTool && !markingText && !filling && !objectTool" :links="links" :page-number="pageNumber" :editable="editableLinks" :follow-disabled="followDisabled" :interaction-owner="interactionOwner" :revision="revision"
       @follow="(id, event) => emit('followLink', id, event)" @menu="openLinkMenu" />
     <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || pasteObject || contextMenu.items.length" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden

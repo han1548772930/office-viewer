@@ -705,6 +705,31 @@ mod tests {
     }
 
     #[test]
+    fn clipped_link_retains_full_dimensions_when_moved_into_the_visible_page() {
+        let Source { mut document, first, second, removed, .. } = source();
+        document.get_dictionary_mut(removed).unwrap().set("Rect", numbers(&[0, 60, 80, 90]));
+        let original = links::read_links(&document, &[first, second]).unwrap();
+        let before = original.iter().find(|l| l.source_index == 0 && l.ordinal == 1).unwrap();
+        assert_eq!(before.bounds, [0.0, 0.1, 0.3, 0.2]);
+        assert_eq!(before.unclipped_bounds, Some([-0.1, 0.1, 0.3, 0.2]));
+        let mut page = PdfPageSpec::new(Some(0), 200.0, 300.0, 0);
+        let mut edit = PdfLinkSpec::new(before.id.clone(), [0.2, 0.1, 0.5, 0.2], PdfLinkTargetSpec::Original);
+        edit.translation = Some([0.2, 0.0]);
+        edit.replace_ordinal = Some(1);
+        page.links.push(edit);
+        write_links(&mut document, &[first], &[page]).unwrap();
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let reopened = Document::load_mem(&bytes).unwrap();
+        let after = links::read_links(&reopened, &[first, second]).unwrap();
+        let moved = after.iter().find(|l| l.source_index == 0 && l.ordinal == 1).unwrap();
+        assert_eq!(moved.bounds, [0.1, 0.1, 0.5, 0.2]);
+        assert!(moved.unclipped_bounds.is_none());
+        let unchanged = after.iter().find(|l| l.source_index == 1 && l.ordinal == 1).unwrap();
+        assert_eq!(unchanged.unclipped_bounds, before.unclipped_bounds);
+    }
+
+    #[test]
     fn malformed_link_quads_fall_back_to_the_whole_rectangle() {
         for points in [
             vec![70, 100],

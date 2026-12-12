@@ -22,12 +22,15 @@ export function validationListItemsFromCsv(value: string, previous: readonly Val
     return [{ id: retained?.id ?? createId(), label, color: retained?.color ?? '' }]
   })
 }
-export function moveValidationListItem(items: readonly ValidationListItem[], id: string, offset: -1 | 1): ValidationListItem[] {
-  const result = items.map(item => ({ ...item })), index = result.findIndex(item => item.id === id), target = index + offset
-  if (index < 0 || target < 0 || target >= result.length) return result
-  const item = result.splice(index, 1)[0]!
-  result.splice(target, 0, item)
+export function reorderValidationListItems(items: readonly ValidationListItem[], source: string, target: string): ValidationListItem[] {
+  const from = items.findIndex(item => item.id === source), to = items.findIndex(item => item.id === target)
+  const result = items.slice()
+  if (from >= 0 && to >= 0 && from !== to) result.splice(to, 0, result.splice(from, 1)[0]!)
   return result
+}
+export function moveValidationListItem(items: readonly ValidationListItem[], id: string, offset: -1 | 1): ValidationListItem[] {
+  const index = items.findIndex(item => item.id === id)
+  return reorderValidationListItems(items, id, items[index + offset]?.id ?? id).map(item => ({ ...item }))
 }
 export interface ValidationPanelSettings {
   type: SheetDataValidationType

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Checkbox, Collapse, ColorPicker, Form, FormItem, Input, Progress, Select, Spin, theme } from 'antdv-next'
-import { ArrowDown, ArrowUp, MousePointer2, Plus, Trash2, X } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, GripVertical, MousePointer2, Plus, Trash2, X } from 'lucide-vue-next'
 import type { CellRange, SheetDataValidationErrorStyle, SheetDataValidationOperator, SheetDataValidationRenderMode, SheetDataValidationRule as DataValidationRule, SheetDataValidationType } from '../../domain/model'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { serializeValidationListCsv } from '../../features/sheet-validation/validation-engine.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { formatValidationRange, moveValidationListItem, parseValidationRanges, validationListItemsFromCsv, validationPanelSettings, validationPickedAddress,
+import { formatValidationRange, moveValidationListItem, reorderValidationListItems, parseValidationRanges, validationListItemsFromCsv, validationPanelSettings, validationPickedAddress,
   validationRuleFromPanel, validationUsesOperator, validationUsesTwoFormulas, type ValidationListItem, type ValidationRangeTarget } from '../../features/sheet-validation/validation-panel-state.ts'
 import { sheetOpaqueColorHex } from '../../features/sheet-workbench/sheet-colors.ts'
 import type { SheetDataValidationPanelContext } from './use-sheet-data-validation-workbench.ts'
@@ -215,6 +215,48 @@ watch(type, (value, previous) => {
   checkboxCustomValues.value = false; listValues.value = ''; listItems.value = []; listMode.value = 'inline'
   inlineDraft = ''; referenceDraft = '='
 }, { flush: 'sync' })
+const listEditor = ref<HTMLElement>()
+const drag = shallowRef<{ source: string; pointer: number; host: HTMLElement; preview: ValidationListItem[] }>()
+const displayedList = computed(() => drag.value?.preview ?? listItems.value)
+function cancelSort(event?: PointerEvent): void {
+  const current = drag.value
+  if (!current || event && event.pointerId !== current.pointer) return
+  drag.value = undefined
+  if (current.host.hasPointerCapture(current.pointer)) current.host.releasePointerCapture(current.pointer)
+}
+watch([() => props.open, () => props.context.key, () => props.context.navigationRevision, detailOpen,
+  listMode, listItems, type, composing, disabled], () => cancelSort(), { flush: 'sync' })
+onBeforeUnmount(() => cancelSort())
+function startSort(event: PointerEvent, source: string): void {
+  const host = listEditor.value
+  if (!host || event.button !== 0 || !event.isPrimary || drag.value || disabled.value || composing.value
+    || listItems.value.length < 2 || !props.context.isCurrent()) return
+  event.preventDefault()
+  panel.value?.focus({ preventScroll: true })
+  // Keep capture on the stationary list while Vue moves the keyed form rows.
+  host.setPointerCapture(event.pointerId)
+  drag.value = { source, pointer: event.pointerId, host, preview: listItems.value }
+}
+function previewSort(event: PointerEvent): void {
+  const current = drag.value
+  if (!current || event.pointerId !== current.pointer) return
+  const hit = current.host.ownerDocument.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-validation-item]')
+  const target = hit?.dataset.validationItem
+  if (!hit || !current.host.contains(hit) || !target || current.source === target) return
+  drag.value = { ...current, preview: reorderValidationListItems(current.preview, current.source, target) }
+}
+function finishSort(event: PointerEvent): void {
+  const current = drag.value
+  if (!current || current.pointer !== event.pointerId) return
+  cancelSort()
+  if (current.host === listEditor.value && props.context.isCurrent() && current.preview !== listItems.value) updateItems(current.preview)
+  void nextTick(() => {
+    if (current.host !== listEditor.value || !props.context.isCurrent()) return
+    const row = Array.from(current.host.querySelectorAll<HTMLElement>('[data-validation-item]'))
+      .find(element => element.dataset.validationItem === current.source)
+    row?.querySelector<HTMLElement>('.validation-drag')?.focus({ preventScroll: true })
+  })
+}
 function updateItems(items: ValidationListItem[]): void {
   if (disabled.value || composing.value) return
   syncingList = true
@@ -232,11 +274,12 @@ function setReferenceColor(index: number, value: unknown): void {
 }
 function keydown(event: KeyboardEvent): void {
   if (composing.value || event.isComposing || event.keyCode === 229) { event.stopPropagation(); return }
+  if (drag.value && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelSort(); return }
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!busy.value) props.context.setOpen(false) }
 }
 
 async function apply(): Promise<void> {
-  if (disabled.value || composing.value || !props.context.isCurrent()) return
+  if (drag.value || disabled.value || composing.value || !props.context.isCurrent()) return
   const owner = props.context
   message.value = ''
   busy.value = true
@@ -361,7 +404,7 @@ function columnLabel(index: number): string {
 </script>
 
 <template>
-  <aside v-if="open" ref="panel" class="validation-sidebar" :aria-label="t('sheet.validation.title', '数据验证')" :data-ribbon-editor-owner="context.inputOwner"
+  <aside v-if="open" ref="panel" tabindex="-1" class="validation-sidebar" :aria-label="t('sheet.validation.title', '数据验证')" :data-ribbon-editor-owner="context.inputOwner"
     :style="{ '--dv-border': token.colorBorderSecondary, '--dv-text': token.colorText, '--dv-secondary': token.colorTextSecondary, '--dv-surface': token.colorBgContainer, '--dv-hover': token.colorFillTertiary, '--dv-active': token.colorPrimaryBorder, '--dv-error': token.colorError }"
     @keydown.capture="keydown" @compositionstart.capture="composition(true)" @compositionend.capture="composition(false)">
     <header class="validation-header">
@@ -432,9 +475,14 @@ function columnLabel(index: number): string {
           <Button v-if="listMode === 'reference'" data-pick-target="list" :type="rangeSelectionTarget === 'list' ? 'primary' : 'text'" size="small" :aria-label="t('sheet.validation.select-range', '从画布选择区域')" :aria-pressed="rangeSelectionTarget === 'list'" @click="requestRangeSelection('list')"><MousePointer2 :size="15" /></Button>
         </div>
       </FormItem>
-      <div v-if="isList && listMode === 'inline'" class="validation-list-editor">
-        <FormItem v-for="(item, index) in listItems" :key="item.id" :label="`${t('sheet.validation.list.item', '列表项')} ${index + 1}`">
-          <div class="validation-list-item">
+      <div v-if="isList && listMode === 'inline'" ref="listEditor" class="validation-list-editor"
+        @pointermove="previewSort" @pointerup="finishSort" @pointercancel="cancelSort" @lostpointercapture="cancelSort">
+        <FormItem v-for="(item, index) in displayedList" :key="item.id" :label="`${t('sheet.validation.list.item', '列表项')} ${index + 1}`">
+          <div class="validation-list-item" :class="{ 'is-moving': drag?.source === item.id }" :data-validation-item="item.id">
+            <Button type="text" size="small" class="validation-drag" :disabled="disabled || composing || listItems.length < 2"
+              :aria-label="`${t('sheet.validation.list.drag', '拖动列表项')} ${index + 1}`" @pointerdown="startSort($event, item.id)"
+              @keydown.up.prevent.stop="updateItems(moveValidationListItem(listItems, item.id, -1))"
+              @keydown.down.prevent.stop="updateItems(moveValidationListItem(listItems, item.id, 1))"><GripVertical :size="14" /></Button>
             <ColorPicker :value="sheetOpaqueColorHex(item.color)" value-format="hex" disabled-alpha allow-clear size="small" :get-popup-container="getPopupContainer"
               @update:value="value => updateItem(item.id, item.label, typeof value === 'string' ? value : '')">
               <Button type="text" size="small" :disabled="disabled || composing" :aria-label="`${t('sheet.validation.list.color', '列表项颜色')} ${index + 1}`"><span class="validation-color-swatch" :style="{ background: sheetOpaqueColorHex(item.color) ?? token.colorFillSecondary }" aria-hidden="true" /></Button>
@@ -541,8 +589,11 @@ function columnLabel(index: number): string {
 .validation-options :deep(.ant-collapse-body) { padding-inline: 0; }
 .validation-options-content { display: grid; gap: 10px; }
 .validation-options-content .ant-form-item { margin-bottom: 0; }
-.validation-list-editor { display: grid; gap: 8px; min-width: 0; }
+.validation-list-editor { display: grid; gap: 12px; min-width: 0; }
 .validation-list-item { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.validation-list-item.is-moving { background: var(--dv-hover); outline: 1px solid var(--dv-active); }
+.validation-list-item .validation-drag { cursor: grab; touch-action: none; }
+.validation-list-item.is-moving .validation-drag { cursor: grabbing; }
 .validation-list-item :deep(.ant-input), .validation-list-item :deep(.ant-input-textarea) { flex: 1; min-width: 0; }
 .validation-list-item :deep(.ant-btn) { flex-shrink: 0; padding-inline: 2px; }
 .validation-color-swatch { display: inline-block; width: 16px; height: 16px; border: 1px solid var(--dv-border); border-radius: 3px; }

@@ -1,3 +1,4 @@
+import { documentTableSplitContents } from '../model/document-table-merge-origin'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostForId, documentEditingBlockHost, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -41,6 +42,8 @@ export interface DocumentContentControlBindingOriginTextEdit {
   /** Exact cell identity and semantic value keep structural delimiters out of temporary scalars. */
   tableCell?: {
     tableId: string
+    /** Row-major slot within a compact local merge, if editing only that slot. */
+    slotIndex?: number
     cellId: string
     row: number
     column: number
@@ -131,7 +134,7 @@ function absolutePoint(model: DocumentModel, point: DocumentPoint): number | und
 
 interface OriginTextEdit {
   start: number; end: number; text: string; source: string; destination: string
-  cell?: { tableId: string; cellId: string; order: number; value: string; blockIds: Set<string> }
+  cell?: { tableId: string; cellId: string; order: number; slotIndex?: number; value: string; blockIds: Set<string> }
 }
 
 function plannedOriginTextEdits(before: DocumentModel, after: DocumentModel,
@@ -144,7 +147,10 @@ function plannedOriginTextEdits(before: DocumentModel, after: DocumentModel,
   const paragraphs = documentTextFieldParagraphs(sourceModel), source = paragraphs.map(paragraph => paragraph.text).join('\n')
   const destination = documentTextFieldParagraphs(destinationModel).map(paragraph => paragraph.text).join('\n')
   const origins = options.originTextEdits.some(edit => edit.tableCell) ? documentTableTextOriginCells(sourceModel, paragraphs) : []
-  const lastEmptyOrder = options.originTextEdits.reduce((maximum, edit) => Math.max(maximum, edit.tableCell?.order ?? -1), -1)
+  const lastEmpty = options.originTextEdits.reduce<DocumentContentControlBindingOriginTextEdit['tableCell']>((last, edit) => {
+    const cell = edit.tableCell
+    return cell && (!last || cell.order > last.order || cell.order === last.order && (cell.slotIndex ?? 0) > (last.slotIndex ?? 0)) ? cell : last
+  }, undefined)
   const edits = options.originTextEdits.map(edit => {
     if (!Number.isSafeInteger(edit.startOffset) || !Number.isSafeInteger(edit.endOffset) || edit.startOffset < 0
       || edit.endOffset < edit.startOffset || typeof edit.text !== 'string'
@@ -160,28 +166,48 @@ function plannedOriginTextEdits(before: DocumentModel, after: DocumentModel,
       const sourceBlock = findDocumentBlock(sourceModel, recorded.tableId), targetBlock = findDocumentBlock(destinationModel, recorded.tableId)
       const sourceTable = sourceBlock && tableForBlock(sourceBlock), targetTable = targetBlock && tableForBlock(targetBlock)
       if (!sourceTable || !targetTable) throw new RangeError('绑定源单元格的表格不存在。')
-      const owner = documentTableGrid(sourceTable).cellAt(recorded.row, recorded.column), target = documentTableGrid(targetTable).cellAt(recorded.row, recorded.column)
+      const sourceGrid = documentTableGrid(sourceTable), destinationGrid = documentTableGrid(targetTable)
+      const owner = sourceGrid.cellAt(recorded.row, recorded.column), target = destinationGrid.cellAt(recorded.row, recorded.column)
       const origin = owner && origins.find(origin => origin.tableId === recorded.tableId && origin.cell === owner.cell)
       if (!owner || owner.cell.id !== recorded.cellId || owner.row !== recorded.row || owner.column !== recorded.column
         || !target || target.cell.id !== recorded.cellId || target.row !== recorded.row || target.column !== recorded.column
         || !origin || origin.order !== recorded.order) throw new RangeError('绑定源单元格的原始身份或结构顺序不一致。')
-      const inputIds = new Set(documentTextFieldParagraphs({ blocks: documentTableCellBlocks(owner.cell) }).map(paragraph => paragraph.block.id))
+      let inputBlocks = documentTableCellBlocks(owner.cell), outputBlocks = documentTableCellBlocks(target.cell)
+      let paragraphIndex = origin.paragraphIndex
+      const slot = recorded.slotIndex
+      if (slot !== undefined) {
+        if (!Number.isSafeInteger(slot) || slot < 0) throw new RangeError('绑定源合并格位置无效。')
+        const original = documentTableSplitContents(sourceGrid, owner), candidate = documentTableSplitContents(destinationGrid, target)
+        const from = original?.[slot], to = candidate?.[slot]
+        if (!original || !from || !to || from.id !== to.id || owner.colSpan !== target.colSpan || owner.rowSpan !== target.rowSpan) {
+          throw new RangeError('绑定源合并格的原始位置与候选内容不一致。')
+        }
+        inputBlocks = from.blocks
+        outputBlocks = to.blocks
+        paragraphIndex += documentTextFieldParagraphs({ blocks: original.slice(0, slot).flatMap(part => part.blocks) }).length
+      }
+      const inputIds = new Set(documentTextFieldParagraphs({ blocks: inputBlocks }).map(paragraph => paragraph.block.id))
       const inputs = paragraphs.filter(paragraph => inputIds.has(paragraph.block.id)), first = inputs[0], last = inputs.at(-1)
-      const value = recorded.value.replace(/\r\n?/g, '\n'), outputs = documentTextFieldParagraphs({ blocks: documentTableCellBlocks(target.cell) })
+      const value = recorded.value.replace(/\r\n?/g, '\n'), outputs = documentTextFieldParagraphs({ blocks: outputBlocks })
       if (outputs.map(paragraph => paragraph.text).join('\n') !== value || outputs.length !== value.split('\n').length) throw new RangeError('绑定源单元格的实际值与候选内容不一致。')
-      const following = paragraphs[origin.paragraphIndex], previous = paragraphs.at(-1), start = first?.absoluteStart ?? following?.absoluteStart ?? previous?.absoluteEnd ?? 0
+      const following = paragraphs[paragraphIndex], previous = paragraphs.at(-1), start = first?.absoluteStart ?? following?.absoluteStart ?? previous?.absoluteEnd ?? 0
       const end = last?.absoluteEnd ?? start, text = first && last ? value : following ? value + '\n' : previous ? '\n' + value
-        : value + (recorded.order === lastEmptyOrder ? '' : '\n')
+        : value + (recorded === lastEmpty ? '' : '\n')
       if (edit.startOffset !== start || edit.endOffset !== end || normalized !== text) throw new RangeError('绑定源单元格的文字坐标或分隔符计划不一致。')
-      cell = { tableId: recorded.tableId, cellId: recorded.cellId, order: recorded.order, value, blockIds: inputIds }
+      cell = { tableId: recorded.tableId, cellId: recorded.cellId, order: recorded.order, slotIndex: slot, value, blockIds: inputIds }
     }
     return { start: edit.startOffset, end: edit.endOffset, text: normalized, source, destination, ...(cell ? { cell } : {}) }
-  }).sort((left, right) => right.start - left.start || right.end - left.end || (right.cell?.order ?? -1) - (left.cell?.order ?? -1))
+  }).sort((left, right) => right.start - left.start || right.end - left.end || (right.cell?.order ?? -1) - (left.cell?.order ?? -1)
+    || (right.cell?.slotIndex ?? -1) - (left.cell?.slotIndex ?? -1))
   let expected = source, following: OriginTextEdit | undefined
   for (const edit of edits) {
-    if (following && (edit.end > following.start || edit.start === following.start && (edit.start !== edit.end
-      || !edit.cell || !following.cell || edit.cell.order >= following.cell.order
-      || edit.cell.tableId === following.cell.tableId && edit.cell.cellId === following.cell.cellId))) throw new RangeError('绑定源编辑范围重叠。')
+    if (following && edit.end > following.start) throw new RangeError('绑定源编辑范围重叠。')
+    if (following && edit.start === following.start) {
+      const a = edit.cell, b = following.cell
+      const sameOwner = a && b && a.tableId === b.tableId && a.cellId === b.cellId
+      const ordered = a && b && (sameOwner ? a.slotIndex !== undefined && b.slotIndex !== undefined && a.slotIndex < b.slotIndex : a.order < b.order)
+      if (edit.start !== edit.end || !ordered) throw new RangeError('绑定源编辑范围重叠。')
+    }
     expected = expected.slice(0, edit.start) + edit.text + expected.slice(edit.end)
     following = edit
   }

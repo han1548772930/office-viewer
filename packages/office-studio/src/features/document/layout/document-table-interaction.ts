@@ -1,5 +1,4 @@
 import { sameDocumentBlockHost } from '../model/document-block-host'
-import { sameDocumentBlockHost } from '../model/document-block-host'
 import type { DocumentModel } from '../../../domain/model'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../model/document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../model/document-table-grid'
@@ -248,7 +247,8 @@ export function documentTableAxisSelection(model: DocumentModel, tableId: string
 }
 
 /** A context click over a selected cell keeps the structural selection even
- * if the exact pointer position also resolves to text, a formula or a link. */
+ * if the exact pointer position also resolves to text, a formula or a link.
+ * A merged hit uses its owner, even when the pointer is over a covered slot. */
 export function documentTableContextContains(view: DocumentTableViewSelection | undefined, hit: DocumentTableHit) {
   if (!view || view.tableId !== hit.fragment.tableId) return false
   const { row, columnIndex } = hit.cell, { startRow, endRow, startColumn, endColumn } = view.range

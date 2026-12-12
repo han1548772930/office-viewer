@@ -405,7 +405,43 @@ test('PDF thumbnail scrolling, selection, center scrolling and zoom preserve the
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(11)
 })
 
-test('PDF single-page zoom keeps the vertical and horizontal reading point without content history', async ({ page }) => {
+test('PDF continuous editor changes the active thumbnail by visible area without oscillating at a page boundary', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const viewport = workbench.locator('.pdf-viewport')
+  const revision = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    for (let i = 1; i < 8; i++) pdf.insertPage(i)
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 200 })
+    return pdf.getRevision()
+  })
+  const active = workbench.locator('[data-pdf-page-thumbnail-active="true"]')
+  const gap = await viewport.evaluate(element => {
+    const rows = element.querySelectorAll<HTMLElement>('.pdf-page-layout')
+    const end = rows[0]!.offsetTop + rows[0]!.getBoundingClientRect().height
+    const start = rows[1]!.offsetTop
+    return { distance: start - end, middle: (start + end - element.clientHeight) / 2 }
+  })
+  expect(gap.distance).toBeCloseTo(24, 0)
+  const slide = async (fraction: number) => viewport.evaluate(async (element, { middle, fraction }) => {
+    element.scrollTop = middle + element.clientHeight * fraction
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  }, { middle: gap.middle, fraction })
+  await slide(.01)
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 1 页，共 8 页')
+  await slide(.08)
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 2 页，共 8 页')
+  await slide(-.01)
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 2 页，共 8 页')
+  await viewport.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 8 页，共 8 页')
+  await expect(active).toBeInViewport()
+  await expect(active).toHaveAccessibleName('第 8 页')
+  await workbench.getByRole('slider', { name: 'PDF 缩放' }).press('ArrowLeft')
+  await expect(active).toHaveAccessibleName('第 8 页')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
+})
+
+test('PDF single-page toolbar zoom scales offsets from the page origin without content history', async ({ page }) => {
   const workbench = await openPdf(page)
   const viewport = workbench.locator('.pdf-viewport')
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
@@ -414,9 +450,8 @@ test('PDF single-page zoom keeps the vertical and horizontal reading point witho
     studio.executeCommandSync('pdf.ui.set-zoom', { unitId, zoom: 150 })
   })
   const reading = () => viewport.evaluate(element => {
-    const paper = element.querySelector<HTMLElement>('.pdf-page-canvas')!, rect = paper.getBoundingClientRect(), view = element.getBoundingClientRect()
-    return { x: (view.left + element.clientLeft + element.clientWidth / 2 - rect.left) / rect.width,
-      y: (view.top + element.clientTop + Math.min(64, element.clientHeight / 3) - rect.top) / rect.height }
+    const paper = element.querySelector<HTMLElement>('.pdf-page-canvas')!.getBoundingClientRect()
+    return { x: element.scrollLeft / paper.width, y: element.scrollTop / paper.height }
   })
   await viewport.evaluate(element => { element.scrollTop = 200; element.scrollLeft = 100 })
   const before = await reading()

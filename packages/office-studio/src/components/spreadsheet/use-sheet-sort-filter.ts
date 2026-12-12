@@ -1,3 +1,4 @@
+import { provideSheetTableFilterAnchor } from './use-sheet-table-filter-anchor.ts'
 import { computed, nextTick, onBeforeUnmount, shallowRef, watch, type Ref } from 'vue'
 import { FOffice } from '../../api/facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -61,6 +62,7 @@ export interface SheetQuickSortRangeRequest {
 
 /** Owns UI requests and cancellation only; all content uses the registered Studio commands. */
 export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOptions) {
+  const tableAnchor = provideSheetTableFilterAnchor()
   const pending = shallowRef<SheetSortFilterOwner>()
   const quickSortRequest = shallowRef<SheetQuickSortRangeRequest>()
   let quickSortOwner: SheetSortFilterOwner | undefined
@@ -170,6 +172,7 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
     if (open) return
     const owner = pending.value
     pending.value = undefined
+    tableAnchor.value = undefined
     options.tableId.value = undefined
     if (owner) void nextTick(() => { if (!options.open.value && current(owner)) options.focus() })
   }, { flush: 'sync' })
@@ -214,6 +217,8 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       const selectedColumn = state.primary?.column
       const owner = capture(range ? { range, tableId: table?.id, primary: { row: range.startRow,
         column: column ?? (selectedColumn !== undefined && selectedColumn >= range.startCol && selectedColumn <= range.endCol ? selectedColumn : range.startCol) } } : undefined)
+      tableAnchor.value = table && tableId && mode === 'filter' && column !== undefined
+        ? { unitId: owner.unitId, sheetId: owner.sheetId, tableId, row: table.range.startRow, column } : undefined
       options.mode.value = mode; options.sourceRange.value = dataPanelAddress(owner.sourceRange)
       options.tableId.value = owner.tableId
       options.sourcePrimary.value = { ...owner.primary }; pending.value = owner; options.open.value = true

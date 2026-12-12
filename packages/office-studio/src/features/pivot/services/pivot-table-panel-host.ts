@@ -1,3 +1,4 @@
+import { SLICER_PUBLIC_COMMANDS } from '../../slicer/slicer-public-info.ts'
 import { FOffice, type ChartComputationReadOptions } from '../../../api/facade.ts'
 import type { OfficeStudio } from '../../../api/office-studio.ts'
 import type { ApiEventMap } from '../../../api/events.ts'
@@ -256,7 +257,10 @@ export function capturePivotTablePanelOwner(context: PivotTablePanelHostContext)
       const assertCommandCurrent = () => { assertCurrent(); if (!uiCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '透视面板命令会话已更改') }
       assertCommandCurrent()
       const input = clonePivotCommandInput(raw.input)
-      if (input.unitId !== unitId || input.hostSheetId !== undefined && input.hostSheetId !== sheetId) {
+      const insert = raw.id === SLICER_PUBLIC_COMMANDS.insert || raw.id === SLICER_PUBLIC_COMMANDS.insertTimeline
+      const crossSheetInsert = insert && 'workbenchSheetId' in input && input.workbenchSheetId === sheetId
+        && !!input.hostSheetId && getWorkbook().sheets.some(sheet => sheet.id === input.hostSheetId)
+      if (input.unitId !== unitId || input.hostSheetId !== undefined && input.hostSheetId !== sheetId && !crossSheetInsert) {
         throw new TypeError('透视表命令宿主身份不一致。')
       }
       const controller = new AbortController(), incoming = raw.input.signal
@@ -291,7 +295,7 @@ export function capturePivotTablePanelOwner(context: PivotTablePanelHostContext)
             })
             const prepareSlicer = studio.events.addEvent('BeforeSlicerChange', event => {
               if (!dispatching || !slicerCommand || event.unitId !== unitId || event.commandId !== command.id
-                || event.hostSheetId !== sheetId || event.slicerId !== slicerCommand.input.slicerId) return
+                || event.hostSheetId !== (input.hostSheetId ?? sheetId) || event.slicerId !== slicerCommand.input.slicerId) return
               slicerEvent = event
               dispatching = false
               if (!current() || !uiCurrent()) {

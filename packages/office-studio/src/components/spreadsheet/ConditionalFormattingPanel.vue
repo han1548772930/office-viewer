@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Select, Tooltip } from 'antdv-next'
 import { ArrowDown, ArrowLeft, ArrowUp, Grid2X2, GripVertical, Plus, Trash2, X } from 'lucide-vue-next'
 import type { CellRange, SheetConditionalFormatFormulaAnchor, SheetConditionalFormatRule, SheetConditionalFormatType, SheetConditionalFormatValueConfig } from '../../domain/model.ts'
@@ -11,6 +11,8 @@ import { assertSheetConditionalFormatRuleSnapshot, type SheetConditionalFormatSu
 import { QUICK_CONDITIONAL_DATA_BAR, type ConditionalFormatPanelInitialType } from '../../features/conditional-formatting/quick-conditional-formatting.ts'
 import { conditionalIconPresets } from '../../features/conditional-formatting/conditional-icon-presets.ts'
 import { conditionalIconSequence, createConditionalIconConfig, validateConditionalIconConfig, validateConditionalThreshold } from '../../features/conditional-formatting/icon-set-config.ts';
+import SheetConditionalFormulaInput from './SheetConditionalFormulaInput.vue'
+import type { ConditionalOperandSession } from '../../features/sheet-workbench/sheet-conditional-operand.ts'
 import ConditionalIcon from './ConditionalIcon.vue'
 import ConditionalThresholdInput from './ConditionalThresholdInput.vue'
 import SheetConditionalRangeSelector from './SheetConditionalRangeSelector.vue'
@@ -80,8 +82,23 @@ const scopedRules = computed(() => conditionalFormatRuleListForScope(localRules.
 const visibleRules = computed(() => scopedRules.value.filter(rule => props.canEditRule?.(rule) ?? true))
 const editorDisabled = computed(() => Boolean(props.disabled || draftId.value !== null
   && !localRules.value.some(rule => rule.id === draftId.value && (props.canEditRule?.(rule) ?? true))))
+const operandSession = shallowRef<ConditionalOperandSession>()
+function setOperand(session?: ConditionalOperandSession): void {
+  if (session && (!props.open || !editing.value || editorDisabled.value || rangePickerOpen.value || composing.value)) return
+  if (session) rangePickerGeneration.value++
+  operandSession.value = session
+}
+watch([() => props.open, editing, editorDisabled, rangePickerOpen, composing, draftId, ruleType, highlightSubtype], () => {
+  operandSession.value = undefined
+}, { flush: 'sync' })
+const canvasPicking = computed(() => rangePickerOpen.value || Boolean(operandSession.value && props.open && editing.value && !editorDisabled.value && !composing.value))
 const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
   const picker = rangePicker.value, generation = rangePickerGeneration.value
+  const session = operandSession.value
+  if (session && canvasPicking.value && !rangePickerOpen.value) {
+    return { owner: `${controlId}:conditional-operand:${generation}`, guides: session.operand.guides, replacing: session.operand.replacing,
+      canSelect: () => canvasPicking.value && operandSession.value === session && session.current() }
+  }
   if (!props.open || !rangePickerOpen.value || !picker || editorDisabled.value) return undefined
   return { owner: `${controlId}:conditional-range:${generation}`, guides: picker.guides, replacing: picker.activeRow,
     canSelect: () => props.open && rangePickerOpen.value && rangePickerGeneration.value === generation && !editorDisabled.value && !picker.composing }
@@ -385,7 +402,7 @@ function panelKeydown(event: KeyboardEvent): void {
   event.stopPropagation()
   if (event.key !== 'Escape' || event.defaultPrevented) return
   event.preventDefault()
-  if (rangePickerOpen.value) cancelRangePick()
+  if (canvasPicking.value) cancelRangePick()
   else closePanel()
 }
 
@@ -395,6 +412,7 @@ function openRangePick(): void {
   rangePickerOpen.value = true
 }
 function cancelRangePick(): void {
+  if (operandSession.value) { setOperand(); return }
   if (!rangePicker.value?.composing) rangePickerOpen.value = false
 }
 function acceptPickedRange(value: string): void {
@@ -405,6 +423,7 @@ function acceptPickedRange(value: string): void {
 function pickRange(owner: string, range: GridRange, append = false): void {
   const pick = rangeCanvas.value
   if (!pick || pick.owner !== owner || pick.canSelect?.(range) === false) return
+  if (operandSession.value) { operandSession.value.accept(range); return }
   rangePicker.value?.pickRange({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }, append)
 }
 function afterRangePickerClose(): void {
@@ -414,7 +433,7 @@ function afterRangePickerClose(): void {
     }
   })
 }
-defineExpose({ rangePickerOpen, rangeCanvas, pickRange, cancelRangePick })
+defineExpose({ rangePickerOpen: canvasPicking, rangeCanvas, pickRange, cancelRangePick })
 watch([() => props.open, () => props.disabled, composing, ruleListScope], () => {
   if (!props.open || actionsDisabled.value) clearDrag()
   hoveredId.value = ''; focusedId.value = ''
@@ -545,18 +564,23 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
         <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'text'" label="文本条件"><Select v-model:value="operator" aria-label="文本条件" :options="[{value:'containsText',label:'包含'},{value:'notContainsText',label:'不包含'},{value:'beginsWith',label:'开头为'},{value:'endsWith',label:'结尾为'},{value:'equal',label:'等于'},{value:'notEqual',label:'不等于'},{value:'containsBlanks',label:'包含空白'},{value:'notContainsBlanks',label:'不包含空白'},{value:'containsErrors',label:'包含错误'},{value:'notContainsErrors',label:'不包含错误'}]" /></FormItem>
         <FormItem v-if="ruleType === 'top10'" label="排名类型"><Select v-model:value="operator" :options="[{value:'isNotBottom',label:'前几项'},{value:'isBottom',label:'后几项'},{value:'greaterThanAverage',label:'高于平均值'},{value:'greaterThanOrEqualAverage',label:'高于或等于平均值'},{value:'lessThanAverage',label:'低于平均值'},{value:'lessThanOrEqualAverage',label:'低于或等于平均值'},{value:'equalAverage',label:'等于平均值'},{value:'notEqualAverage',label:'不等于平均值'}]" /></FormItem>
         <div v-if="typeNeedsValue || ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" class="conditional-values">
-          <FormItem :label="formulaLabel"><Select v-if="ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" v-model:value="operator" :aria-label="formulaLabel" :options="[{value:'yesterday',label:'昨天'},{value:'today',label:'今天'},{value:'tomorrow',label:'明天'},{value:'last7Days',label:'最近 7 天'},{value:'lastWeek',label:'上周'},{value:'thisWeek',label:'本周'},{value:'nextWeek',label:'下周'},{value:'lastMonth',label:'上月'},{value:'thisMonth',label:'本月'},{value:'nextMonth',label:'下月'}]" /><Input v-else v-model:value="formula1" :aria-label="formulaLabel" /></FormItem>
-          <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'number' && needsSecondValue" :label="t('conditional.second-value-formula', '第二个数值或公式')"><Input v-model:value="formula2" :aria-label="t('conditional.second-value-formula', '第二个数值或公式')" /></FormItem>
+          <FormItem :label="formulaLabel"><Select v-if="ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" v-model:value="operator" :aria-label="formulaLabel" :options="[{value:'yesterday',label:'昨天'},{value:'today',label:'今天'},{value:'tomorrow',label:'明天'},{value:'last7Days',label:'最近 7 天'},{value:'lastWeek',label:'上周'},{value:'thisWeek',label:'本周'},{value:'nextWeek',label:'下周'},{value:'lastMonth',label:'上月'},{value:'thisMonth',label:'本月'},{value:'nextMonth',label:'下月'}]" />
+            <SheetConditionalFormulaInput v-else-if="ruleType === 'expression' || highlightSubtype === 'number'" v-model:value="formula1"
+              :label="formulaLabel" :disabled="editorDisabled || rangePickerOpen" @operand="setOperand" />
+            <Input v-else v-model:value="formula1" :aria-label="formulaLabel" /></FormItem>
+          <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'number' && needsSecondValue" :label="t('conditional.second-value-formula', '第二个数值或公式')">
+            <SheetConditionalFormulaInput v-model:value="formula2" :label="t('conditional.second-value-formula', '第二个数值或公式')"
+              :disabled="editorDisabled || rangePickerOpen" @operand="setOperand" /></FormItem>
         </div>
         <div v-if="ruleType === 'top10' && (operator === 'isNotBottom' || operator === 'isBottom')" class="conditional-values"><FormItem label="项数"><InputNumber v-model:value="rank" :min="1" :max="1000" /></FormItem><FormItem :label="null"><Checkbox v-model:checked="rankPercent">百分比</Checkbox></FormItem></div>
         <FormItem v-if="ruleType === 'top10' && ['greaterThanAverage', 'greaterThanOrEqualAverage', 'lessThanAverage', 'lessThanOrEqualAverage'].includes(operator)" label="标准差倍数" help="0 表示直接比较平均值；1、2、3 表示偏离平均值相应倍数的总体标准差。"><InputNumber v-model:value="standardDeviations" :min="0" :max="4294967295" :precision="0" /></FormItem>
         <div v-if="ruleType === 'dataBar' || ruleType === 'colorScale'" class="conditional-rule-editor">
-          <ConditionalThresholdInput v-model:value="minimum" :disabled="editorDisabled" boundary="min" :automatic="ruleType === 'dataBar'" label="最小值" />
+          <ConditionalThresholdInput @operand="setOperand" v-model:value="minimum" :disabled="editorDisabled" boundary="min" :automatic="ruleType === 'dataBar'" label="最小值" />
           <template v-if="ruleType === 'colorScale'">
             <Checkbox v-model:checked="useMidpoint">使用中间值</Checkbox>
-            <ConditionalThresholdInput v-if="useMidpoint" v-model:value="midpoint" :disabled="editorDisabled" label="中间值" />
+            <ConditionalThresholdInput @operand="setOperand" v-if="useMidpoint" v-model:value="midpoint" :disabled="editorDisabled" label="中间值" />
           </template>
-          <ConditionalThresholdInput v-model:value="maximum" :disabled="editorDisabled" boundary="max" :automatic="ruleType === 'dataBar'" label="最大值" />
+          <ConditionalThresholdInput @operand="setOperand" v-model:value="maximum" :disabled="editorDisabled" boundary="max" :automatic="ruleType === 'dataBar'" label="最大值" />
           <div v-if="ruleType === 'dataBar'" class="conditional-colors"><FormItem label="正值颜色"><ColorPicker v-model:value="positiveColor" value-format="hex" /></FormItem><FormItem label="负值颜色"><ColorPicker v-model:value="negativeColor" value-format="hex" /></FormItem></div>
           <template v-if="ruleType === 'dataBar'"><FormItem :label="null"><Checkbox v-model:checked="isGradient">渐变填充</Checkbox></FormItem><FormItem :label="null"><Checkbox v-model:checked="showValue">显示数值</Checkbox></FormItem></template>
           <div v-else class="conditional-colors"><FormItem label="最小值颜色"><ColorPicker v-model:value="minimumColor" value-format="hex" /></FormItem><FormItem v-if="useMidpoint" label="中间值颜色"><ColorPicker v-model:value="midpointColor" value-format="hex" /></FormItem><FormItem label="最大值颜色"><ColorPicker v-model:value="maximumColor" value-format="hex" /></FormItem></div>
@@ -567,7 +591,7 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
           <div v-for="(threshold, index) in iconThresholds" :key="index" class="conditional-icon-threshold">
             <FormItem :label="`图标 ${index + 1}`"><Select :value="`${threshold.iconType}:${threshold.iconId}`" :options="individualIconOptions" @update:value="changeIndividualIcon(threshold, $event)" /></FormItem>
             <FormItem v-if="index < iconThresholds.length - 1" label="比较"><Select v-model:value="threshold.operator" :options="[{value:'greaterThanOrEqual',label:'大于或等于'},{value:'greaterThan',label:'大于'}]" /></FormItem>
-            <ConditionalThresholdInput v-if="index < iconThresholds.length - 1" v-model:value="threshold.value" :disabled="editorDisabled" :label="`阈值 ${index + 1}`" />
+            <ConditionalThresholdInput @operand="setOperand" v-if="index < iconThresholds.length - 1" v-model:value="threshold.value" :disabled="editorDisabled" :label="`阈值 ${index + 1}`" />
             <span v-else class="conditional-hint">其余值使用此图标。</span>
           </div>
           <FormItem :label="null"><Checkbox v-model:checked="showValue">显示数值</Checkbox></FormItem><FormItem :label="null"><Checkbox v-model:checked="reverseIcons">反转图标顺序</Checkbox></FormItem>

@@ -109,7 +109,7 @@ export type { PdfFormAction, PdfFormSubmissionDiagnosticCode, PdfFormSubmissionF
   PdfFormSubmissionRequest, PdfFormSubmissionResult, PdfFormSubmissionService } from './features/pdf/pdf-form-submission.ts'
 export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browser-form-submission.ts'
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from './api/pdf-facade.ts'
-export type { PdfAnnotationTransformPreview, PdfContentObjectTransformPreview } from './api/pdf-facade.ts'
+export type { PdfAnnotationTransformPreview, PdfContentObjectTransformPreview, PdfLinkTransformPreview } from './api/pdf-facade.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from './api/pdf-facade.ts'
 export { PDF_CONTENT_IMAGE_FORMATS } from './features/pdf/pdf-content-object-model.ts'
 export { PDF_IMAGE_FILE_ACCEPT, PDF_IMAGE_MIME_TYPES } from './features/pdf/pdf-image-bytes.ts'

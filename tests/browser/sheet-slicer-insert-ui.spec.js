@@ -44,7 +44,8 @@ for (const variant of ['classic', 'grid']) test(`${variant} derives source-speci
   await (await dataButton(page, '时间线')).click()
   const dialog = page.getByRole('dialog', { name: '插入时间线', exact: true })
   await expect(dialog).toBeVisible()
-  await expect(dialog.locator('.ant-select').filter({ has: page.getByRole('combobox', { name: '切片器来源', exact: true }) })).toContainText('Owned chart')
+  await expect(dialog.getByRole('combobox', { name: '切片器来源' })).toHaveCount(0)
+  await expect(dialog.locator('.ant-select')).toContainText('Date')
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
   assert.equal((await call(page, 'state')).history.undo, before.history.undo)
 })
@@ -63,6 +64,7 @@ test('pivot source insertion accepts a value source field and commits one histor
   await expect.poll(() => call(page, 'history').then(value => value.undo)).toBe(before.history.undo + 1)
   const after = await call(page, 'state'), added = after.model.slicers.filter(item => !before.model.slicers.some(old => old.id === item.id))
   assert.equal(added.length, 1); assert.equal(added[0].sourceFieldId, '2')
+  await expect.poll(async () => (await call(page, 'state')).selection).toEqual([{ kind: 'slicer', id: added[0].id }])
   assert.equal(after.commands.filter(command => command.id === 'sheet.command.insert-slicer').length, 1)
   const native = await page.evaluate(async ({ id, writeContext, parserURL }) => {
     const writer = await import('/wasm-writer/office_writer.js')
@@ -125,7 +127,53 @@ test('timeline insertion can be dragged to the viewport edge without changing th
   await page.mouse.move(0, 0, { steps: 8 }); await page.mouse.up()
   await expect.poll(async () => Math.round((await panel.boundingBox()).x)).toBe(0)
   await expect.poll(async () => Math.round((await panel.boundingBox()).y)).toBe(0)
-  await expect(panel.locator('.ant-select').first()).toContainText('Owned chart')
+  await expect(panel.locator('.ant-select')).toContainText('Date')
   await panel.getByRole('button', { name: '取消', exact: true }).click()
   assert.equal((await call(page, 'state')).history.undo, before.history.undo)
+})
+
+test('explicit linked chart expands mixed controls and keeps the selected timeline after rejection', async ({ page }) => {
+  await call(page, 'selectRange', 'A1')
+  const before = await call(page, 'state'), target = { kind: 'pivotChart', pivotChartId: 'linked-chart' }
+  assert.equal(await call(page, 'openPicker', target, [false, 'throw', true]), true)
+  const dialog = page.getByRole('dialog', { name: '插入切片器', exact: true })
+  await chooseAntSelect(page, dialog.getByRole('combobox', { name: '字段', exact: true }), 'Date — 时间线')
+  const confirm = dialog.getByRole('button', { name: '确定', exact: true })
+  for (const message of ['未能插入，请重新确认。', '拒绝此次插入']) {
+    await confirm.click()
+    await expect(dialog.getByText(message, { exact: true })).toBeVisible()
+    await expect(dialog.locator('.ant-select')).toContainText('Date — 时间线')
+  }
+  await confirm.click()
+  await expect(dialog).not.toBeVisible()
+  const selection = { name: 'Date', fieldId: '1', control: 'timeline', target: {
+    unitId: before.model.id, subUnitId: 'reports', kind: 'pivotTable', pivotTableId: 'primary-report',
+  } }
+  assert.deepEqual(await call(page, 'confirmations'), [selection, selection, selection])
+  const after = await call(page, 'state')
+  assert.deepEqual(after.history, before.history)
+  assert.deepEqual(after.model.slicers, before.model.slicers)
+  await call(page, 'lockPicker', 'sheet.operation.open-timeline')
+  assert.equal(await call(page, 'openPicker', target, [true], 'timeline'), false)
+  await call(page, 'lockPicker')
+  assert.equal(await call(page, 'openPicker', target, [true], 'timeline'), true)
+  await page.getByRole('dialog', { name: '插入时间线' }).getByRole('button', { name: '取消', exact: true }).click()
+  assert.equal((await call(page, 'confirmations')).length, 3)
+})
+
+test('a cross-sheet explicit table insertion targets the source and keeps the original active sheet', async ({ page }) => {
+  await call(page, 'switchSheet', 'source')
+  const before = await call(page, 'state'), target = { kind: 'table', tableId: 'connection-table' }
+  assert.equal(await call(page, 'openPicker', target, null, 'timeline'), false)
+  assert.equal(await call(page, 'openPicker', target, null, 'slicer'), true)
+  const dialog = page.getByRole('dialog', { name: '插入切片器', exact: true })
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  const after = await call(page, 'state')
+  const added = after.model.slicers.filter(item => !before.model.slicers.some(old => old.id === item.id))
+  assert.equal(added.length, 1)
+  assert.equal(added[0].hostSheetId, 'reports')
+  assert.equal(added[0].tableId, target.tableId)
+  assert.equal(after.model.activeSheetId, 'source')
+  assert.equal(after.history.undo, before.history.undo + 1)
 })

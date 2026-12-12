@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { documentTableCheckboxChecked } from '../../features/document/model/document-table-style'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Checkbox, ConfigProvider, Popover, Select, Tooltip, theme } from 'antdv-next'
 import { ChevronDown, Grid2X2, GripHorizontal, GripVertical, Merge, PaintBucket, Palette, Plus, Split, Trash2, Type } from 'lucide-vue-next'
@@ -226,11 +227,11 @@ function openHeaderContext(fragment: LayoutTableFragment, axis: 'row' | 'column'
   emit('context-menu', selection, event, fragment)
 }
 function rowCommand(fragment: LayoutTableFragment, row: number, position: 'before' | 'after'): DocumentTableCommand {
-  return { id: 'doc.command.table-insert-row', tableId: fragment.tableId, row, position, range: { startRow: row, endRow: row, startColumn: 0, endColumn: fragment.columnWidths.length - 1 } }
+  return { id: 'doc.command.table-insert-row', tableId: fragment.tableId, count: 1, row, position, range: { startRow: row, endRow: row, startColumn: 0, endColumn: fragment.columnWidths.length - 1 } }
 }
 function columnCommand(fragment: LayoutTableFragment, column: number, position: 'before' | 'after'): DocumentTableCommand {
   const rows = tableGrid.value!.rowCount
-  return { id: 'doc.command.table-insert-column', tableId: fragment.tableId, column, position, range: { startRow: 0, endRow: rows - 1, startColumn: column, endColumn: column } }
+  return { id: 'doc.command.table-insert-column', tableId: fragment.tableId, count: 1, column, position, range: { startRow: 0, endRow: rows - 1, startColumn: column, endColumn: column } }
 }
 function prepareGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment, index?: number) {
   const block = findDocumentBlock(props.model, fragment.tableId), table = block && tableForBlock(block)
@@ -603,7 +604,7 @@ const typedControls = computed(() => !props.storyActive && source.value && table
   const choiceOptions = options.map(option => ({ value: option.id, label: option.label, style: option.color ? { color: option.color } : undefined,
     disabled: !state({ id: 'doc.command.table-set-cell-text', tableId: tableId.value!, range, row: owner.row, column: owner.column, text: option.label, optionId: option.id }).available }))
   return [{ key: `${cell.cellId}:${cell.page}:${cell.y}`, cell, rectangle, text, config, range, option, choiceOptions,
-    checked: /^(?:true|1|yes|checked|☑|✓)$/i.test(text.trim()), command: { id: 'doc.command.table-set-cell-text', tableId: tableId.value!, range, row: owner.row, column: owner.column, text } as DocumentTableCommand }]
+    checked: documentTableCheckboxChecked(text), command: { id: 'doc.command.table-set-cell-text', tableId: tableId.value!, range, row: owner.row, column: owner.column, text } as DocumentTableCommand }]
 }) : [])
 function typedValue(control: typeof typedControls.value[number], value: unknown) {
   if (props.disabled) return

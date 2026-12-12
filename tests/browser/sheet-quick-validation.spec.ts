@@ -129,3 +129,42 @@ for (const [label, showTime] of [['日期', false], ['日期和时间', true]] a
     expect((await state(page)).model.sheets[0].dataValidations![0]).toEqual(rule)
   })
 }
+
+
+test('inline dropdown drag previews locally, Escape cancels and Apply moves the matching colors once', async ({ page }) => {
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio, officeAPI } = await import(path) as RuntimeModule
+    const book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
+    sheet.setDataValidation('A1', { type: 'list', formula1: '["A","B","C"]', formula2: '#ff0000,#00ff00,#0000ff' })
+    studio.setSelections(book.getId(), sheet.getSheetId(), [{ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }])
+    studio.editor.history.clear(book.getId())
+  })
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '数据验证', exact: true }).click()
+  await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
+  const handles = panel.locator('.validation-drag')
+  await expect(handles).toHaveCount(3)
+  const csv = panel.getByRole('textbox', { name: '数据验证列表选项' })
+  for (const cancel of [true, false]) {
+    await handles.last().scrollIntoViewIfNeeded()
+    await handles.first().hover()
+    const box = (await handles.last().boundingBox())!
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(panel.locator('.validation-list-item').last().locator('textarea').first()).toHaveValue('A')
+    if (cancel) await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect(csv).toHaveValue(cancel ? 'A,B,C' : 'B,C,A')
+    expect((await state(page)).undo).toBe(0)
+  }
+  await panel.getByRole('button', { name: /应\s*用/ }).click()
+  await expect.poll(async () => (await state(page)).firstOptions).toEqual(['B', 'C', 'A'])
+  const saved = await state(page)
+  expect(saved.model.sheets[0].dataValidations?.[0]?.formula2).toBe('#00ff00,#0000ff,#ff0000')
+  expect(saved.undo).toBe(1)
+  await navigateHistory(page, '撤销')
+  await expect.poll(async () => (await state(page)).firstOptions).toEqual(['A', 'B', 'C'])
+})

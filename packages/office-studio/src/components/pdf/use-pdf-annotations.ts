@@ -6,6 +6,7 @@ import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { PDF_BUILTIN_STAMPS, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
 import { annotationRgb, isPdfMarker, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
+import { transformPdfAnnotation } from '../../features/pdf/pdf-annotation-transform.ts'
 import { pdfStampBounds, pdfStampDate } from './pdf-stamp-tools.ts'
 
 interface Context { pdf: FPdf; studio: OfficeStudio; userId: string; page: PdfPage; revision: number }
@@ -178,9 +179,12 @@ export function usePdfAnnotations(options: {
   function moveStamp(id: string, bounds: PdfAnnotationBounds, revision: number): boolean {
     const owner = capture(), stamp = selected.value
     if (!owner || revision !== owner.revision || !owns(owner) || stamp?.id !== id || stamp.kind !== 'stamp'
-      || bounds.every((v, i) => v === stamp.bounds[i])) return false
+      || bounds.every((v, i) => v === (stamp.frame?.bounds ?? stamp.bounds)[i])) return false
     try {
-      const changed = owner.pdf.updateAnnotation(owner.page.id, id, { bounds })
+      const { width, height, rotation } = owner.page
+      const patch = stamp.frame ? transformPdfAnnotation(stamp, { ...stamp.frame, bounds },
+        rotation % 180 ? [height, width] : [width, height]) : { bounds }
+      const changed = !!patch.bounds && owner.pdf.updateAnnotation(owner.page.id, id, patch)
       if (changed && sameView(owner) && selectedId.value === id) restoreSoon()
       return changed
     } catch (reason) { options.report(reason); return false }

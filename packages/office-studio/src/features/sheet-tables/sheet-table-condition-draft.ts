@@ -56,3 +56,33 @@ export function sheetTableConditionInfoFromDraft(draft: SheetTableConditionDraft
   }
   return normalizeSheetTableConditionInfo(prepare(draft))
 }
+
+
+export function tableConditionComparison(value: string): string {
+  if (/^q[1-4]$/.test(value)) return 'quarter'
+  if (/^m(?:[1-9]|1[0-2])$/.test(value)) return 'month'
+  return value
+}
+
+export function changeTableConditionComparison(draft: SheetTableConditionDraft, compare: string, now = new Date()): SheetTableConditionDraft {
+  if (draft.type === 'logic' || compare === draft.compare) return { ...draft, compare }
+  const next = { ...draft, compare, first: '', second: '' }
+  if (draft.type === 'date') {
+    if (compare === 'quarter' || compare === 'month') {
+      next.compare = compare === 'quarter' ? 'q1' : 'm1'
+    } else if (!tableConditionDraftIsRelative(next) && !/^[qm]\d+$/.test(compare)) {
+      const pad = (value: number) => String(value).padStart(2, '0')
+      next.first = `${String(now.getFullYear()).padStart(4, '0')}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+      if (compare === 'between' || compare === 'notBetween') next.second = next.first
+    }
+  } else if (draft.type === 'number' && ['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual'].includes(compare)) {
+    next.first = '0'
+  }
+  return next
+}
+
+export function tableNumberInput(text: string): { invalid: boolean; value?: string } {
+  if (!text.trim()) return { invalid: false }
+  const number = Number(text)
+  return Number.isFinite(number) ? { invalid: false, value: String(number) } : { invalid: true }
+}

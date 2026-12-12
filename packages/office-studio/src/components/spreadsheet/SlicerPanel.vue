@@ -4,7 +4,7 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } fr
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, Link } from 'lucide-vue-next'
 import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 import { SHEET_SLICER_INSERT_DIALOG, type SheetSlicerUiInput } from '../../api/sheet-slicer-ui-commands.ts'
-import { resolveExplicitSlicerSource, sameSheetSlicerInsertSource, slicerResolvedTarget } from '../../features/sheet-workbench/sheet-slicer-insert-context.ts'
+import { canInsertSlicerDrawing, resolveExplicitSlicerSource, sameSheetSlicerInsertSource, slicerResolvedTarget } from '../../features/sheet-workbench/sheet-slicer-insert-context.ts'
 import { SLICER_PUBLIC_COMMANDS } from '../../features/slicer/slicer-public-info.ts'
 import type { OfficeStudio } from '../../api/office-studio'
 import { readPivotTablePanelWorkbook, type PivotTablePanelHostContext, type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
@@ -41,6 +41,7 @@ const props = withDefaults(defineProps<{
   sourceRange?: CellRange
   initialSource?: Pick<SlicerPanelPivot, 'kind' | 'id'> & Partial<Pick<SlicerPanelPivot, 'sheetId'>>
   insertOptions?: Readonly<SheetSlicerUiInput>
+  insertPlacement?: (control: SlicerType) => { position: { x: number; y: number }; size: { width: number; height: number } }
   initialKind?: SlicerType
   selectedSlicerId?: string
   memberData?: SlicerCanvasDataState
@@ -197,7 +198,7 @@ const timelineLevels = [{ label: '年', value: 0 }, { label: '季度', value: 1 
 function refresh(): void {
   if (!props.open || disposed) return
   try {
-    snapshot.value = readSlicerPanelState(host, target.value, { includeItems: false })
+    snapshot.value = readSlicerPanelState(host, target.value, { includeItems: false, tableSheetId: props.insertOptions && props.initialSource?.sheetId })
     const current = snapshot.value.controls.find(({ info }) => info.id === settingsId.value)?.info
     if (!settingsId.value) return
     if (current?.type === 'timeline') {
@@ -371,7 +372,8 @@ function insert(): void {
     if (options?.target && !sameSheetSlicerInsertSource(source, resolveExplicitSlicerSource(owner.getWorkbook(), options.target, owner.userId))) {
       throw new Error('切片器来源已更改，请重新打开窗口。')
     }
-    const live = readSlicerPanelState(owner.host, owner.target, { includeItems: false }).pivots
+    if (options && !canInsertSlicerDrawing(owner.getWorkbook(), source.sheetId, owner.userId)) throw new Error('目标工作表不允许插入控件。')
+    const live = readSlicerPanelState(owner.host, owner.target, { includeItems: false, tableSheetId: source.sheetId }).pivots
       .find(item => sameSheetSlicerInsertSource(item, source))?.fields.find(item => item.id === field.fieldId)
     if (!live?.available || live.name !== field.name || !live.controls.includes(field.control)) throw new Error('切片器字段已更改，请重新选择。')
     owner.assertCurrent()
@@ -380,10 +382,12 @@ function insert(): void {
         target: slicerResolvedTarget(props.workbookId, source) })
       if (!current()) return
       if (!accepted) throw new Error('未能插入，请重新确认。')
-      if (slicerPanelOwnerCurrent(owner, true) || slicerPanelOwnerCurrent(owner)) close()
+      if (owner.sameTarget()) close()
       return
     }
-    return insertPanelSlicer(owner.host, owner.target, input, { ...slicerPanelOwnerContext(owner), signal }, { owner, current })
+    const placement = props.insertPlacement?.(field.control)
+    return insertPanelSlicer(owner.host, owner.target, { ...input, ...placement }, { ...slicerPanelOwnerContext(owner), signal },
+      { owner, current, insertionSheetId: options ? source.sheetId : undefined })
   }, snapshot.value?.revision)
 }
 

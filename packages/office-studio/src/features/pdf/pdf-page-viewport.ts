@@ -2,13 +2,13 @@ import type { PdfPage } from './pdf-page-plan.ts'
 import type { PdfZoom } from './pdf-workbench-actions.ts'
 import { PDF_MIN_VIEW_PERCENT } from './pdf-view-input.ts'
 
-export const PDF_PAGE_PADDING = 20
+export const PDF_PAGE_PADDING = 24
 interface PdfPageViewport {
   readonly padding: number
   readonly gap: number
   readonly maxFitWidthPercent: number
 }
-export const PDF_EDITOR_PAGE_VIEWPORT: PdfPageViewport = Object.freeze({ padding: PDF_PAGE_PADDING, gap: 16, maxFitWidthPercent: 400 })
+export const PDF_EDITOR_PAGE_VIEWPORT: PdfPageViewport = Object.freeze({ padding: PDF_PAGE_PADDING, gap: 24, maxFitWidthPercent: 400 })
 export const PDF_READER_PAGE_VIEWPORT: PdfPageViewport = Object.freeze({ padding: 12, gap: 24, maxFitWidthPercent: 100 })
 
 interface ViewportSize { width: number; height: number }
@@ -148,6 +148,30 @@ function firstPageMatching(frames: readonly PositionedPdfPage[], predicate: (pag
   return low
 }
 
+/** pdfs-ui 1.6.3 Id. Frames already include the strip's vertical padding.
+ * The first and last page win at their respective edges. Interior pages must
+ * gain strictly more than five percent of the usable viewport to take focus. */
+export function pdfActivePageIndex(frames: readonly PositionedPdfPage[], top: number, viewport: ViewportSize,
+  current: number, padding = PDF_EDITOR_PAGE_VIEWPORT.padding): number {
+  if (!frames.length) return -1
+  const last = frames.length - 1, end = top + Math.max(0, viewport.height)
+  if (top <= frames[0]!.top) return 0
+  if (end >= frames[last]!.top + frames[last]!.height) return last
+  const width = Math.max(0, viewport.width - 2 * padding)
+  const overlap = (page: PositionedPdfPage) => Math.min(page.width, width)
+    * Math.max(0, Math.min(end, page.top + page.height) - Math.max(top, page.top))
+  const valid = Number.isInteger(current) && current >= 0 && current <= last
+  let best = valid ? current : 0
+  const previous = overlap(frames[best]!)
+  let largest = previous
+  const first = firstPageMatching(frames, page => page.top + page.height > top)
+  for (let index = first; index < frames.length && frames[index]!.top < end; index++) {
+    const area = overlap(frames[index]!)
+    if (area > largest) { best = index; largest = area }
+  }
+  return valid && largest - previous <= width * Math.max(0, viewport.height) * .05 ? current : best
+}
+
 export function pdfPageIndexAt(frames: readonly PositionedPdfPage[], position: number): number {
   return Math.min(firstPageMatching(frames, (frame, index) => {
     const bottom = frame.top + frame.height
@@ -156,11 +180,35 @@ export function pdfPageIndexAt(frames: readonly PositionedPdfPage[], position: n
   }), frames.length - 1)
 }
 
+function pageStartingAt(frames: readonly PositionedPdfPage[], position: number): number {
+  return Math.max(0, firstPageMatching(frames, frame => frame.top > position) - 1)
+}
+
+/** pdfs-ui Nd/Fd includes the page preceding a gap and two neighbors per side. */
 export function visiblePdfPages(frames: readonly PositionedPdfPage[], top: number, height: number): readonly PositionedPdfPage[] {
   if (!frames.length) return []
-  const first = firstPageMatching(frames, frame => frame.top + frame.height > top)
-  const end = firstPageMatching(frames, frame => frame.top >= top + height)
-  return frames.slice(Math.max(0, first - 1), Math.min(frames.length, Math.max(first, end) + 1))
+  const start = Math.max(frames[0]!.top, top)
+  const first = pageStartingAt(frames, start)
+  const last = pageStartingAt(frames, start + Math.max(1, height))
+  return frames.slice(Math.max(0, first - 2), last + 3)
+}
+
+export function pdfPageIntersectsViewport(frame: PositionedPdfPage, top: number, height: number): boolean {
+  return height > 0 && frame.top < top + height && frame.top + frame.height > top
+}
+
+/** Non-pointer zoom follows the active page in the editor, or the page under
+ * the top edge in read-only mode. Frame tops include the strip's outer gutter. */
+export function restorePdfZoom(previous: readonly PositionedPdfPage[], next: readonly PositionedPdfPage[],
+  currentId: string, top: number, left: number, editor: boolean): { top: number; left: number } | undefined {
+  if (!previous.length || !next.length) return
+  const from = editor ? previous.find(page => page.id === currentId) : previous[pageStartingAt(previous, top)]
+  const to = from && next.find(page => page.id === from.id)
+  if (!from || !to || from.height <= 0 || from.width <= 0) return
+  if (!editor) return { top: top === 0 ? 0 : Math.max(0, to.top + (top - from.top) * to.height / from.height), left }
+  const origin = from.top - previous[0]!.top
+  return { top: to.top - next[0]!.top + Math.max(0, top - origin) * to.height / from.height,
+    left: left * to.width / from.width }
 }
 
 export function pdfReadingPosition(top: number, viewportHeight: number): number { return top + Math.min(64, viewportHeight / 3) }

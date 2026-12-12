@@ -1,6 +1,6 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
-import { movePdfLinkRectangle, type PdfPageLink } from '../../features/pdf/pdf-link-model.ts'
+import { projectPdfLinkMove, type PdfPageLink } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfPlacementBounds, type PdfPlacement, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
@@ -108,7 +108,7 @@ export function usePdfObjectPointer(options: {
     const dx = owner.point.x - owner.origin.x, dy = owner.point.y - owner.origin.y
     if (!owner.movingLink && owner.touch && Math.hypot(dx * owner.width, dy * owner.height) < 6) return
     owner.movingLink = true
-    const rect = owner.link.rectangle, next = movePdfLinkRectangle(rect, dx, dy)
+    const rect = owner.link.rectangle, next = projectPdfLinkMove(owner.link, dx, dy)
     if (Math.abs(next.x - rect.x) > 1e-12 || Math.abs(next.y - rect.y) > 1e-12) return next
   }
 

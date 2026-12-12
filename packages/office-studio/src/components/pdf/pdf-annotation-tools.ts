@@ -1,3 +1,4 @@
+import { pdfAnnotationOutline } from '../../features/pdf/pdf-annotation-transform.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import { pdfDefaultAnnotationAppearance } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
@@ -70,6 +71,14 @@ function pointOnStroke([x, y]: PdfPoint, a: PdfPoint, b: PdfPoint, width: number
   return Math.hypot(px - dx * t, py - dy * t) <= tolerance
 }
 
+function insideOutline(point: PdfPoint, vertices: readonly PdfPoint[]): boolean {
+  const sides = vertices.map((u, i) => {
+    const v = vertices[(i + 1) % vertices.length]!
+    return (v[0] - u[0]) * (point[1] - u[1]) - (v[1] - u[1]) * (point[0] - u[0])
+  })
+  return sides.some(v => v !== 0) && (sides.every(v => v >= -1e-14) || sides.every(v => v <= 1e-14))
+}
+
 export function hitPdfAnnotation(annotations: readonly PdfAnnotation[], point: PdfPoint, page: PdfPage, width: number, height: number): PdfAnnotation | undefined {
   const [pageWidth] = pageDimensions(page)
   for (let index = annotations.length - 1; index >= 0; index--) {
@@ -80,12 +89,11 @@ export function hitPdfAnnotation(annotations: readonly PdfAnnotation[], point: P
     if (point[0] < left - tolerance / width || point[0] > right + tolerance / width || point[1] < top - tolerance / height || point[1] > bottom + tolerance / height) continue
     if (annotation.kind === 'ink') {
       if (annotation.strokes.some(stroke => stroke.some((b, i) => i > 0 && pointOnStroke(point, stroke[i - 1]!, b, width, height, tolerance)))) return annotation
+    } else if (annotation.kind === 'stamp' && annotation.frame) {
+      const outline = pdfAnnotationOutline(annotation.frame, width, height)
+      if (insideOutline([point[0] * width, point[1] * height], outline)) return annotation
     } else if (annotation.kind === 'text' || annotation.kind === 'stamp') return annotation
-    else if (annotation.quads.some(([a, b, c, d]) => {
-      // PDF markup uses a Z order. Traverse the perimeter in either winding.
-      const side = (u: PdfPoint, v: PdfPoint) => (v[0] - u[0]) * (point[1] - u[1]) - (v[1] - u[1]) * (point[0] - u[0])
-      const sides = [side(a, b), side(b, d), side(d, c), side(c, a)]
-      return sides.some(v => v !== 0) && (sides.every(v => v >= -1e-14) || sides.every(v => v <= 1e-14))
-    })) return annotation
+    // QuadPoints use Z order. Traverse the perimeter in either winding.
+    else if (annotation.quads.some(([a, b, c, d]) => insideOutline(point, [a, b, d, c]))) return annotation
   }
 }

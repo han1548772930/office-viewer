@@ -17,7 +17,13 @@ import { buildSheetFilterValueTree, searchSheetFilterValueTree, sheetFilterValue
   type SheetFilterValueTreeNode } from '../../features/sheet-sort-filter/sheet-filter-value-tree.ts'
 import { sheetCompoundFilterFromDrafts, sheetFilterConditionDraft } from '../../features/sheet-sort-filter/sheet-filter-condition-draft.ts'
 import SheetFilterConditionFields from './SheetFilterConditionFields.vue'
+import { isTableRecordFilter, selectDisplayedTableRecords, tableRecordCounts, tableRecordFilterFromDraft } from '../../features/sheet-tables/sheet-table-record-filter-draft.ts'
+import { tableItemSearch, tableManualFilterFromDraft, usesManualTableItems } from '../../features/sheet-tables/sheet-table-manual-filter-draft.ts'
+import { hiddenLegacyTableRecords, usesLegacyTableItems, legacyTableFilterFromDraft } from '../../features/sheet-tables/sheet-table-legacy-filter-draft.ts'
 import SheetTableConditionFields from './SheetTableConditionFields.vue'
+import SheetTableFilterColors from './SheetTableFilterColors.vue'
+import { tableColorFilterFromDraft } from '../../features/sheet-tables/sheet-table-color-filter-draft.ts'
+import { useSheetTableFilterAnchor } from './use-sheet-table-filter-anchor.ts'
 import SheetTableRowFields from './SheetTableRowFields.vue'
 import SheetTableConfigFields from './SheetTableConfigFields.vue'
 import SheetTableConvertFields from './SheetTableConvertFields.vue'
@@ -37,6 +43,9 @@ const emit = defineEmits<{ 'update:open': [open: boolean]; changed: [structure?:
 const formId = useId()
 const { token } = theme.useToken()
 const mode = ref<'filter' | 'sort'>('filter')
+const { marker: filterAnchorMarker, anchored: tableAnchored, style: tablePopupStyle } = useSheetTableFilterAnchor(() => ({
+  enabled: props.open && mode.value === 'filter', unitId: props.workbookId, sheetId: props.sheetId, tableId: props.tableId, column: props.initialColumn,
+}))
 const address = ref(''), error = ref(''), status = ref(''), busy = ref(false)
 const range = ref<CellRange>(), fields = ref<DataPanelField[]>([]), values = ref<DataPanelValue[]>([])
 const revision = ref(0), columns = ref<Record<number, SheetFilterCriteria>>({}), column = ref(0)
@@ -106,15 +115,37 @@ function changeSortColor(key: PanelSortKey, color: unknown): void {
 const filterOptions = computed(() => [{ label: '按值选择', value: 'values' }, { label: '按条件筛选', value: 'condition' },
   { label: '自定义复合条件', value: 'compound' }, { label: '按颜色筛选', value: 'color' },
   ...(props.tableId || kind.value === 'tableCondition' ? [{ label: '表格日期、动态与逻辑条件', value: 'tableCondition' }] : [])])
+const recordFilter = computed(() => {
+  const original = columns.value[column.value]
+  return table.value && isTableRecordFilter(original) ? original : undefined
+})
+const manualTableItems = computed(() => !!table.value && usesManualTableItems(columns.value[column.value]))
+const legacyTableItems = computed(() => {
+  const rule = columns.value[column.value]
+  return table.value && usesLegacyTableItems(rule) ? rule : undefined
+})
+const tableItems = computed(() => manualTableItems.value || !!recordFilter.value || !!legacyTableItems.value)
+const selectAllRecords = ref(false)
+const recordCounts = computed(() => tableRecordCounts(values.value, selectedKeys.value))
 const valueTree = computed(() => buildSheetFilterValueTree(values.value, props.studio.regionalSettings.region.value))
 const filteredValueTree = computed(() => searchSheetFilterValueTree(valueTree.value, search.value, values.value))
 const hasDateGroups = computed(() => values.value.some(item => item.calendar !== undefined))
 const valueTreeChecked = computed(() => sheetFilterValueTreeSelection(filteredValueTree.value, selectedKeys.value))
 const expandedTreeKeys = ref<Array<string | number>>([])
 const matched = computed(() => {
+  if (tableItems.value) return tableItemSearch(values.value, search.value)
   const keys = new Set(filteredValueTree.value.flatMap(item => item.valueKeys))
   return values.value.filter(item => keys.has(item.key))
 })
+const checkedKeys = computed(() => new Set(selectedKeys.value))
+const displayedSelection = computed(() => {
+  const selected = matched.value.filter(item => checkedKeys.value.has(item.key)).length
+  return { all: selected > 0 && selected === matched.value.length, partial: selected > 0 && selected < matched.value.length }
+})
+function updateValueSearch(query: string): void {
+  search.value = query
+  if (manualTableItems.value) selectedKeys.value = query ? [] : values.value.map(item => item.key)
+}
 const pageCount = computed(() => Math.max(1, Math.ceil(matched.value.length / 20)))
 const visibleValues = computed(() => matched.value.slice(page.value * 20, (page.value + 1) * 20))
 const needsValue = computed(() => !['isBlank', 'isNotBlank', 'isError'].includes(operator.value))
@@ -185,7 +216,8 @@ function loadColumn(): void {
   if (mode.value !== 'filter' || !sheet.value || !range.value) return
   const workbook = props.studio.getWorkbookModel(props.workbookId)
   if (!workbook) return
-  values.value = readDataPanelValues(sheet.value, range.value, column.value, workbook, dataRows.value)
+  selectAllRecords.value = false
+  values.value = readDataPanelValues(sheet.value, range.value, column.value, workbook, dataRows.value, manualTableItems.value)
   fillColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'fill', dataRows.value)
   textColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'text', dataRows.value)
   const criterion = columns.value[column.value]
@@ -202,7 +234,7 @@ function loadColumn(): void {
   second.value = criterion?.kind === 'condition' && criterion.secondValue != null ? String(criterion.secondValue) : ''
   caseSensitive.value = criterion?.kind === 'condition' && criterion.caseSensitive === true
   selectedFillColors.value = criterion?.kind === 'color' ? (criterion.cellFillColors ?? []).map(color => color === null ? null : canonicalSheetFilterColor(color)) : []
-  selectedTextColors.value = criterion?.kind === 'color' && criterion.cellFillColors === undefined ? (criterion.cellTextColors ?? []).map(canonicalSheetFilterColor) : []
+  selectedTextColors.value = criterion?.kind === 'color' && (table.value || criterion.cellFillColors === undefined) ? (criterion.cellTextColors ?? []).map(canonicalSheetFilterColor) : []
   search.value = ''; page.value = 0
 }
 function loadFields(): void {
@@ -238,7 +270,7 @@ function loadFields(): void {
 }
 watch(column, loadColumn)
 watch(kind, (next, previous) => {
-  if (next !== 'values' || previous === 'values' || !sheet.value || !range.value) return
+  if (tableItems.value || next !== 'values' || previous === 'values' || !sheet.value || !range.value) return
   const criterion = columns.value[column.value]
   if (criterion && criterion.kind !== 'values' && sheetFilterColumnHiddenRows(sheet.value, range.value, column.value, criterion,
     props.studio.getWorkbookModel(props.workbookId), dataRows.value).size) selectedKeys.value = []
@@ -411,12 +443,20 @@ function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove'): v
       let criterion: SheetFilterCriteria | undefined
       if (kind.value === 'values') {
         const original = columns.value[column.value]
-        criterion = { kind: 'values', selectedItems: matched.value.filter(item => selectedKeys.value.includes(item.key)).map(item => item.value),
+        criterion = recordFilter.value
+          ? tableRecordFilterFromDraft(recordFilter.value, values.value, selectedKeys.value, selectAllRecords.value)
+          : legacyTableItems.value ? legacyTableFilterFromDraft(legacyTableItems.value, values.value, selectedKeys.value, selectAllRecords.value,
+            legacyTableItems.value.recordSelection && sheet.value && dataRows.value
+              ? hiddenLegacyTableRecords(sheet.value, requireRange(), column.value, props.studio.getWorkbookModel(props.workbookId),
+                dataRows.value, legacyTableItems.value, values.value) : [])
+          : manualTableItems.value ? tableManualFilterFromDraft(values.value, selectedKeys.value)
+          : { kind: 'values', selectedItems: matched.value.filter(item => selectedKeys.value.includes(item.key)).map(item => item.value),
           ...(original?.kind === 'values' && original.comparison === 'tableText' ? { comparison: 'tableText' as const } : {}) }
       }
       else if (kind.value === 'condition') criterion = { kind: 'condition', operator: operator.value, ...(needsValue.value ? { value: parseDataPanelScalar(expected.value, valueType.value) } : {}), ...(needsSecond.value ? { secondValue: parseDataPanelScalar(second.value, valueType.value) } : {}), caseSensitive: caseSensitive.value }
       else if (kind.value === 'compound') criterion = sheetCompoundFilterFromDrafts(compoundJoin.value, [firstCondition.value, secondCondition.value])
       else if (kind.value === 'tableCondition') criterion = { kind: 'tableCondition', filterInfo: sheetTableConditionInfoFromDraft(tableCondition.value) }
+      else if (table.value) criterion = tableColorFilterFromDraft(fillColors.value, textColors.value, selectedFillColors.value, selectedTextColors.value)
       else if (selectedFillColors.value.length) criterion = { kind: 'color', cellFillColors: [...selectedFillColors.value] }
       else if (selectedTextColors.value.length) criterion = { kind: 'color', cellTextColors: [...selectedTextColors.value] }
       if (criterion) next[column.value] = criterion
@@ -427,8 +467,16 @@ function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove'): v
     status.value = action === 'remove' ? (props.tableId ? '已移除表格筛选并隐藏筛选按钮。' : '已移除筛选区域。') : `筛选已应用，隐藏 ${hiddenCount.value} 行；手动隐藏的行保持不变。`
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
 }
+function selectMatched(select: boolean): void {
+  if (controlsDisabled.value) return
+  selectAllRecords.value = (!!recordFilter.value || !!legacyTableItems.value) && select && !search.value
+  selectedKeys.value = recordFilter.value || legacyTableItems.value ? selectDisplayedTableRecords(selectedKeys.value, matched.value, select)
+    : select ? matched.value.map(item => item.key) : []
+}
 function toggle(key: string): void {
-  if (!controlsDisabled.value) selectedKeys.value = selectedKeys.value.includes(key) ? selectedKeys.value.filter(value => value !== key) : [...selectedKeys.value, key]
+  if (controlsDisabled.value) return
+  selectAllRecords.value = false
+  selectedKeys.value = selectedKeys.value.includes(key) ? selectedKeys.value.filter(value => value !== key) : [...selectedKeys.value, key]
 }
 function toggleColor(item: DataPanelColor, target: 'fill' | 'text'): void {
   if (controlsDisabled.value) return
@@ -451,7 +499,8 @@ function addSortKey(): void {
 function changeSortRow(key: PanelSortKey, value: string | number | null): void {
   if (typeof value === 'number' && Number.isSafeInteger(value)) key.column = value - 1
 }
-async function applySort(): Promise<void> {
+async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<void> {
+  if (quickDirection && (!table.value || mode.value !== 'filter' || !props.editable)) return
   if (controlsDisabled.value || choosingRange.value || !sortRangeReady.value) return
   const version = generation
   const task = new AbortController(); controller = task; busy.value = true; error.value = ''
@@ -461,7 +510,8 @@ async function applySort(): Promise<void> {
     const orientation = sortOrientation.value
     if (!props.tableId && (orientation === 'leftToRight' ? selectedRange.endCol - selectedRange.startCol : selectedRange.endRow - selectedRange.startRow)
       <= Number(hasHeader.value)) throw new RangeError('排序区域需要至少两行或两列数据，不包含标题。')
-    const criteria = prepareDataPanelSort(selectedRange, keys.value, orientation)
+    const sortKeys = quickDirection ? [{ column: column.value, direction: quickDirection }] : keys.value
+    const criteria = prepareDataPanelSort(selectedRange, sortKeys, orientation)
     const worksheet = FOffice.newAPI(props.studio).getWorkbook(props.workbookId)?.getSheetBySheetId(props.sheetId)
     if (!worksheet) throw new Error('目标工作表已关闭。')
     const expectedRevision = revision.value
@@ -477,6 +527,7 @@ async function applySort(): Promise<void> {
       await target.sort(criteria, sortOptions)
     } else await worksheet.sortRange(dataPanelAddress(selectedRange), criteria, { ...sortOptions, orientation, caseSensitive: sortCaseSensitive.value })
     if (version !== generation) return
+    if (quickDirection) { emit('changed'); close(); return }
     sortHintStatus.value = ''; loadFields(); status.value = '已完成排序，可通过文档撤销恢复。'; emit('changed')
   } catch (failure) { if (version === generation) {
     if (task.signal.aborted) status.value = '已取消排序。'
@@ -487,9 +538,10 @@ async function applySort(): Promise<void> {
 </script>
 
 <template>
-  <Modal :open="open" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange ? 400 : 700" :keyboard="!composing" @cancel="close">
-    <Form layout="vertical" class="sheet-data-panel" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
+  <Modal :open="open" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing" @cancel="close">
+    <Form layout="vertical" class="sheet-data-panel" :class="{ 'sheet-data-panel-anchored': tableAnchored }" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
       :disabled="formDisabled" :aria-busy="busy" @submit.prevent @compositionstart="composing = true" @compositionend="composing = false">
+      <span v-if="tableAnchored" ref="filterAnchorMarker" hidden />
       <p v-if="error" class="data-error" role="alert">{{ error }}</p><p v-if="status" role="status">{{ status }}</p>
       <template v-if="choosingRange">
         <p>请选择保留当前选区，或扩展到相邻的连续数据区域。</p>
@@ -504,28 +556,53 @@ async function applySort(): Promise<void> {
       <template v-else>
       <Segmented v-model:value="mode" :options="[{ label: '筛选设置', value: 'filter' }, { label: '排序设置', value: 'sort' }]" :disabled="controlsDisabled" aria-label="筛选或排序设置" />
       <p v-if="table">只处理此表格的数据行，标题行和汇总行保持原位。</p>
-      <FormItem label="数据区域"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table || mode === 'sort'" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
-      <Button :disabled="controlsDisabled" @click="loadFields">读取字段</Button>
+      <FormItem label="数据区域" class="data-source-range"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table || mode === 'sort'" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
+      <Button class="data-reload" :disabled="controlsDisabled" @click="loadFields">读取字段</Button>
+      <div v-if="table" class="table-settings-block">
       <SheetTableConfigFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :revision="revision" :column="column"
         :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @completed="close" @error="message => { error = message }" />
       <SheetTableConvertFields v-if="tableId" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table-id="tableId" :table="table" :revision="revision"
         :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @converted="close" @error="message => { error = message }" />
+      </div>
       <template v-if="fields.length && mode === 'filter'">
         <FormItem label="筛选字段" name="filter-field"><Select v-model:value="column" aria-label="筛选字段" :options="fieldOptions" :disabled="controlsDisabled" /></FormItem>
-        <div v-if="table" class="data-actions"><Button :disabled="controlsDisabled" @click="runTableColumn('left')">在左侧插入表格列</Button><Button :disabled="controlsDisabled" @click="runTableColumn('right')">在右侧插入表格列</Button><Button danger :disabled="controlsDisabled || table.columns.length <= 1" @click="runTableColumn('remove')">删除此表格列</Button></div>
-        <SheetTableRowFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :column="column" :primary="sourcePrimary"
+        <div v-if="table && editable" class="data-actions"><Button :disabled="controlsDisabled" @click="runTableColumn('left')">在左侧插入表格列</Button><Button :disabled="controlsDisabled" @click="runTableColumn('right')">在右侧插入表格列</Button><Button danger :disabled="controlsDisabled || table.columns.length <= 1" @click="runTableColumn('remove')">删除此表格列</Button></div>
+        <div v-if="table && editable" class="table-quick-sort" role="group" aria-label="按当前筛选字段排序">
+          <Button :disabled="controlsDisabled" @click="applySort('ascending')">升序</Button>
+          <Button :disabled="controlsDisabled" @click="applySort('descending')">降序</Button>
+          <Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button>
+        </div>
+        <div v-if="table" class="table-row-block">
+        <SheetTableRowFields :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :column="column" :primary="sourcePrimary"
           :revision="revision" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableRowChange" @error="message => { error = message }" />
+        </div>
         <FormItem label="筛选方式" name="filter-kind"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
         <template v-if="kind === 'values'">
-          <FormItem label="搜索筛选值"><Input v-model:value="search" aria-label="搜索筛选值" placeholder="搜索字段值" /></FormItem>
-          <div class="data-actions"><Button size="small" :disabled="controlsDisabled" @click="selectedKeys = matched.map(item => item.key)">全选</Button><Button size="small" :disabled="controlsDisabled" @click="selectedKeys = []">全不选</Button><span>{{ matched.filter(item => selectedKeys.includes(item.key)).length }} / {{ matched.length }} 个值</span></div>
-          <FormItem v-if="hasDateGroups" label="筛选值分组">
+          <FormItem label="搜索筛选值"><Input :value="search" aria-label="搜索筛选值" placeholder="搜索字段值" @update:value="updateValueSearch" /></FormItem>
+          <div class="data-actions"><Button size="small" :disabled="controlsDisabled" @click="selectMatched(true)">全选</Button><Button size="small" :disabled="controlsDisabled" @click="selectMatched(false)">全不选</Button>
+            <span v-if="tableItems" aria-live="polite">{{ recordCounts.selected }} / {{ recordCounts.total }} 行</span>
+            <span v-else>{{ matched.filter(item => selectedKeys.includes(item.key)).length }} / {{ matched.length }} 个值</span></div>
+          <div v-if="tableItems" class="data-values table-items" role="group" aria-label="表格筛选成员">
+            <Checkbox :checked="displayedSelection.all" :indeterminate="displayedSelection.partial" :disabled="controlsDisabled || !matched.length"
+              aria-label="全选" @change="selectMatched(!displayedSelection.all)">全选</Checkbox>
+            <Checkbox v-for="item in visibleValues" :key="item.key" :checked="checkedKeys.has(item.key)" :disabled="controlsDisabled"
+              :aria-label="item.label" @change="toggle(item.key)">
+              <span class="table-member-name" :title="item.label">{{ item.label }}</span>
+              <span class="data-value-count" aria-hidden="true"> ({{ item.count }})</span>
+            </Checkbox>
+          </div>
+          <div v-if="tableItems && pageCount > 1" class="data-actions">
+            <Button size="small" :disabled="controlsDisabled || page === 0" @click="page--">上一页</Button>
+            <span>{{ page + 1 }} / {{ pageCount }}</span>
+            <Button size="small" :disabled="controlsDisabled || page + 1 >= pageCount" @click="page++">下一页</Button>
+          </div>
+          <FormItem v-else-if="!tableItems && hasDateGroups" label="筛选值分组">
             <Tree v-model:expanded-keys="expandedTreeKeys" class="data-value-tree" checkable check-strictly :selectable="false"
               :checked-keys="valueTreeChecked" :tree-data="filteredValueTree" :height="240" :disabled="controlsDisabled" aria-label="筛选值分组" @check="checkValueTree">
               <template #titleRender="{ title, count }"><span>{{ title }}<span class="data-value-count">（{{ count }}）</span></span></template>
             </Tree>
           </FormItem>
-          <template v-else>
+          <template v-else-if="!tableItems">
             <div class="data-values"><Checkbox v-for="item in visibleValues" :key="item.key" :checked="selectedKeys.includes(item.key)" :disabled="controlsDisabled" @change="toggle(item.key)">{{ item.label }}</Checkbox></div>
             <div class="data-actions"><Button size="small" :disabled="controlsDisabled || page === 0" @click="page--">上一页</Button><span>{{ page + 1 }} / {{ pageCount }}</span><Button size="small" :disabled="controlsDisabled || page + 1 >= pageCount" @click="page++">下一页</Button></div>
           </template>
@@ -545,6 +622,8 @@ async function applySort(): Promise<void> {
           <p>文本条件中，? 匹配一个字符，* 匹配任意数量的字符。</p>
         </template>
         <SheetTableConditionFields v-else-if="kind === 'tableCondition'" v-model:draft="tableCondition" :disabled="formDisabled" :blocked="composing" />
+        <SheetTableFilterColors v-else-if="table" :fills="fillColors" :texts="textColors" :selected-fills="selectedFillColors"
+          :selected-texts="selectedTextColors" :disabled="controlsDisabled" @toggle="toggleColor" />
         <template v-else>
           <FormItem label="填充颜色">
             <div class="data-values"><Checkbox v-for="item in fillColors" :key="item.key" :aria-label="`填充颜色 ${item.label}`" :checked="selectedFillColors.includes(item.value)" :disabled="controlsDisabled" @change="toggleColor(item, 'fill')">
@@ -557,7 +636,7 @@ async function applySort(): Promise<void> {
             </Checkbox><span v-if="!textColors.length">没有可选颜色</span></div>
           </FormItem>
         </template>
-        <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-column')">清除此列条件</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button v-if="table" :disabled="controlsDisabled" @click="reapplyTableFilter">重新应用筛选</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">{{ table ? '移除表格筛选' : '移除筛选区域' }}</Button></div>
+        <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled || (!!table && !columns[column])" @click="runFilter('clear-column')">清除此列条件</Button><Button v-if="tableAnchored" :disabled="composing" @click="close">取消</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button v-if="table" :disabled="controlsDisabled" @click="reapplyTableFilter">重新应用筛选</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">{{ table ? '移除表格筛选' : '移除筛选区域' }}</Button></div>
       </template>
       <template v-if="range && sortRangeReady && mode === 'sort'">
         <FormItem v-if="!table" label="排序方向" :html-for="`${formId}-sort-orientation`"><Select :id="`${formId}-sort-orientation`" :value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" @update:value="changeSortOrientation" /></FormItem>
@@ -574,7 +653,7 @@ async function applySort(): Promise<void> {
           <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`" :html-for="`${formId}-direction-${index}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="controlsDisabled" :options="key.by ? sortColorDirections : sortValueDirections" /></FormItem>
           <Button :aria-label="`移除排序条件 ${index + 1}`" :disabled="controlsDisabled || keys.length === 1" @click="keys.splice(index, 1)">移除</Button>
         </div>
-        <div class="data-actions"><Button :disabled="controlsDisabled || keys.length >= sortKeyLimit" @click="addSortKey">添加排序条件</Button><Button type="primary" :disabled="controlsDisabled" :loading="busy" @click="applySort">应用排序</Button><Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button></div>
+        <div class="data-actions"><Button :disabled="controlsDisabled || keys.length >= sortKeyLimit" @click="addSortKey">添加排序条件</Button><Button type="primary" :disabled="controlsDisabled" :loading="busy" @click="applySort()">应用排序</Button><Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button></div>
       </template>
       </template>
     </Form>
@@ -587,13 +666,21 @@ async function applySort(): Promise<void> {
 
 <style scoped>
 .sheet-data-panel { display: grid; gap: 12px; min-width: 0; padding-top: 8px; }
+.table-settings-block, .table-row-block { display: contents; }
+.sheet-data-panel-anchored { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sheet-data-panel-anchored .data-source-range, .sheet-data-panel-anchored .data-reload { order: 1; }
+.sheet-data-panel-anchored .table-settings-block, .sheet-data-panel-anchored .table-row-block { display: grid; gap: 8px; min-width: 0; order: 1; }
+.sheet-data-panel-anchored > :deep(.ant-form-item.ant-form-item) { grid-template-columns: minmax(0, 1fr); }
 .sheet-data-panel :deep(.ant-form-item) { min-width: 0; margin-bottom: 0; }
 .sheet-data-panel > :deep(.ant-form-item) { display: grid; grid-template-columns: 115px minmax(0, 1fr); align-items: center; column-gap: 10px; }
 .sheet-data-panel > :deep(.ant-form-item .ant-form-item-row) { display: contents; }
 .sheet-data-panel > :deep(.ant-form-item .ant-form-item-label) { padding: 0; text-align: start; }
 .sheet-data-panel > :deep(.ant-form-item .ant-form-item-control) { min-width: 0; }
 .data-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.table-quick-sort { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .data-values { display: grid; gap: 6px; max-height: 220px; padding: 10px; overflow: auto; border: 1px solid var(--data-border); border-radius: 4px; }
+.data-values.table-items { max-height: 180px; }
+.table-member-name { overflow-wrap: anywhere; }
 .data-color-swatch { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; margin-inline-end: 6px; vertical-align: -2px; border: 1px solid var(--data-border); }
 .data-value-tree { width: 100%; min-width: 0; border: 1px solid var(--data-border); border-radius: 4px; }
 .data-value-count { color: v-bind('token.colorTextSecondary'); }

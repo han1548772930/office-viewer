@@ -1,9 +1,10 @@
 import type { DocumentModel } from '../../../domain/model'
 import { findDocumentBlock, tableForBlock, type DocumentSelection } from '../model/document-model'
 import {
-  assertDocumentTableRange, documentTableCellsInRange, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
+  assertDocumentTableRange, documentTableMergeState, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
   type DocumentTableCellRange,
 } from '../model/document-table-grid'
+import { documentTableViewRange } from '../model/document-table-selection'
 import type { DocumentPermissionContext } from '../permissions/document-permissions'
 import { assertDocumentTableMutation, prepareDocumentTableMutation, type DocumentTableMutationTarget } from './table-mutations'
 import type { DocumentTableCommand } from './table-command-types'
@@ -31,14 +32,14 @@ export function documentTableSelection(model: DocumentModel, selection: Document
     const grid = documentTableGrid(table), first = anchor.row === undefined || anchor.col === undefined ? undefined : grid.storedCell(anchor.row, anchor.col)
     const last = focus.row === undefined || focus.col === undefined ? undefined : grid.storedCell(focus.row, focus.col)
     if (!selection.tableSelection && (!first || !last)) return undefined
-    const range = expandDocumentTableRange(grid, selection.tableSelection?.range ?? {
+    const range = selection.tableSelection ? documentTableViewRange(grid, selection.tableSelection) : expandDocumentTableRange(grid, {
       startRow: Math.min(first!.row, last!.row), endRow: Math.max(first!.row + first!.rowSpan - 1, last!.row + last!.rowSpan - 1),
       startColumn: Math.min(first!.column, last!.column), endColumn: Math.max(first!.column + first!.colSpan - 1, last!.column + last!.colSpan - 1),
     })
-    const selected = documentTableCellsInRange(grid, range)
+    const { canMergeCells, canUnmergeCells } = documentTableMergeState(grid, range)
     return { blockId: block!.id, ...range, rowCount: grid.rowCount, columnCount: grid.columnCount,
       hasMergedCells: grid.anchors.some(owner => owner.rowSpan > 1 || owner.colSpan > 1),
-      canMergeCells: selected.length > 1, canUnmergeCells: selected.some(owner => owner.rowSpan > 1 || owner.colSpan > 1) }
+      canMergeCells, canUnmergeCells }
   } catch { return undefined }
 }
 
@@ -62,6 +63,7 @@ export function resolveDocumentTableCommandTarget(model: DocumentModel, selectio
   }
   if (command.id === 'doc.command.table-set-cell-text') range = { startRow: command.row, endRow: command.row, startColumn: command.column, endColumn: command.column }
   assertDocumentTableRange(grid, range)
+  if (command.id === 'doc.command.table-unmerge-cells') range = documentTableMergeState(grid, range).splitRange ?? range
   return { blockId: block.id, range: { ...range } }
 }
 

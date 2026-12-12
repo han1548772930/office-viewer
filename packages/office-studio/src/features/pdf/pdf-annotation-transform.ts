@@ -24,7 +24,11 @@ export function transformPdfAnnotation(item: Omit<PdfAnnotation, 'id'>, frame: P
   }
   if (frame.angle === original.angle && frame.flipX === original.flipX && frame.flipY === original.flipY
     && frame.bounds.every((v, i) => Math.abs(v - original.bounds[i]!) <= Number.EPSILON)) return {}
-  if (item.kind === 'stamp' || item.kind === 'text') {
+  if (item.stampTransformable === false && (frame.angle || frame.flipX || frame.flipY)) {
+    throw new RangeError('Missing or invalid PDF stamp appearance.')
+  }
+  if (item.kind === 'stamp' && !item.frame && !frame.angle && !frame.flipX && !frame.flipY) return { bounds: frame.bounds }
+  if (item.kind === 'text') {
     if (frame.angle || frame.flipX || frame.flipY) throw new RangeError('This PDF annotation has no editable point geometry.')
     return { bounds: frame.bounds }
   }

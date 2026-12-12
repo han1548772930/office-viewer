@@ -86,6 +86,8 @@ export interface DocumentTableColumnTypeConfig {
   dropdownOptions?: Array<{ id: string; label: string; color?: string }>
 }
 export interface DocumentCell {
+  /** Table-command provenance only. The live blocks remain the sole content authority. */
+  mergeOrigin?: { version: 1; columns: number; rows: string[]; cells: Array<{ id: string; blockIds: string[]; inserted?: true }> }
   id: string
   blocks: DocumentBlock[]
   style: DocumentTableCellStyle

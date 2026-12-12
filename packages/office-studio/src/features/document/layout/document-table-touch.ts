@@ -39,15 +39,29 @@ export function documentTableSelectionFrame(fragment: LayoutTableFragment, view:
 
 /** 1.6.3 docs-table-ui hc/gc. Hit radius is measured in viewport CSS pixels. */
 export function documentTableCornerAt(fragments: readonly LayoutTableFragment[], view: DocumentTableViewSelection,
-  viewport: LayoutRect, point: Point, scale: number, pages?: readonly LayoutRect[]): TableCorner | undefined {
+  viewport: LayoutRect, point: Point, scale: number, pages?: readonly (LayoutRect & { isParityBlank?: boolean })[]): TableCorner | undefined {
   if (!Number.isFinite(scale) || scale <= 0) return
   let best: TableCorner | undefined, distance = 22
   for (const fragment of fragments) {
     if (fragment.tableId !== view.tableId || view.pageAffinity !== undefined && fragment.page !== view.pageAffinity) continue
     const page = pages?.[fragment.page]
     if (pages && !page) continue
-    const frame = documentTableSelectionFrame(fragment, view, page ? intersectTableRect(viewport, documentTablePageBounds(page, fragment)) : viewport)
-    for (const handle of frame?.handles ?? []) {
+    // Capture uses the original endpoints, even when scrolling has just hidden
+    // the painted handle. Never promote the clipped edge to a new endpoint.
+    const { startRow, endRow, startColumn, endColumn } = view.range
+    const first = fragment.rows.find(row => row.row === startRow)
+    const last = fragment.rows.find(row => row.row === endRow)
+    const columns = documentTableFragmentColumns(fragment)
+    const left = columns[startColumn], right = columns[endColumn]
+    if (!first || !last || !left || !right) continue
+    const visible = page ? intersectTableRect(viewport, documentTablePageBounds(page, fragment)) : viewport
+    if (visible.width <= 0 || visible.height <= 0 || point.x < visible.x || point.x > visible.x + visible.width
+      || point.y < visible.y || point.y > visible.y + visible.height) continue
+    const handles = [{ corner: 'start', x: left.start, y: first.y },
+      { corner: 'end', x: right.end, y: last.y + last.height }] as const
+    for (const handle of handles) {
+      if (page && (page.isParityBlank || handle.y < page.y || handle.y > page.y + page.height
+        || !fragment.tableViewportBounds && (handle.x < page.x || handle.x > page.x + page.width))) continue
       const delta = Math.hypot(point.x - handle.x, point.y - handle.y) * scale
       if (delta < distance || delta === distance && (!best || handle.corner === 'start')) {
         best = handle.corner

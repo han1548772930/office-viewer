@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { cloneModel } from '../src/domain/serialization.ts'
-import { changeValidationType, moveValidationListItem, validationListItemsFromCsv, validationPanelSettings,
+import { changeValidationType, moveValidationListItem, reorderValidationListItems, validationListItemsFromCsv, validationPanelSettings,
   validationRuleFromPanel } from '../src/features/sheet-validation/validation-panel-state.ts'
 
 // Implementation-phase behavioral drafts replace the previous source-string UI checks. They have not been run.
@@ -46,4 +46,14 @@ test('existing unsupported color strings survive unchanged, edited invalid color
   assert.equal(validationRuleFromPanel(settings, ranges, {}, previous).formula2, 'theme.legacy')
   settings.listItems[0].color = 'edited.invalid'; assert.throws(() => validationRuleFromPanel(settings, ranges, {}, previous), /颜色/)
   settings.listItems = []; assert.throws(() => validationRuleFromPanel(settings, ranges, {}, previous), /选项/)
+})
+
+test('cross-row preview moves the selected identity with its color, ignoring missing and stale targets', () => {
+  const original = ['A', 'B', 'C', 'D'].map((label, index) => ({ id: label, label, color: `#00000${index}` }))
+  const preview = reorderValidationListItems(original, 'A', 'D')
+  assert.deepEqual(preview, [original[1], original[2], original[3], original[0]])
+  assert.deepEqual(reorderValidationListItems(preview, 'A', 'B'), original)
+  assert.deepEqual(reorderValidationListItems(preview, 'gone', 'B'), preview)
+  assert.deepEqual(reorderValidationListItems(preview, 'A', 'gone'), preview)
+  assert.deepEqual(original.map(item => item.id), ['A', 'B', 'C', 'D'])
 })

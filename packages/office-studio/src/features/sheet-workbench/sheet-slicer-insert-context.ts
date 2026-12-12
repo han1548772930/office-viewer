@@ -1,8 +1,10 @@
+import { nativeSheetRestriction } from '../../domain/sheet-native-protection.ts'
 import type { CellRange, PivotTableModel, WorkbookModel } from '../../domain/model.ts'
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import type { SheetSlicerInsertTarget, SheetSlicerResolvedTarget } from '../../api/sheet-slicer-ui-commands.ts'
+import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import type { SlicerPanelPivot } from '../slicer/slicer-panel-state.ts'
-import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 
 export type SheetSlicerInsertSource = Pick<SlicerPanelPivot, 'kind' | 'id' | 'sheetId'>
 
@@ -52,7 +54,13 @@ export function sameSheetSlicerInsertSource(first: SheetSlicerInsertSource | und
 }
 
 
-/** Explicit targets use the source sheet, independently of the sheet receiving the drawing. */
+/** The dialog may be hosted on a different sheet from the resolved drawing destination. */
+export function canInsertSlicerDrawing(model: WorkbookModel, sheetId: string, userId: string): boolean {
+  const sheet = model.sheets.find(candidate => candidate.id === sheetId)
+  return !!sheet && canViewWorksheetProtection(sheet, userId) && canEditWorksheetProtection(sheet, userId)
+    && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'objects')
+}
+
 export function resolveExplicitSlicerSource(model: WorkbookModel, target: SheetSlicerInsertTarget, userId: string): SheetSlicerInsertSource | undefined {
   const sheetId = target.subUnitId, sheet = model.sheets.find(item => item.id === sheetId)
   if (target.unitId !== model.id || !sheet || !canViewWorksheetProtection(sheet, userId)) return
@@ -78,4 +86,20 @@ export function slicerResolvedTarget(unitId: string, source: SheetSlicerInsertSo
     case 'pivot': return { kind: 'pivotTable', unitId, subUnitId, pivotTableId: source.id }
     case 'ownedPivotChart': return { kind: 'ownedPivotChart', unitId, subUnitId, pivotChartId: source.id }
   }
+}
+
+/** Convert the scrollable pane to unscaled sheet coordinates at confirmation time. */
+export function slicerDialogPlacement(control: 'slicer' | 'timeline', viewport?: GridViewport,
+  geometry?: Pick<SpreadsheetGeometry, 'headerWidth' | 'headerHeight' | 'frozenWidth' | 'frozenHeight' | 'sheetOriginX' | 'sheetOriginY'>) {
+  const size = control === 'timeline' ? { width: 420, height: 140 } : { width: 220, height: 280 }
+  const fallback = { size, position: { x: 200, y: 200 } }
+  if (!viewport || !geometry || !Number.isFinite(viewport.zoom) || viewport.zoom <= 0) return fallback
+  const { zoom, scrollLeft, scrollTop } = viewport
+  const left = geometry.sheetOriginX + geometry.frozenWidth + scrollLeft / zoom
+  const top = geometry.sheetOriginY + geometry.frozenHeight + scrollTop / zoom
+  const width = (viewport.width - geometry.headerWidth) / zoom - geometry.frozenWidth
+  const height = (viewport.height - geometry.headerHeight) / zoom - geometry.frozenHeight
+  if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return fallback
+  return { size, position: { x: Math.max(0, Math.round(left + (width - size.width) / 2)),
+    y: Math.max(0, Math.round(top + (height - size.height) / 2)) } }
 }

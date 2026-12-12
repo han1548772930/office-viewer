@@ -1287,6 +1287,13 @@ test('move-only PDF links keep native multiline geometry through undo, rotation 
   await move(.26, .25); await page.mouse.down(); await move(.36, .45)
   await expect(paper).toHaveAttribute('data-pdf-selected-link', original[0]!.id)
   await expect(paper).toHaveAttribute('data-pdf-link-frame', /^\[/)
+  await expect(paper).toHaveAttribute('data-pdf-link-preview', /"linkId"/)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(paper).not.toHaveAttribute('data-pdf-link-preview', /./)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getLinks())).toEqual(original)
+  await move(.26, .25); await page.mouse.down(); await move(.36, .45)
+  await expect(paper).toHaveAttribute('data-pdf-link-preview', /"linkId"/)
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getLinks())).toEqual(original)
   await page.mouse.up()
   const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
@@ -1916,10 +1923,19 @@ test('PDF stamp presets place on a rotated page, move with one history entry and
   await expect.poll(async () => (await pdfStamps(page)).map(annotation => annotation.stampName)).toEqual(['D_Approved', 'SB_Draft', 'SB_Draft'])
   await viewport.press('ControlOrMeta+z')
   await expect.poll(async () => (await pdfStamps(page)).map(annotation => annotation.stampName)).toEqual(['D_Approved', 'SB_Draft'])
+  const transformed = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, sheet = pdf.getPageByIndex(0)!
+    const stamp = sheet.getAnnotationElements().find(item => item.getAnnotationType() === 'stamp')!
+    const apply = (value: string) => studio.executeCommandSync('pdf.ui.annotation-transform', {
+      unitId: pdf.getId(), pageId: sheet.getId(), objectId: stamp.getId(), value })
+    return [apply('rotate-right'), apply('flip-horizontal'), stamp.getTransform()]
+  })
+  expect(transformed).toMatchObject([true, true, { rotation: 90, flipX: true }])
   await saveAndReopenPdf(page, viewport, testInfo.outputPath('pdf-stamp-reopen.pdf'))
   const reopened = await pdfStamps(page)
   expect(reopened.map(annotation => annotation.stampName)).toEqual(['D_Approved', 'SB_Draft'])
   expect(reopened[0]?.stampDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  expect(reopened[0]?.frame).toMatchObject({ angle: 90, flipX: true, flipY: false })
   for (const [index, value] of moved.bounds.entries()) expect(reopened[1]?.bounds[index]).toBeCloseTo(value, 3)
   await evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!
@@ -2811,6 +2827,16 @@ test('PDF cleanup downloads a copy with selected metadata and forms removed and 
   const dialog = page.getByRole('dialog', { name: '清理 PDF 副本' })
   const confirm = dialog.getByRole('button', { name: '清理并下载' })
   await expect(confirm).toBeDisabled()
+  const crop = dialog.getByRole('checkbox', { name: '页面裁剪框外的正文' })
+  const layers = dialog.getByRole('checkbox', { name: '默认隐藏的图层' })
+  await expect(crop).not.toBeChecked()
+  await expect(layers).not.toBeChecked()
+  await crop.check()
+  await expect(dialog.getByText(/边缘文字可能整字移除/)).toBeVisible()
+  await expect(confirm).toBeEnabled()
+  await crop.uncheck()
+  await layers.check()
+  await expect(dialog.getByText(/动态显隐/)).toBeVisible()
   await dialog.getByRole('checkbox', { name: '文档元数据' }).check()
   await dialog.getByRole('checkbox', { name: '表单字段' }).check()
   const downloading = page.waitForEvent('download')

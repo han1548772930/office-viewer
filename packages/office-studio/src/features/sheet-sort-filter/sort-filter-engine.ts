@@ -1,3 +1,4 @@
+import { sheetTableRecordValue } from '../sheet-tables/sheet-table-record-value.ts'
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
@@ -88,6 +89,8 @@ export function compileSheetCellFilterCriteria(criteria: SheetFilterCriteria, co
   }
   if (normalized.kind === 'values' && normalized.recordSelection) {
     const matches = compilePivotRecordSelection(normalized.recordSelection)
+    if (context?.dataRows) return cell => matches(cell?.value ?? null,
+      sheetTableRecordValue(context.sheet, cell, context.workbook, normalized.recordDate1904))
     return cell => matches(cell?.value ?? null, sheetCellRecordValue(cell, normalized.recordDate1904))
   }
   if (normalized.kind === 'values') {

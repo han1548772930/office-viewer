@@ -11,7 +11,7 @@ import SheetTableDesignFields from './SheetTableDesignFields.vue'
 import SheetTableRowDialog from './SheetTableRowDialog.vue'
 import { sheetTableDesignPrimary, type SheetTableDesignChanges } from '../../features/sheet-tables/sheet-table-design.ts'
 import { useSheetTableDesignConfirmation } from './use-sheet-table-design-confirmation.ts'
-import { parseSheetAddress } from '../../features/sheet-workbench/sheet-workbench.ts'
+import { sheetTableFilterButtonChanges, sheetTableResizeDraft } from '../../features/sheet-tables/sheet-table-settings-draft.ts'
 import { formatProtectionRange } from '../../features/sheet-protection/range-protection.ts'
 import { resolveVisibleSheetSelection } from '../../features/sheet-workbench/sheet-selection.ts'
 
@@ -35,6 +35,9 @@ const workbook = computed(() => {
   props.revision
   return props.studio.getWorkbookModel(props.unitId)
 })
+const resizeDraft = computed(() => mode.value === 'range' && !composing.value && owner.value
+  ? sheetTableResizeDraft(owner.value.model, props.table, address.value) : undefined)
+watch([name, address], () => { if (mode.value === 'range' || mode.value === 'rename') error.value = '' }, { flush: 'sync' })
 const columns = computed(() => props.table.columns.map(column => ({ label: column.name, value: column.id })))
 watch([() => props.studio, () => props.unitId, () => props.sheetId, () => props.table.id, () => props.revision, () => props.hostOpen], () => {
   const captured = owner.value
@@ -80,14 +83,24 @@ function open(value: Mode): void {
     const column = props.table.columns.find(column => column.id === columnId.value)
     formula.value = column?.formula ?? ''; array.value = column?.formulaIsArray === true; editCalculated.value = false
     mode.value = value; error.value = ''
-    void nextTick(() => { if (!stopped && mode.value === value && value !== 'delete') input.value?.focus() })
+    const captured = owner.value
+    void nextTick(() => { if (!stopped && owner.value === captured && mode.value === value && (value === 'rename' || value === 'range')) input.value?.focus() })
   } catch (failure) { emit('error', failure instanceof Error ? failure.message : String(failure)) }
 }
 function close(): void { if (!composing.value) { cancelDesign(); mode.value = undefined; owner.value = undefined; error.value = '' } }
 function designInputData() {
-  return { ...design.value, settings: { options: { showHeader: showHeader.value },
-    filterButtons: { showAutoFilter: showFilter.value, columns: { ...columnButtons.value } },
+  const filterButtons = sheetTableFilterButtonChanges(props.table, showFilter.value, columnButtons.value)
+  return { ...design.value, settings: {
+    ...(showHeader.value === props.table.showHeaderRow ? {} : { options: { showHeader: showHeader.value } }),
+    ...(filterButtons ? { filterButtons } : {}),
     ...(editCalculated.value ? { calculatedColumn: { columnId: columnId.value, formula: formula.value, formulaIsArray: array.value } } : {}) } }
+}
+function enter(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || (mode.value !== 'range' && mode.value !== 'rename')) return
+  event.stopPropagation()
+  if (composing.value || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  if (!event.repeat) submit()
 }
 function submit(): void {
   const captured = owner.value, action = mode.value
@@ -107,18 +120,17 @@ function submit(): void {
     current()
     const target = { unitId, sheetId, tableId, expectedRevision: revision, expectedHistoryGeneration: history, expectedUserId: userId, host: 'workbench' as const }
     const config: Partial<SheetTableConfigInput> = {}
-    if (action === 'rename') config.name = name.value
+    if (action === 'rename') {
+      const next = name.value.trim()
+      if (next === props.table.name) { close(); return }
+      config.name = next
+    }
     if (action === 'range') {
-      const parsed = parseSheetAddress(address.value, { rowCount: 1_048_576, columnCount: 16_384 })
-      if (!parsed) throw new RangeError('请输入一个有效的表格矩形范围。')
-      config.updateRange = { newRange: { startRow: parsed.range.startRow, endRow: parsed.range.endRow, startCol: parsed.range.startColumn, endCol: parsed.range.endColumn } }
+      const draft = sheetTableResizeDraft(captured.model, props.table, address.value)
+      if (!draft.range) throw new RangeError(draft.error)
+      config.updateRange = { newRange: draft.range }
     }
     if (action === 'theme') config.theme = theme.value
-    if (action === 'settings') {
-      config.options = { showHeader: showHeader.value }
-      config.filterButtons = { showAutoFilter: showFilter.value, columns: { ...columnButtons.value } }
-      if (editCalculated.value) config.calculatedColumn = { columnId: columnId.value, formula: formula.value, formulaIsArray: array.value }
-    }
     const closeCaptured = () => { if (owner.value === captured && mode.value === action) close() }
     const completed = () => { if (sameHost()) emit('completed'); closeCaptured() }
     const complete = (changed: boolean): void => {
@@ -158,22 +170,23 @@ function submit(): void {
 <template>
   <div class="table-config-actions"><Button :disabled="controlsDisabled" @click="open('rename')">重命名表格</Button><Button :disabled="controlsDisabled" @click="open('range')">调整表格范围</Button><Button :disabled="controlsDisabled" @click="open('theme')">表格样式</Button><Button :disabled="controlsDisabled" @click="open('settings')">表格设置</Button><Button danger :disabled="controlsDisabled" @click="open('delete')">删除表格定义</Button></div>
   <Modal :open="!!mode" :title="title" :footer="null" :width="520" :keyboard="!composing && !designPending" @cancel="close">
-    <Form layout="vertical" :disabled="disabled || blocked || !!designPending" @submit.prevent="submit" @compositionstart="composing = true" @compositionend="composing = false">
-      <FormItem v-if="mode === 'rename'" label="表格名称"><Input ref="input" v-model:value="name" :maxlength="255" aria-label="表格名称" @press-enter="!composing && submit()" /></FormItem>
-      <FormItem v-if="mode === 'range'" label="新表格范围"><Input ref="input" v-model:value="address" aria-label="新表格范围" placeholder="A1:D20" @press-enter="!composing && submit()" /></FormItem>
+    <Form layout="vertical" :disabled="disabled || blocked || !!designPending" @submit.prevent @keydown.capture="enter" @compositionstart="composing = true" @compositionend="composing = false">
+      <FormItem v-if="mode === 'rename'" label="表格名称"><Input ref="input" v-model:value="name" :maxlength="255" aria-label="表格名称" placeholder="输入表格名称" /></FormItem>
+      <FormItem v-if="mode === 'range'" label="新表格范围"><Input ref="input" v-model:value="address" aria-label="新表格范围" placeholder="A1:D20" /></FormItem>
       <SheetTableThemeFields v-if="mode === 'theme' && workbook" :workbook="workbook" :theme="theme" :definition="themeDefinition" :remove="removeTheme" :disabled="controlsDisabled"
         @change="theme = $event.theme; themeDefinition = $event.definition; removeTheme = $event.remove" @error="error = $event" />
       <template v-if="mode === 'settings'">
         <FormItem :label="null"><Checkbox v-model:checked="showHeader">显示表格标题行</Checkbox></FormItem>
         <SheetTableDesignFields v-model="design" :table="table" :active-column-id="columnId" :disabled="disabled || blocked || !!designPending" />
         <FormItem :label="null"><Checkbox v-model:checked="showFilter">显示表格筛选按钮</Checkbox></FormItem>
+        <p>隐藏按钮会保留已有筛选条件。</p>
         <FormItem label="各字段筛选按钮"><div class="table-column-buttons"><Checkbox v-for="column in table.columns" :key="column.id" v-model:checked="columnButtons[column.id]" :disabled="disabled || blocked || !!designPending || !showFilter">{{ column.name }}</Checkbox></div></FormItem>
         <FormItem :label="null"><Checkbox v-model:checked="editCalculated">同时更新此字段计算列</Checkbox></FormItem>
         <template v-if="editCalculated"><FormItem label="配置计算列字段" name="table-calculated-column"><Select v-model:value="columnId" :options="columns" aria-label="配置计算列字段" /></FormItem><FormItem label="计算列公式"><Input.TextArea v-model:value="formula" :rows="2" :maxlength="32768" aria-label="配置计算列公式" /></FormItem><FormItem :label="null"><Checkbox v-model:checked="array">每行使用单格数组公式</Checkbox></FormItem><p>空公式会停止未来自动填充，保留现有单元格。</p></template>
       </template>
       <p v-if="mode === 'delete'">删除表格定义会保留单元格，移除表格筛选和样式；表格公式引用将失效。可通过一次撤销恢复。</p>
-      <Alert v-if="error" type="error" :title="error" show-icon role="alert" />
-      <div class="table-config-actions table-config-footer"><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :danger="mode === 'delete'" :disabled="controlsDisabled" @click="submit">{{ mode === 'delete' ? '确认删除表格' : '应用表格配置' }}</Button></div>
+      <Alert v-if="error || resizeDraft?.error" type="error" :title="error || resizeDraft?.error" show-icon role="alert" />
+      <div class="table-config-actions table-config-footer"><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :danger="mode === 'delete'" :disabled="controlsDisabled || !!resizeDraft?.error" @click="submit">{{ mode === 'delete' ? '确认删除表格' : '应用表格配置' }}</Button></div>
     </Form>
   </Modal>
   <SheetTableRowDialog :open="!!designPending" title="拆分合并并更新表格设计" :count="designPending?.ranges.length ?? 0" :blocked="disabled || blocked || composing" @confirm="confirmDesign" @cancel="cancelDesign" />
@@ -181,6 +194,6 @@ function submit(): void {
 <style scoped>
 .table-config-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .table-config-footer { justify-content: flex-end; margin-top: 16px; }
-.table-column-buttons { display: grid; gap: 6px; max-height: 220px; overflow: auto; }
+.table-column-buttons { display: grid; gap: 8px; max-height: 256px; overflow: auto; }
 p { font-size: 12px; line-height: 1.6; }
 </style>

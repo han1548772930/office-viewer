@@ -1,3 +1,4 @@
+import { deleteDocumentTableColumns, deleteDocumentTableRows } from '../model/document-table-row-structure'
 import type { DocumentBlock, DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentCommand } from '../commands/document-commands'
@@ -5,7 +6,7 @@ import { blocksFromHtml, createParagraph, createRun, documentHtml, findDocumentB
 import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
 import { resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { documentTableCellBorders, documentTableCellFill, documentTableCellMargin } from '../model/document-table-style'
-import { documentTableValuesFromTsv, documentTableTextMatrix, documentTableValuesToTsv } from '../model/document-table-text'
+import { documentTableClipboardMatrix, documentTableValuesFromTsv, documentTableValuesToTsv } from '../model/document-table-text'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
@@ -102,25 +103,18 @@ export function documentImagesClipboardData(model: DocumentModel, imageIds: read
 export function documentTableClipboardData(model: DocumentModel, selection: DocumentTableViewSelection): DocumentClipboardData {
   const view = resolveDocumentTableViewSelection(model, selection), block = findDocumentBlock(model, view.tableId)!
   const table = tableForBlock(block)!, grid = documentTableGrid(table), range = view.range
-  const owners = documentTableCellsInRange(grid, range), byId = new Map(owners.map(owner => [owner.cell.id, owner]))
   const copied = cloneModel(block), cropped = tableForBlock(copied)!
-  cropped.rows = cropped.rows.slice(range.startRow, range.endRow + 1)
-  for (const row of cropped.rows) {
-    row.cells = row.cells.filter(cell => byId.has(cell.id))
-    for (const cell of row.cells) {
-      const original = byId.get(cell.id)!
-      cell.columnIndex = original.column - range.startColumn
-      cell.style = { ...cell.style, fill: documentTableCellFill(table, original.cell),
-        margin: documentTableCellMargin(table, original.cell), borders: documentTableCellBorders(grid, original) }
-    }
+  for (const owner of documentTableCellsInRange(grid, range)) {
+    const cell = cropped.rows[owner.row]!.cells[owner.cellIndex]!
+    cell.style = { ...cell.style, fill: documentTableCellFill(table, owner.cell),
+      margin: documentTableCellMargin(table, owner.cell), borders: documentTableCellBorders(grid, owner) }
   }
-  cropped.headerRowCount = Math.max(0, Math.min(table.headerRowCount ?? 0, range.endRow + 1) - range.startRow)
-  cropped.titleRow = table.titleRow === true && range.startRow === 0
-  if (table.rowStyles) cropped.rowStyles = table.rowStyles.slice(range.startRow, range.endRow + 1).map(style => cloneModel(style))
-  cropped.columnWidths = table.columnWidths?.slice(range.startColumn, range.endColumn + 1) ?? []
-  if (table.columnTypes) cropped.columnTypes = Object.fromEntries(Object.entries(table.columnTypes)
-    .filter(([column]) => Number(column) >= range.startColumn && Number(column) <= range.endColumn)
-    .map(([column, config]) => [Number(column) - range.startColumn, cloneModel(config)]))
+  // Remove trailing edges first so leading coordinates still refer to the original grid.
+  if (range.endRow + 1 < grid.rowCount) deleteDocumentTableRows(cropped, documentTableGrid(cropped), range.endRow + 1, grid.rowCount - 1)
+  if (range.startRow > 0) deleteDocumentTableRows(cropped, documentTableGrid(cropped), 0, range.startRow - 1)
+  if (range.endColumn + 1 < grid.columnCount) deleteDocumentTableColumns(cropped, documentTableGrid(cropped), range.endColumn + 1, grid.columnCount - 1)
+  if (range.startColumn > 0) deleteDocumentTableColumns(cropped, documentTableGrid(cropped), 0, range.startColumn - 1)
+  cropped.columnWidths ??= []
   const width = cropped.columnWidths.length ? cropped.columnWidths.reduce((sum, value) => sum + value, 0)
     : table.style?.width ? table.style.width * (range.endColumn - range.startColumn + 1) / grid.columnCount : undefined
   cropped.style = { ...cropped.style, align: 'left', indent: 0, offsetY: 0, ...(width === undefined ? {} : { width }) }
@@ -129,14 +123,16 @@ export function documentTableClipboardData(model: DocumentModel, selection: Docu
   const paragraphs = new Map<string, DocumentBlock>()
   const collect = (blocks: DocumentBlock[]) => { for (const block of blocks) { paragraphs.set(block.id, block); for (const content of documentBlockChildContainers(block)) collect(content) } }
   collect([copied])
-  const slices = textTargets({ ...model, blocks: [copied] }).map(target => {
-    const id = target.cellBlockId ?? target.blockId, copy = paragraphs.get(id)!, source = findDocumentBlock(model, id)!
+  const slices = textTargets({ ...model, blocks: [copied] }).flatMap<DocumentClipboardTextSlice>(target => {
+    const id = target.cellBlockId ?? target.blockId, copy = paragraphs.get(id)!, source = findDocumentBlock(model, id)
+    // A newly independent blank continuation has no source annotations to copy.
+    if (!source) return []
     return { source, copy, start: 0, end: runText(source.runs).length, startNoteReferenceCount: 0, endNoteReferenceCount: documentNoteReferenceOffsets(source.runs).length }
   })
   const bookmarks = projectDocumentClipboardTextRanges(model, slices)
   projectDocumentClipboardTokenSources(model, slices)
   projectDocumentClipboardEmbeds(model, [copied])
-  return { text: documentTableValuesToTsv(documentTableTextMatrix(table, range, blockPlainText)),
+  return { text: documentTableValuesToTsv(documentTableClipboardMatrix(cropped, blockPlainText)),
     html: documentRichClipboardHtml(documentHtml({ ...model, blocks: [copied] }), [copied], bookmarks) }
 }
 
@@ -213,12 +209,12 @@ export function documentTablePasteCommand(model: DocumentModel, selection: Docum
   if (!values) return undefined
   const block = findDocumentBlock(model, view.tableId), table = block && tableForBlock(block)
   if (!table) throw new RangeError('表格粘贴目标已不存在')
-  const grid = documentTableGrid(table), columns = values.reduce((maximum, row) => Math.max(maximum, row.length), 0)
-  const range = { ...view.range,
-    endRow: Math.max(view.range.endRow, view.range.startRow + values.length - 1),
-    endColumn: Math.max(view.range.endColumn, view.range.startColumn + columns - 1) }
-  if (range.endRow >= grid.rowCount || range.endColumn >= grid.columnCount) throw new RangeError('粘贴数据超过现有表格，请先插入足够的行列')
-  return { id: 'doc.command.table-set-range-text', tableId: view.tableId, range, mode: 'matrix', values }
+  const grid = documentTableGrid(table), { startRow, startColumn } = view.range
+  const clipped = values.slice(0, grid.rowCount - startRow).map(row => row.slice(0, grid.columnCount - startColumn))
+  const columns = clipped.reduce((maximum, row) => Math.max(maximum, row.length), 0)
+  if (!clipped.length || !columns) return undefined
+  const range = { startRow, startColumn, endRow: startRow + clipped.length - 1, endColumn: startColumn + columns - 1 }
+  return { id: 'doc.command.table-set-range-text', tableId: view.tableId, range, mode: 'matrix', values: clipped }
 }
 
 /** Build a paste command from the clipboard without mutating its source blocks or HTML model. */
@@ -291,7 +287,7 @@ function blockPlainText(block: DocumentBlock): string {
 function clipboardBlockPlainText(block: DocumentBlock, depth: number): string {
   if (depth > 64) throw new RangeError('剪贴板内容嵌套超过预算。')
   const table = tableForBlock(block)
-  if (table) return documentTableValuesToTsv(documentTableTextMatrix(table, undefined, child => clipboardBlockPlainText(child, depth + 1)))
+  if (table) return documentTableValuesToTsv(documentTableClipboardMatrix(table, child => clipboardBlockPlainText(child, depth + 1)))
   const children = documentBlockChildContainers(block)
   return children.length ? children.flat().map(child => clipboardBlockPlainText(child, depth + 1)).join('\n')
     : imageForBlock(block)?.alt ?? clipboardRunText(block.runs)

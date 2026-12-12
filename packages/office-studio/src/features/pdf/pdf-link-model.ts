@@ -11,6 +11,8 @@ export type PdfLinkQuad = readonly [number, number, number, number, number, numb
 export interface PdfPageLink {
   readonly id: string
   readonly rectangle: PdfRectangle
+  /** Original placement reference for source annotations crossing the CropBox. */
+  readonly crop?: { readonly original: PdfLinkBounds; readonly current: PdfLinkBounds; readonly full: PdfLinkBounds; readonly rotation: PdfPage['rotation'] }
   readonly quads?: readonly PdfLinkQuad[]
   readonly target: PdfLinkTarget
 }
@@ -126,19 +128,47 @@ export function pdfLinkAt(links: readonly PdfPageLink[] | undefined, point: { x:
 /** Links move as one rectangle and a set of disjoint hit areas. Keep the raw
  * quadrilateral ordering in the source PDF, rotating only the display copies. */
 export function translatedPdfLinkGeometry(original: PdfLinkBounds, bounds: PdfLinkBounds, quads: readonly PdfLinkQuad[] | undefined,
-  rotation: PdfPage['rotation']): Pick<PdfPageLink, 'rectangle' | 'quads'> {
+  rotation: PdfPage['rotation'], unclipped?: PdfLinkBounds): Pick<PdfPageLink, 'rectangle' | 'quads' | 'crop'> {
   const dx = bounds[0] - original[0], dy = bounds[1] - original[1]
   if (!isPdfLinkBounds(bounds) || Math.abs(bounds[2] - original[2] - dx) > 1e-10 || Math.abs(bounds[3] - original[3] - dy) > 1e-10) {
     throw new RangeError('PDF link movement must preserve size.')
   }
-  const rectangle = rotatedLinkRectangle(bounds, rotation)
-  if (!quads?.length) return { rectangle }
+  const visible: PdfLinkBounds = unclipped ? [Math.max(0, unclipped[0] + dx), Math.max(0, unclipped[1] + dy),
+    Math.min(1, unclipped[2] + dx), Math.min(1, unclipped[3] + dy)] : bounds
+  const rectangle = rotatedLinkRectangle(visible, rotation)
+  const geometry = unclipped ? { rectangle, crop: { original: [...original] as PdfLinkBounds,
+    current: [...bounds] as PdfLinkBounds, full: [...unclipped] as PdfLinkBounds, rotation } } : { rectangle }
+  if (!quads?.length) return geometry
   const shifted = quads.map(q => rotatedLinkQuad([q[0] + dx, q[1] + dy, q[2] + dx, q[3] + dy,
     q[4] + dx, q[5] + dy, q[6] + dx, q[7] + dy], rotation))
-  return { rectangle, quads: shifted }
+  return { ...geometry, quads: shifted }
 }
 
 export function movePdfLinkRectangle(rectangle: PdfRectangle, dx: number, dy: number): PdfRectangle {
   const { x, y, width, height } = rectangle
   return { x: Math.max(0, Math.min(1 - width, x + dx)), y: Math.max(0, Math.min(1 - height, y + dy)), width, height }
+}
+
+/** Persist the translated original visible box. Its fixed size makes the native
+ * displacement unambiguous even when moving exposes a previously cropped edge. */
+export function pdfLinkPositionBounds(original: PdfLinkBounds, current: PdfLinkBounds, rotation: PdfPage['rotation'],
+  position: Pick<PdfRectangle, 'x' | 'y'>, unclipped?: PdfLinkBounds): PdfLinkBounds {
+  const anchor = rotatedLinkRectangle(current, rotation)
+  if (!unclipped) return pdfLinkBounds({ ...anchor, x: position.x, y: position.y }, rotation)
+  const before = rotatedLinkRectangle(original, rotation), full = rotatedLinkRectangle(unclipped, rotation)
+  const visible = translatedPdfLinkGeometry(original, current, undefined, rotation, unclipped).rectangle
+  pdfLinkBounds({ ...visible, x: position.x, y: position.y }, rotation)
+  const x = Math.abs(position.x - visible.x) < 1e-12 ? anchor.x
+    : Math.min(1 - anchor.width, position.x + Math.max(0, before.x - full.x))
+  const y = Math.abs(position.y - visible.y) < 1e-12 ? anchor.y
+    : Math.min(1 - anchor.height, position.y + Math.max(0, before.y - full.y))
+  return pdfLinkBounds({ ...anchor, x, y }, rotation)
+}
+
+export function projectPdfLinkMove(link: PdfPageLink, dx: number, dy: number): PdfRectangle {
+  const next = movePdfLinkRectangle(link.rectangle, dx, dy)
+  if (!link.crop) return next
+  const { original, current, full, rotation } = link.crop
+  const anchor = pdfLinkPositionBounds(original, current, rotation, next, full)
+  return translatedPdfLinkGeometry(original, anchor, undefined, rotation, full).rectangle
 }

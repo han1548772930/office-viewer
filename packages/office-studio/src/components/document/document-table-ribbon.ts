@@ -93,8 +93,7 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
         })),
       button('doc-table-merge', '合并单元格', Merge, { id: 'doc.command.table-merge-cells', ...target }, 1, 2, 2),
       button('doc-table-unmerge', '拆分单元格', Split, { id: 'doc.command.table-unmerge-cells', ...target }, 2, 2, 3),
-      button('doc-table-distribute-rows', '平均分布行', Rows3, { id: 'doc.command.table-distribute-rows', ...target,
-        ...(context.measuredRowHeights ? { heights: context.measuredRowHeights } : {}) }, 1, 3, 4),
+      button('doc-table-distribute-rows', '平均分布行', Rows3, { id: 'doc.command.table-distribute-rows', ...target }, 1, 3, 4),
       button('doc-table-distribute-columns', '平均分布列', Columns3, { id: 'doc.command.table-distribute-columns', ...target }, 2, 3, 5),
     ] },
     { id: 'doc-table-data', title: '数据', order: 2, items: [
@@ -105,9 +104,7 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
       menu('doc-table-column-type', '列类型', SlidersHorizontal, 2, 1, 1, ([['text', '文本'], ['number', '数字'], ['date', '日期'], ['checkbox', '复选框'], ['dropdown', '下拉列表']] as const).map(([type, label], index) => {
         const command: DocumentTableCommand = { id: 'doc.command.table-set-column-type', ...target, config: { type, ...(type === 'dropdown' ? { dropdownOptions: source.columnTypes?.[range.startColumn]?.dropdownOptions ?? [] } : {}) } }
         const item = button(`doc-table-type-${type}`, label, SlidersHorizontal, command, 1, 1, index)
-        return { ...item, activated: (source.columnTypes?.[range.startColumn]?.type ?? 'text') === type,
-          ...(type === 'dropdown' ? { commandId: DOCUMENT_TABLE_UI_COMMANDS.properties, params: { ...target, kind: 'type', type },
-            disabled: item.disabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties) } : {}) }
+        return { ...item, activated: (source.columnTypes?.[range.startColumn]?.type ?? 'text') === type }
       }), true),
     ] },
     { id: 'doc-table-options', title: '选项', order: 3, items: [

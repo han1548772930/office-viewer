@@ -13,10 +13,10 @@ import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObject, type PdfCo
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
 import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
-import { movePdfLinkRectangle, type PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
+import { projectPdfLinkMove, type PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
 import { pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import { pdfWheelPercent, pdfWheelPage, PDF_MIN_VIEW_PERCENT, PDF_ZOOM_PRESETS } from '../../features/pdf/pdf-view-input.ts'
-import { PDF_EDITOR_PAGE_VIEWPORT, PDF_READER_PAGE_VIEWPORT, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
+import { PDF_EDITOR_PAGE_VIEWPORT, PDF_READER_PAGE_VIEWPORT, pdfThumbnailFitPercent, pdfActivePageIndex, pdfPageIntersectsViewport, pdfPageIndexAt, restorePdfZoom, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, PDF_LIST_PRESETS, PDF_TABLE_THEMES, type PdfListPreset, pdfStructuredKind, pdfStructuredRgb, pdfTableSize, type PdfStructuredContent, type PdfTableCellStyle, type PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
 import { formatPdfStructuredText, formatPdfTextList, pdfTextRecordListStyle, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
@@ -655,7 +655,11 @@ const mountedPages = computed(() => continuous.value
 const visiblePageRegions = computed(() => pdfVisiblePageRegions(mountedPages.value, {
   ...viewportSize.value, top: scrollTop.value, left: scrollLeft.value,
 }, pageLayout.value.contentWidth))
-watch(mountedPages, frames => { visibleTextPages.value = frames.flatMap(frame => pages.value[frame.index] ?? []) }, { immediate: true })
+const pageVisible = (frame: typeof pageLayout.value.frames[number]) =>
+  pdfPageIntersectsViewport(frame, scrollTop.value, viewportSize.value.height)
+watch(() => mountedPages.value.filter(pageVisible), frames => {
+  visibleTextPages.value = frames.flatMap(frame => pages.value[frame.index] ?? [])
+}, { immediate: true })
 const canvasContextPosition = computed(() => objectMode.value === 'select-object' ? 'contextMenu.drawing' : 'contextMenu.mainArea')
 const canvasContextItems = computed(() => extensions.value?.contextGroups(canvasContextPosition.value, unitId.value)
   .flatMap(group => group.hidden ? [] : group.items) ?? [])
@@ -795,9 +799,15 @@ function setScrollTop(top: number, left?: number): void {
   if (previous !== element.scrollTop || previousLeft !== element.scrollLeft) controlledScrollTop = element.scrollTop
 }
 
-watch([pageLayout, viewportSize, canvasInteractionOwner], ([next, size, owner], [previous, oldSize, oldOwner]) => {
-  if (owner !== oldOwner) return
+watch([pageLayout, viewportSize, canvasInteractionOwner, zoom, currentId, scrollRequest],
+  ([next, size, owner, scale, active, request], [previous, oldSize, oldOwner, oldScale, oldActive, oldRequest]) => {
+  if (owner !== oldOwner || request !== oldRequest) return
   if (restoreWheelAnchor(next)) return
+  if (scale !== oldScale && active === oldActive) {
+    const position = restorePdfZoom(previous.frames, next.frames, active, scrollTop.value, scrollLeft.value, props.studio.pdfEditorEnabled)
+    if (position) { setScrollTop(position.top, position.left); return }
+  }
+  if (previous === next && size === oldSize) return
   const top = restorePdfScroll(previous.frames, next.frames, scrollTop.value, oldSize.height, size.height)
   if (top === undefined) return
   const from = previous.frames[pdfPageIndexAt(previous.frames, pdfReadingPosition(scrollTop.value, oldSize.height))]
@@ -820,8 +830,11 @@ function updateScroll(): void {
   scrollLeft.value = element.scrollLeft
   const controlled = controlledScrollTop === element.scrollTop
   controlledScrollTop = undefined
-  if (controlled || !continuous.value || grabbing.value || modalOpen.value) return
-  const index = pdfPageIndexAt(continuous.value.frames, pdfReadingPosition(element.scrollTop, element.clientHeight))
+  if (controlled || !continuous.value || grabbing.value || modalOpen.value || thumbnailZoomPreview.value || wheelPreview.value) return
+  const activeAt = (frames: typeof pageLayout.value.frames, top: number) => props.studio.pdfEditorEnabled
+    ? pdfActivePageIndex(frames, top, { width: element.clientWidth, height: element.clientHeight }, selectedIndex.value, pageViewport.value.padding)
+    : pdfPageIndexAt(frames, pdfReadingPosition(top, element.clientHeight))
+  const index = activeAt(continuous.value.frames, element.scrollTop)
   const page = pages.value[index]
   if (!page || page.id === currentId.value) return
   const owner = canvasInteractionOwner.value, previous = currentId.value, request = scrollRequest.value
@@ -830,7 +843,7 @@ function updateScroll(): void {
     const frames = continuous.value?.frames
     const active = frames?.[selectedIndex.value]
     if (frames && active) {
-      const previousPage = frames[pdfPageIndexAt(frames, pdfReadingPosition(previousTop, element.clientHeight))]
+      const previousPage = frames[activeAt(frames, previousTop)]
       setScrollTop(previousPage?.id === active.id ? previousTop : Math.max(0, active.top - pageViewport.value.padding))
     }
   }
@@ -1817,7 +1830,12 @@ function applyCanvasAnnotation(id: string, bounds: PdfAnnotationBounds, angle: n
 
 function requestStampMove(id: string, bounds: PdfAnnotationBounds, fromRevision: number): boolean {
   if (props.pdf.getRevision() !== fromRevision) return false
-  return execute(actions.moveStamp, { pageId: currentId.value, value: id, at: [bounds[0], bounds[1]] })
+  const stamp = selectedAnnotation.value
+  if (!stamp || stamp.id !== id || stamp.kind !== 'stamp') return false
+  // The public command positions the visible envelope. Pointer gestures use the editing frame.
+  const basis = stamp.frame?.bounds ?? stamp.bounds
+  return execute(actions.moveStamp, { pageId: currentId.value, value: id,
+    at: [stamp.bounds[0] + (bounds[0] - basis[0]), stamp.bounds[1] + (bounds[1] - basis[1])] })
 }
 
 function selectCanvasAnnotation(id: string, openPanel: boolean): boolean {
@@ -2172,7 +2190,8 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (!stampMovable.value || !at || stamp?.kind !== 'stamp' || params.value !== undefined && params.value !== stamp.id
         || params.pageId !== undefined && params.pageId !== currentId.value) return false
       const { width, height } = pageSize.value
-      return annotation.moveStamp(stamp.id, movedObjectBounds(stamp.bounds, at[0] - stamp.bounds[0], at[1] - stamp.bounds[1], width, height), revision.value)
+      const target = projectAnnotationGesture(stamp, undefined, { x: stamp.bounds[0], y: stamp.bounds[1] }, { x: at[0], y: at[1] }, width, height)
+      return annotation.moveStamp(stamp.id, target.bounds, revision.value)
     }
     case actions.annotationTransform: {
       const { pageId, objectId, value, annotationPlacement: frame } = params
@@ -2181,7 +2200,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       const canPlace = () => !frame || stampMovable.value && currentId.value === pageId && selectedAnnotation.value?.id === objectId
       if (!prepareTool(command, () => canEditAnnotations.value && !fillMode.value && canPlace() && pages.value.some(page => page.id === pageId)
         && props.pdf.getAnnotations(pageId).some(item => item.id === objectId && !item.readOnly && !item.locked && item.visible !== false
-          && !item.parentId && item.kind !== 'text' && item.kind !== 'stamp'))) return false
+          && !item.parentId && item.kind !== 'text' && item.stampTransformable !== false))) return false
       const page = props.pdf.getPageById(pageId)
       const handle = page?.getAnnotationElements().find(item => item.getId() === objectId)
       if (!page || !handle || !canPlace()) return false
@@ -3174,7 +3193,7 @@ function onKeydown(event: KeyboardEvent): void {
       if (dx || dy) {
         event.preventDefault()
         const swapped = page.rotation % 180 !== 0
-        const at = movePdfLinkRectangle(link.rectangle, dx / (swapped ? page.height : page.width), dy / (swapped ? page.width : page.height))
+        const at = projectPdfLinkMove(link, dx / (swapped ? page.height : page.width), dy / (swapped ? page.width : page.height))
         applyCanvasLink(link.id, at, revision.value, canvasInteractionOwner.value, page.id)
         return
       }
@@ -3259,11 +3278,9 @@ function onKeydown(event: KeyboardEvent): void {
         event.preventDefault()
         const dx = key === 'arrowleft' ? -delta / width : key === 'arrowright' ? delta / width : 0
         const dy = key === 'arrowup' ? -delta / height : key === 'arrowdown' ? delta / height : 0
-        if (stamp.kind === 'stamp') requestStampMove(stamp.id, movedObjectBounds(stamp.bounds, dx, dy, width, height), revision.value)
-        else {
-          const frame = projectAnnotationGesture(stamp, undefined, { x: 0, y: 0 }, { x: dx, y: dy }, width, height)
-          applyCanvasAnnotation(stamp.id, frame.bounds, frame.angle, revision.value, currentId.value)
-        }
+        const frame = projectAnnotationGesture(stamp, undefined, { x: 0, y: 0 }, { x: dx, y: dy }, width, height)
+        if (stamp.kind === 'stamp') requestStampMove(stamp.id, frame.bounds, revision.value)
+        else applyCanvasAnnotation(stamp.id, frame.bounds, frame.angle, revision.value, currentId.value)
         return
       }
     }
@@ -3367,7 +3384,7 @@ defineExpose({ save, saveCopy, focus })
           <div v-for="frame in mountedPages" :key="frame.id" class="pdf-page-layout" :data-pdf-page-id="frame.id"
             :data-pdf-current-page="frame.id === currentId" :style="continuous && { insetBlockStart: `${frame.top}px` }">
             <PdfPageCanvas v-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
-              :width="frame.width" :height="frame.height" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
+              :width="frame.width" :height="frame.height" :preload="!pageVisible(frame)" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
               :palette-point="frame.id === currentId ? palettePoint : undefined" :zoom-preview="!!thumbnailZoomPreview || wheelPreview" :activate-page="activateCanvasPage" v-slot="{ textBackdropId }"
               :editing-content-object-id="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.object.id : undefined"
               :editing-content-object-body="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.body : undefined"

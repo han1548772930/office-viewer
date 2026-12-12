@@ -96,6 +96,7 @@ export interface NativePdfLink {
   sourceIndex: number
   ordinal: number
   bounds: [number, number, number, number]
+  unclippedBounds?: [number, number, number, number]
   quads?: PdfLinkQuad[]
   target: NativePdfLinkTarget
 }
@@ -221,7 +222,7 @@ export type NativePdfRequest = (
   | { type: 'readObjectImage'; source: Blob; sourceIndex: number; objectId: string }
   | { type: 'write'; source: Blob | null; plan: readonly NativePdfWritePage[]; extraction?: boolean }
   | { type: 'sanitize'; source: Blob | null; plan: readonly NativePdfWritePage[];
-    flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean } }
+    flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean; croppedContent?: boolean; hiddenLayers?: boolean } }
   | { type: 'frame'; source: Blob | null; plan: readonly NativePdfWritePage[]; edit: NativePdfPageFrameEdit }
   | { type: 'metadata'; source: Blob | null; plan: readonly NativePdfWritePage[]; patch: PdfMetadataPatch }
   | { type: 'formDesign'; source: Blob | null; plan: readonly NativePdfWritePage[]; design: NativePdfFormDesign }
@@ -368,6 +369,9 @@ function nativeLinks(value: unknown, pageCount: number): value is NativePdfLink[
       || link.ordinal < 0 || !Array.isArray(link.bounds) || link.bounds.length !== 4
       || !link.bounds.every(value => typeof value === 'number' && value >= 0 && value <= 1)
       || !(link.bounds[0] < link.bounds[2] && link.bounds[1] < link.bounds[3]) || !isWasmRecord(link.target)) return false
+    const clipped = link.bounds, full = link.unclippedBounds
+    if (full !== undefined && (!Array.isArray(full) || full.length !== 4 || !full.every((v, index) =>
+      Number.isFinite(v) && Math.max(0, Math.min(1, v)) === clipped[index]))) return false
     if (link.quads !== undefined && (!Array.isArray(link.quads) || !link.quads.length
       || (quadCount += link.quads.length) > 32_768
       || !link.quads.every(isPdfLinkQuad))) return false
@@ -397,6 +401,7 @@ function nativeAnnotations(value: unknown, pageCount: number): value is NativePd
         || !Number.isSafeInteger(annotation.parentOrdinal) || annotation.parentOrdinal < 0 || annotation.parentOrdinal === annotation.ordinal)
       || typeof annotation.content !== 'string' || typeof annotation.author !== 'string'
       || annotation.readOnly !== undefined && typeof annotation.readOnly !== 'boolean'
+      || annotation.stampTransformable !== undefined && (annotation.kind !== 'stamp' || annotation.stampTransformable !== false)
       || annotation.resolved !== undefined && typeof annotation.resolved !== 'boolean'
       || !Array.isArray(annotation.color) || !Array.isArray(annotation.quads) || !Array.isArray(annotation.strokes)
       || typeof annotation.opacity !== 'number' || typeof annotation.lineWidth !== 'number') return false

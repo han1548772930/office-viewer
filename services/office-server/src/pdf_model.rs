@@ -10,9 +10,112 @@ use crate::protocol::{Path, Segment};
 use crate::store;
 
 const MAX_PAGES: usize = 4_000;
+const MAX_AUTHORED_LINKS: usize = 4_000;
 const MAX_IMAGES: usize = 10_000;
 const MAX_PAGE_CONTENT_OBJECTS: usize = 512;
 const ANNOTATION_COLLECTIONS: [&str; 3] = ["annotations", "removedAnnotations", "annotationOrder"];
+
+fn valid_pdf_link_id(id: &str) -> bool {
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if id.len() > 256 {
+        return false;
+    }
+    if let Some(suffix) = id.strip_prefix("office-link-") {
+        return numeric(suffix);
+    }
+    let native = id.strip_prefix("native-link-");
+    let Some(suffix) = native.or_else(|| id.strip_prefix("link-")) else {
+        return false;
+    };
+    let mut parts = suffix.split('-');
+    parts.next().is_some_and(numeric)
+        && parts.next().is_some_and(numeric)
+        && parts.next().is_none_or(|part| native.is_some() && numeric(part))
+        && parts.next().is_none()
+}
+
+fn valid_link_bounds(value: &Value) -> bool {
+    let Some(bounds) = value.as_array() else { return false };
+    let [left, bottom, right, top] = bounds.as_slice() else { return false };
+    bounds.iter().all(|n| n.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)))
+        && left.as_f64() < right.as_f64()
+        && bottom.as_f64() < top.as_f64()
+}
+
+// Native page ordinals, original dimensions and actions are checked when the
+// client inspects the bound PDF. The journal can check their reference pairs.
+fn validate_page_links(page: &Value, native: bool, count: &mut usize) -> Result<()> {
+    let mut removed = BTreeSet::new();
+    for field in ["removedLinks", "links"] {
+        let Some(values) = page.get(field) else { continue };
+        let values = array(values)?;
+        *count = count.saturating_add(values.len());
+        if *count > MAX_AUTHORED_LINKS {
+            return Err(ApiError::invalid("Too many authored PDF links."));
+        }
+        for link in values {
+            let id = identity(&link["id"])?;
+            if !valid_pdf_link_id(id) {
+                return Err(ApiError::invalid("Invalid PDF link identity."));
+            }
+            if field == "removedLinks" {
+                if !native || !removed.insert(id) {
+                    return Err(ApiError::invalid("Invalid PDF source link reference."));
+                }
+                continue;
+            }
+            if !valid_link_bounds(&link["bounds"])
+                || link.get("preserveSourceTarget").is_some_and(|flag| {
+                    flag.as_bool() != Some(true) || !removed.contains(id)
+                })
+            {
+                return Err(ApiError::invalid("Invalid PDF link placement or replacement."));
+            }
+            let target = &link["target"];
+            let valid = match target["kind"].as_str() {
+                Some("page") => target["pageId"].as_str().is_some_and(|id| {
+                    !id.trim().is_empty() && id.encode_utf16().count() <= 1024
+                }),
+                Some("uri") => target["url"].as_str().is_some_and(|url| {
+                    url.encode_utf16().count() <= 4096
+                        && !url.bytes().any(|b| b.is_ascii_control())
+                        && url.split_once(':').is_some_and(|(scheme, rest)| {
+                            !rest.trim().is_empty() && ["https", "http", "mailto", "tel"]
+                                .iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+                        })
+                }),
+                _ => false,
+            };
+            if !valid {
+                return Err(ApiError::invalid("Invalid PDF link target."));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn valid_stamp_envelope(page: &Value, stamp: &Value, frame: &Value) -> bool {
+    let (Some(mut width), Some(mut height)) = (page["width"].as_f64(), page["height"].as_f64()) else {
+        return false;
+    };
+    match stamp["rotation"].as_i64() {
+        Some(90 | 270) => std::mem::swap(&mut width, &mut height),
+        Some(0 | 180) => (),
+        _ => return false,
+    }
+    if !valid_link_bounds(&stamp["bounds"]) || !valid_link_bounds(&frame["bounds"]) {
+        return false;
+    }
+    let [l, t, r, b] = [0usize, 1, 2, 3].map(|i| frame["bounds"][i].as_f64().unwrap_or(f64::NAN));
+    let angle = frame["angle"].as_f64().unwrap_or(f64::NAN).to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let dx = (r - l) * cos.abs() + (b - t) * sin.abs() * height / width;
+    let dy = (b - t) * cos.abs() + (r - l) * sin.abs() * width / height;
+    [l + r - dx, t + b - dy, l + r + dx, t + b + dy]
+        .into_iter().enumerate().all(|(i, expected)| {
+            stamp["bounds"][i].as_f64().is_some_and(|v| (expected / 2.0 - v).abs() <= 1e-7)
+        })
+}
 
 fn valid_annotation_paint(paint: &Value) -> bool {
     let unit = |value: &Value| value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v));
@@ -218,6 +321,7 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
     }
     let mut page_ids = BTreeSet::new();
     let mut source_indices = BTreeSet::new();
+    let mut authored_links = 0;
     let mut used_assets = BTreeSet::new();
     for page in pages {
         if !page.as_object().is_some_and(|fields| {
@@ -258,6 +362,7 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 "A PDF source page must exist and may only appear once.",
             ));
         }
+        validate_page_links(page, !original.is_null(), &mut authored_links)?;
         if let Some(index) = page.get("blankFrameSourceIndex") {
             if !has_source || !original.is_null() {
                 return Err(ApiError::invalid(
@@ -373,7 +478,9 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                     if !valid_bounds || !frame["flipX"].is_boolean() || !frame["flipY"].is_boolean()
                         || !frame["angle"].as_f64().is_some_and(|angle| angle.abs() < 360.0)
                         || frame.as_object().is_none_or(|fields| fields.len() != 4)
-                        || matches!(object["kind"].as_str(), Some("text" | "stamp"))
+                        || object["kind"].as_str() == Some("text")
+                        || (object["kind"].as_str() == Some("stamp")
+                            && !valid_stamp_envelope(page, object, frame))
                     {
                         return Err(ApiError::invalid("Invalid PDF annotation frame."));
                     }

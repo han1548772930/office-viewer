@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { documentUsesModernFlavor } from '../../features/document/model/document-paragraph-pagination'
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Select, Switch, theme } from 'antdv-next'
 import { Plus, Trash2 } from 'lucide-vue-next'
@@ -8,7 +9,7 @@ import { documentId, findDocumentBlock, tableForBlock, type DocumentSelection, t
 import { assertDocumentTablePositioning, copyDocumentTablePositioning, defaultDocumentTablePositioning } from '../../features/document/model/document-table-positioning'
 import { equivalentModelData } from '../../platform/commands/model-equivalence'
 import DocumentTablePositionFields from './DocumentTablePositionFields.vue'
-import { documentTableCellsInRange, documentTableGrid, expandDocumentTableRange, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
+import { documentTableCellsInRange, documentTableGrid, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
 import { DOCUMENT_TABLE_BORDER_SIDES, documentTableCellFill, documentTableCellMargin, documentTableColumnWidths,
   documentTableCommonValue, documentTableRowProperties } from '../../features/document/model/document-table-style'
 import { documentTableCellBorder, type DocumentTableBorderPreset } from '../../features/document/model/document-table-style'
@@ -34,7 +35,7 @@ const requestRange = shallowRef<DocumentTableCellRange>()
 const requestWidths = shallowRef<number[]>()
 const hasMeasuredWidths = shallowRef(false)
 const titles: Record<DocumentTablePropertiesKind, string> = { table: '表格属性', row: '行高与跨页', column: '列宽', cell: '单元格边距', header: '固定表头', type: '列类型选项', move: '移动表格或行列', background: '单元格背景', border: '单元格边框' }
-const modern = computed(() => props.model.metadata?.documentFlavor === 'modern' || props.model.metadata?.documentFlavor === 2 || props.model.metadata?.mode === 'modern')
+const modern = computed(() => documentUsesModernFlavor(props.model))
 const source = computed(() => { const block = findDocumentBlock(props.model, props.tableId); return block && tableForBlock(block) })
 const columnOptions = computed(() => source.value ? Array.from({ length: documentTableGrid(source.value).columnCount }, (_, column) => ({ value: column, label: `第 ${column + 1} 列` })) : [])
 type PropertyNumber = number | undefined | null
@@ -66,7 +67,7 @@ const marginChanged = (side: keyof DocumentTableCellMargin) => !!requestForm.val
 watch(() => [props.open, props.tableId, props.kind, props.range.startRow, props.range.endRow, props.range.startColumn, props.range.endColumn] as const, () => {
   if (!props.open || !source.value) return
   const table = source.value, grid = documentTableGrid(table), column = props.range.startColumn
-  const range = expandDocumentTableRange(grid, props.range), owners = documentTableCellsInRange(grid, range), config = table.columnTypes?.[column]
+  const range = props.range, owners = documentTableCellsInRange(grid, range), config = table.columnTypes?.[column]
   const fragment = props.layout?.tableFragments?.find(fragment => fragment.tableId === props.tableId && !fragment.repeatedHeader)
   const measured = fragment?.columnWidths
   hasMeasuredWidths.value = !!measured && measured.length === grid.columnCount && measured.every(width => Number.isFinite(width) && width > 0)

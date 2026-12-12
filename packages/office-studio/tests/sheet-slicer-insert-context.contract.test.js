@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { connectionFixtureIds as ids, slicerConnectionsWorkbook } from './fixtures/slicer-connections-fixture.js'
-import { resolveExplicitSlicerSource, slicerResolvedTarget, resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource } from '../src/features/sheet-workbench/sheet-slicer-insert-context.ts'
+import { slicerDialogPlacement, resolveExplicitSlicerSource, slicerResolvedTarget, resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource } from '../src/features/sheet-workbench/sheet-slicer-insert-context.ts'
 import { readSlicerPanelSourceFields } from '../src/features/slicer/slicer-panel-state.ts'
 import { createSheetSlicerFromInfo } from '../src/features/slicer/slicer-public-control.ts'
 import { resolveSheetSlicerSource } from '../src/features/slicer/slicer-public-info.ts'
@@ -106,4 +106,15 @@ test('explicit targets resolve to readable source identities and normalize linke
   }
   for (const target of [pivot, linked, chart]) assert.equal(resolve(target), undefined)
   assert.deepEqual(slicerResolvedTarget(model.id, resolve(table)), table)
+})
+
+test('dialog positions center the drawing in the unfrozen pane and fall back for unavailable views', () => {
+  const geometry = { headerWidth: 50, headerHeight: 24, frozenWidth: 80, frozenHeight: 20, sheetOriginX: 40, sheetOriginY: 10 }
+  const view = { width: 1250, height: 824, scrollLeft: 200, scrollTop: 100, zoom: 2 }
+  assert.deepEqual(slicerDialogPlacement('slicer', view, geometry), { position: { x: 370, y: 130 }, size: { width: 220, height: 280 } })
+  assert.deepEqual(slicerDialogPlacement('timeline', view, geometry), { position: { x: 270, y: 200 }, size: { width: 420, height: 140 } })
+  assert.deepEqual(slicerDialogPlacement('timeline', { ...view, width: 220, scrollLeft: 0 }, geometry).position, { x: 0, y: 200 })
+  for (const invalid of [undefined, { ...view, zoom: 0 }, { ...view, height: 60 }, { ...view, scrollTop: NaN }]) {
+    assert.deepEqual(slicerDialogPlacement('slicer', invalid, geometry).position, { x: 200, y: 200 })
+  }
 })

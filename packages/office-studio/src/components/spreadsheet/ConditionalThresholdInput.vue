@@ -3,8 +3,11 @@ import { computed } from 'vue'
 import { FormItem, Input, Select } from 'antdv-next'
 import type { SheetConditionalFormatValueConfig } from '../../domain/model.ts'
 
+import SheetConditionalFormulaInput from './SheetConditionalFormulaInput.vue'
+import type { ConditionalOperandSession } from '../../features/sheet-workbench/sheet-conditional-operand.ts'
+
 const props = defineProps<{ value: SheetConditionalFormatValueConfig; boundary?: 'min' | 'max'; automatic?: boolean; label: string; disabled?: boolean }>()
-const emit = defineEmits<{ 'update:value': [value: SheetConditionalFormatValueConfig] }>()
+const emit = defineEmits<{ 'update:value': [value: SheetConditionalFormatValueConfig]; operand: [session?: ConditionalOperandSession] }>()
 const options = computed(() => [
   ...(props.boundary ? [{ value: props.boundary, label: props.boundary === 'min' ? '最小值' : '最大值' }] : []),
   ...(props.automatic && props.boundary ? [{ value: props.boundary === 'min' ? 'autoMin' : 'autoMax', label: props.boundary === 'min' ? '自动最小值' : '自动最大值' }] : []),
@@ -30,7 +33,9 @@ function changeValue(value: string) {
   <FormItem :label="label" class="conditional-threshold-item">
     <div class="conditional-threshold-controls">
       <Select :value="value.type" :disabled="disabled" :options="options" :aria-label="`${label}类型`" @update:value="changeType" />
-      <Input v-if="!['min', 'max', 'autoMin', 'autoMax'].includes(value.type)" :value="String(value.value ?? '')" :disabled="disabled" :aria-label="`${label}值`" :inputmode="value.type === 'formula' ? undefined : 'decimal'" @update:value="changeValue" />
+      <SheetConditionalFormulaInput v-if="value.type === 'formula'" :value="String(value.value ?? '')" :disabled="disabled"
+        :label="`${label}值`" @update:value="changeValue" @operand="session => emit('operand', session)" />
+      <Input v-else-if="!['min', 'max', 'autoMin', 'autoMax'].includes(value.type)" :value="String(value.value ?? '')" :disabled="disabled" :aria-label="`${label}值`" inputmode="decimal" @update:value="changeValue" />
     </div>
   </FormItem>
 </template>

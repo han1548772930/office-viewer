@@ -128,10 +128,10 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
           <div v-if="annotation.content">{{ annotation.content }}</div>
         </div>
         <div v-if="editable" class="pdf-annotation-actions">
-          <Dropdown v-if="annotation.kind !== 'stamp' && annotation.kind !== 'text'" :trigger="['click']"
+          <Dropdown v-if="annotation.kind !== 'text' && !annotation.parentId" :trigger="['click']"
             :menu="layerMenuProps(annotation, 'transform')" :open="isLayerMenu(annotation, 'transform')"
             @open-change="open => openLayerMenu(annotation, open, 'transform')">
-            <Button type="text" size="small" aria-label="批注旋转与翻转" :disabled="transformDisabled || annotation.readOnly || annotation.locked">
+            <Button type="text" size="small" aria-label="批注旋转与翻转" :disabled="transformDisabled || annotation.stampTransformable === false || annotation.visible === false || annotation.readOnly || annotation.locked">
               <template #icon><RotateCw :size="14" /></template>
             </Button>
           </Dropdown>

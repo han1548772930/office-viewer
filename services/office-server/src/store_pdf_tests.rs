@@ -496,3 +496,48 @@ fn editable_pdf_annotation_geometry_and_stroke_are_validated_before_persistence(
     assert_eq!(snapshot.revision, 0);
     assert_eq!(snapshot.model["pages"][0]["annotations"][0], annotation);
 }
+
+#[test]
+fn pdf_link_movement_requires_a_native_reference_and_valid_geometry() {
+    let unit = "pdf-link-move";
+    let mut document = model(unit, resource(unit, b"%PDF fixture"));
+    document["pages"][0]["removedLinks"] = json!([{"id":"native-link-0-1"}]);
+    document["pages"][0]["links"] = json!([{
+        "id":"native-link-0-1", "bounds":[0.1,0.4,0.7,0.5], "preserveSourceTarget":true,
+        "target":{"kind":"page","pageId":"p2"}
+    }]);
+    crate::pdf_model::validate(&document, unit).expect("native action reference");
+    for (field, value) in [
+        ("bounds", json!([0,0,1,0])), ("bounds", json!([-0.1,0,1,1])),
+        ("preserveSourceTarget", json!(false)), ("id", json!("office-link-2")),
+        ("target", json!({"kind":"uri","url":"file:///tmp/other"})),
+    ] {
+        let mut invalid = document.clone();
+        invalid["pages"][0]["links"][0][field] = value;
+        assert!(crate::pdf_model::validate(&invalid, unit).is_err(), "{field}");
+    }
+    document["pages"][0]["sourceIndex"] = Value::Null;
+    assert!(crate::pdf_model::validate(&document, unit).is_err());
+    document["pages"][0]["removedLinks"] = json!([]);
+    document["pages"][0]["links"][0].as_object_mut().unwrap().remove("preserveSourceTarget");
+    document["pages"][0]["links"][0]["id"] = json!("office-link-2");
+    crate::pdf_model::validate(&document, unit).expect("authored link on blank page");
+}
+
+#[test]
+fn stamp_frame_uses_the_authored_rotation_and_rejects_a_forged_envelope() {
+    let unit = "pdf-stamp-geometry";
+    let mut document = model(unit, resource(unit, b"%PDF fixture"));
+    let page = &mut document["pages"][0];
+    page["width"] = json!(400);
+    page["height"] = json!(600);
+    page["rotation"] = json!(0);
+    page["annotations"] = json!([{
+        "id":"stamp", "kind":"stamp", "stampName":"Draft", "rotation":90,
+        "bounds":[0.4,0.2,0.6,0.8],
+        "frame":{"bounds":[0.3,0.35,0.7,0.65],"angle":90,"flipX":true,"flipY":false}
+    }]);
+    crate::pdf_model::validate(&document, unit).expect("authored stamp placement");
+    document["pages"][0]["annotations"][0]["bounds"][0] = json!(0.2);
+    crate::pdf_model::validate(&document, unit).expect_err("inconsistent stamp envelope");
+}

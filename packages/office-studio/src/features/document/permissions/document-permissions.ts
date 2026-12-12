@@ -3,8 +3,8 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 import type { DocumentSelection, TextTarget } from '../model/document-model'
 import { documentBlockAncestry, findDocumentBlock, orderedSelection, tableForBlock, textTargets } from '../model/document-model'
 import { documentBlockHostForId, documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
-import { documentTableDescendantIds, resolveDocumentTableViewSelection } from '../model/document-table-selection'
+import { documentTableGrid } from '../model/document-table-grid'
+import { documentTableSelectedBlockIds, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { documentBlockChildContainers, isDocumentStructuredBlock, visitDocumentBlocks } from '../model/document-structural-blocks'
 import { flattenDocumentBody } from '../services/document-facade'
@@ -138,9 +138,9 @@ export function assertDocumentPermission(
 export function permissionTargetsForSelection(model: DocumentModel, selection: DocumentSelection): DocumentPermissionTarget[] {
   if (selection.tableSelection) {
     const view = resolveDocumentTableViewSelection(model, selection.tableSelection), block = findDocumentBlock(model, view.tableId)!
-    const owners = documentTableCellsInRange(documentTableGrid(tableForBlock(block)!), view.range), result = new Map<string, DocumentPermissionTarget>()
+    const ids = documentTableSelectedBlockIds(documentTableGrid(tableForBlock(block)!), view.range), result = new Map<string, DocumentPermissionTarget>()
     addBlockPermissionTargets(model, view.tableId, result)
-    for (const owner of owners) for (const id of documentTableDescendantIds(documentTableCellBlocks(owner.cell))) {
+    for (const id of ids) {
       addBlockPermissionTargets(model, id, result)
       const child = findDocumentBlock(model, id)
       if (child) addInlineImagePermissionTargets(model, child, 0, Number.POSITIVE_INFINITY, result)

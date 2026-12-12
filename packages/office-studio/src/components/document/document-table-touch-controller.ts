@@ -237,6 +237,9 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       if (selection && allowed(model, tableId, selection)) publish(selection, key)
       return true
     }
+    // A handle can capture just outside the grid. A stationary tap there has
+    // no owner and leaves the original cell tap and its timestamp intact.
+    if (current.corner && !hit && !live && focused === tableId && focusedKey === key) return true
     if (!hit?.cell.cellId) { last = undefined; return true }
     if (live?.cell.cellId !== hit.cell.cellId || documentTableTouchKey(live.fragment) !== key
       || live.fragment.repeatedHeader !== hit.fragment.repeatedHeader || live.cell.row !== hit.cell.row || live.cell.columnIndex !== hit.cell.columnIndex) {

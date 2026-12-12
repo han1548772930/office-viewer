@@ -1,3 +1,4 @@
+import { documentTableSplitContents } from '../model/document-table-merge-origin'
 import type { DocumentBlock } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentId, tableForBlock } from '../model/document-model'
@@ -114,13 +115,26 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
       const table = tableForBlock(block)
       if (!table) continue
       // Read before changing row/cell IDs so invalid source continuations cannot be silently discarded.
-      documentTableGrid(table)
+      const grid = documentTableGrid(table)
+      let occupied: Set<string> | undefined
+      for (const owner of grid.anchors) {
+        if (!owner.cell.mergeOrigin) continue
+        // Only carry a complete partition of the live source. Do not trust foreign slot IDs.
+        occupied ??= new Set(grid.anchors.map(entry => entry.cell.id))
+        if (!documentTableSplitContents(grid, owner, occupied)) delete owner.cell.mergeOrigin
+      }
       const rowIds = new Map(table.rows.map(row => [row.id, documentId('row')]))
       for (const row of table.rows) row.id = rowIds.get(row.id)!
       for (const [rowIndex, row] of table.rows.entries()) for (const cell of row.cells) {
         const previousCellId = cell.id, contents = documentTableCellContentContainers(cell)
         cell.id = documentId('cell')
         for (const content of contents) visit(content)
+        const origin = cell.mergeOrigin
+        if (origin) {
+          origin.rows = origin.rows.map(id => rowIds.get(id)!)
+          origin.cells = origin.cells.map((part, index) => ({ id: index === 0 ? cell.id : documentId('cell'),
+            blockIds: part.blockIds.map(id => blockIds.get(id)!), ...(part.inserted ? { inserted: true as const } : {}) }))
+        }
         rebindDocumentTableContinuations(table, cell, rowIndex, previousCellId, rowIds)
       }
     }

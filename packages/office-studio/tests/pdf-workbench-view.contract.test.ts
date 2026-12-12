@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PDF_READER_PAGE_VIEWPORT, pdfPageIndexAt, pdfPageSize, pdfThumbnailFitPercent, pdfThumbnailPanDrag, pdfThumbnailZoomDrag, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { PDF_READER_PAGE_VIEWPORT, pdfActivePageIndex, pdfPageIntersectsViewport, restorePdfZoom, pdfPageIndexAt, pdfPageSize, pdfThumbnailFitPercent, pdfThumbnailPanDrag, pdfThumbnailZoomDrag, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -47,25 +47,49 @@ describe('PDF page viewport', () => {
   it('fits rotated mixed paper sizes with the same geometry used for page lookup', () => {
     const viewport = { width: 560, height: 520 }
     const rotated = { ...source, id: 'landscape', rotation: 90 } satisfies PdfPage
-    expect(pdfPageSize(rotated, viewport, 'fit-width')).toMatchObject({ width: 520, height: 390 })
+    expect(pdfPageSize(rotated, viewport, 'fit-width')).toMatchObject({ width: 512, height: 384 })
     const { frames, contentWidth, contentHeight } = positionPdfPages([source, rotated], viewport, 'fit-page')
     expect(contentWidth).toBe(520)
-    expect(frames.map(frame => [frame.id, frame.top, frame.height])).toEqual([['paper', 20, 480], ['landscape', 516, 360]])
+    expect(frames.map(frame => [frame.id, frame.top, frame.height])).toEqual([['paper', 24, 472], ['landscape', 520, 354]])
     expect(pdfPageIndexAt(frames, 500)).toBe(0)
     expect(pdfPageIndexAt(frames, 509)).toBe(1)
-    expect(contentHeight).toBe(896)
+    expect(contentHeight).toBe(898)
   })
 
-  it('mounts all pages that intersect the viewport and at most one neighbor on each side', () => {
-    const pages = Array.from({ length: 4_000 }, (_, index): PdfPage => ({
-      id: String(index), sourceIndex: index, width: 1, height: 1, rotation: 0,
-    }))
-    const { frames } = positionPdfPages(pages, { width: 1200, height: 800 }, 10)
-    const visible = visiblePdfPages(frames, 1_000, 800)
-    const intersecting = frames.filter(frame => frame.top < 1800 && frame.top + frame.height > 1000)
-    expect(intersecting.every(frame => visible.includes(frame))).toBe(true)
-    expect(visible.length - intersecting.length).toBeLessThanOrEqual(2)
+  it('keeps the active thumbnail at the threshold and uses visible area on mixed-width pages', () => {
+    const frames = [0, 1, 2].map(index => ({ id: String(index), top: 24 + index * 424, index, width: 400, height: 400, percentage: 100 }))
+    const view = { width: 448, height: 200 }
+    const active = (top: number, current: number) => pdfActivePageIndex(frames, top, view, current)
+    expect(active(24, 1)).toBe(0)
+    expect(active(341, 0)).toBe(0) // 83px vs 93px, exactly 5 percent
+    expect(active(342, 0)).toBe(1)
+    expect(active(331, 1)).toBe(1)
+    expect(active(330, 1)).toBe(0)
+    expect(active(1072, 1)).toBe(2)
+    frames[0]!.width = 100
+    expect(active(320, 0)).toBe(1)
+    expect(pdfActivePageIndex([], 0, view, 0)).toBe(-1)
+  })
+
+  it('mounts two neighbors on either side of the start-based window and defers offscreen pages', () => {
+    const frames = Array.from({ length: 4000 }, (_, index) => ({ id: String(index), index, width: 400,
+      height: 100, top: 24 + index * 124, percentage: 100 }))
+    const start = frames[100]!.top + 110
+    const window = visiblePdfPages(frames, start, 150)
+    expect(window.map(frame => frame.index)).toEqual([98, 99, 100, 101, 102, 103, 104])
+    expect(window.filter(frame => pdfPageIntersectsViewport(frame, start, 150)).map(frame => frame.index)).toEqual([101, 102])
+    expect(visiblePdfPages(frames, 0, 100).length).toBe(3)
     expect(visiblePdfPages(frames, frames.at(-1)!.top, 800).at(-1)?.id).toBe('3999')
+  })
+
+  it('restores non-pointer zoom from the active page origin or the reader top edge', () => {
+    const pages = [source, { ...source, id: 'second' }]
+    const before = positionPdfPages(pages, { width: 440, height: 500 }, 75).frames
+    const after = positionPdfPages(pages, { width: 440, height: 500 }, 150).frames
+    expect(restorePdfZoom(before, after, 'second', 384, 32, true)).toEqual({ top: 744, left: 64 })
+    expect(restorePdfZoom(before, after, 'second', 300, 32, true)).toEqual({ top: 664, left: 64 })
+    expect(restorePdfZoom(before, after, 'second', 0, 10, false)).toEqual({ top: 0, left: 10 })
+    expect(restorePdfZoom(before, after, 'second', 124, 10, false)).toEqual({ top: 224, left: 10 })
   })
 
   it('keeps the horizontal reading fraction when zoom or sidebar width changes', () => {
@@ -133,16 +157,16 @@ describe('PDF page viewport', () => {
 
   it('maps the visible part of each mixed rotated frame without acquiring a region in the page gap', () => {
     const frames = positionPdfPages([source, { ...source, id: 'rotated', rotation: 90 }], { width: 400, height: 500 }, 75).frames
-    const regions = pdfVisiblePageRegions(frames, { left: 0, top: 300, width: 400, height: 100 }, 360)
+    const regions = pdfVisiblePageRegions(frames, { left: 0, top: 304, width: 400, height: 100 }, 368)
     expect(regions.get('paper')).toEqual({ x: 0, y: .875, width: 1, height: .125 })
-    expect(regions.get('rotated')).toEqual({ x: 0, y: 0, width: 1, height: 64 / 240 })
-    expect(pdfVisiblePageRegions(frames, { left: 0, top: 341, width: 400, height: 10 }, 360).size).toBe(0)
+    expect(regions.get('rotated')).toEqual({ x: 0, y: 0, width: 1, height: 36 / 240 })
+    expect(pdfVisiblePageRegions(frames, { left: 0, top: 345, width: 400, height: 10 }, 368).size).toBe(0)
   })
 
   it('keeps a single-page reading position through zoom and refuses a different selected page', () => {
     const before = positionPdfPages([source], { width: 400, height: 500 }, 150).frames
     const after = positionPdfPages([source], { width: 400, height: 500 }, 300).frames
-    expect(restorePdfScroll(before, after, 120, 500, 500)).toBe(284)
+    expect(restorePdfScroll(before, after, 120, 500, 500)).toBe(280)
     expect(restorePdfScroll(before, [{ ...after[0]!, id: 'different-page' }], 120, 500, 500)).toBeUndefined()
   })
 })

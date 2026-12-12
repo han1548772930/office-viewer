@@ -2,3 +2,4 @@
 
 pub(crate) mod annotation;
 mod stamp;
+mod stamp_transform;

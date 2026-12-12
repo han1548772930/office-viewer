@@ -42,6 +42,9 @@ pub struct PdfNativeLink {
     pub ordinal: usize,
     /// Unrotated coordinates relative to the visible box, y increasing up.
     pub bounds: [f64; 4],
+    /// The full native rectangle is needed to re-clip a translated appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unclipped_bounds: Option<[f64; 4]>,
     /// Perimeter vertices relative to the unrotated visible box (before clipping).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quads: Vec<[f64; 8]>,
@@ -248,14 +251,22 @@ pub(crate) fn read_links(
             if width <= 0.0 || height <= 0.0 {
                 continue;
             }
-            let bounds = [
-                ((x1 - left) / width).max(0.0),
-                ((y1 - bottom) / height).max(0.0),
-                ((x2 - left) / width).min(1.0),
-                ((y2 - bottom) / height).min(1.0),
+            let full = [
+                (x1 - left) / width,
+                (y1 - bottom) / height,
+                (x2 - left) / width,
+                (y2 - bottom) / height,
             ];
+            if !full.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let bounds = full.map(|v| v.clamp(0.0, 1.0));
             if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
                 continue;
+            }
+            let unclipped_bounds = (bounds != full).then_some(full);
+            if unclipped_bounds.is_some() {
+                bytes = bytes.saturating_add(std::mem::size_of::<[f64; 4]>());
             }
             if let PdfLinkTarget::Uri { url, base_url } = &target {
                 bytes += url.len() + base_url.as_ref().map_or(0, String::len);
@@ -291,6 +302,7 @@ pub(crate) fn read_links(
                 source_index,
                 ordinal,
                 bounds,
+                unclipped_bounds,
                 quads,
                 target,
             });
