@@ -1,3 +1,6 @@
+import { appendPdfInkPreview, appendPdfMarkerPreview } from '../src/components/pdf/pdf-annotation-preview.ts'
+import type { DrawCommand } from '../src/rendering/contracts.ts'
+import { normalizePdfDividerStyle } from '../src/features/pdf/pdf-content-object-model.ts'
 import { describe, expect, test } from 'vitest'
 import type { PdfAnnotation, PdfPoint } from '../src/features/pdf/pdf-annotation-model.ts'
 import { normalizeAnnotation } from '../src/features/pdf/pdf-annotation-model.ts'
@@ -40,5 +43,35 @@ describe('PDF annotation interaction geometry', () => {
   test('note icons stay within the rotated page at its edges', () => {
     expect(pdfNoteBounds([1, 1], page)).toEqual([.94, .88, 1, 1])
     expect(pdfNoteBounds([0, 0], page)).toEqual([0, 0, .06, .12])
+  })
+})
+
+describe('PDF Canvas annotation previews', () => {
+  test('dash phase includes the previous segment after scaling and repeated samples do not reset it', () => {
+    const commands: DrawCommand[] = []
+    const style = normalizePdfDividerStyle({ dash: [3, 1], dashPhase: 1, lineCap: 'square' })
+    appendPdfInkPreview(commands, [[0, 0], [.25, 0], [.25, 0], [.25, 1]],
+      { ...pdfAnnotationStyle('ink'), paint: { inheritOpacity: true, style } }, page, 800, 400)
+    expect(commands).toMatchObject([{ dash: [6, 2], dashOffset: 2, width: 3, lineCap: 'square' },
+      { x1: 200, y1: 0, x2: 200, y2: 400, dashOffset: 202 }])
+  })
+  test('rotated runs draw the baseline, middle, alternating wave and distinct highlight outline', () => {
+    const run = [{ x: .25, y: 0, width: .5, height: 1 }]
+    const preview = (kind: 'underline' | 'strikeout' | 'squiggly' | 'highlight') => {
+      const commands: DrawCommand[] = []
+      appendPdfMarkerPreview(commands, kind, run, { ...pdfAnnotationStyle(kind), paint: { color: [1, 0, 0],
+        style: normalizePdfDividerStyle({ opacity: .5 }), inheritOpacity: false } }, page, 800, 400, 400)
+      return commands
+    }
+    expect(preview('underline')).toMatchObject([{ x1: 200, x2: 200, y1: 0, y2: 400 }])
+    expect(preview('strikeout')).toMatchObject([{ x1: 400, x2: 400 }])
+    const wave = preview('squiggly')
+    expect(wave).toHaveLength(8)
+    expect(wave[0]).toMatchObject({ x1: 200, x2: 196, y2: 50 })
+    expect(wave[1]).toMatchObject({ x1: 196, x2: 204, y2: 100 })
+    const highlight = preview('highlight')
+    expect(highlight).toHaveLength(5)
+    expect(highlight[0]?.kind).toBe('polygon')
+    expect(highlight[1]).toMatchObject({ color: 'rgba(255, 0, 0, 0.5)' })
   })
 })

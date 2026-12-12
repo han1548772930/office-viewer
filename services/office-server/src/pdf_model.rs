@@ -14,6 +14,29 @@ const MAX_IMAGES: usize = 10_000;
 const MAX_PAGE_CONTENT_OBJECTS: usize = 512;
 const ANNOTATION_COLLECTIONS: [&str; 3] = ["annotations", "removedAnnotations", "annotationOrder"];
 
+fn valid_annotation_paint(paint: &Value) -> bool {
+    let unit = |value: &Value| value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v));
+    let length = |value: &Value| value.as_f64().is_some_and(|v| (0.0..=1e6).contains(&v));
+    let style = &paint["style"];
+    paint["inheritOpacity"].is_boolean()
+        && paint.as_object().is_some_and(|fields| fields.keys().all(|field| {
+            matches!(field.as_str(), "color" | "style" | "inheritOpacity")
+        }))
+        && paint.get("color").is_none_or(|value| {
+            value.as_array().is_some_and(|rgb| rgb.len() == 3 && rgb.iter().all(unit))
+        })
+        && style.as_object().is_some_and(|fields| fields.len() == 6)
+        && unit(&style["opacity"])
+        && length(&style["dashPhase"])
+        && style["miterLimit"].as_f64().is_some_and(|v| (1.0..=1e6).contains(&v))
+        && matches!(style["lineCap"].as_str(), Some("butt" | "round" | "square"))
+        && matches!(style["lineJoin"].as_str(), Some("miter" | "round" | "bevel"))
+        && style["dash"].as_array().is_some_and(|dash| {
+            dash.len() <= 32 && dash.iter().all(length)
+                && (dash.is_empty() || dash.iter().any(|n| n.as_f64().is_some_and(|v| v > 0.0)))
+        })
+}
+
 pub(crate) fn annotation_path(path: &[Segment]) -> bool {
     matches!(path, [Segment::Key(pages), Segment::Id(_) | Segment::Index(_), Segment::Key(collection), ..]
         if pages == "pages" && ANNOTATION_COLLECTIONS.contains(&collection.as_str()))
@@ -334,6 +357,26 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                     })
                 {
                     return Err(ApiError::invalid("Invalid PDF element state."));
+                }
+                if key == "annotations" && object.get("paint").is_some_and(|paint| {
+                    matches!(object["kind"].as_str(), Some("text" | "stamp")) || !valid_annotation_paint(paint)
+                }) {
+                    return Err(ApiError::invalid("Invalid PDF annotation stroke."));
+                }
+                if key == "annotations" && let Some(frame) = object.get("frame") {
+                    let valid_bounds = frame["bounds"].as_array().is_some_and(|bounds| {
+                        bounds.len() == 4 && bounds.iter().all(|coordinate| {
+                            coordinate.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))
+                        }) && bounds[0].as_f64() < bounds[2].as_f64()
+                            && bounds[1].as_f64() < bounds[3].as_f64()
+                    });
+                    if !valid_bounds || !frame["flipX"].is_boolean() || !frame["flipY"].is_boolean()
+                        || !frame["angle"].as_f64().is_some_and(|angle| angle.abs() < 360.0)
+                        || frame.as_object().is_none_or(|fields| fields.len() != 4)
+                        || matches!(object["kind"].as_str(), Some("text" | "stamp"))
+                    {
+                        return Err(ApiError::invalid("Invalid PDF annotation frame."));
+                    }
                 }
                 if key == "annotations"
                     && !matches!(

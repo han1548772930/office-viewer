@@ -141,6 +141,7 @@ import { worksheetHiddenState, type WorksheetHiddenState } from '../features/she
 import { bindSheetTabUiHost, sheetTabUiInput, type SheetTabUiCommandId, type SheetTabUiHostOptions, type SheetTabUiInput } from './sheet-tab-ui-commands.ts'
 import { bindSheetPivotChartUiHost, sheetPivotChartUiInput, type SheetPivotChartUiCommandId,
   type SheetPivotChartUiHostOptions, type SheetPivotChartUiInput, type SheetPivotChartUiResult } from './sheet-pivot-chart-ui-commands.ts'
+import { SHEET_SLICER_INSERT_DIALOG, sheetSlicerUiInput, type SheetSlicerUiInput } from './sheet-slicer-ui-commands.ts'
 import { SHEET_PIVOT_TABLE_UI_COMMANDS, bindSheetPivotTableUiHost, sheetPivotTableUiInput, type SheetPivotTableUiCommandId,
   type SheetPivotTableUiHostOptions, type SheetPivotTableUiInput, type SheetPivotTableFilterUiRequest } from './sheet-pivot-table-ui-commands.ts'
 import { SHEET_AUTO_FILL_COMMAND } from '../features/sheet-workbench/sheet-auto-fill.ts'
@@ -1000,6 +1001,20 @@ export class FWorkbook {
       }
     })
     return api.executeCommand<SheetPivotTableUiInput, boolean>(id, input)
+  }
+  /** Choose fields on the active table, pivot table or pivot chart in a mounted workbook view. */
+  openSlicerInsertDialog(params: Omit<SheetSlicerUiInput, 'unitId'>): boolean {
+    const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = sheetSlicerUiInput(params), signature = workbookCommandParamsSignature(data)
+    if (data.unitId !== undefined && data.unitId !== this.id) return false
+    const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.()
+      if (this.released || api.isDisposed || api.getWorkbookModel(this.id) !== source
+        || workbookCommandParamsSignature(sheetSlicerUiInput(params)) !== signature) {
+        throw new RangeError('切片器入口的 Facade、参数或工作簿已更改。')
+      }
+    })
+    return api.executeCommandSync<SheetSlicerUiInput, boolean>(SHEET_SLICER_INSERT_DIALOG, input)
   }
   /** Open the existing report through the same command as the Canvas selection. */
   openPivotTablePanel(pivotTableId: string, options: Omit<SheetPivotTableUiInput, 'unitId' | 'pivotTableId'> = {}): Promise<boolean> {

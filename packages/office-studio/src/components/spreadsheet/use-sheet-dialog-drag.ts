@@ -1,5 +1,13 @@
 import { h, onScopeDispose, ref, watch, type VNode } from 'vue'
 
+/** Constrain translation in viewport coordinates, keeping the title reachable on small screens. */
+export function sheetDialogOffset(origin: { x: number; y: number }, delta: { x: number; y: number },
+  bounds: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>, viewport: { width: number; height: number }) {
+  const limit = (value: number, extent: number) => Math.max(0, Math.min(value, extent))
+  return { x: origin.x + limit(bounds.left + delta.x, viewport.width - bounds.width) - bounds.left,
+    y: origin.y + limit(bounds.top + delta.y, viewport.height - bounds.height) - bounds.top }
+}
+
 /** Move a modeless Ant dialog from its title without losing the active range input. */
 export function useSheetDialogDrag(canDrag: () => boolean) {
   const position = ref({ x: 0, y: 0 })
@@ -9,14 +17,17 @@ export function useSheetDialogDrag(canDrag: () => boolean) {
     const target = event.currentTarget as HTMLElement, start = { x: event.clientX, y: event.clientY },
       pointerId = event.pointerId, { x: originX, y: originY } = position.value, document = target.ownerDocument
     releaseDrag?.()
-    if (!target.isConnected) return
+    const dialog = target.closest('[role="dialog"]') ?? target.closest('.ant-modal')
+    if (!target.isConnected || !dialog) return
+    const bounds = dialog.getBoundingClientRect()
     try { target.setPointerCapture(pointerId) } catch { return }
     event.preventDefault()
     const stop = () => releaseDrag?.()
     const move = (next: PointerEvent) => {
       if (next.pointerId !== pointerId) return
       if (!target.isConnected || !canDrag() || ![next.clientX, next.clientY].every(Number.isFinite)) { stop(); return }
-      position.value = { x: originX + next.clientX - start.x, y: originY + next.clientY - start.y }
+      position.value = sheetDialogOffset({ x: originX, y: originY }, { x: next.clientX - start.x, y: next.clientY - start.y }, bounds,
+        { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight })
     }
     const end = (next: PointerEvent) => { if (next.pointerId === pointerId) { move(next); stop() } }
     const cancel = (next: PointerEvent) => { if (next.pointerId === pointerId) stop() }

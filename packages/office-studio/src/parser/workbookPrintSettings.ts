@@ -79,7 +79,7 @@ function nativeSource(raw: unknown): WorkbookNativePrintSource {
   return cloneModel(raw) as unknown as WorkbookNativePrintSource
 }
 function sourceBaseline(raw: unknown): Record<string, unknown> {
-  plain(raw, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber'])
+  plain(raw, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber', 'printErrors'])
   const { layout, render, ...sheet } = raw
   const checked = normalizeSheetPrintSettings({ version: 1, layout, render, sheets: { source: sheet } })
   return { ...checked.sheets?.source, layout: checked.layout, render: checked.render }
@@ -94,11 +94,28 @@ function retainedPrintNode(source: unknown, name: string) {
   return undefined
 }
 
-/** Older public snapshots have native counts in retained XML and a preset in the author model. */
+/** Only resolve a combined comments/errors diagnostic when the retained XML
+ * actually requests an error substitution and does not also request notes. */
+export function readLegacyPrintErrors(source: unknown): 'blank' | 'dash' | 'NA' | undefined {
+  if (!object(source) || !object(source.native) || !object(source.native.nodes)
+    || !Array.isArray(source.unresolved) || !source.unresolved.includes('SHEET_PRINT_NATIVE_COMMENTS_ERRORS')) return
+  const setup = retainedPrintNode(source.native.nodes.pageSetup, 'pageSetup')
+  if (!setup || (setup.getAttribute('cellComments') ?? 'none') !== 'none') return
+  const mode = setup.getAttribute('errors')
+  return mode === 'blank' || mode === 'dash' || mode === 'NA' ? mode : undefined
+}
+
+/** Older snapshots retained native page counts and error modes only in XML. */
 export function restoreLegacySheetPrintFit(settings: SheetPrintSettings, sheets: WorkbookModel['sheets']): SheetPrintSettings {
   let migrated = false
   for (const sheet of sheets) {
     const source = sheet.metadata?.printOfficeSource
+    const printErrors = settings.sheets?.[sheet.id]?.printErrors === undefined ? readLegacyPrintErrors(source) : undefined
+    if (printErrors) {
+      settings.sheets ??= Object.create(null) as NonNullable<SheetPrintSettings['sheets']>
+      settings.sheets[sheet.id] = { ...settings.sheets[sheet.id], printErrors }
+      migrated = true
+    }
     if (!object(source) || !Array.isArray(source.unresolved) || !source.unresolved.includes('SHEET_PRINT_NATIVE_MULTI_PAGE_FIT')
       || !object(source.native) || !object(source.native.nodes)) continue
     const baseline = source.diagnosticBaseline ?? source.baseline

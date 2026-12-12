@@ -11,7 +11,7 @@ import SheetWorkbookWindowsDialog from './spreadsheet/SheetWorkbookWindowsDialog
 import SheetWorkbookWindowView from './spreadsheet/SheetWorkbookWindowView.vue'
 import { WORKBOOK_WINDOW_COMMANDS } from '../api/workbook-native-protection-commands.ts'
 import { applyWorkbookRevision, listWorkbookRevisionRows, WORKBOOK_REVISION_COMMANDS } from '../api/workbook-revision-commands.ts'
-import { hasWorkbookReview, workbookReviewRows, type WorkbookRevisionAction, type WorkbookRevisionRow } from '../features/sheet-protection/workbook-revision-review.ts'
+import { hasWorkbookReview, workbookReviewRows, workbookRevisionLocation, type WorkbookRevisionAction, type WorkbookRevisionRow } from '../features/sheet-protection/workbook-revision-review.ts'
 import WorkbookRevisionDialog from './spreadsheet/WorkbookRevisionDialog.vue'
 import { bindSheetInputCommandLocks } from '../features/sheet-workbench/sheet-input-command-locks.ts'
 
@@ -122,6 +122,7 @@ import SheetFooter from './spreadsheet/SheetFooter.vue'
 import { SHEET_TAB_MENU_IDS } from './spreadsheet/sheet-tab-menu.ts'
 import { bindSheetTabUiHost, isSheetTabUiCommand, sheetTabUiContentCommand, sheetTabUiInput, SHEET_TAB_UI_COMMANDS,
   type SheetTabUiCommandId, type SheetTabUiInput, type SheetTabUiRequest } from '../api/sheet-tab-ui-commands.ts'
+import { bindSheetSlicerUiHost, sheetSlicerUiInput, SHEET_SLICER_INSERT_DIALOG, type SheetSlicerUiInput } from '../api/sheet-slicer-ui-commands.ts'
 import { bindSheetHyperlinkUiHost, captureSheetHyperlinkUiCommandTarget, type SheetHyperlinkUiCommand, type SheetHyperlinkUiInput } from '../api/sheet-hyperlink-ui-commands.ts'
 import { isSheetPivotChartUiCommand, SHEET_PIVOT_CHART_UI_COMMANDS, type SheetPivotChartUiRequest } from '../api/sheet-pivot-chart-ui-commands.ts'
 import { readPivotChartMenuSource } from '../features/pivot/services/pivot-chart-menu-source.ts'
@@ -741,6 +742,13 @@ watch([() => props.studio, () => toRaw(workbook.value), workbenchActive, userId,
 }, { flush: 'sync' })
 const conditionalFormattingOpen = ref(false)
 const conditionalFormattingPanel = ref<InstanceType<typeof ConditionalFormattingPanel>>()
+const sparklinePanel = shallowRef<{ rangeCanvas?: SheetFormulaReferenceCanvasState
+  pickRange(owner: string, range: GridRange, append?: boolean): void; cancelRangePick(): void }>()
+const sparklineRangeCanvas = computed(() => {
+  const context = sparklineContext.value
+  if (sparklinePanelOpen.value && context && workbenchActive.value && props.studio === context.studio
+    && workbook.value.id === context.workbookId && activeSheetId.value === context.sheetId && !embeddedTab.value) return sparklinePanel.value?.rangeCanvas
+})
 const conditionalRangePickerActive = computed(() => conditionalFormattingOpen.value && conditionalFormattingPanel.value?.rangePickerOpen === true)
 const conditionalRangeCanvas = computed(() => conditionalRangePickerActive.value ? conditionalFormattingPanel.value?.rangeCanvas : undefined)
 const validationCellOpen = ref(false)
@@ -901,6 +909,10 @@ watch(() => {
   const links = bindSheetHyperlinkUiHost(studio, unitId, { id: ribbonEditorOwner, active: current, focused,
     selectionKey: hyperlinkSelectionKey, run: runHyperlinkUiCommand })
   onCleanup(() => links.dispose())
+  const slicers = bindSheetSlicerUiHost(studio, unitId, { id: ribbonEditorOwner, active: current, focused,
+    selectionKey: () => workbookCommandParamsSignature([slicerInsertionSource.value, selectedModelRanges(), selectedDrawingRefs.value]),
+    canOpen: canOpenSlicerInsertion, open: openSlicerPanel })
+  onCleanup(() => slicers.dispose())
 }, { immediate: true })
 function executeTabUiCommand(commandId: SheetTabUiCommandId, raw: SheetTabUiInput): boolean {
   try {
@@ -925,7 +937,7 @@ const sheetZoomBlocked = computed(() => {
 })
 const sheetActivationBlocked = computed(() => {
   const studio = props.studio, unitId = workbook.value.id
-  return !workbenchActive.value || conditionalRangePickerActive.value || !!studio && (studio.isDisposed ||
+  return !workbenchActive.value || !!sparklineRangeCanvas.value || conditionalRangePickerActive.value || !!studio && (studio.isDisposed ||
     SHEET_ACTIVATION_COMMAND_IDS.some(id => studio.getCommandDisabledReasons(id, unitId).length > 0))
 })
 const toolbarZoomBlocked = computed(() => sheetZoomBlocked.value ||
@@ -1098,7 +1110,7 @@ const pivotChartUi = useSheetPivotChartUi({ studio: () => props.studio, unitId: 
   rangePreview: beginPivotTableRangePreview,
 })
 const { dialog: pivotTableInsertRequest, open: pivotTableInsertOpen, publishing: pivotTableInsertBusy, error: pivotTableInsertError,
-  picking: pivotTableRangePicking, picked: pivotTablePickedRange, rangeCanvas: pivotTableRangeCanvas,
+  rangeDialog: pivotRangeDialog, picking: pivotTableRangePicking, picked: pivotTablePickedRange, rangeCanvas: pivotTableRangeCanvas,
   beginPick: beginPivotTableRangePick, stopPick: stopPivotTableRangePick, updateDraft: updatePivotTableInsertDraft,
   confirm: confirmPivotTableInsert, cancel: cancelPivotTableInsert, closed: afterPivotTableInsertClose } = pivotChartUi
 interface CanvasPivotFilterSession { key: number; owner: PivotTablePanelOwner; pivotTableId: string; tableFieldId: string; selection: string }
@@ -1243,6 +1255,10 @@ function beginPivotTableRangePreview(request: Pick<SheetPivotChartUiRequest, 'un
     const session = pivotChartUi.dialog.value
     if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || pivotRangePreviewOwner !== owner
       || !session || pivotChartUi.publishing.value) return
+    if (pivotRangeDialog.value) {
+      if (!pivotRangeDialog.value.composing) { event.preventDefault(); pivotChartUi.finishRangeDialog(pivotRangeDialog.value.id) }
+      return
+    }
     event.preventDefault()
     pivotChartUi.cancel(session.id, session.draft)
   }
@@ -2300,14 +2316,28 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
   })
   onCleanup(() => { listener.dispose(); permission.dispose() })
 }, { immediate: true, flush: 'sync' })
-function locateWorkbookRevision(row: WorkbookRevisionRow) {
-  const current = workbookRevisions.value.find(entry => entry.logId === row.logId && entry.revisionId === row.revisionId)
-  if (!current?.canLocate || !current.sheetId || !current.liveRange) return
-  activateSheet(current.sheetId)
-  if (activeSheetId.value === current.sheetId) {
-    selectCell(`${columnName(current.liveRange.startCol)}${current.liveRange.startRow + 1}`, false, true)
-    workbookReviewOpen.value = false
+function locateWorkbookRevision(row: WorkbookRevisionRow, side: 'destination' | 'source') {
+  if (!workbenchActive.value || !workbookReviewOpen.value || editingKey.value || editComposing.value
+    || sparklineRangeCanvas.value || chartPicking.value || linkPicking.value || pivotRangePreviewActive.value) return
+  const studio = props.studio, unitId = workbook.value.id, actor = userId.value
+  const permission = workbookReviewPermissionGeneration.value
+  const lookup = () => {
+    if (!workbookReviewOpen.value || !workbenchActive.value || studio !== props.studio || unitId !== workbook.value.id
+      || userId.value !== actor || permission !== workbookReviewPermissionGeneration.value) return
+    const current = workbookRevisions.value.find(entry => entry.logId === row.logId && entry.revisionId === row.revisionId)
+    return current && workbookRevisionLocation(current, side)
   }
+  const location = workbookRevisionLocation(row, side)
+  if (!location) return
+  const { sheetId, range } = location
+  const current = () => {
+    const next = lookup()
+    return next?.sheetId === sheetId && next.range.startRow === range.startRow && next.range.startCol === range.startCol
+      && next.range.endRow === range.endRow && next.range.endCol === range.endCol
+  }
+  workbookReviewError.value = ''
+  if (current() && revealWorkbookRange(sheetId, range, current, !!row.rowColumn)) workbookReviewOpen.value = false
+  else if (workbookReviewOpen.value) workbookReviewError.value = '无法定位此修订，请确认工作表、区域和查看权限。'
 }
 function reviewWorkbookRevision(row: WorkbookRevisionRow, action: WorkbookRevisionAction) {
   workbookReviewError.value = ''
@@ -2421,6 +2451,7 @@ function pickWorkbenchRange(owner: string, range: GridRange, append = false): vo
   else if (pivotTableSourceRequest.value) pivotTableSourceUi.pick(owner, range)
   else if (pivotTableRangePicking.value) pivotChartUi.pickRange(owner, range)
   else if (tableSelectorOpen.value) pickTableRange(owner, range)
+  else if (sparklineRangeCanvas.value) sparklinePanel.value?.pickRange(owner, range, append)
   else if (conditionalRangePickerActive.value) conditionalFormattingPanel.value?.pickRange(owner, range, append)
   else pickFormulaReference(owner, range)
 }
@@ -2863,7 +2894,7 @@ function canOpenSlicerInsertion(kind: 'slicer' | 'timeline'): boolean {
     || !canEditWorksheetProtection(sheet, userId.value) || nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'objects')) return false
   if (studio && (studio.isDisposed || !unitId || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
     || studio.getWorkbookModel(unitId)?.activeSheetId !== sheet.id
-    || [`sheet.operation.open-${kind}`, kind === 'slicer' ? SLICER_PUBLIC_COMMANDS.insert : SLICER_PUBLIC_COMMANDS.insertTimeline]
+    || ['sheet.operation.open-slicer-insert-dialog', `sheet.operation.open-${kind}`, kind === 'slicer' ? SLICER_PUBLIC_COMMANDS.insert : SLICER_PUBLIC_COMMANDS.insertTimeline]
       .some(command => studio.getCommandDisabledReasons(command, unitId).length))) return false
   return (kind !== 'timeline' || slicerInsertionSource.value.kind !== 'table')
     && slicerInsertionFields.value.some(field => field.available && field.controls.includes(kind))
@@ -3610,16 +3641,22 @@ function navigateSheetHyperlink(target: string): boolean {
     catch (error) { emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '无法打开目标工作簿。' }) }
     return false
   }
-  const sheet = workbook.value.sheets.find(candidate => candidate.id === resolved.sheetId)
+  return revealWorkbookRange(resolved.sheetId, sheetHyperlinkTargetIncludesSelection(target) ? resolved.range : undefined)
+}
+
+/** Recheck the expanded merge extent on both sides of the sheet activation. For axis
+ * revisions reveal the primary rather than scrolling to the last column or row. */
+function revealWorkbookRange(sheetId: string, range?: CellRange, guard?: () => boolean, wholeAxis = false): boolean {
+  const studio = props.studio
+  const sheet = workbook.value.sheets.find(candidate => candidate.id === sheetId)
   if (!sheet || sheet.visible === false) {
-    emit('notify', { type: 'warning', message: '超链接目标工作表当前不可用。' })
+    if (!guard) emit('notify', { type: 'warning', message: '超链接目标工作表当前不可用。' })
     return false
   }
   const user = userId.value, unitId = workbook.value.id
-  const selectsRange = sheetHyperlinkTargetIncludesSelection(target)
-  if (selectsRange && sheet.chartSheet) return false
-  const destination = selectsRange ? sheetLinkDestination(sheet.id === activeSheetId.value && selectionMergeGeometry.value
-    ? selectionMergeGeometry.value : new SpreadsheetGeometry({ ...sheet, cells: {} }), resolved.range) : undefined
+  if (range && sheet.chartSheet) return false
+  const destination = range ? sheetLinkDestination(sheet.id === activeSheetId.value && selectionMergeGeometry.value
+    ? selectionMergeGeometry.value : new SpreadsheetGeometry({ ...sheet, cells: {} }), range) : undefined
   const allowed = () => {
     if (studio !== props.studio || user !== userId.value || unitId !== workbook.value.id || !workbenchActive.value) return false
     const current = workbook.value.sheets.find(item => item.id === sheet.id)
@@ -3633,11 +3670,11 @@ function navigateSheetHyperlink(target: string): boolean {
     catch { return false }
     return true
   }
-  if (!allowed()) {
-    emit('notify', { type: 'warning', message: '当前用户没有查看目标工作表或区域的权限。' })
+  if (!allowed() || guard && !guard()) {
+    if (!guard) emit('notify', { type: 'warning', message: '当前用户没有查看目标工作表或区域的权限。' })
     return false
   }
-  if (!activateSheet(sheet.id) || activeSheetId.value !== sheet.id || !allowed()) return false
+  if (!activateSheet(sheet.id) || activeSheetId.value !== sheet.id || !allowed() || guard && !guard()) return false
   if (!destination) return true
   const { key, selection } = destination
   selectedKey.value = key
@@ -3648,8 +3685,8 @@ function navigateSheetHyperlink(target: string): boolean {
   const current = () => activeSheetId.value === sheet.id && selectedKey.value === key && selectedRanges.value.length === 1
     && selectedRanges.value[0]?.startRow === selection.startRow && selectedRanges.value[0]?.startColumn === selection.startColumn
     && selectedRanges.value[0]?.endRow === selection.endRow && selectedRanges.value[0]?.endColumn === selection.endColumn && allowed()
-  if (!current()) return false
-  void nextTick(() => { if (current() && !editingKey.value) spreadsheetCanvas.value?.ensureVisible(key, selection) })
+  if (!current() || guard && !guard()) return false
+  void nextTick(() => { if (current() && !editingKey.value) spreadsheetCanvas.value?.ensureVisible(key, wholeAxis ? undefined : selection) })
   return true
 }
 
@@ -3844,6 +3881,22 @@ function openSlicerConnections(id: string) {
   const control = getSlicer(id)
   if (!control || control.tableId) return
   selectSlicer(id); slicerInsertionTarget.value = undefined; slicerPanelSection.value = 'connections'; slicerPanelOpen.value = true
+}
+function dispatchSlicerDialog(raw: unknown): boolean {
+  try {
+    const input = sheetSlicerUiInput(raw), studio = props.studio, unitId = workbook.value.id
+    if (input.hostId !== undefined && input.hostId !== ribbonEditorOwner || input.unitId !== undefined && input.unitId !== unitId
+      || input.sheetId !== undefined && input.sheetId !== activeSheet.value?.id) return false
+    if (!studio) return input.expectedHistoryGeneration === undefined && input.expectedRevision === undefined
+      && (input.expectedUserId === undefined || input.expectedUserId === userId.value) && openSlicerPanel(input.control)
+    if (studio.isDisposed || !unitId) return false
+    const signature = workbookCommandParamsSignature(input), guard = workbookCommandGuard(raw)
+    const request = bindWorkbookCommandGuard({ ...input, unitId, hostId: ribbonEditorOwner }, () => {
+      guard?.()
+      if (workbookCommandParamsSignature(sheetSlicerUiInput(raw)) !== signature) throw new Error('切片器入口参数已更改。')
+    })
+    return studio.executeCommandSync<SheetSlicerUiInput, boolean>(SHEET_SLICER_INSERT_DIALOG, request)
+  } catch { return false }
 }
 function openSlicerPanel(kind: 'slicer' | 'timeline'): boolean {
   if (!canOpenSlicerInsertion(kind)) return false
@@ -4433,6 +4486,12 @@ function handleGridKeydown(event: KeyboardEvent) {
   if (!target?.closest('.spreadsheet-canvas')) return
   if (target?.matches('input, textarea, select')
     && !target.closest('.canvas-cell-input, .formula-input')) return
+  if (sparklineRangeCanvas.value) {
+    if (event.key === 'Tab') return
+    event.preventDefault(); event.stopPropagation()
+    if (event.key === 'Escape') sparklinePanel.value?.cancelRangePick()
+    return
+  }
   if (conditionalRangePickerActive.value) {
     if (event.key === 'Tab') return
     event.preventDefault()
@@ -4944,6 +5003,7 @@ function saveViewSession() {
 }
 
 function activateSheet(id: string, fromList = false): boolean {
+  if (sparklineRangeCanvas.value) return false
   if (chartPicking.value) return chartPicker.display(id)
   if (linkPicking.value) return linkPicker.display(id)
   if (pivotTableSourceRequest.value) return pivotTableSourceUi.display(id)
@@ -5366,6 +5426,19 @@ function selectHeader(hit: GridHit, event: PointerEvent) {
   if (!finishEdit()) return
   const sheet = activeSheet.value
   if (!sheet) return
+  if (hit.kind === 'outline-line') {
+    const group = sheet.outline?.groups.find(item => item.axis === hit.axis && item.id === hit.groupId)
+    if (!group || group.collapsed || event.button !== 0 || pivotRangePreviewActive.value || sparklineRangeCanvas.value || conditionalRangePickerActive.value) return
+    const target = sheetAxisHeaderRange(sheet, group.axis, group.start, group.end)
+    const range: GridRange = { startRow: target.startRow, endRow: target.endRow, startColumn: target.startCol, endColumn: target.endCol,
+      rangeType: group.axis === 'row' ? 1 : 2 }
+    if (!nativeSelectionAllowed([range])) return
+    focusedChartId.value = null; selectedSlicerId.value = ''; selecting.value = false
+    resetHeaderSelection(); setHeaderSelectionRanges([range])
+    selectedKey.value = `${columnName(range.startColumn)}${range.startRow + 1}`
+    selectionAnchor.value = selectedKey.value; syncApiSelection()
+    return
+  }
   const axis = hit.kind === 'row' ? 'row' : hit.kind === 'column' ? 'column' : undefined
   const index = hit.kind === 'row' ? hit.row : hit.kind === 'column' ? hit.column : undefined
   if (event.button === 2 && index !== undefined && selectedRanges.value.some(range => axis === 'row'
@@ -5748,6 +5821,7 @@ function runQuickConditionalFormatting(id: QuickConditionalFormatCommandId, para
   workbook.value = candidate
   commitHistory()
 }
+watch([workbenchActive, () => props.studio, () => workbook.value.id, activeSheetId], () => sparklinePanel.value?.cancelRangePick(), { flush: 'sync' })
 function openSparklinePanel(params?: unknown): void {
   const studio = props.studio, sheet = activeSheet.value, unitId = workbook.value.id
   if (!studio || !sheet || !unitId || !canQuickFormatSelection.value) return
@@ -6340,8 +6414,9 @@ async function executeRibbon(commandId: string, params?: unknown) {
     'sheet.operation.insert-chart': () => openChartDialog(params),
     'sheet.operation.open-pivot': openPivotPanel,
     'sheet.operation.open-pivot-chart': () => openPivotChartPanel(params as Record<string, unknown> | undefined),
-    'sheet.operation.open-slicer': () => openSlicerPanel('slicer'),
-    'sheet.operation.open-timeline': () => openSlicerPanel('timeline'),
+    [SHEET_SLICER_INSERT_DIALOG]: () => dispatchSlicerDialog(params),
+    'sheet.operation.open-slicer': () => dispatchSlicerDialog({ control: 'slicer' }),
+    'sheet.operation.open-timeline': () => dispatchSlicerDialog({ control: 'timeline' }),
     'sheet.operation.open-slicer-settings-dialog': () => { const id = slicerRibbonIntentId(params); if (id) openSlicerSettings(id) },
     'sheet.operation.open-slicer-connections-dialog': () => { const id = slicerRibbonIntentId(params); if (id) openSlicerConnections(id) },
     'sheet.command.update-slicer-presentation': async () => {
@@ -6766,8 +6841,8 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
         <WorkbenchUIPart part="custom-left" :unit-id="workbook.id" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="workbook.id" />
-    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly || pivotRangePreviewActive || conditionalRangePickerActive" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
-      :freehand-tool="pivotRangePreviewActive || conditionalRangePickerActive ? 'select' : freehandTool" :freehand-styles="freehandStyles" @freehand-finish="finishFreehand" @freehand-exit="setFreehandTool('select')"
+    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly || pivotRangePreviewActive || !!sparklineRangeCanvas || conditionalRangePickerActive" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
+      :freehand-tool="pivotRangePreviewActive || !!sparklineRangeCanvas || conditionalRangePickerActive ? 'select' : freehandTool" :freehand-styles="freehandStyles" @freehand-finish="finishFreehand" @freehand-exit="setFreehandTool('select')"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="pivotRangePreviewActive || sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" :sort="sheetContextSort" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
@@ -6782,7 +6857,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
       :sparkline-permission-generation="sparklineSourceEpoch" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editSession?.sheetId === activeSheetId ? editingKey : null" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-owner="studio" :workbook-id="workbook.id"
-      :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="chartPickCanvas ?? linkPickCanvas ?? pivotTableSourceCanvas ?? pivotTableRangeCanvas ?? tableSelectorRangeCanvas ?? conditionalRangeCanvas ?? formulaReferencePick?.canvas"
+      :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="chartPickCanvas ?? linkPickCanvas ?? pivotTableSourceCanvas ?? pivotTableRangeCanvas ?? tableSelectorRangeCanvas ?? sparklineRangeCanvas ?? conditionalRangeCanvas ?? formulaReferencePick?.canvas"
       @formula-reference="pickWorkbenchRange"
       :watermark="effectiveWatermark"
       :print-pages="uiPrintGridOpen && uiPrintGridVisible ? uiPrintPages : undefined"
@@ -6940,8 +7015,14 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @tab-command="executeSheetTabCommand" @view-command="executeRibbon" @activate="activateSheetFromTab" @activate-from-list="id => activateSheet(id, true)" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
     <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" :pivot-table-id="pivotPanelReportId" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" />
     <SheetPivotTableSourcePicker v-if="pivotTableSourceRequest" :key="pivotTableSourceRequest.id" :request="pivotTableSourceRequest" :error="pivotTableSourceError"
+      :locale="officeLocale" :reference="pivotTableSourceRequest.reference" @composition="value => pivotTableSourceUi.composing.value = value"
       @change="pivotTableSourceUi.update" @confirm="pivotTableSourceUi.confirm" @cancel="pivotTableSourceUi.cancel" />
-    <SheetPivotTableInsertDialog v-if="pivotTableInsertRequest" :key="pivotTableInsertRequest.id" :request="pivotTableInsertRequest" :open="pivotTableInsertOpen"
+    <SheetSingleRangeDialog v-if="pivotRangeDialog && pivotTableInsertRequest" :key="pivotRangeDialog.id" :locale="officeLocale"
+      :draft="pivotRangeDialog.text" :error="pivotRangeDialog.error" :disabled="pivotTableInsertBusy || !pivotTableInsertRequest.current()"
+      @change="value => pivotRangeDialog && pivotChartUi.updateRangeDialog(pivotRangeDialog.id, value)"
+      @composition="value => { if (pivotRangeDialog) pivotRangeDialog.composing = value }"
+      @confirm="pivotChartUi.finishRangeDialog(pivotRangeDialog.id, true)" @cancel="pivotChartUi.finishRangeDialog(pivotRangeDialog.id)" />
+    <SheetPivotTableInsertDialog v-if="pivotTableInsertRequest" :selecting="!!pivotRangeDialog" @open-range="pivotChartUi.openRangeDialog" :key="pivotTableInsertRequest.id" :request="pivotTableInsertRequest" :open="pivotTableInsertOpen"
       :busy="pivotTableInsertBusy" :error="pivotTableInsertError" :picked="pivotTablePickedRange" :picking="pivotTableRangePicking?.field"
       @change="updatePivotTableInsertDraft" @begin-pick="beginPivotTableRangePick" @stop-pick="stopPivotTableRangePick"
       @confirm="confirmPivotTableInsert" @cancel="cancelPivotTableInsert" @closed="afterPivotTableInsertClose" />
@@ -6950,7 +7031,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @busy="(value, owner) => { if (pivotFilterSession?.owner === owner) pivotFilterBusy = value }"
       @close="(restore, published, owner) => { if (pivotFilterSession?.owner === owner) closeCanvasPivotFilter(pivotFilterSession.key, restore, published) }"
       @notify="message => emit('notify', { type: 'error', message })" />
-    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-source="slicerInsertionTarget" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" :member-data="slicerControls.find(({ model }) => model.id === selectedSlicerId)?.dataStatus" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
+    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerInsertionTarget || selectedSlicerId ? undefined : slicerSourceRange" :initial-source="slicerInsertionTarget" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" :member-data="slicerControls.find(({ model }) => model.id === selectedSlicerId)?.dataStatus" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
     <SheetLegacyQueryDialog :open="!!legacyQueryRequest" :options="legacyQueryCandidates" :busy="legacyQueryBusy"
       :status="legacyQueryStatus" :error="legacyQueryError" @refresh="legacyQueryUi.run" @close="legacyQueryUi.close"
@@ -7023,7 +7104,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @update:open="outlineActionRequest.setOpen" @changed="outlineActionRequest.changed" />
     <SheetOutlineSettingsDialog v-if="outlineSettingsRequest" :key="outlineSettingsRequest.key" :open="outlineSettingsOpen" :studio="outlineSettingsRequest.studio" :workbook-id="outlineSettingsRequest.workbookId" :sheet-id="outlineSettingsRequest.sheetId"
       @update:open="outlineSettingsRequest.setOpen" @changed="outlineSettingsRequest.changed" />
-    <SparklinePanel v-if="sparklineContext" :key="sparklineContext.key" :open="sparklinePanelOpen" :studio="sparklineContext.studio" :workbook-id="sparklineContext.workbookId" :sheet-id="sparklineContext.sheetId" :target-range="sparklineContext.targetRange" :target-ranges="sparklineContext.targetRanges"
+    <SparklinePanel v-if="sparklineContext" ref="sparklinePanel" :key="sparklineContext.key" :open="sparklinePanelOpen" :studio="sparklineContext.studio" :workbook-id="sparklineContext.workbookId" :sheet-id="sparklineContext.sheetId" :target-range="sparklineContext.targetRange" :target-ranges="sparklineContext.targetRanges"
       @update:open="sparklineContext.setOpen" @applied="sparklineContext.applied" @closed="sparklineContext.closed" />
     <WorkbenchUIPart part="floating" :unit-id="workbook.id" />
     <WorkbenchExtensionHost v-if="menuExtensions && workbook.id" :unit-id="workbook.id" />

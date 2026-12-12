@@ -4,6 +4,7 @@ import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/she
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 vi.mock('../src/features/sheet-images/sheet-image-io.ts', () => ({ readSheetImageResources: vi.fn(async resources => resources), decodeSheetImageSource: vi.fn(async () => ({ naturalWidth: 10, naturalHeight: 10, src: 'decoded' })) }))
+import { restoreLegacySheetPrintFit } from '../src/parser/workbookPrintSettings.ts'
 import { prepareSheetPrint } from '../src/features/sheet-print/sheet-print-preparation.ts'
 import { readSheetImageResources, decodeSheetImageSource } from '../src/features/sheet-images/sheet-image-io.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
@@ -112,4 +113,67 @@ test('print preparation shares full-range conditional statistics with all page f
   assert.ok(page.scene.commands.some(command => command.kind === 'rect' && command.fill === '#b73ce1'))
   page.dispose(); output.dispose()
   assert.equal(output.conditionalStatistics.size, 0)
+})
+
+const setupXml = attrs => `<pageSetup xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ${attrs}/>`
+function addErrorSource(sheet, xml) {
+  sheet.metadata = { ...sheet.metadata, printOfficeSource: { unresolved: ['SHEET_PRINT_NATIVE_COMMENTS_ERRORS'],
+    native: { version: 1, nodes: { pageSetup: xml }, definedNames: {} } } }
+}
+for (const [mode, replacement] of [['blank', ''], ['dash', '--'], ['NA', '#N/A']]) {
+  test(`native errors=${mode} changes only typed errors at page paint time`, async () => {
+    const { workbook, sheet, settings } = sample()
+    sheet.defaultColumnWidth = 160
+    sheet.cells['0:0'] = { ...createCell(0, 0, '#REF!'), dataType: 'error' }
+    sheet.cells['1:0'] = { ...createCell(1, 0, '#DIV/0!'), formula: '=1/0', dataType: 'formula', cachedDataType: 'error' }
+    sheet.cells['2:0'] = { ...createCell(2, 0, '#REF!'), dataType: 'text' }
+    addErrorSource(sheet, setupXml(`errors="${mode}"`))
+    const before = structuredClone(sheet), prepared = await prepareSheetPrint(workbook, settings)
+    try {
+      const page = createSheetPrintPageScene(prepared, prepared.plan.pages[0])
+      try {
+        const labels = page.scene.commands.filter(command => command.kind === 'text').map(command => command.text)
+        assert.equal(labels.filter(label => label === '#REF!').length, 1)
+        assert.ok(!labels.includes('#DIV/0!'))
+        assert.equal(labels.filter(label => label === replacement).length, replacement ? 2 : 0)
+        assert.deepEqual(sheet, before)
+      } finally { page.dispose() }
+    } finally { prepared.dispose() }
+  })
+}
+test('native print comments or unrecognized error modes keep the unresolved guard', async () => {
+  for (const xml of [setupXml('errors="blank" cellComments="atEnd"'), setupXml('cellComments="asDisplayed" errors="NA"'),
+    setupXml('errors="unknown"'), '<pageSetup errors="dash"/>', '<!DOCTYPE x>' + setupXml('errors="blank"')]) {
+    const { workbook, sheet, settings } = sample(); addErrorSource(sheet, xml)
+    await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_COMMENTS_ERRORS/)
+  }
+})
+
+test('legacy mode is editable and does not override an explicit return to displayed', async () => {
+  const { workbook, sheet, settings } = sample()
+  addErrorSource(sheet, setupXml('errors="blank"'))
+  settings.sheets = { s: { firstPageNumber: 3 } }
+  const recovered = restoreLegacySheetPrintFit(settings, workbook.sheets)
+  assert.equal(recovered.sheets.s.firstPageNumber, 3)
+  assert.equal(recovered.sheets.s.printErrors, 'blank')
+  recovered.sheets.s.printErrors = 'displayed'
+  const reopened = restoreLegacySheetPrintFit(recovered, workbook.sheets)
+  assert.equal(reopened.sheets.s.printErrors, 'displayed')
+  const prepared = await prepareSheetPrint(workbook, reopened)
+  try { assert.equal(prepared.nativeErrorText.has('s'), false) } finally { prepared.dispose() }
+})
+test('authored error display works without retained XML and cannot suppress notes diagnostics', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.defaultColumnWidth = 160
+  sheet.cells['0:0'] = { ...createCell(0, 0, '#REF!'), dataType: 'error' }
+  settings.sheets = { s: { printErrors: 'NA' } }
+  const prepared = await prepareSheetPrint(workbook, settings)
+  try {
+    const page = createSheetPrintPageScene(prepared, prepared.plan.pages[0])
+    try { assert.ok(page.scene.commands.some(command => command.kind === 'text' && command.text === '#N/A')) }
+    finally { page.dispose() }
+  } finally { prepared.dispose() }
+  assert.equal(prepared.nativeErrorText.size, 0)
+  addErrorSource(sheet, setupXml('cellComments="asDisplayed" errors="dash"'))
+  await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_COMMENTS_ERRORS/)
 })

@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DocumentSelection, DocumentTableViewSelection } from '../model/document-model'
 import { documentTableTouchKey, documentTableTouchRange } from './document-table-touch-slice'
 import type { LayoutRect, LayoutTableFragment } from './document-layout-types'
-import { documentTableFragmentColumns, documentTableFragmentRows, documentTableVisibleRect, type DocumentTableHit } from './document-table-interaction'
+import { documentTableFragmentColumns, documentTableFragmentRows, documentTablePageBounds, documentTableVisibleRect, type DocumentTableHit } from './document-table-interaction'
 import { intersectTableRect } from './document-table-measurement'
 
 // Docs host policy, independent of the desktop floating-toolbar toggle.
@@ -46,7 +46,7 @@ export function documentTableCornerAt(fragments: readonly LayoutTableFragment[],
     if (fragment.tableId !== view.tableId || view.pageAffinity !== undefined && fragment.page !== view.pageAffinity) continue
     const page = pages?.[fragment.page]
     if (pages && !page) continue
-    const frame = documentTableSelectionFrame(fragment, view, page ? intersectTableRect(viewport, page) : viewport)
+    const frame = documentTableSelectionFrame(fragment, view, page ? intersectTableRect(viewport, documentTablePageBounds(page, fragment)) : viewport)
     for (const handle of frame?.handles ?? []) {
       const delta = Math.hypot(point.x - handle.x, point.y - handle.y) * scale
       if (delta < distance || delta === distance && (!best || handle.corner === 'start')) {

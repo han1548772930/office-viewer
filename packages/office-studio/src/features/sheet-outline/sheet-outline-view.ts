@@ -29,10 +29,7 @@ export function getSheetOutlineViewModels(state: SheetOutlineState, axis: Outlin
   roots.forEach(root => visit(root, []))
   return result
 }
-/** Local Office behavior: level 1 folds all; maxDepth+1 shows all details.
- * The fixed plugin instead toggles its deepest button. Keep this difference
- * explicit while preserving the same model and public collapse commands.
- */
+/** The public Office level API retains its explicit expand-all level. */
 export function getSheetOutlineLevelControls(state: SheetOutlineState, axis: OutlineAxis): Array<{ axis: OutlineAxis; level: number; active: boolean }> {
   validateSheetOutlineState(state)
   const nodes: SheetOutlineTreeNode[] = []
@@ -46,4 +43,15 @@ export function getSheetOutlineLevelControls(state: SheetOutlineState, axis: Out
   }
   return Array.from({ length: depth + 1 }, (_, index) => ({ axis, level: index + 1,
     active: nodes.every(node => node.collapsed === (rangeDepths.get(`${node.start}:${node.end}`)! >= index + 1)) }))
+}
+
+/** The desktop gutter has one button per depth. A second press with any folded
+ * group restores this axis. Translate that gesture to the atomic Office command. */
+export function sheetOutlineCanvasLevels(state: SheetOutlineState, axis: OutlineAxis) {
+  return getSheetOutlineLevelControls(state, axis).slice(0, -1)
+}
+export function sheetOutlineCanvasCommandLevel(state: SheetOutlineState, axis: OutlineAxis, level: number): number | undefined {
+  const buttons = sheetOutlineCanvasLevels(state, axis)
+  if (!buttons.some(button => button.level === level)) return
+  return state.groups.some(group => group.axis === axis && group.collapsed) ? buttons.length + 1 : level
 }

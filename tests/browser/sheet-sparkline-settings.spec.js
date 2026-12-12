@@ -68,6 +68,35 @@ for (const variant of ['classic', 'grid']) for (const type of Object.keys(typeNa
   })
 }
 
+test('modeless sparkline selection keeps Canvas gestures in the draft until Apply', async () => {
+  await action('mount', { withGroups: false, variant: 'classic' }); await action('select', ['I1', 'I3'])
+  const before = await state()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+  await page.getByRole('toolbar', { name: /^插\s*入$/ }).getByRole('button', { name: '迷你图', exact: true }).click()
+  await expect(form()).toBeVisible()
+  const title = await page.locator('.sparkline-title').boundingBox()
+  await page.mouse.move(title.x + 10, title.y + 8); await page.mouse.down()
+  await page.mouse.move(1020, 500, { steps: 8 }); await page.mouse.up()
+  async function pick(from, to, append = false) {
+    const a = await action('point', from), b = await action('point', to)
+    if (append) await page.keyboard.down('Control')
+    try {
+      await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 5 }); await page.mouse.up()
+    } finally { if (append) await page.keyboard.up('Control') }
+  }
+  const source = form().getByRole('textbox', { name: '迷你图源数据区域' }), target = form().getByRole('textbox', { name: '迷你图放置区域' })
+  await source.click(); await pick('B2', 'E2'); await pick('B1', 'E1', true)
+  await expect(source).toHaveValue('B2:E2; B1:E1')
+  await target.click(); await pick('I2', 'I2'); await pick('I3', 'I3', true)
+  await expect(target).toHaveValue('I2; I3'); await expect(source).toHaveValue('B2:E2; B1:E1')
+  assert.deepEqual((await state()).model, before.model)
+  await target.focus(); await target.press('Escape'); await expect(form()).toBeVisible()
+  await expect(form().getByRole('button', { name: '框选迷你图放置区域' })).toHaveAttribute('aria-pressed', 'false')
+  await apply(); await waitHistory(before.history.undo + 1)
+  const saved = await state(); assert.equal(value(saved, 'I2').sourceRange, 'B2:E2'); assert.equal(value(saved, 'I3').sourceRange, 'B1:E1')
+  await action('undo'); assert.deepEqual((await state()).model, before.model)
+})
+
 test('the UI rectangle placement chooses source rows for a square even with horizontal targets', async () => {
   await action('mount', { withGroups: false }); await open(['I1:J1']); await fields('B1:C2', 'I1:J1')
   await apply(); await waitHistory(1)

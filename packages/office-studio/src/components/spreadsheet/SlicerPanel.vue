@@ -2,6 +2,7 @@
 import { Alert, Button, Checkbox, CheckboxGroup, Drawer, Form, FormItem, Input, InputNumber, Modal, Popover, Segmented, Select, Tooltip, theme } from 'antdv-next'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, Link } from 'lucide-vue-next'
+import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 import type { OfficeStudio } from '../../api/office-studio'
 import { readPivotTablePanelWorkbook, type PivotTablePanelHostContext, type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
 import type { CellRange, SlicerModel, SlicerType } from '../../domain/model'
@@ -73,11 +74,14 @@ const connectionsLoading = ref(false)
 const connectionsSnapshot = shallowRef<SlicerConnectionsPanelSnapshot>()
 const connectionKeys = ref<string[]>([])
 const connectionsError = ref('')
+const insertDrag = useSheetDialogDrag(() => props.open && props.active && !settingsId.value && !connectionsOpen.value && !busy.value)
+const connectionsDrag = useSheetDialogDrag(() => props.open && props.active && connectionsOpen.value && !busy.value)
+watch(connectionsOpen, () => connectionsDrag.resetDrag(), { flush: 'sync' })
 const { token } = theme.useToken()
 const panelStyle = computed(() => ({
   '--slicer-text': token.value.colorText, '--slicer-muted': token.value.colorTextSecondary,
   '--slicer-border': token.value.colorBorderSecondary, '--slicer-background': token.value.colorBgElevated,
-  '--slicer-primary': token.value.colorPrimary, '--slicer-error': token.value.colorError,
+  '--slicer-hover': token.value.colorFillQuaternary, '--slicer-primary': token.value.colorPrimary, '--slicer-error': token.value.colorError,
 }))
 let unsubscribe: (() => void) | undefined
 let requestGeneration = 0
@@ -234,6 +238,7 @@ watch(() => props.studio, (studio) => {
 }, { immediate: true })
 watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => JSON.stringify(props.initialSource), () => props.initialKind, () => props.initialSection, () => props.standalone, () => props.active], () => {
   cancelPending()
+  insertDrag.resetDrag(); connectionsDrag.resetDrag()
   requestGeneration += 1
   connectionGeneration += 1
   busyGeneration += 1
@@ -341,7 +346,8 @@ async function perform(action: (owner: SlicerPanelOwner, signal: AbortSignal) =>
 
 function insert(): void {
   const source = insertionSource.value
-  if (!source) return
+  if (!source || busy.value || !props.open || !props.active || settingsId.value || connectionsOpen.value
+    || !fieldOptions.value.some(option => option.value === fieldId.value)) return
   const input = { ...(source.kind === 'pivot' ? { pivotTableId: source.id } : source.kind === 'ownedPivotChart' ? { ownedPivotChartId: source.id } : { tableId: source.id }), sourceFieldId: fieldId.value, type: props.initialKind }
   void perform(async (owner, signal) => {
     const id = await insertPanelSlicer(owner.host, owner.target, input, { ...slicerPanelOwnerContext(owner), signal },
@@ -552,7 +558,10 @@ async function saveConnections(): Promise<void> {
 </script>
 
 <template>
-  <Modal :open="open && !settingsId && !connectionsOpen" :focus-trigger-after-close="false" :title="initialKind === 'timeline' ? '插入时间线' : '插入切片器'" :root-style="panelStyle" :width="400" :footer="null" :mask="{ closable: false }" destroy-on-hidden @cancel="close">
+  <Modal :open="open && !settingsId && !connectionsOpen" :root-style="panelStyle" :width="400" :footer="null"
+    :mask="false" :scroll-lock="false" :focusable="{ trap: false, focusTriggerAfterClose: false }" :modal-render="insertDrag.renderDialog"
+    :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }" destroy-on-hidden @cancel="close">
+    <template #title><span class="slicer-dialog-title" @pointerdown="insertDrag.startDrag">{{ initialKind === 'timeline' ? '插入时间线' : '插入切片器' }}</span></template>
     <Form class="slicer-insert" :style="panelStyle" layout="vertical" @submit.prevent="insert">
       <FormItem label="切片器来源" name="slicer-source" :html-for="`${controlId}-source`"><Select :id="`${controlId}-source`" v-model:value="sourceId" :options="sourceOptions" aria-label="切片器来源" placeholder="选择报表或表格" :disabled="busy || !sourceOptions.length" /></FormItem>
       <FormItem label="字段" name="slicer-field" :html-for="`${controlId}-field`"><Select :id="`${controlId}-field`" v-model:value="fieldId" :options="fieldOptions" aria-label="字段" placeholder="选择字段" :disabled="busy || !insertionSource" /></FormItem>
@@ -649,15 +658,20 @@ async function saveConnections(): Promise<void> {
     </Form>
   </Drawer>
 
-  <Modal :open="open && connectionsOpen && !!settingsId" :focus-trigger-after-close="false" title="报表连接" :root-style="panelStyle" :width="520" :footer="null" :mask="{ closable: false }" destroy-on-hidden @cancel="closeConnections">
+  <Modal :open="open && connectionsOpen && !!settingsId" :root-style="panelStyle" :width="400" :footer="null"
+    :mask="false" :scroll-lock="false" :focusable="{ trap: false, focusTriggerAfterClose: false }" :modal-render="connectionsDrag.renderDialog"
+    :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }" destroy-on-hidden @cancel="closeConnections">
+    <template #title><span class="slicer-dialog-title" @pointerdown="connectionsDrag.startDrag">报表连接</span></template>
     <Form class="slicer-connections" :style="panelStyle" layout="vertical" @submit.prevent="saveConnections">
       <p class="slicer-muted">{{ draft?.caption }}：选择使用同一来源和字段的报表。连接更新会应用到共享此切片器缓存的全部视图。</p>
       <Alert v-if="connectionsStale" title="连接列表已过期，请重新读取后再保存。" type="warning" show-icon />
       <Alert v-if="connectionsError" :title="connectionsError" type="error" show-icon />
       <FormItem label="连接的报表">
+        <div v-if="connectionsSnapshot" class="slicer-connection-head"><span /><span>名称</span><span>工作表</span></div>
         <CheckboxGroup v-if="connectionsSnapshot" v-model:value="connectionKeys" class="slicer-connection-list" aria-label="连接的报表" :disabled="busy || connectionsLoading || connectionsStale || !setting?.canConfigure">
           <Checkbox v-for="option in connectionsSnapshot.options" :key="slicerConnectionKey(option)" :value="slicerConnectionKey(option)">
-            <span class="slicer-connection-name">{{ option.name }}</span><span class="slicer-connection-detail">{{ option.sheetName }} · {{ option.kind === 'ownedPivotChart' ? '透视图' : '数据透视表' }}</span>
+            <span class="slicer-connection-name" :title="option.name">{{ option.name }}</span>
+            <span class="slicer-connection-detail" :title="option.sheetName">{{ option.sheetName }}</span>
           </Checkbox>
         </CheckboxGroup>
         <p v-if="connectionsSnapshot && !connectionsSnapshot.options.length" class="slicer-muted">当前工作簿没有兼容的报表。</p>
@@ -703,7 +717,16 @@ async function saveConnections(): Promise<void> {
 .slicer-muted, .slicer-error { margin: 0; font-size: 12px; line-height: 1.6; }
 .slicer-muted { color: var(--slicer-muted); }
 .slicer-error { color: var(--slicer-error); }
-.slicer-connection-list { width: 100%; max-height: 340px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
-.slicer-connection-name { display: block; color: var(--slicer-text); }
-.slicer-connection-detail { display: block; color: var(--slicer-muted); font-size: 12px; }
+.slicer-dialog-title { display: block; cursor: move; touch-action: none; user-select: none; }
+.slicer-connection-list { width: 100%; max-height: 18rem; overflow-y: auto; display: flex; flex-direction: column; flex-wrap: nowrap; gap: 0; }
+.slicer-connection-head, .slicer-connection-list :deep(.ant-checkbox-wrapper) {
+  display: grid; grid-template-columns: 28px repeat(2, minmax(0, 1fr)); align-items: center; gap: 8px;
+  padding: 8px 12px; margin: 0; width: 100%; box-sizing: border-box; font-size: 14px;
+}
+.slicer-connection-head { background: var(--slicer-hover); font-weight: 500; }
+.slicer-connection-list :deep(.ant-checkbox-wrapper) { border-top: 1px solid var(--slicer-border); }
+.slicer-connection-list :deep(.ant-checkbox-wrapper:hover) { background: var(--slicer-hover); }
+.slicer-connection-list :deep(.ant-checkbox-wrapper > span:last-child) { display: contents; }
+.slicer-connection-name, .slicer-connection-detail { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--slicer-text); }
+.slicer-connection-detail { color: var(--slicer-muted); }
 </style>

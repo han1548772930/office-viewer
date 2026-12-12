@@ -47,6 +47,8 @@ export interface SheetPrintSheetSettings {
   printAreas?: CellRange[]; repeatRows?: SheetPrintAxisRange; repeatColumns?: SheetPrintAxisRange
   /** Break indexes identify the first row/column on the following page. */
   rowBreaks?: number[]; columnBreaks?: number[]; firstPageNumber?: number
+  /** SpreadsheetML pageSetup.errors. Omitted when no local instruction exists. */
+  printErrors?: 'displayed' | 'blank' | 'dash' | 'NA'
 }
 /** Single author source. Layout/output products and browser resources stay outside this DTO. */
 export interface SheetPrintSettings {

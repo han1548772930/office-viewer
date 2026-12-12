@@ -62,3 +62,11 @@ test('render profiles preserve six independent header/footer sections and intent
   const value = normalizeSheetPrintRender({ watermark: null, isCustomHeaderFooter: true, headerFooterSetting: { topLeft: '<literal>', topCenter: '@Page', topRight: '右', bottomLeft: '', bottomCenter: '', bottomRight: '@TimeD' } })
   assert.equal(value.watermark, null); assert.equal(value.headerFooterSetting.topLeft, '<literal>'); assert.equal(value.headerFooterSetting.bottomRight, '@TimeD')
 })
+
+test('per-sheet print error modes survive command normalization without leaking to another sheet', () => {
+  for (const mode of ['displayed', 'blank', 'dash', 'NA']) {
+    const settings = normalizeSheetPrintSettings({ version: 1, sheets: { left: { printErrors: mode }, right: {} } })
+    assert.equal(settings.sheets.left.printErrors, mode); assert.equal(settings.sheets.right.printErrors, undefined)
+  }
+  for (const mode of ['na', 'error', 0, null]) assert.throws(() => normalizeSheetPrintSettings({ version: 1, sheets: { left: { printErrors: mode } } }))
+})

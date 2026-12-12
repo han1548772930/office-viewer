@@ -29,6 +29,6 @@ export function createSpreadsheetInteractionTheme(input: Partial<SpreadsheetInte
   return {
     primary, selectionFill: interactionTint(primary, .07), searchFill: 'rgba(250,204,21,0.28)',
     headerBackground: '#F9FAFB', headerActiveBackground: interactionTint(primary, .07), headerText: '#1B1C1F', headerBorder: '#E3E5EA',
-    headerCornerBackground: '#F9FAFB', headerMarker: '#A8B0BD', outline: '#4E5565', frozen: '#A8B0BD', ...input,
+    headerCornerBackground: '#F9FAFB', headerMarker: '#A8B0BD', outline: '#A8B0BD', frozen: '#A8B0BD', ...input,
   }
 }

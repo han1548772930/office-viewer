@@ -17,6 +17,7 @@ import { resolveDocumentPermission, permissionTargetsForBlock, permissionTargets
 import { hitTestDocument, lineForPoint } from '../../features/document/layout/document-layout'
 import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
 import type { DocumentLayout, LayoutRect, LayoutTableFragment } from '../../features/document/layout/document-layout-types'
+import { documentTableControlOcclusions, documentTableResizeSegments } from '../../features/document/layout/document-table-controls'
 import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableLogicalHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
@@ -244,14 +245,32 @@ function canGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment
   const prepared = prepareGesture(kind, fragment, index)
   return !!prepared && state(prepared.probe).available
 }
-const rowControls = computed(() => props.mobileFocused ? [] : fragments.value.map(fragment => ({ fragment, key: documentTableFragmentKey(fragment), rect: documentTableVisibleRect(fragment),
-  rows: documentTableFragmentRows(fragment).filter(row => visible({ x: fragment.x - 40 / scale.value, y: row.visibleTop, width: 48 / scale.value, height: row.visibleBottom - row.visibleTop })).map(row => ({ ...row,
-    insertBefore: rowCommand(fragment, row.row, 'before'), insertAfter: rowCommand(fragment, row.row, 'after'),
-    ownsTableEnd: documentTableFragmentOwnsLastRow(fragment, row, tableGrid.value?.rowCount ?? 0) })) })))
-const columnControls = computed(() => props.mobileFocused || !tableGrid.value ? [] : fragments.value.map(fragment => ({ fragment, key: documentTableFragmentKey(fragment), rect: documentTableVisibleRect(fragment),
-  columns: documentTableFragmentColumns(fragment).filter(column => column.start < documentTableVisibleRect(fragment).x + documentTableVisibleRect(fragment).width
-    && column.end > documentTableVisibleRect(fragment).x && visible({ x: column.start, y: fragment.y - 32 / scale.value, width: column.width, height: 40 / scale.value })).map(column => ({ ...column,
-      insertBefore: columnCommand(fragment, column.column, 'before'), insertAfter: columnCommand(fragment, column.column, 'after') })) })))
+const controls = computed(() => {
+  const grid = tableGrid.value, zoom = scale.value
+  if (props.mobileFocused || !grid || !(zoom > 0)) return []
+  return fragments.value.map(fragment => {
+    const rect = documentTableVisibleRect(fragment), resize = documentTableResizeSegments(fragment, grid)
+    const occlusions = documentTableControlOcclusions(props.layout, fragment, zoom)
+    const rows = documentTableFragmentRows(fragment).filter(row => visible({ x: rect.x - 40 / zoom,
+      y: row.visibleTop, width: 48 / zoom, height: row.visibleBottom - row.visibleTop })).map(row => ({ ...row,
+      headers: occlusions.header('row', row.visibleTop, row.visibleBottom),
+      showBefore: row.y >= rect.y && occlusions.insert('row', row.y),
+      showAfter: occlusions.insert('row', row.y + row.height),
+      seams: row.ownsBottom ? resize.row(row.row) : [],
+      insertBefore: rowCommand(fragment, row.row, 'before'), insertAfter: rowCommand(fragment, row.row, 'after'),
+      ownsTableEnd: documentTableFragmentOwnsLastRow(fragment, row, grid.rowCount) }))
+    const columns = documentTableFragmentColumns(fragment).filter(column => column.start < rect.x + rect.width
+      && column.end > rect.x && visible({ x: column.start, y: rect.y - 32 / zoom, width: column.width, height: 40 / zoom }))
+      .map(column => ({ ...column, midpoint: (Math.max(rect.x, column.start) + Math.min(rect.x + rect.width, column.end)) / 2,
+        headers: occlusions.header('column', Math.max(rect.x, column.start), Math.min(rect.x + rect.width, column.end)),
+        showBefore: column.start >= rect.x && occlusions.insert('column', column.start),
+        showAfter: column.end <= rect.x + rect.width && occlusions.insert('column', column.end),
+        seams: column.end <= rect.x + rect.width ? resize.column(column.column) : [],
+        seamWidth: column.column === grid.columnCount - 1 ? 12 : 6,
+        insertBefore: columnCommand(fragment, column.column, 'before'), insertAfter: columnCommand(fragment, column.column, 'after') }))
+    return { fragment, key: documentTableFragmentKey(fragment), rect, rows, columns }
+  })
+})
 
 interface PointerGesture {
   source: DocumentModel; permission: DocumentPermissionContext; fragment: LayoutTableFragment;
@@ -563,13 +582,14 @@ function deleteHeaderActive(axis: 'row' | 'column', index: number): boolean {
 const deleteHeaders = computed(() => {
   const axis = deleteAxis.value
   if (!axis) return undefined
-  const half = 10 / scale.value, gap = 14 / scale.value
-  const rect = (x: number, y: number): LayoutRect => ({ x: x - half, y: y - half, width: 2 * half, height: 2 * half })
+  const size = 10 / scale.value
   return axis === 'row'
-    ? rowControls.value.flatMap(control => control.rows.filter(row => deleteHeaderActive('row', row.row))
-      .map(row => rect(control.rect.x - gap, (row.visibleTop + row.visibleBottom) / 2)))
-    : columnControls.value.flatMap(control => control.columns.filter(column => deleteHeaderActive('column', column.column))
-      .map(column => rect((column.start + column.end) / 2, control.rect.y - gap)))
+    ? controls.value.flatMap(control => control.rows.filter(row => deleteHeaderActive('row', row.row))
+      .flatMap(row => row.headers.map(({ start, end }): LayoutRect => ({
+        x: control.rect.x - size, y: start, width: size, height: end - start }))))
+    : controls.value.flatMap(control => control.columns.filter(column => deleteHeaderActive('column', column.column))
+      .flatMap(column => column.headers.map(({ start, end }): LayoutRect => ({
+        x: start, y: control.rect.y - size, width: end - start, height: size }))))
 })
 watch(deleteHeaders, headers => emit('delete-preview', headers))
 watch(quickDeleteEnabled, enabled => { if (!enabled) deleteHovered.value = false })
@@ -629,28 +649,28 @@ function setParagraphType(value: unknown) {
 
 <template>
   <div ref="root" class="document-table-overlay" :style="overlayStyle" @keydown="escape" @pointermove="moveGesture" @pointerup="endGesture" @pointercancel="endGesture" @lostpointercapture="lostPointerCapture">
-    <template v-for="control in rowControls" :key="control.key">
+    <template v-for="control in controls" :key="`rows-${control.key}`">
       <Tooltip title="选择整个表格"><Button class="table-overlay-handle table-select" size="small"
         :style="{ ...at(control.rect.x - DOCUMENT_TABLE_CORNER_OFFSET / scale, control.rect.y - DOCUMENT_TABLE_CORNER_OFFSET / scale), width: `${DOCUMENT_TABLE_CORNER_SIZE}px`, height: `${DOCUMENT_TABLE_CORNER_SIZE}px` }"
         :disabled="disabled" aria-label="选择整个表格" @pointerdown.stop @click="axisSelection(control.fragment, 'table', undefined, $event)"><Table2 :size="13" /></Button></Tooltip>
       <Tooltip title="拖动移动表格；Ctrl 拖动调整偏移"><Button class="table-overlay-handle table-move" size="small" :style="at(control.rect.x + 14 / scale, control.rect.y - 14 / scale)" :disabled="!canGesture('table-move', control.fragment)" aria-label="移动表格" @pointerdown="startGesture('table-move', control.fragment, undefined, $event)"><Move :size="13" /></Button></Tooltip>
       <template v-for="row in control.rows" :key="row.id">
-        <Tooltip :title="`选择第 ${row.row + 1} 行`"><Button class="table-overlay-handle table-row-select" :class="{ 'table-header-delete-preview': deleteHeaderActive('row', row.row) }" size="small" :style="at(control.rect.x - 14 / scale, (row.visibleTop + row.visibleBottom) / 2)" :disabled="disabled" :aria-label="`选择第 ${row.row + 1} 行`" @pointerdown.stop="startHeaderGesture(control.fragment, 'row', row.row, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'row', row.row, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'row', row.row, $event)">{{ row.row + 1 }}</Button></Tooltip>
+        <Tooltip v-for="segment in row.headers" :key="`row-${segment.start}`" :title="`选择第 ${row.row + 1} 行`"><Button class="table-overlay-handle table-row-select" :class="{ 'table-header-delete-preview': deleteHeaderActive('row', row.row) }" size="small" :style="{ ...at(control.rect.x - 5 / scale, (segment.start + segment.end) / 2), height: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${row.row + 1} 行`" @pointerdown.stop="startHeaderGesture(control.fragment, 'row', row.row, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'row', row.row, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'row', row.row, $event)">{{ row.row + 1 }}</Button></Tooltip>
         <Tooltip :title="`移动第 ${row.row + 1} 行`"><Button class="table-overlay-handle table-axis-move" size="small" :style="at(control.rect.x - 35 / scale, (row.visibleTop + row.visibleBottom) / 2)" :disabled="!canGesture('row-move', control.fragment, row.row)" :aria-label="`移动第 ${row.row + 1} 行`" @pointerdown="startGesture('row-move', control.fragment, row.row, $event)"><GripVertical :size="12" /></Button></Tooltip>
-        <Tooltip v-if="row.y >= control.rect.y" :title="`在第 ${row.row + 1} 行上方插入`"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(control.rect.x - 14 / scale, row.y)" :disabled="!state(row.insertBefore).available" :aria-label="`在第 ${row.row + 1} 行上方插入`" @pointerdown.stop @click="commit(row.insertBefore)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-if="row.showBefore" :title="`在第 ${row.row + 1} 行上方插入`"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(control.rect.x - 14 / scale, row.y)" :disabled="!state(row.insertBefore).available" :aria-label="`在第 ${row.row + 1} 行上方插入`" @pointerdown.stop @click="commit(row.insertBefore)"><Plus :size="12" /></Button></Tooltip>
         <template v-if="row.ownsBottom">
-          <Tooltip :title="`调整第 ${row.row + 1} 行高度`"><Button class="table-overlay-resize table-row-resize" type="text" :style="{ ...at(control.rect.x, row.y + row.height, false), width: `${control.rect.width * scale}px` }" :disabled="!canGesture('row-size', control.fragment, row.row)" :aria-label="`调整第 ${row.row + 1} 行高度`" @pointerdown="startGesture('row-size', control.fragment, row.row, $event)" /></Tooltip>
-          <Tooltip v-if="row.ownsTableEnd" title="在表格末尾插入行"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(control.rect.x - 14 / scale, row.y + row.height)" :disabled="!state(row.insertAfter).available" aria-label="在表格末尾插入行" @pointerdown.stop @click="commit(row.insertAfter)"><Plus :size="12" /></Button></Tooltip>
+          <Tooltip v-for="seam in row.seams" :key="seam.start" :title="`调整第 ${row.row + 1} 行高度`"><Button class="table-overlay-resize table-row-resize" type="text" :style="{ ...at(seam.start, row.y + row.height, false), width: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('row-size', control.fragment, row.row)" :aria-label="`调整第 ${row.row + 1} 行高度`" @pointerdown="startGesture('row-size', control.fragment, row.row, $event)" /></Tooltip>
+          <Tooltip v-if="row.ownsTableEnd && row.showAfter" title="在表格末尾插入行"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(control.rect.x - 14 / scale, row.y + row.height)" :disabled="!state(row.insertAfter).available" aria-label="在表格末尾插入行" @pointerdown.stop @click="commit(row.insertAfter)"><Plus :size="12" /></Button></Tooltip>
         </template>
       </template>
     </template>
-    <template v-for="control in columnControls" :key="control.key">
+    <template v-for="control in controls" :key="`columns-${control.key}`">
       <template v-for="column in control.columns" :key="column.column">
-        <Tooltip :title="`选择第 ${column.column + 1} 列`"><Button class="table-overlay-handle table-column-select" :class="{ 'table-header-delete-preview': deleteHeaderActive('column', column.column) }" size="small" :style="at((column.start + column.end) / 2, control.rect.y - 14 / scale)" :disabled="disabled" :aria-label="`选择第 ${column.column + 1} 列`" @pointerdown.stop="startHeaderGesture(control.fragment, 'column', column.column, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'column', column.column, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'column', column.column, $event)">{{ column.column + 1 }}</Button></Tooltip>
-        <Tooltip :title="`移动第 ${column.column + 1} 列`"><Button class="table-overlay-handle table-axis-move" size="small" :style="at((column.start + column.end) / 2, control.rect.y - 35 / scale)" :disabled="!canGesture('column-move', control.fragment, column.column)" :aria-label="`移动第 ${column.column + 1} 列`" @pointerdown="startGesture('column-move', control.fragment, column.column, $event)"><GripHorizontal :size="12" /></Button></Tooltip>
-        <Tooltip v-if="column.start >= control.rect.x" :title="`在第 ${column.column + 1} 列左侧插入`"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(column.start, control.rect.y - 14 / scale)" :disabled="!state(column.insertBefore).available" :aria-label="`在第 ${column.column + 1} 列左侧插入`" @pointerdown.stop @click="commit(column.insertBefore)"><Plus :size="12" /></Button></Tooltip>
-        <Tooltip v-if="column.end <= control.rect.x + control.rect.width" :title="`调整第 ${column.column + 1} 列宽度`"><Button class="table-overlay-resize table-column-resize" type="text" :style="{ ...at(column.end, control.rect.y, false), height: `${control.rect.height * scale}px` }" :disabled="!canGesture('column-size', control.fragment, column.column)" :aria-label="`调整第 ${column.column + 1} 列宽度`" @pointerdown="startGesture('column-size', control.fragment, column.column, $event)" /></Tooltip>
-        <Tooltip v-if="column.column === control.fragment.columnWidths.length - 1 && column.end <= control.rect.x + control.rect.width" title="在表格末尾插入列"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(column.end, control.rect.y - 14 / scale)" :disabled="!state(column.insertAfter).available" aria-label="在表格末尾插入列" @pointerdown.stop @click="commit(column.insertAfter)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-for="segment in column.headers" :key="`col-${segment.start}`" :title="`选择第 ${column.column + 1} 列`"><Button class="table-overlay-handle table-column-select" :class="{ 'table-header-delete-preview': deleteHeaderActive('column', column.column) }" size="small" :style="{ ...at((segment.start + segment.end) / 2, control.rect.y - 5 / scale), width: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${column.column + 1} 列`" @pointerdown.stop="startHeaderGesture(control.fragment, 'column', column.column, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'column', column.column, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'column', column.column, $event)">{{ column.column + 1 }}</Button></Tooltip>
+        <Tooltip :title="`移动第 ${column.column + 1} 列`"><Button class="table-overlay-handle table-axis-move" size="small" :style="at(column.midpoint, control.rect.y - 35 / scale)" :disabled="!canGesture('column-move', control.fragment, column.column)" :aria-label="`移动第 ${column.column + 1} 列`" @pointerdown="startGesture('column-move', control.fragment, column.column, $event)"><GripHorizontal :size="12" /></Button></Tooltip>
+        <Tooltip v-if="column.showBefore" :title="`在第 ${column.column + 1} 列左侧插入`"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(column.start, control.rect.y - 17 / scale)" :disabled="!state(column.insertBefore).available" :aria-label="`在第 ${column.column + 1} 列左侧插入`" @pointerdown.stop @click="commit(column.insertBefore)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-for="seam in column.seams" :key="seam.start" :title="`调整第 ${column.column + 1} 列宽度`"><Button class="table-overlay-resize table-column-resize" type="text" :style="{ ...at(column.end, seam.start, false), width: `${column.seamWidth}px`, marginLeft: `${-column.seamWidth / 2}px`, height: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('column-size', control.fragment, column.column)" :aria-label="`调整第 ${column.column + 1} 列宽度`" @pointerdown="startGesture('column-size', control.fragment, column.column, $event)" /></Tooltip>
+        <Tooltip v-if="column.column === control.fragment.columnWidths.length - 1 && column.showAfter" title="在表格末尾插入列"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(column.end, control.rect.y - 17 / scale)" :disabled="!state(column.insertAfter).available" aria-label="在表格末尾插入列" @pointerdown.stop @click="commit(column.insertAfter)"><Plus :size="12" /></Button></Tooltip>
       </template>
     </template>
     <div v-for="control in checklistControls" :key="control.key" class="document-checklist-control" :style="{ ...at(control.rectangle.x, control.rectangle.y, false), transform: `scale(${scale})` }" @pointerdown.stop @dblclick.stop>
@@ -730,6 +750,9 @@ function setParagraphType(value: unknown) {
 .table-overlay-handle.table-header-delete-preview:not(:disabled) { background: transparent; }
 .table-move, .table-axis-move, .table-row-select, .table-column-select { touch-action: none; }
 .table-move, .table-axis-move { cursor: grab; }
+.table-overlay-handle.table-row-select, .table-overlay-handle.table-column-select { overflow: hidden; min-width: 0; min-height: 0; border-radius: 0; font-size: 9px; line-height: 1; }
+.table-overlay-handle.table-row-select { width: 10px; }
+.table-overlay-handle.table-column-select { height: 10px; }
 .table-insert-dot { width: 16px; min-width: 16px; height: 16px; z-index: 4; border-radius: 50%; }
 .table-overlay-resize { position: absolute; z-index: 1; min-width: 0; padding: 0; pointer-events: auto; border: 0; border-radius: 0; background: transparent; touch-action: none; }
 .table-row-resize { height: 6px; min-height: 6px; margin-top: -3px; cursor: row-resize; }

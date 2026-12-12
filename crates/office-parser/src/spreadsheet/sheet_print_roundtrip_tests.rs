@@ -283,3 +283,31 @@ fn drawingml_header_slots_and_images_survive_native_reexport_separately_from_gri
 
 #[path = "sheet_print_header_font_tests.rs"]
 mod header_font_tests;
+
+#[test]
+fn error_display_survives_native_reopen_and_independent_replacement() {
+    for mode in ["blank", "dash", "NA", "displayed"] {
+        let mut book = model();
+        book["printSettings"]["sheets"]["data"]["printErrors"] = json!(mode);
+        let native = remove_source(&encode(&book));
+        let imported = payload(&native);
+        let sheet = &imported["printSettings"]["sheets"][0];
+        assert_eq!(sheet["baseline"]["printErrors"], mode, "native error mode");
+        let id = sheet["id"].as_str().expect("imported print sheet key");
+        let mut edited = model_from_print_import(&imported);
+        edited["printSettings"]["sheets"][id]["printErrors"] = json!("displayed");
+        let saved = remove_source(&encode(&edited));
+        let xml = text(&saved, "xl/worksheets/sheet1.xml");
+        assert!(xml.contains("errors=\"displayed\""), "explicit reset for {mode}");
+        let reopened = payload(&saved);
+        let settings = &reopened["printSettings"]["sheets"][0]["baseline"];
+        assert_eq!(settings["printErrors"], "displayed", "native reset result");
+        assert_eq!(settings["firstPageNumber"].as_f64(), Some(3.0), "retain page number");
+    }
+}
+
+#[test]
+fn invalid_print_error_setting_does_not_reach_the_writer() {
+    let bad = json!({"version": 1, "sheets": {"data": {"printErrors": "error"}}});
+    assert!(contract::normalize(bad).is_err(), "reject unknown error mode");
+}

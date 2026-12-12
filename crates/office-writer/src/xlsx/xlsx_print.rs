@@ -125,6 +125,15 @@ fn project(source: &mut contract::NativePrint, layout: &Value, render: &Value, s
         }
         if scale == "Custom" && layout["customScale"].as_f64().unwrap() < 0.1 { warnings.push(ExportWarning::new("SHEET_PRINT_SCALE_NATIVE_LIMIT",format!("{name}: standard XLSX scale is limited to 10–400%; exact author scale remains in the print source"))); }
     }
+    let errors = settings.and_then(|value| value.get("printErrors"));
+    let previous_errors = baseline.and_then(|value| value.get("printErrors"));
+    if errors != previous_errors {
+        if let Some(mode) = errors.and_then(Value::as_str) {
+            setup.set_attr("errors", mode);
+        } else {
+            setup.remove_attr("errors");
+        }
+    }
     let first = settings.and_then(|v| v.get("firstPageNumber")); let old_first = baseline.and_then(|v| v.get("firstPageNumber"));
     if first != old_first { if let Some(first) = first { setup.set_attr("firstPageNumber", (first.as_f64().unwrap() as u32).to_string()); setup.set_attr("useFirstPageNumber","1"); } else { setup.remove_attr("firstPageNumber"); setup.remove_attr("useFirstPageNumber"); } }
     store(source,setup)?; store(source,properties)?;

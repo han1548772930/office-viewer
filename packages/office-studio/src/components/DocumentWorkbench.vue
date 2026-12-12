@@ -3266,9 +3266,9 @@ function executeTableUiCommand(id: DocumentTableUiCommandId, params?: unknown): 
         || values.expectedRevision !== undefined || values.expectedHistoryGeneration !== undefined || values.inputGeneration !== undefined
         || Object.hasOwn(values, 'host') && !sameDocumentBlockHost(values.host, editingHost.value)) return false
       if (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns) {
-        if (editingHost.value || !values.tableId || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
+        if (editingHost.value && editingHost.value.kind !== 'story' || !values.tableId || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
           'view', permissionTargetsForBlock(editingModel.value, values.tableId)).allowed) return false
-        return canvasRef.value?.positionTable(id, values) ?? false
+        return canvasRef.value?.positionTable(id, { ...values, host: editingHost.value }) ?? false
       }
       if (id !== DOCUMENT_TABLE_UI_COMMANDS.properties) {
         const alias = id === DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar ? DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar : DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar

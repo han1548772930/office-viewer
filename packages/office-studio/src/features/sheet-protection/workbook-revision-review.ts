@@ -61,10 +61,18 @@ export interface WorkbookRevisionRow extends WorkbookRevisionEntry {
   sheetName?: string
   canAccept: boolean
   canLocate: boolean
+  canLocateSource?: boolean
   liveRange?: CellRange
   sourceSheetName?: string
   moveTargets?: WorkbookRevisionMoveTargets
 }
+/** A source that has disappeared or split must never fall back to the destination. */
+export function workbookRevisionLocation(row: WorkbookRevisionRow, side: 'destination' | 'source' = 'destination') {
+  if (side === 'source') return row.canLocateSource && row.moveTargets
+    ? { sheetId: row.moveTargets.sourceSheetId, range: { ...row.moveTargets.source } } : undefined
+  return row.canLocate && row.sheetId && row.liveRange ? { sheetId: row.sheetId, range: { ...row.liveRange } } : undefined
+}
+
 export interface WorkbookReviewAccess {
   canView(sheet: SpreadsheetSheet, range?: CellRange): boolean
   canEdit(sheet: SpreadsheetSheet, range?: CellRange): boolean
@@ -160,7 +168,8 @@ function canRestoreCell(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
 export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookReviewAccess): WorkbookRevisionRow[] {
   const source = sourceOf(workbook)
   if (!source?.entries?.length) return []
-  const decisions = new Map((source.decisions ?? []).map(decision => [decision.revisionId, decision]))
+  const decisionKey = (entry: Pick<WorkbookRevisionEntry, 'logId' | 'revisionId'>) => `${entry.logId}:${entry.revisionId}`
+  const decisions = new Map((source.decisions ?? []).map(decision => [decisionKey(decision), decision.action]))
   const bindings = new Map(source.sheets.map(binding => [binding.nativeId, binding.sheetKey]))
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
   const locked = workbook.nativeProtection?.flags.revisions === true
@@ -186,8 +195,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
         && entry.rowColumn?.removedCells?.some(({ cell }) => cell.formula))
     const redact = (cell?: WorkbookRevisionCell) => cell && hideFormula && cell.formula
       ? { value: cell.value, dataType: cell.dataType } : cell && { ...cell }
-    const decision = decisions.get(entry.revisionId)
-    const reviewed = (decision?.logId === entry.logId ? decision.action : undefined) ?? entry.reviewed
+    const reviewed = decisions.get(decisionKey(entry)) ?? entry.reviewed
     const canAccept = !locked && !reviewed && !!sheet && access.canEdit(sheet, scope)
       && (!moved || !!movedSource && access.canEdit(movedSource, moveSourceRange))
     const rename = entry.sheetRename
@@ -205,6 +213,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       cellMove: moved && { ...moved, source: { ...moved.source }, destination: { ...moved.destination } },
       sheetId: sheet?.id, sheetName: sheet?.name, sourceSheetName: movedSource?.name, moveTargets, reviewed, canAccept, liveRange,
       canLocate: !!sheet && sheet.visible !== false && !!liveRange,
+      ...(moved ? { canLocateSource: !!moveTargets && !!movedSource && movedSource.visible !== false } : {}),
       canReject: canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis ? canRestoreAxis(entry, workbook, sheet, axis, access) : !hideFormula && canRestoreCell(entry, workbook, sheet, target))) })
   }
   return rows.reverse()

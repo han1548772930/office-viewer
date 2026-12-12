@@ -52,6 +52,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   annotationPanel: 'pdf.ui.annotation-panel',
   annotationState: 'pdf.ui.annotation-state',
   annotationOrder: 'pdf.ui.annotation-order',
+  annotationTransform: 'pdf.ui.annotation-transform',
   moveStamp: 'pdf.ui.move-stamp',
   annotationScope: 'pdf.ui.annotation-scope',
   selectAnnotation: 'pdf.ui.select-annotation',
@@ -196,6 +197,8 @@ export interface PdfWorkbenchActionParams {
   pageId?: string
   /** Stable selected object captured by a contextual popup. */
   objectId?: string
+  /** Normalized unrotated annotation frame and its clockwise angle on the active page. */
+  annotationPlacement?: { readonly bounds: readonly [number, number, number, number]; readonly angle: number }
   tableTheme?: import('./pdf-structured-content.ts').PdfTableTheme
   /** Selected pages for batch operations; final complete order for reorderPages. */
   pageIds?: readonly string[]

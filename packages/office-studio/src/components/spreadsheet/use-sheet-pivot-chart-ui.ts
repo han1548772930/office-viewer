@@ -10,7 +10,7 @@ import { readPivotChartMenuSource } from '../../features/pivot/services/pivot-ch
 import { insertSheetPivotChartFromMenu, insertSheetPivotTableFromRangeSelector,
   type SheetPivotChartInsertHost, type SheetPivotTableInsertDraft } from '../../features/pivot/services/sheet-pivot-chart-ui.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection, canEditWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
-import { canPickSheetPivotTableRange, sheetPivotTablePickedReference, sheetPivotTableRangeGuide, sheetPivotTableReferenceSheet,
+import { qualifiedPivotPick, canPickSheetPivotTableRange, sheetPivotTablePickedReference, sheetPivotTableRangeGuide, sheetPivotTableReferenceSheet,
   type SheetPivotTableRangeField } from '../../features/pivot/services/sheet-pivot-table-range-pick.ts'
 
 export interface SheetPivotTableInsertRequest {
@@ -41,7 +41,9 @@ interface RangePickSession {
   field: SheetPivotTableRangeField
   sheetId: string
   preview: SheetPivotTableRangePreview
+  epoch: number
 }
+interface RangeDialogDraft { id: number; text: string; composing: boolean; error: string }
 export interface SheetPivotChartUiOptions {
   studio(): OfficeStudio | undefined
   unitId(): string | undefined
@@ -63,6 +65,7 @@ export interface SheetPivotChartUiOptions {
 export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
   const dialog = shallowRef<RangeSelectorSession>(), open = ref(false), publishing = ref(false), error = ref('')
   const running = shallowRef<SheetPivotChartUiRequest>()
+  const rangeDialog = ref<RangeDialogDraft>()
   const picking = shallowRef<RangePickSession>(), picked = shallowRef<SheetPivotTablePickedRange>()
   let sequence = 0, disposed = false
   let releasingRange = false
@@ -113,7 +116,7 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
     const pick = picking.value
     if (!pick) return
     releasingRange = true
-    try { picking.value = undefined; pick.preview.close() }
+    try { rangeDialog.value = undefined; picking.value = undefined; pick.preview.close() }
     finally { releasingRange = false }
   }
   function finish(session: RangeSelectorSession, result: PivotChartTableReference | false, draft?: SheetPivotTableInsertDraft) {
@@ -230,21 +233,27 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
   }
   function displayPickSheet(sheetId: string): boolean {
     const pick = picking.value
-    if (!pick || !open.value || publishing.value || !pick.session.current()) return false
+    if (!pick || rangeDialog.value?.composing || !open.value || publishing.value || !pick.session.current()) return false
     const sheet = pick.session.request.source.sheets.find(item => item.id === sheetId && item.visible !== false && !item.chartSheet)
     if (!sheet || !canViewWorksheetProtection(sheet, pick.session.request.userId)) return false
-    const previous = pick.sheetId
+    const previous = pick.sheetId, dialogDraft = rangeDialog.value
+    const pinned = dialogDraft && qualifiedPivotPick(pick.session.request.source, previous, dialogDraft.text, pick.field, pick.session.request.userId)
     // Set the expected view before its synchronous watchers run. The canonical
     // request continues to check the unchanged Studio selection and navigation.
     pick.sheetId = sheetId
-    if (pick.preview.display(sheetId)) { triggerRef(picking); return true }
+    if (pick.preview.display(sheetId)) {
+      if (picking.value !== pick || !pick.session.current()) return false
+      pick.epoch++
+      if (dialogDraft && pinned) dialogDraft.text = pinned
+      triggerRef(picking); return true
+    }
     pick.sheetId = previous
     if (!pick.session.current()) finish(pick.session, false)
     return false
   }
   function beginPick(id: number, field: SheetPivotTableRangeField, draft: SheetPivotTableInsertDraft): boolean {
     const session = dialog.value
-    if (!session || session.id !== id || !open.value || publishing.value || !session.current()
+    if (rangeDialog.value || !session || session.id !== id || !open.value || publishing.value || !session.current()
       || field === 'positionReference' && draft.positionType !== 'existing') return false
     updateDraft(id, draft)
     if (picking.value?.session === session && picking.value.field === field) return true
@@ -252,32 +261,61 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
     if (!session.current()) return false
     const preview = options.rangePreview?.(session.request)
     if (!preview) return false
-    picking.value = { id: ++sequence, session, field, sheetId: session.request.sheetId, preview }
+    picking.value = { id: ++sequence, session, field, sheetId: session.request.sheetId, preview, epoch: 0 }
     const sheetId = sheetPivotTableReferenceSheet(session.request.source, session.request.sheetId, draft[field])
     if (displayPickSheet(sheetId)) return true
     releaseRangePick(); return false
+  }
+  function openRangeDialog(id: number, field: SheetPivotTableRangeField, draft: SheetPivotTableInsertDraft): boolean {
+    if (rangeDialog.value || !beginPick(id, field, draft)) return false
+    const pick = picking.value
+    if (!pick) return false
+    pick.epoch++; triggerRef(picking)
+    rangeDialog.value = { id: pick.id, text: draft[field], composing: false, error: '' }
+    return true
+  }
+  function updateRangeDialog(id: number, text: string) {
+    const state = rangeDialog.value
+    if (!state || state.id !== id || picking.value?.id !== id) return
+    state.text = text; state.error = ''
+  }
+  function finishRangeDialog(id: number, accept = false): boolean {
+    const pick = picking.value, state = rangeDialog.value
+    if (!pick || !state || state.id !== id || pick.id !== id || state.composing || publishing.value) return false
+    const { session, field } = pick, { request } = session
+    if (!session.current()) { finish(session, false); return false }
+    const reference = accept && qualifiedPivotPick(request.source, pick.sheetId, state.text, field, request.userId)
+    if (accept && !reference) { state.error = '请选择一个有效且有权限的工作表区域。'; return false }
+    releaseRangePick()
+    if (reference && open.value && dialog.value === session && session.current()) {
+      updateDraft(session.id, { ...session.draft, [field]: reference })
+      picked.value = { requestId: session.id, field, reference, sequence: ++sequence }
+    }
+    return true
   }
   function stopPick(id: number) { if (picking.value?.session.id === id) releaseRangePick() }
   const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
     const pick = picking.value
     if (!pick || !open.value || publishing.value || !pick.session.current()) return
-    const request = pick.session.request, guide = sheetPivotTableRangeGuide(request.source, pick.sheetId,
-      pick.session.draft[pick.field], pick.field, request.userId)
-    const owner = 'pivot-table-range-' + options.hostId + '-' + pick.id + '-' + pick.sheetId
+    void dialog.value
+    const epoch = pick.epoch, request = pick.session.request, guide = sheetPivotTableRangeGuide(request.source, pick.sheetId,
+      rangeDialog.value?.text ?? pick.session.draft[pick.field], pick.field, request.userId)
+    const owner = 'pivot-table-range-' + options.hostId + '-' + pick.id + '-' + epoch + '-' + pick.sheetId
     return { owner, replacing: 0,
       guides: guide ? [{ source: 0, range: { startRow: guide.startRow, endRow: guide.endRow,
         startColumn: guide.startCol, endColumn: guide.endCol } }] : [],
-      canSelect: range => picking.value === pick && pick.session.current() && canPickSheetPivotTableRange(request.source,
+      canSelect: range => picking.value === pick && epoch === pick.epoch && !rangeDialog.value?.composing && pick.session.current() && canPickSheetPivotTableRange(request.source,
         pick.sheetId, { startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }, pick.field, request.userId),
       onPreview: range => { pickRange(owner, range) } }
   })
   function pickRange(owner: string, range: GridRange): boolean {
     const pick = picking.value
-    if (!pick || rangeCanvas.value?.owner !== owner || !pick.session.current() || publishing.value) return false
+    if (!pick || rangeDialog.value?.composing || rangeCanvas.value?.owner !== owner || !pick.session.current() || publishing.value) return false
     const request = pick.session.request, input = { startRow: range.startRow, endRow: range.endRow,
       startCol: range.startColumn, endCol: range.endColumn }
     if (!canPickSheetPivotTableRange(request.source, pick.sheetId, input, pick.field, request.userId)) return false
     const reference = sheetPivotTablePickedReference(request.source, pick.sheetId, input, pick.field, request.userId)
+    if (rangeDialog.value) { updateRangeDialog(pick.id, reference); return true }
     updateDraft(pick.session.id, { ...pick.session.draft, [pick.field]: reference })
     picked.value = { requestId: pick.session.id, field: pick.field, reference, sequence: ++sequence }
     return true
@@ -285,7 +323,7 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
 
   async function confirm(id: number, draft: SheetPivotTableInsertDraft) {
     const session = dialog.value
-    if (!session || session.id !== id || !open.value || publishing.value) return false
+    if (rangeDialog.value || !session || session.id !== id || !open.value || publishing.value) return false
     if (!session.current()) { finish(session, false); return false }
     releaseRangePick()
     if (!session.current()) { finish(session, false); return false }
@@ -343,5 +381,6 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
     dialog.value = undefined; running.value = undefined
   })
   return { dialog, open, publishing, error, running, hasPivotTableSource, canInsert, canInsertPivotTable, canOpenPivotTableSelector, withPivotTableAvailable,
+    rangeDialog, openRangeDialog, updateRangeDialog, finishRangeDialog,
     picking, picked, rangeCanvas, beginPick, stopPick, updateDraft, displayPickSheet, pickRange, confirm, cancel, closed, execute }
 }

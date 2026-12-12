@@ -5,7 +5,7 @@ import { assertDocumentTablePositioning } from '../model/document-table-position
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { documentTableActiveKeep, documentTableSoftKeep, documentTableVisibleContent, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
+import { documentTableActiveKeep, documentTableSoftKeep, documentTablePaginationContent, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
   type DocumentTableContinuation } from './document-table-reflow'
@@ -31,7 +31,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     result.cells.push(rectangle)
   }
   for (const source of measurement.lines) {
-    const visible = documentTableVisibleContent(source)
+    const visible = documentTablePaginationContent(source)
     if (visible.width <= 0 || visible.height <= 0 || visible.y < start - EPSILON || visible.y + visible.height > end + EPSILON) continue
     const line = translateTableLine(source, dx, dy)
     if (repeatedHeader) line.glyphs = line.glyphs.filter(glyph => glyph.note?.role !== 'bodyLabel')
@@ -41,7 +41,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     result.lines.push(line)
   }
   for (const source of measurement.images) {
-    const visible = documentTableVisibleContent(source)
+    const visible = documentTablePaginationContent(source)
     if (visible.width <= 0 || visible.height <= 0 || visible.y < start - EPSILON || visible.y + visible.height > end + EPSILON) continue
     result.images.push({ ...translateTableRect(source, dx, dy), ...location, repeatedHeader,
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
@@ -68,6 +68,9 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     const x = left + source.x, y = top + from - start
     const continuedBefore = source.continuedBefore || from > source.y + EPSILON
     result.tableFragments.push({ tableId: source.tableId, depth: source.depth, x, y,
+      ...(source.tableWindowPath ? { tableWindowPath: source.tableWindowPath, tableInnerClip: source.tableInnerClip } : {}),
+      ...(source.explicitTableWidth ? { explicitTableWidth: true } : {}),
+      ...(source.nestedViewportWidth ? { nestedViewportWidth: source.nestedViewportWidth } : {}),
       width: source.width, height: to - from, ...location, sourceStart: from - source.y, sourceEnd: to - source.y,
       columnWidths: [...source.columnWidths], rows: source.rows.map(row => ({ ...row, y: top + row.y - start })), repeatedHeader,
       ...(source.depth === 0 && !repeatedHeader && !continuedBefore && !sourceContinuation

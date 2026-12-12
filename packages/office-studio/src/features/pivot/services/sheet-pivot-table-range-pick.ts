@@ -47,3 +47,10 @@ export function sheetPivotTableReferenceSheet(workbook: WorkbookModel, fallback:
       && sheet.visible !== false && !sheet.chartSheet)?.id ?? fallback
   } catch { return fallback }
 }
+
+/** Pin unqualified input to the temporary Canvas before it changes tabs or closes. */
+export function qualifiedPivotPick(workbook: WorkbookModel, displayed: string, text: string, field: SheetPivotTableRangeField, userId: string): string | undefined {
+  const sheetId = sheetPivotTableReferenceSheet(workbook, displayed, text)
+  const range = sheetPivotTableRangeGuide(workbook, sheetId, text, field, userId)
+  if (range) return sheetPivotTablePickedReference(workbook, sheetId, range, field, userId)
+}

@@ -2231,7 +2231,9 @@ export class PdfUnits {
       || ('parentId' in patch && patch.parentId !== previous.parentId) || patch.reviewState !== undefined) {
       throw new TypeError('PDF annotation type, reply identity and review records cannot change.')
     }
-    const normalized = normalizeAnnotation({ ...previous, ...patch })
+    // An explicit replacement of native points supersedes any prior editing frame.
+    const resetFrame = !('frame' in patch) && ('bounds' in patch || 'quads' in patch || 'strokes' in patch)
+    const normalized = normalizeAnnotation({ ...previous, ...patch, ...(resetFrame ? { frame: undefined } : {}) })
     if (normalized.kind === 'stamp' && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
       throw new TypeError('Unknown PDF stamp preset.')
     }

@@ -1,7 +1,7 @@
 import { sameDocumentBlockHost } from '../model/document-block-host'
 import { caretRect, hitTestDocumentLine, lineForPoint } from './document-layout'
 import type { DocumentLayout, LayoutLine, LayoutRect } from './document-layout-types'
-import { documentTableVisibleRect, type DocumentTableHit } from './document-table-interaction'
+import { documentTablePageBounds, documentTableVisibleRect, type DocumentTableHit } from './document-table-interaction'
 import { documentTableVisibleContent, intersectTableRect } from './document-table-measurement'
 
 type Point = Pick<LayoutRect, 'x' | 'y'>
@@ -52,7 +52,7 @@ export function documentTableTouchCaret(layout: DocumentLayout, hit: DocumentTab
   const { cell, fragment } = hit, { x, y } = point
   const page = layout.pages[fragment.page]
   if (!cell.cellId || !page || page.isParityBlank || cell.page !== fragment.page || cell.tableId !== fragment.tableId) return
-  const bounds = intersectTableRect(intersectTableRect(documentTableVisibleRect(cell), documentTableVisibleRect(fragment)), page)
+  const bounds = intersectTableRect(intersectTableRect(documentTableVisibleRect(cell), documentTableVisibleRect(fragment)), documentTablePageBounds(page, fragment))
   if (bounds.width <= 0 || bounds.height <= 0 || x < bounds.x || y < bounds.y
     || x > bounds.x + bounds.width || y > bounds.y + bounds.height
     || !mobile && (x === bounds.x + bounds.width || y === bounds.y + bounds.height)) return

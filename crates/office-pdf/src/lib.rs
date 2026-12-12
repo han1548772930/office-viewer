@@ -12,7 +12,7 @@ mod rendering;
 mod security;
 
 pub use annotations::annotation::{
-    PdfAnnotationKind, PdfAnnotationReviewState, PdfAnnotationSpec, PdfNativeAnnotation,
+    PdfAnnotationFrame, PdfAnnotationKind, PdfAnnotationPaint, PdfAnnotationReviewState, PdfAnnotationSpec, PdfNativeAnnotation,
 };
 pub use content::chart::{PdfChartKind, PdfChartSeries, PdfChartSpec};
 pub use content::content_image_extract::PdfContentImageData;

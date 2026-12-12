@@ -1,3 +1,4 @@
+import { hitPdfAnnotation } from '../src/components/pdf/pdf-annotation-tools.ts'
 import { hitContentObject } from '../src/components/pdf/pdf-content-interaction.ts'
 import { pdfObjectReplacementTargets, applyPdfObjectReplacements } from '../src/features/pdf/pdf-content-replacement.ts'
 import { expect, test } from 'vitest'
@@ -103,15 +104,15 @@ test('shape handles share an atomic point transform, preserve flat lines and rej
   expect(rect.getTransform()).toEqual(next)
 })
 
-test('annotations reserve their IDs against content insertion and reject unsupported transforms without partial edits', context => {
+test('annotations reserve their IDs against content insertion and reject invalid transforms without partial edits', context => {
   const { page, pdf } = fixture(context.onTestFinished)
   const mark = page.insertAnnotation({ id: 'reserved', annotationType: 'highlight' })
   const placement = { left: 50, top: 100, width: 100, height: 100, rotation: 0, flipX: false, flipY: false }
   mark.setTransform(placement)
   const revision = pdf.getRevision()
   expect(() => page.insertTextBox({ id: 'reserved', text: 'ambiguous' })).toThrow(/duplicate/)
-  expect(() => mark.setTransform({ ...placement, left: 0, flipX: true })).toThrow(RangeError)
-  expect(() => mark.setRotation(15)).toThrow(RangeError)
+  expect(() => mark.setTransform({ ...placement, left: -1, flipX: true })).toThrow(RangeError)
+  expect(() => mark.setRotation(Infinity)).toThrow(RangeError)
   expect(mark.getTransform()).toEqual(placement)
   expect(pdf.getRevision()).toBe(revision)
 })
@@ -227,4 +228,63 @@ test('annotation layer operations keep identities, ignore review records and sha
   expect(ids()).toEqual(['first', 'second'])
   expect(pdf.save().pages[0]?.annotationOrder).toEqual(ids())
   expect(page.moveAnnotation('first', 3)).toBe(false)
+})
+
+
+test('annotation transforms use physical points, preserve the author frame and hit the rotated polygon only', context => {
+  const { pdf, page } = fixture(context.onTestFinished)
+  const mark = page.insertAnnotation({ id: 'rotate', annotationType: 'highlight', left: 50, top: 100, width: 100, height: 50, rotation: 45 })
+  const hit = (x: number, y: number) => hitPdfAnnotation(page.getAnnotations(), [x / 200, y / 400], page.getGeometry(), 200, 400)?.id
+  expect(hit(100, 125)).toBe('rotate')
+  expect(hit(50, 75)).toBeUndefined()
+  const placement = mark.getTransform(), revision = pdf.getRevision()
+  expect(placement).toMatchObject({ left: 50, top: 100, width: 100, height: 50, rotation: 45 })
+  mark.setTransform({ ...placement, rotation: 90, flipX: true }).setRotation(90)
+  expect(pdf.getRevision()).toBe(revision + 1)
+  const point = mark.getMarkup()!.quadPoints![0]![0]
+  expect(point[0]).toBeCloseTo(125)
+  expect(point[1]).toBeCloseTo(175)
+  expect(pdf.undo()).toBe(true)
+  expect(mark.getTransform()).toEqual(placement)
+  expect(pdf.redo()).toBe(true)
+  page.rotate(90)
+  expect(mark.getTransform()).toMatchObject({ width: 50, height: 100, rotation: 90, flipX: false, flipY: true })
+  mark.setLocked(true)
+  expect(() => mark.setRotation(0)).toThrow()
+  expect(mark.getTransform().rotation).toBe(90)
+})
+
+test('ink reflection is reversible and an out-of-page rotation is atomic', context => {
+  const { pdf, page } = fixture(context.onTestFinished)
+  const ink = page.insertAnnotation({ annotationType: 'ink', width: 100, height: 50, ink: { paths: [[[25, 0], [75, 50]]] } })
+  const initial = ink.getTransform(), revision = pdf.getRevision()
+  expect(() => ink.setRotation(90)).toThrow(RangeError)
+  expect(pdf.getRevision()).toBe(revision)
+  ink.setTransform({ ...initial, flipY: true })
+  expect(ink.getInk()!.paths).toEqual([[[25, 50], [75, 0]]])
+  ink.setTransform(initial)
+  expect(ink.getInk()!.paths).toEqual([[[25, 0], [75, 50]]])
+  expect(() => ink.setTransform({ ...initial, flipX: 'yes' as unknown as boolean })).toThrow(RangeError)
+})
+
+
+test('annotation paint is independent of fill, copied, validated, removable and undoable', context => {
+  const { page, pdf } = fixture(context.onTestFinished)
+  const dash = [4, 2]
+  const mark = page.insertAnnotation({ annotationType: 'highlight', markup: { color: '#ff0', opacity: .4,
+    stroke: { color: '#f00', width: 2, opacity: .8, dash, dashPhase: .5, lineCap: 'square', lineJoin: 'bevel' } } })
+  dash[1] = 5
+  expect(mark.getStyle()).toMatchObject({ fill: { color: '#ffff00' }, opacity: .4, stroke: {
+    color: '#ff0000', opacity: .8, width: 2, dash: [4, 2], dashPhase: .5, lineCap: 'square', lineJoin: 'bevel' } })
+  const revision = pdf.getRevision()
+  expect(() => mark.setStyle({ fill: { color: '#111' }, stroke: { dash: [0, 0] } })).toThrow()
+  expect(() => mark.setStyle({ stroke: { opacity: 1.2 } })).toThrow()
+  expect(pdf.getRevision()).toBe(revision)
+  mark.setStyle({ stroke: null })
+  expect(mark.getData().paint).toBeUndefined()
+  expect(mark.getMarkup()!.color).toBe('#ffff00')
+  expect(pdf.undo()).toBe(true)
+  expect(mark.getMarkup()!.stroke?.color).toBe('#ff0000')
+  mark.setStyle({ opacity: .6 })
+  expect(mark.getStyle().stroke?.opacity).toBe(.8)
 })

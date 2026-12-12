@@ -1,6 +1,8 @@
+import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { documentVisualCaretForPoint } from './document-visual-caret'
 import { caretRect, lineForPoint } from './document-layout'
 import type { DocumentPoint } from '../model/document-model'
-import type { DocumentLayout, LayoutFlowLocation, LayoutRect } from './document-layout-types'
+import type { DocumentLayout, LayoutFlowLocation, LayoutRect, LayoutTableFragment, LayoutAuxiliaryContent } from './document-layout-types'
 import { intersectTableRect, translateTableLine, translateTableRect } from './document-table-measurement'
 import { documentTableTouchKey } from './document-table-touch-slice'
 import { documentHorizontalSceneOrigin } from './document-view-scale'
@@ -13,10 +15,13 @@ export interface DocumentTableViewport extends LayoutRect {
   virtualWidth: number
   maxScroll: number
   scrollLeft: number
+  /** Actual hit area where ancestor windows also expose this nested table. */
+  visible?: LayoutRect
+  depth?: number
 }
 
 type Owner = Partial<LayoutFlowLocation> & { page: number }
-const ownerKey = (source: Owner) => JSON.stringify([source.tableRootId, source.page, source.sectionId, source.sectionFragment, source.column])
+const ownerKey = (source: Owner, tableId = source.tableRootId) => JSON.stringify([tableId, source.page, source.sectionId, source.sectionFragment, source.column])
 const clamp = (offset: number, limit: number) => Number.isFinite(offset) ? Math.min(limit, Math.max(0, offset)) : 0
 
 /** Physical windows share only their source offset. A repeat strip and the
@@ -28,9 +33,21 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
   if (!(scale > 0 && viewport.width > 0)) return regions
   const canvasLeft = (viewport.scrollLeft - documentHorizontalSceneOrigin(layout, viewport)) / scale
   for (const fragment of layout.tableFragments ?? []) {
-    if (fragment.host || fragment.depth || fragment.tableRootId !== fragment.tableId) continue
+    if (fragment.host && fragment.host.kind !== 'story' || fragment.depth || fragment.tableRootId !== fragment.tableId) continue
     const page = layout.pages[fragment.page]
-    if (!page || page.isParityBlank || fragment.width <= page.content.width) continue
+    if (!page || page.isParityBlank) continue
+    // Story hosts already exclude the physical paper margins.
+    const bounds = fragment.host ? layout.auxiliaryContent?.find(content => content.page === fragment.page
+      && sameDocumentBlockHost(content.host, fragment.host)) : page.content
+    if (!bounds) continue
+    // The desktop provider imports getDocsTableLayoutViewportWidth. A declared
+    // size can extend into the right paper margin in traditional body pages.
+    // A header/footer already supplies its own trimmed paper coordinates.
+    const right = traditional && fragment.explicitTableWidth && !fragment.host
+      ? page.x + page.width - Math.max(page.x, fragment.x)
+      : bounds.x + bounds.width - fragment.x
+    const threshold = traditional ? right : bounds.width
+    if (threshold <= 0 || fragment.width <= threshold) continue
     const key = ownerKey(fragment), current = regions.get(key)
     if (current) {
       const bottom = Math.max(current.y + current.height, fragment.y + fragment.height)
@@ -40,9 +57,9 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
     }
     const inset = 20 / scale
     const left = traditional ? fragment.x : canvasLeft + inset
-    const width = traditional ? Math.min(fragment.width, page.content.x + page.content.width - left) : viewport.width / scale - 2 * inset
+    const width = traditional ? threshold : viewport.width / scale - 2 * inset
     if (width <= 0) continue
-    const leading = traditional ? 0 : Math.max(0, page.content.x - left)
+    const leading = traditional ? 0 : Math.max(0, bounds.x - left)
     const virtualWidth = leading + Math.max(width, fragment.width)
     const maxScroll = virtualWidth - width
     if (maxScroll <= 0) continue
@@ -50,7 +67,36 @@ export function documentTableViewports(layout: DocumentLayout, viewport: Documen
       x: left, y: fragment.y, width, height: fragment.height, leading, virtualWidth, maxScroll,
       scrollLeft: clamp(offsets.get(fragment.tableId) ?? 0, maxScroll) })
   }
+  // Parent windows are established before children. A repeated strip and
+  // its continuation can carry the same source nested table.
+  const nested = (layout.tableFragments ?? []).filter(item => (!item.host || item.host.kind === 'story') && item.nestedViewportWidth && item.tableRootId)
+    .sort((a, b) => a.depth - b.depth)
+  for (const fragment of nested) {
+    const width = fragment.nestedViewportWidth!, maxScroll = fragment.width - width
+    if (maxScroll <= 0 || width <= 0) continue
+    const key = ownerKey(fragment, fragment.tableId), prior = regions.get(key)
+    const parents = tableWindowsFor(fragment, regions)
+    const x = fragment.x - parents.reduce((sum, parent) => sum + parent.scrollLeft, 0)
+    const y = Math.min(prior?.y ?? fragment.y, fragment.y)
+    const bottom = Math.max(prior ? prior.y + prior.height : fragment.y, fragment.y + fragment.height)
+    const bounds = { x, y, width, height: bottom - y }
+    const visible = parents.reduce<LayoutRect>((rect, parent) => intersectTableRect(rect, parent), bounds)
+    regions.set(key, { ...bounds, visible, depth: fragment.depth,
+      key: documentTableTouchKey(fragment), tableId: fragment.tableId, leading: 0, virtualWidth: fragment.width, maxScroll,
+      scrollLeft: clamp(offsets.get(fragment.tableId) ?? 0, maxScroll) })
+  }
   return regions
+}
+
+function tableWindowsFor(source: Owner, regions: ReadonlyMap<string, DocumentTableViewport>) {
+  const chain: DocumentTableViewport[] = []
+  const root = regions.get(ownerKey(source))
+  if (root) chain.push(root)
+  for (const id of source.tableWindowPath ?? []) {
+    const region = regions.get(ownerKey(source, id))
+    if (region) chain.push(region)
+  }
+  return chain
 }
 
 export function documentTableWheelOffset(region: DocumentTableViewport, event: Pick<WheelEvent, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'deltaX' | 'deltaY'>, scale: number) {
@@ -68,17 +114,43 @@ export function documentTableRangeScroll(region: DocumentTableViewport, start: n
   return region.scrollLeft
 }
 
-/** Column indexes are inclusive. Use the physical widths after layout, including merged slots. */
-export function documentTableColumnScroll(region: DocumentTableViewport, widths: readonly number[], start: number, end: number,
-  fitOnly = false): number | undefined {
+/** Column indexes are inclusive. Use measured widths, including merged slots. */
+function columnBounds(widths: readonly number[], start: number, end: number) {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= widths.length) return
   let left = 0, right = 0
   for (let column = 0; column <= end; column++) {
     if (column === start) left = right
     right += widths[column]!
   }
-  if (fitOnly && right - left > region.width) return
-  return documentTableRangeScroll(region, left, right)
+  return { left, right }
+}
+
+export function documentTableColumnScroll(region: DocumentTableViewport, widths: readonly number[], start: number, end: number,
+  fitOnly = false): number | undefined {
+  const bounds = columnBounds(widths, start, end)
+  if (!bounds || fitOnly && bounds.right - bounds.left > region.width) return
+  return documentTableRangeScroll(region, bounds.left, bounds.right)
+}
+
+/** Apply the source column interval to the innermost window, then expose only
+ * its resulting visible part to each ancestor. The source layout is immutable. */
+export function documentTableColumnOffsets(fragment: LayoutTableFragment, regions: ReadonlyMap<string, DocumentTableViewport>,
+  start: number, end: number, fitOnly = false) {
+  const bounds = columnBounds(fragment.columnWidths, start, end), chain = tableWindowsFor(fragment, regions)
+  if (!bounds || !chain.length || fitOnly && bounds.right - bounds.left > chain[chain.length - 1]!.width) return
+  const changes: Array<{ tableId: string; value: number }> = []
+  const x = fragment.x - chain.reduce((sum, region) => sum + region.scrollLeft, 0)
+  let left = x + bounds.left, right = x + bounds.right
+  for (let index = chain.length - 1; index >= 0; index--) {
+    const region = chain[index]!
+    const origin = region.tableId === fragment.tableId ? x : region.x + region.leading - region.scrollLeft
+    const value = documentTableRangeScroll(region, left - origin, right - origin)
+    if (value !== region.scrollLeft) changes.push({ tableId: region.tableId, value })
+    left = Math.max(region.x, left + region.scrollLeft - value)
+    right = Math.min(region.x + region.width, right + region.scrollLeft - value)
+    if (right <= left) return
+  }
+  return changes
 }
 
 /** Drop vanished windows on committed reflow. The widest surviving extent
@@ -98,9 +170,11 @@ export function reconcileDocumentTableOffsets(offsets: ReadonlyMap<string, numbe
 }
 
 export function documentTableScrollbar(region: DocumentTableViewport, scale: number, emphasized: boolean) {
-  const width = region.width - region.leading
+  const trackLeft = Math.max(region.x + region.leading, region.visible?.x ?? region.x)
+  const width = (region.visible ? region.visible.x + region.visible.width : region.x + region.width) - trackLeft
   if (!(scale > 0 && width > 0 && region.maxScroll > 0)) return
-  const track = { x: region.x + region.leading, y: region.y + region.height + 4 / scale, width, height: 10 / scale }
+  if (region.visible && region.visible.height <= 0) return
+  const track = { x: trackLeft, y: region.y + region.height + 4 / scale, width, height: 10 / scale }
   const length = Math.min(width, Math.max(32 / scale, width * region.width / region.virtualWidth))
   const travel = width - length, height = (emphasized ? 8 : 6) / scale
   return { track, travel, thumb: { x: track.x + travel * region.scrollLeft / region.maxScroll,
@@ -118,19 +192,23 @@ export function projectDocumentTableViewports(layout: DocumentLayout, regions: R
   const cache = new Map<object, object>()
   function project<T extends LayoutRect & Owner & { clip?: LayoutRect }>(source: T): T {
     if (!source.tableRootId) return source
-    const region = regions.get(ownerKey(source))
-    if (!region) return source
     const previous = cache.get(source)
     if (previous) return previous as T
-    const dx = -region.scrollLeft
-    const clip = source.clip ? intersectTableRect(translateTableRect(source.clip, dx, 0), region)
-      : { x: region.x, y: region.y, width: region.width, height: region.height }
+    const chain = tableWindowsFor(source, regions)
+    if (!chain.length) return source
+    const dx = -chain.reduce((sum, window) => sum + window.scrollLeft, 0)
+    const inner = source.tableInnerClip
+    let clip: LayoutRect = source.clip ? translateTableRect(source.clip, dx, 0) : { x: source.x + dx, y: source.y, width: source.width, height: source.height }
+    if (inner) clip = { x: source.x + dx + inner.left, width: inner.width, y: clip.y, height: clip.height }
+    for (const window of chain) clip = intersectTableRect(clip, window)
     const result = 'glyphs' in source ? translateTableLine(source as unknown as DocumentLayout['lines'][number], dx, 0)
       : translateTableRect(source, dx, 0)
     result.clip = clip
+    const outer = chain[0]!
+    if (!outer.depth) (result as Owner).tableViewportBounds = { x: outer.x, width: outer.width }
     if ('glyphs' in source) {
       const code = (result as DocumentLayout['lines'][number]).codeBlock
-      if (code?.gutterClip) code.gutterClip = intersectTableRect(code.gutterClip, region)
+      if (code?.gutterClip) for (const window of chain) code.gutterClip = intersectTableRect(code.gutterClip, window)
     }
     cache.set(source, result)
     return result as T
@@ -143,11 +221,36 @@ export function projectDocumentTableViewports(layout: DocumentLayout, regions: R
 }
 
 
+/** Publish story projections through both indexes. Body arrays remain
+ * authoritative for the main document, even with a colliding table ID. */
+export function projectDocumentStoryTableViewports(layout: DocumentLayout, scoped: DocumentLayout,
+  host: DocumentAuxiliaryBlockHost, regions: ReadonlyMap<string, DocumentTableViewport>): DocumentLayout {
+  if (host.kind !== 'story' || !regions.size) return layout
+  const view = projectDocumentTableViewports(scoped, regions)
+  const byPage = new Map<number, LayoutAuxiliaryContent>()
+  function project(content: LayoutAuxiliaryContent) {
+    if (!sameDocumentBlockHost(content.host, host)) return content
+    const previous = byPage.get(content.page)
+    if (previous) return previous
+    const items = view.pageContent[content.page]
+    if (!items) return content
+    const result = { ...content, lines: items.lines, cells: items.cells, images: items.images, dividers: items.dividers,
+      containers: items.containers, tableFragments: (view.tableFragments ?? []).filter(fragment => fragment.page === content.page) }
+    byPage.set(content.page, result)
+    return result
+  }
+  return { ...layout, auxiliaryContent: layout.auxiliaryContent?.map(project), pageHeaderFooters: layout.pageHeaderFooters.map(page => ({
+    ...page, ...(page.headerBlockLayout ? { headerBlockLayout: project(page.headerBlockLayout) } : {}),
+    ...(page.footerBlockLayout ? { footerBlockLayout: project(page.footerBlockLayout) } : {}),
+  })) }
+}
+
 /** A mouse selection drag can continue along either edge while its Y still
  * belongs to the active physical slice. This is separate from touch panning. */
 export function documentTableDragOffset(region: DocumentTableViewport, point: Pick<LayoutRect, 'x' | 'y'>, scale: number) {
-  if (!(scale > 0) || point.y < region.y || point.y > region.y + region.height) return
-  const edge = 32 / scale, left = point.x - region.x, right = region.width - left
+  const bounds = region.visible ?? region
+  if (!(scale > 0 && bounds.width > 0 && bounds.height > 0) || point.y < bounds.y || point.y > bounds.y + bounds.height) return
+  const edge = 32 / scale, left = point.x - bounds.x, right = bounds.width - left
   const direction = left < edge ? -1 : right < edge ? 1 : 0
   if (!direction) return
   const proximity = Math.min(1, 1 - (direction < 0 ? left : right) / edge)
@@ -156,17 +259,34 @@ export function documentTableDragOffset(region: DocumentTableViewport, point: Pi
 }
 
 
-/** Resolve the authored caret before clipping. A projected glyph entirely
- * outside the horizontal window no longer yields a drawable caret. */
-export function documentTableCaretScroll(layout: DocumentLayout, regions: ReadonlyMap<string, DocumentTableViewport>, point: DocumentPoint) {
-  if (!regions.size) return
+/** Reveal from the innermost cell to the page. Each parent sees the
+ * position remaining after the previous adjustment, in document units. */
+export function documentTableCaretOffsets(layout: DocumentLayout, regions: ReadonlyMap<string, DocumentTableViewport>, point: DocumentPoint) {
+  const changes: Array<{ tableId: string; value: number }> = []
+  if (!regions.size) return changes
   const line = lineForPoint(layout, point)
-  if (!line?.tableRootId || line.repeatedHeader || line.host) return
-  const region = regions.get(ownerKey(line))
-  if (!region) return
-  const caret = caretRect(layout, point)
-  if (!caret) return
-  const start = caret.x - region.x - region.leading
-  const value = documentTableRangeScroll(region, start, start + caret.width)
-  if (value !== region.scrollLeft) return { tableId: region.tableId, value }
+  if (!line?.tableRootId || line.repeatedHeader || line.host && line.host.kind !== 'story') return changes
+  const chain = tableWindowsFor(line, regions)
+  if (!chain.length) return changes
+  const inner = line.tableInnerClip
+  const caret = inner ? undefined : caretRect(layout, point)
+  if (!inner && !caret) return changes
+  const width = inner ? Math.min(1.3, inner.width) : caret!.width
+  let x = inner ? Math.max(line.x + inner.left, Math.min(line.x + inner.left + inner.width - width,
+    documentVisualCaretForPoint(line, point).x)) : caret!.x
+  for (const region of chain) x -= region.scrollLeft
+  for (let index = chain.length - 1; index >= 0; index--) {
+    const region = chain[index]!
+    const start = x - region.x - region.leading + region.scrollLeft
+    const value = documentTableRangeScroll(region, start, start + width)
+    if (value !== region.scrollLeft) {
+      changes.push({ tableId: region.tableId, value })
+      x += region.scrollLeft - value
+    }
+  }
+  return changes
+}
+
+export function documentTableCaretScroll(layout: DocumentLayout, regions: ReadonlyMap<string, DocumentTableViewport>, point: DocumentPoint) {
+  return documentTableCaretOffsets(layout, regions, point)[0]
 }

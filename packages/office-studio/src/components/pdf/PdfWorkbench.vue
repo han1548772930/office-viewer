@@ -713,9 +713,11 @@ const activeCanvasTools = computed(() => ({
   replaceTextSelection: canEditContent.value && !modalOpen.value && !actionLocked(actions.replaceSelection),
   startText: textReady.value && !drawingLink.value && !linkDialog.value && !annotationDialog.value && !annotationTool.value && !objectMode.value
     && readingTool.value === 'select' ? text.start : undefined,
+  markerKind: isPdfMarker(annotationMode.value) ? annotationMode.value : undefined,
   markingText: isPdfMarker(annotationMode.value), annotationTool: annotationDialog.value ? undefined : annotationTool.value, annotationStyle: annotationStyle.value,
   annotations: showAnnotations.value ? annotations.value : [], selectedAnnotation: showAnnotations.value ? selectedAnnotation.value : undefined,
   editableAnnotations: canEditAnnotations.value && showAnnotations.value, stampMovable: stampMovable.value && !actionLocked(actions.moveStamp),
+  annotationTransformable: stampMovable.value && !fillMode.value && !actionLocked(actions.annotationTransform),
   updateAnnotation: canEditAnnotations.value && !actionLocked(actions.editAnnotation),
   removeAnnotation: canEditAnnotations.value && !actionLocked(actions.removeAnnotation),
   designingFields: formDesignActive.value, filling: fillMode.value || formDesignActive.value && !designDrawing.value, formFields: fillMode.value || formDesignActive.value ? pageFormFields.value : undefined,
@@ -1785,6 +1787,11 @@ function runAnnotationTool(kind: PdfAnnotationKind, command: PdfWorkbenchAction,
   return annotation.activate(kind)
 }
 
+function applyCanvasAnnotation(id: string, bounds: PdfAnnotationBounds, angle: number, sourceRevision: number, pageId: string): boolean {
+  if (props.pdf.getRevision() !== sourceRevision || currentId.value !== pageId || selectedAnnotation.value?.id !== id) return false
+  return execute(actions.annotationTransform, { pageId, objectId: id, annotationPlacement: { bounds, angle } })
+}
+
 function requestStampMove(id: string, bounds: PdfAnnotationBounds, fromRevision: number): boolean {
   if (props.pdf.getRevision() !== fromRevision) return false
   return execute(actions.moveStamp, { pageId: currentId.value, value: id, at: [bounds[0], bounds[1]] })
@@ -2135,6 +2142,31 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
         || params.pageId !== undefined && params.pageId !== currentId.value) return false
       const { width, height } = pageSize.value
       return annotation.moveStamp(stamp.id, movedObjectBounds(stamp.bounds, at[0] - stamp.bounds[0], at[1] - stamp.bounds[1], width, height), revision.value)
+    }
+    case actions.annotationTransform: {
+      const { pageId, objectId, value, annotationPlacement: frame } = params
+      if (!pageId || !objectId || !frame && (typeof value !== 'string'
+        || !['rotate-left', 'rotate-right', 'flip-horizontal', 'flip-vertical'].includes(value))) return false
+      const canPlace = () => !frame || stampMovable.value && currentId.value === pageId && selectedAnnotation.value?.id === objectId
+      if (!prepareTool(command, () => canEditAnnotations.value && !fillMode.value && canPlace() && pages.value.some(page => page.id === pageId)
+        && props.pdf.getAnnotations(pageId).some(item => item.id === objectId && !item.readOnly && !item.locked && item.visible !== false
+          && !item.parentId && item.kind !== 'text' && item.kind !== 'stamp'))) return false
+      const page = props.pdf.getPageById(pageId)
+      const handle = page?.getAnnotationElements().find(item => item.getId() === objectId)
+      if (!page || !handle || !canPlace()) return false
+      const placement = handle.getTransform()
+      if (frame) {
+        const { width, height, rotation } = page.getGeometry()
+        const [w, h] = rotation % 180 === 0 ? [width, height] : [height, width]
+        const [l, t, r, b] = frame.bounds
+        handle.setTransform({ ...placement, left: l * w, top: t * h, width: (r - l) * w, height: (b - t) * h, rotation: frame.angle })
+        return true
+      }
+      handle.setTransform({ ...placement,
+        rotation: placement.rotation + (value === 'rotate-left' ? -90 : value === 'rotate-right' ? 90 : 0),
+        flipX: value === 'flip-horizontal' ? !placement.flipX : placement.flipX,
+        flipY: value === 'flip-vertical' ? !placement.flipY : placement.flipY })
+      return true
     }
     case actions.annotationOrder: {
       const { pageId, objectId, value } = params
@@ -2681,6 +2713,7 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.annotationHighlight]: PDF_COMMANDS.addAnnotation, [actions.annotationUnderline]: PDF_COMMANDS.addAnnotation,
   [actions.annotationStrikeout]: PDF_COMMANDS.addAnnotation, [actions.annotationSquiggly]: PDF_COMMANDS.addAnnotation,
   [actions.annotationOrder]: PDF_COMMANDS.moveAnnotation,
+  [actions.annotationTransform]: PDF_COMMANDS.updateAnnotation,
   [actions.annotationState]: PDF_COMMANDS.updateAnnotation,
   [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
   [actions.inkColor]: PDF_COMMANDS.addAnnotation, [actions.clearInk]: PDF_COMMANDS.clearInk,
@@ -3293,6 +3326,7 @@ defineExpose({ save, saveCopy, focus })
               @remove-link="link => execute(actions.removeLink, { pageId: frame.id, value: link.id })" @move-text="text.move" @copy-text="execute(actions.copyText)"
               @text-settled="annotation.applyMarker" @draw-ink="annotation.finishInk" @place-note="annotation.placeNote"
               @move-stamp="requestStampMove"
+              @transform-annotation="(id, bounds, angle, sourceRevision) => applyCanvasAnnotation(id, bounds, angle, sourceRevision, frame.id)"
               @edit-annotation="item => execute(actions.editAnnotation, { pageId: frame.id, value: item.id })"
               @remove-annotation="item => execute(actions.removeAnnotation, { pageId: frame.id, value: item.id })"
               @pick-field="value => execute(actions.pickFormField, { pageId: frame.id, value })" @release-field="leaveFormWidget"
@@ -3339,6 +3373,7 @@ defineExpose({ save, saveCopy, focus })
           :editable="canEditAnnotations" :resolvable="annotation.canResolve.value && !actionLocked(actions.resolveAnnotation)"
           :close-disabled="actionLocked(actions.annotationPanel)" :scope-disabled="actionLocked(actions.annotationScope)"
           :select-disabled="actionLocked(actions.selectAnnotation)" :navigation-disabled="actionLocked(actions.goToPage)"
+          :transform-disabled="actionLocked(actions.annotationTransform)" @transform="(item, value) => execute(actions.annotationTransform, { pageId: item.pageId, objectId: item.id, value })"
           :order-disabled="actionLocked(actions.annotationOrder)" @order="(item, value) => execute(actions.annotationOrder, { pageId: item.pageId, objectId: item.id, value })"
           :state-disabled="actionLocked(actions.annotationState)" @state="(item, value) => execute(actions.annotationState, { pageId: item.pageId, objectId: item.id, value })"
           :update-disabled="actionLocked(actions.editAnnotation)" :remove-disabled="actionLocked(actions.removeAnnotation)" :reply-disabled="actionLocked(actions.replyAnnotation)"

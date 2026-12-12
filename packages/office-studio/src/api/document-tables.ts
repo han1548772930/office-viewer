@@ -213,12 +213,12 @@ export class FDocumentTable {
   }
   /** View-only operations. A missing or stale Canvas owner returns false. */
   setScrollLeft(scrollLeft: number): boolean {
-    return !this.host && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft,
-      { tableId: this.tableId, scrollLeft })
+    return (!this.host || this.host.kind === 'story') && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft,
+      { tableId: this.tableId, host: this.host && { ...this.host }, scrollLeft })
   }
   ensureColumnRangeVisible(startColumn: number, endColumn = startColumn): boolean {
-    return !this.host && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns,
-      { tableId: this.tableId, startColumn, endColumn })
+    return (!this.host || this.host.kind === 'story') && !!this.source() && this.document.executeTableUiCommand(DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns,
+      { tableId: this.tableId, host: this.host && { ...this.host }, startColumn, endColumn })
   }
   getSource(): DocumentTable | undefined { const source = this.source(); return source && cloneModel(source) }
   getMetadata(): DocumentTableMetadata | undefined {

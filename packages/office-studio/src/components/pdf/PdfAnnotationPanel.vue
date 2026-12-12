@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Dropdown, Empty, Form, FormItem, Pagination, Select, Tooltip, theme } from 'antdv-next'
-import { Layers, Eye, EyeOff, Lock, LockOpen, Check, MessageSquarePlus, Pencil, RotateCcw, Trash2, X } from 'lucide-vue-next'
+import { RotateCw, Layers, Eye, EyeOff, Lock, LockOpen, Check, MessageSquarePlus, Pencil, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import { pdfCommentThreads, type PdfPanelAnnotation } from '../../features/pdf/pdf-comment-threads.ts'
 import { annotationHex, PDF_ANNOTATION_LABELS } from './pdf-annotation-tools.ts'
 import { pdfStampLabel } from './pdf-stamp-tools.ts'
@@ -9,14 +9,16 @@ import { revealPdfPanelItem, usePdfPanelReveal } from './use-pdf-panel-reveal.ts
 
 const props = defineProps<{ annotations: readonly PdfPanelAnnotation[]; selected?: string; pageId: string; scope: 'current' | 'all'; editable: boolean; resolvable: boolean
   interactionOwner?: unknown; revision?: number; interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
-  orderDisabled?: boolean; stateDisabled?: boolean; updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; navigationDisabled?: boolean; scopeDisabled?: boolean }>()
+  transformDisabled?: boolean; orderDisabled?: boolean; stateDisabled?: boolean; updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; navigationDisabled?: boolean; scopeDisabled?: boolean }>()
 const emit = defineEmits<{ select: [annotation: PdfPanelAnnotation]; edit: [annotation: PdfPanelAnnotation]; remove: [annotation: PdfPanelAnnotation]; reply: [annotation: PdfPanelAnnotation];
+  transform: [annotation: PdfPanelAnnotation, value: string]
   order: [annotation: PdfPanelAnnotation, value: string]
   state: [annotation: PdfPanelAnnotation, value: 'show' | 'hide' | 'lock' | 'unlock']
   resolve: [annotation: PdfPanelAnnotation]; scope: [scope: 'current' | 'all']; close: [] }>()
 const { token } = theme.useToken()
 const cannotReach = (item: PdfPanelAnnotation) => item.visible === false || item.locked || item.readOnly || !!props.navigationDisabled && item.pageId !== props.pageId
-const layerMenu = shallowRef<{ pageId: string; id: string; revision?: number; owner: unknown }>()
+type MenuKind = 'order' | 'transform'
+const layerMenu = shallowRef<{ kind: MenuKind; pageId: string; id: string; revision?: number; owner: unknown }>()
 const layerPositions = computed(() => {
   const pages = new Map<string, Map<string, number>>()
   for (const item of props.annotations) {
@@ -26,32 +28,37 @@ const layerPositions = computed(() => {
   }
   return pages
 })
-watch([() => props.revision, () => props.interactionOwner, () => props.orderDisabled, () => props.editable,
+watch([() => props.revision, () => props.interactionOwner, () => props.transformDisabled, () => props.orderDisabled, () => props.editable,
   () => props.scope, () => props.pageId], () => { layerMenu.value = undefined }, { flush: 'sync' })
-function openLayerMenu(item: PdfPanelAnnotation, open: boolean) {
-  if (open) layerMenu.value = { id: item.id, pageId: item.pageId, revision: props.revision, owner: props.interactionOwner }
-  else if (isLayerMenu(item)) {
+function openLayerMenu(item: PdfPanelAnnotation, open: boolean, kind: MenuKind = 'order') {
+  if (open) layerMenu.value = { kind, id: item.id, pageId: item.pageId, revision: props.revision, owner: props.interactionOwner }
+  else if (isLayerMenu(item, kind)) {
     // A menu can emit openChange(false) before the click for the same activation.
     const closing = layerMenu.value
     queueMicrotask(() => { if (layerMenu.value === closing) layerMenu.value = undefined })
   }
 }
-function isLayerMenu(item: PdfPanelAnnotation) {
-  return layerMenu.value?.id === item.id && layerMenu.value.pageId === item.pageId
+function isLayerMenu(item: PdfPanelAnnotation, kind: MenuKind = 'order') {
+  return layerMenu.value?.kind === kind && layerMenu.value.id === item.id && layerMenu.value.pageId === item.pageId
 }
-function layerMenuProps(item: PdfPanelAnnotation) {
+function layerMenuProps(item: PdfPanelAnnotation, kind: MenuKind = 'order') {
   const entries = layerPositions.value.get(item.pageId), index = entries?.get(item.id)
   const atFront = index === undefined || index === (entries?.size ?? 0) - 1
   const atBack = index === undefined || !index
-  const items = [{ key: 'front', label: '置于顶层', disabled: atFront }, { key: 'forward', label: '上移一层', disabled: atFront },
+  const items = kind === 'transform' ? [
+    { key: 'rotate-left', label: '向左旋转 90°', disabled: false }, { key: 'rotate-right', label: '向右旋转 90°', disabled: false },
+    { key: 'flip-horizontal', label: '水平翻转', disabled: false }, { key: 'flip-vertical', label: '垂直翻转', disabled: false },
+  ] : [{ key: 'front', label: '置于顶层', disabled: atFront }, { key: 'forward', label: '上移一层', disabled: atFront },
     { key: 'backward', label: '下移一层', disabled: atBack }, { key: 'back', label: '置于底层', disabled: atBack }]
   const context = layerMenu.value
   return { items, onClick: ({ key }: { key: string | number }) => {
-    if (!context || context !== layerMenu.value || !isLayerMenu(item) || props.orderDisabled || !props.editable
+    if (!context || context !== layerMenu.value || !isLayerMenu(item, kind) || !props.editable
+      || (kind === 'order' ? props.orderDisabled : props.transformDisabled)
       || context.revision !== props.revision || context.owner !== props.interactionOwner || item.locked || item.readOnly
       || !items.some(option => option.key === key && !option.disabled)) return
     layerMenu.value = undefined
-    emit('order', item, String(key))
+    if (kind === 'order') emit('order', item, String(key))
+    else emit('transform', item, String(key))
   } }
 }
 const SIZE = 15
@@ -121,6 +128,13 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
           <div v-if="annotation.content">{{ annotation.content }}</div>
         </div>
         <div v-if="editable" class="pdf-annotation-actions">
+          <Dropdown v-if="annotation.kind !== 'stamp' && annotation.kind !== 'text'" :trigger="['click']"
+            :menu="layerMenuProps(annotation, 'transform')" :open="isLayerMenu(annotation, 'transform')"
+            @open-change="open => openLayerMenu(annotation, open, 'transform')">
+            <Button type="text" size="small" aria-label="批注旋转与翻转" :disabled="transformDisabled || annotation.readOnly || annotation.locked">
+              <template #icon><RotateCw :size="14" /></template>
+            </Button>
+          </Dropdown>
           <Dropdown :trigger="['click']" :menu="layerMenuProps(annotation)" :open="isLayerMenu(annotation)"
             @open-change="open => openLayerMenu(annotation, open)">
             <Button type="text" size="small" aria-label="批注层序" :disabled="orderDisabled || annotation.readOnly || annotation.locked || (layerPositions.get(annotation.pageId)?.size ?? 0) < 2">

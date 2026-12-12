@@ -1,12 +1,20 @@
 import { sameDocumentBlockHost } from '../model/document-block-host'
 import type { DocumentLayout, LayoutCell, LayoutRect, LayoutTableFragment } from './document-layout-types'
-import { documentTableFragmentColumns, documentTableFragmentRows, documentTableVisibleRect, type DocumentTableHit } from './document-table-interaction'
+import { documentTableFragmentColumns, documentTableFragmentRows, documentTablePageBounds, documentTableVisibleRect, type DocumentTableHit } from './document-table-interaction'
 import { documentTableTouchKey } from './document-table-touch-slice'
+import type { DocumentTableViewport } from './document-table-viewport'
 import { documentPageAtPoint } from './document-viewport'
 
 type Point = Pick<LayoutRect, 'x' | 'y'>
 const inside = (rect: LayoutRect, point: Point) => rect.width > 0 && rect.height > 0
   && point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height
+
+function ownsPoint(layout: DocumentLayout, fragment: LayoutTableFragment, point: Point, pageIndex?: number) {
+  const page = layout.pages[fragment.page]
+  if (!page || page.isParityBlank) return false
+  if (pageIndex !== undefined) return pageIndex === fragment.page
+  return !!fragment.tableViewportBounds && inside(documentTablePageBounds(page, fragment), point)
+}
 
 function ownsCell(fragment: LayoutTableFragment, cell: LayoutCell) {
   return fragment.tableId === cell.tableId && fragment.page === cell.page && fragment.depth === (cell.depth ?? 0)
@@ -16,18 +24,17 @@ function ownsCell(fragment: LayoutTableFragment, cell: LayoutCell) {
 
 /** Mobile hit geometry uses closed bounds. At an internal division the
  * preceding row/column owns the edge, including a repeated header seam.
- * Between independent tables, reverse the Canvas cell painting order. */
+ * Mobile capture takes the first skeleton, unless a handle owns a specific slice. */
 export function hitTestDocumentTableTouch(layout: DocumentLayout, point: Point, key?: string): DocumentTableHit | undefined {
   const page = documentPageAtPoint(layout.pages, point.x, point.y)
-  if (!page || page.isParityBlank) return
-  const cells = layout.pageContent[page.index]?.cells ?? layout.cells
-  const owners = new Map<string, DocumentTableHit & { order: number }>()
+  if (page?.isParityBlank) return
+  let first: DocumentTableHit | undefined
   for (const fragment of layout.tableFragments ?? []) {
-    if (fragment.page !== page.index || !inside(documentTableVisibleRect(fragment), point)) continue
+    if (!ownsPoint(layout, fragment, point, page?.index) || !inside(documentTableVisibleRect(fragment), point)) continue
+    const cells = layout.pageContent[fragment.page]?.cells ?? layout.cells
     const location = documentTableTouchKey(fragment)
     if (key && location !== key) continue
-    const previous = owners.get(location)
-    if (previous && previous.fragment.y <= fragment.y) continue
+    if (first && (documentTableTouchKey(first.fragment) !== location || first.fragment.y <= fragment.y)) continue
     const row = documentTableFragmentRows(fragment).find(item => point.y >= item.visibleTop && point.y <= item.visibleBottom)
     const column = documentTableFragmentColumns(fragment).find(item => point.x >= item.start && point.x <= item.end)
     if (!row || !column) continue
@@ -39,11 +46,20 @@ export function hitTestDocumentTableTouch(layout: DocumentLayout, point: Point, 
         || cell.row > row.row || cell.row + (cell.rowSpan ?? 1) <= row.row
         || cell.columnIndex > column.column || cell.columnIndex + (cell.colSpan ?? 1) <= column.column
         || !inside(documentTableVisibleRect(cell), point)) continue
-      owners.set(location, { cell, fragment, order })
+      first = { cell, fragment }
       break
     }
   }
-  const top = [...owners.values()].sort((a, b) => b.fragment.depth - a.fragment.depth
-    || a.cell.width * a.cell.height - b.cell.width * b.cell.height || b.order - a.order)[0]
-  if (top) return { cell: top.cell, fragment: top.fragment }
+  return first
+}
+
+/** Active viewport bands include the modern leading/trailing insets. They
+ * capture a table gesture even where content X has no column owner. */
+export function documentTableTouchWindowAt(layout: DocumentLayout, point: Point, regions: Iterable<DocumentTableViewport>) {
+  const page = documentPageAtPoint(layout.pages, point.x, point.y)
+  if (page?.isParityBlank) return
+  for (const region of regions) {
+    if (inside(region.visible ?? region, point) && layout.tableFragments?.some(fragment => ownsPoint(layout, fragment, point, page?.index)
+      && fragment.tableId === region.tableId && documentTableTouchKey(fragment) === region.key)) return region
+  }
 }

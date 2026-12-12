@@ -49,7 +49,19 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
         let id = projection.map(|p| p.author_sheet_id.clone()).unwrap_or_else(|| format!("office-sheet-{}",part.office_sheet_id));
         let (inferred,mut unresolved) = infer(&native,&part.name)?;
         let baseline = if let Some(projection) = projection {
+            // Older projections stored errors and comments in one diagnostic. Migrate
+            // only when the original pageSetup resolves without losing any comments.
+            let unsupported = "SHEET_PRINT_NATIVE_COMMENTS_ERRORS";
+            let pending = unresolved.iter().any(|code| code == unsupported);
             unresolved = projection.unresolved.clone();
+            if pending && !unresolved.iter().any(|code| code == unsupported) {
+                unresolved.push(unsupported.into());
+            } else if !pending && unresolved.iter().any(|code| code == unsupported) {
+                if let Some(mode) = inferred.get("printErrors") {
+                    settings["sheets"][&id]["printErrors"] = mode.clone();
+                    unresolved.retain(|code| code != unsupported);
+                }
+            }
             if unresolved.iter().any(|code| code == "SHEET_PRINT_NATIVE_MULTI_PAGE_FIT") {
                 let layout = &mut settings["sheets"][&id]["layout"];
                 for key in ["scale", "fitToPages", "customScale"] {
@@ -176,7 +188,18 @@ pub(super) fn infer(source: &contract::NativePrint,owner: &str) -> Result<(Value
         if boolean(Some(setup),"useFirstPageNumber",false)? { if let Some(first) = number(setup,"firstPageNumber")? { settings["firstPageNumber"] = json!(first); } }
         for key in ["blackAndWhite","draft"] { if boolean(Some(setup),key,false)? { unresolved.push(format!("SHEET_PRINT_NATIVE_{}",key.to_uppercase())); } }
         if boolean(Some(setup),"usePrinterDefaults",false)? { unresolved.push("SHEET_PRINT_NATIVE_PRINTER_DEFAULTS".into()); }
-        if setup.attribute_ns("","cellComments").is_some_and(|v| v != "none") || setup.attribute_ns("","errors").is_some_and(|v| v != "displayed") { unresolved.push("SHEET_PRINT_NATIVE_COMMENTS_ERRORS".into()); }
+        let unsupported_error = match setup.attribute_ns("", "errors") {
+            Some(mode @ ("displayed" | "blank" | "dash" | "NA")) => {
+                settings["printErrors"] = json!(mode);
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        let comments = setup.attribute_ns("", "cellComments").unwrap_or("none");
+        if unsupported_error || comments != "none" {
+            unresolved.push("SHEET_PRINT_NATIVE_COMMENTS_ERRORS".into());
+        }
     }
     let options = source.node("printOptions")?;
     settings["render"]["gridlines"] = json!(boolean(options.as_ref(),"gridLines",false)?);

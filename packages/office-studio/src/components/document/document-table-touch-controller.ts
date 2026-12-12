@@ -21,6 +21,7 @@ interface TableTouchHost {
   origin(): Point
   viewport(): DocumentViewport
   permission(): DocumentPermissionContext
+  windowAt?(point: Point): { tableId: string; key: string } | undefined
   selection(): DocumentSelection
   publish(selection: DocumentSelection, editing: boolean): void
   unresolved(selection: DocumentSelection): void
@@ -36,6 +37,7 @@ interface Gesture {
   initial: DocumentSelection
   tableId: string
   key: string
+  inset?: boolean
   corner?: TableCorner
   hit?: DocumentTableHit
   point: Point
@@ -135,7 +137,7 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     if (gesture || published || host.focusedTable()) cancel(true)
   }
   function layoutChanged() {
-    if (gesture || animation !== undefined || tapModel && tapModel !== host.model()) cancel()
+    if (gesture || tapModel && tapModel !== host.model()) cancel()
     const current = host.selection(), view = current.tableSelection
     if (!host.enabled() || !focusedKey || !view || view.tableId !== host.focusedTable()
       || !sameDocumentTableViewSelection(published?.tableSelection, view)) return
@@ -166,8 +168,9 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     const corner = view && focusedKey && view.tableId === host.focusedTable() && documentTableCornerAt(
       documentTableDisplayFragments(layout.tableFragments ?? [], focusedKey, view), view,
       { x: -origin.x / scale, y: -origin.y / scale, width: viewport.width / scale, height: viewport.height / scale }, point, scale, layout.pages)
-    const tableId = corner ? view?.tableId : hit?.fragment.tableId
-    const key = corner ? focusedKey : hit && documentTableTouchKey(hit.fragment)
+    const inset = !corner && !hit ? host.windowAt?.(point) : undefined
+    const tableId = corner ? view?.tableId : hit?.fragment.tableId ?? inset?.tableId
+    const key = corner ? focusedKey : hit ? documentTableTouchKey(hit.fragment) : inset?.key
     if (!tableId || !key || !allowed(model, tableId)) { cancel(true); return false }
     const start = { x: event.clientX, y: event.clientY }
     event.preventDefault()
@@ -177,7 +180,7 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       return true
     }
     lastPoint = point
-    gesture = { model, pointer: event.pointerId, initial, tableId, key, corner: corner || undefined, point,
+    gesture = { model, pointer: event.pointerId, initial, tableId, key, inset: !!inset, corner: corner || undefined, point,
       hit: hit && documentTableTouchKey(hit.fragment) === key ? hit : undefined,
       pan: documentTablePan(start, performance.now(), documentUsesTraditionalPagination(model)) }
     return true
@@ -216,15 +219,23 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       if (velocity) coast(velocity)
       return true
     }
-    if (!hit?.cell.cellId) { last = undefined; return true }
     const layout = host.layout(), live = hitTestDocumentTableTouch(layout, point)
+    const focused = host.focusedTable() ?? (clearedTable?.model === model ? clearedTable.id : undefined)
+    if (current.inset) {
+      if (live || host.windowAt?.(point)?.key !== key || focused === tableId) return true
+      last = undefined
+      tapModel = undefined
+      const selection = documentTableTouchSelection(model, layout.tableFragments ?? [], key, initial)
+      if (selection && allowed(model, tableId, selection)) publish(selection, key)
+      return true
+    }
+    if (!hit?.cell.cellId) { last = undefined; return true }
     if (live?.cell.cellId !== hit.cell.cellId || documentTableTouchKey(live.fragment) !== key
       || live.fragment.repeatedHeader !== hit.fragment.repeatedHeader || live.cell.row !== hit.cell.row || live.cell.columnIndex !== hit.cell.columnIndex) {
       last = undefined
       return true
     }
     const tap = { tableId, cellId: hit.cell.cellId, row: live.cell.row, column: live.cell.columnIndex, time }
-    const focused = host.focusedTable() ?? (clearedTable?.model === model ? clearedTable.id : undefined)
     const action = documentTableTapAction(focused, last, tap)
     last = undefined
     tapModel = undefined

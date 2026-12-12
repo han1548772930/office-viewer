@@ -7,7 +7,7 @@ import { createSpreadsheetInteractionTheme, sheetThemeGridlineColor, SHEET_DEFAU
 import { sheetGridlinePaint } from './gridline-paint.ts'
 import { cellAddress, columnLabel, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, gridViewportHeaders, parseAddress, SpreadsheetGeometry } from './layout.ts'
 import type { GridRange, GridViewport } from './layout'
-import { presentSheetCellNumber } from '../../features/sheet-workbench/sheet-number-presentation.ts'
+import { presentSheetCellNumber, sheetCellStoredValueType } from '../../features/sheet-workbench/sheet-number-presentation.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
 import { canSheetCellTextOverflow } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
 import { createSheetCellTextCommands, type SheetCellTextHyperlinkHit } from './cell-text.ts'
@@ -65,6 +65,9 @@ export interface SpreadsheetSceneOptions {
   chartPageTheme?: { canvas: string; paper: string; border: string }
   /** Host appearance only; author cell colors and printed content are separate. */
   interactionTheme?: Partial<SpreadsheetInteractionTheme>
+  hoveredOutlineId?: string
+  /** Page-only error replacement. An empty string intentionally prints a blank. */
+  printErrorText?: string
   /** Default when the worksheet has no custom color (e.g. printing). */
   gridlinesColor?: string
   sparklineContext?: SparklineRenderContext
@@ -130,7 +133,7 @@ export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTex
 export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
 export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground }
 type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'cellAt' | 'cellControlInsets' | 'interactionTheme' | 'gridlinesColor' | 'sparklineContext' | 'region'
-  | 'searchMatchAt' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
+  | 'searchMatchAt' | 'printErrorText' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
   | 'backgroundImageVersion' | 'validationTagTheme' | 'validationTagOptions' | 'checkboxRenderable' | 'checkboxStaticState'
   | 'validationInvalid' | 'validationInvalidColor' | 'cellNoteAt' | 'cellNoteColor' | 'cellThreadStateAt' | 'cellThreadColor'
   | 'cellThreadResolvedColor' | 'canViewCell' | 'conditionalFormatScopes' | 'conditionalFormatFormulas'>
@@ -290,10 +293,13 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
           rect.x + x2 * rect.width, rect.y + y2 * rect.height, edge.style, edge.color, z, clip))
       }
     }
-    const presentation = presentSheetCellNumber(cell, geometry.sheet.date1904, options.region,
+    // Apply only after permissions and conditional formatting have read the real value.
+    const printError = options.printErrorText !== undefined && (sheetCellStoredValueType(cell) === 'error'
+      || !!cell?.formula && !cell.cachedDataType && typeof cell.metadata?.formulaError === 'string')
+    const presentation = printError ? { text: options.printErrorText!, runs: undefined } : presentSheetCellNumber(cell, geometry.sheet.date1904, options.region,
       sheetNumberFormatPreviewPatternAt(options.numberFormatPreview, row, column))
     const hideValue = Boolean(conditionalStyle.dataBar && !conditionalStyle.dataBar.showValue || conditionalStyle.icon && !conditionalStyle.icon.showValue)
-    const text = hideValue ? '' : imagePresentation?.kind === 'image' && effectiveImage
+    const text = hideValue ? '' : printError ? presentation.text : imagePresentation?.kind === 'image' && effectiveImage
       ? decodedImage ? '' : formulaImageRenderLabel(options.imageStatus?.(effectiveImage.resource)) : presentation.text
     const filter = geometry.sheet.autoFilter
     const filterSpace = tableFilterHeaders.has(`${row}:${column}`) ? 19 * z
@@ -305,12 +311,12 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color,
       align: 'center', baseline: 'middle', clip: intersectRect(contentRect, clip) })
     if (!foregroundOnly && options.searchMatchAt?.(key)) commands.push({ kind: 'rect', ...rect, fill: interaction.searchFill, clip })
-    const validationTags = !hideValue && (!options.canViewCell || options.canViewCell(row, column))
+    const validationTags = !printError && !hideValue && (!options.canViewCell || options.canViewCell(row, column))
       ? createSheetValidationTagCommands(validationRule, { ...cell, value: cell?.value ?? '', color: conditionalStyle.fontColor ?? cell?.color,
         bold: conditionalStyle.bold ?? cell?.bold, italic: conditionalStyle.italic ?? cell?.italic,
         underline: conditionalStyle.underline ?? cell?.underline, strike: conditionalStyle.strike ?? cell?.strike }, contentRect, intersectRect(clip, contentRect), z,
         options.validationTagTheme ?? { fill: '#EEEFF1', text: SHEET_DEFAULT_TEXT_COLOR }, undefined, validationOptions) : undefined
-    const checkbox = options.checkboxStaticState?.(row, column)
+    const checkbox = printError ? undefined : options.checkboxStaticState?.(row, column)
     if (checkbox) {
       const { x, y, width: size } = sheetCheckboxRect(cell, rect, z), checkboxClip = intersectRect(rect, clip),
         color = conditionalStyle.fontColor ?? cell?.color ?? interaction.primary,
@@ -319,7 +325,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       if (checkbox.checked) foreground.push({ kind: 'line', x1: x + size * .2, y1: y + size * .5, x2: x + size * .43, y2: y + size * .73, color: paper, width: 2 * z, clip: checkboxClip },
         { kind: 'line', x1: x + size * .43, y1: y + size * .73, x2: x + size * .82, y2: y + size * .25, color: paper, width: 2 * z, clip: checkboxClip })
     } else if (validationTags) foreground.push(...validationTags)
-    else if (!options.checkboxRenderable?.(row, column) && !hideValue && authoredBody) {
+    else if (!options.checkboxRenderable?.(row, column) && !hideValue && !printError && authoredBody) {
       const arrowSpace = sheetValidationCellArrowSpace(validationRule, z)
       const bodyRect = arrowSpace ? { ...contentRect, width: Math.max(0, contentRect.width - arrowSpace) } : contentRect
       foreground.push(...(createSheetCellBodyCommands({ cell, rect: bodyRect, clip: intersectRect(clip, bodyRect), zoom: z,
@@ -521,7 +527,13 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   commands.push({ kind: 'rect', x: 0, y: 0, width: headerWidth, height: headerHeight, fill: interaction.headerBackground })
   commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: geometry.columnOutlineGutterHeight, width: GRID_HEADER_WIDTH, height: GRID_HEADER_HEIGHT, fill: interaction.headerCornerBackground, stroke: interaction.headerBorder, physicalPixelWidth: true, pixelSnap: true })
   commands.push({ kind: 'line', x1: headerWidth - 13, y1: headerHeight - 5, x2: headerWidth - 5, y2: headerHeight - 13, color: interaction.headerMarker, width: 3 })
-  for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2, color: interaction.outline, width: 1, pixelSnap: true })
+  const gutterWidth = geometry.rowOutlineGutterWidth, gutterHeight = geometry.columnOutlineGutterHeight
+  if (gutterWidth) commands.push({ kind: 'rect', x: 0, y: 0, width: gutterWidth, height: viewport.height, fill: interaction.headerBackground })
+  if (gutterHeight) commands.push({ kind: 'rect', x: 0, y: 0, width: viewport.width, height: gutterHeight, fill: interaction.headerBackground })
+  if (gutterWidth) commands.push({ kind: 'line', x1: gutterWidth, y1: 0, x2: gutterWidth, y2: viewport.height, color: interaction.headerBorder, width: 1, pixelSnap: true })
+  if (gutterHeight) commands.push({ kind: 'line', x1: 0, y1: gutterHeight, x2: viewport.width, y2: gutterHeight, color: interaction.headerBorder, width: 1, pixelSnap: true })
+  for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2,
+    color: options.hoveredOutlineId === line.groupId ? interaction.primary : interaction.outline, width: 2, pixelSnap: true })
   const freezeWidth = 2 * Math.min(1, z)
   if (!options.suppressFreezeGuides && geometry.frozenRows) { const y = headerHeight + geometry.frozenHeight * z; commands.push({ kind: 'rect', x: 0, y: y - freezeWidth, width: viewport.width, height: freezeWidth, fill: interaction.frozen }) }
   if (!options.suppressFreezeGuides && geometry.frozenColumns) { const x = headerWidth + geometry.frozenWidth * z; commands.push({ kind: 'rect', x: x - freezeWidth, y: 0, width: freezeWidth, height: viewport.height, fill: interaction.frozen }) }

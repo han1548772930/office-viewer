@@ -1,4 +1,4 @@
-import { documentTableColumnScroll, reconcileDocumentTableOffsets } from '../src/features/document/layout/document-table-viewport.ts'
+import { documentTableColumnOffsets, documentTableColumnScroll, reconcileDocumentTableOffsets, documentTableCaretOffsets } from '../src/features/document/layout/document-table-viewport.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
@@ -9,7 +9,7 @@ import { documentTableAxisSelection, documentTableFloatingAnchor, documentTableF
   documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, documentTableSelectionFocusCell, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
 import { documentTableCornerAt, documentTableCornerSelection, documentTableSelectionFrame, documentTableInertiaStep,
   documentTablePan, documentTableTapAction } from '../src/features/document/layout/document-table-touch.ts'
-import { hitTestDocumentTableTouch } from '../src/features/document/layout/document-table-touch-hit.ts'
+import { hitTestDocumentTableTouch, documentTableTouchWindowAt } from '../src/features/document/layout/document-table-touch-hit.ts'
 import { documentTableRebindTouch, documentTableTouchKeys, documentTableDisplayFragments, documentTableTouchKey, documentTableTouchSelection,
   documentTableTouchSlice } from '../src/features/document/layout/document-table-touch-slice.ts'
 import { documentTableTouchCaret } from '../src/features/document/layout/document-table-touch-caret.ts'
@@ -699,13 +699,14 @@ test('a moved physical slice follows its source ordinal before pointer fallback 
   assert.equal(documentTableRebindTouch(moved, 'deleted', 0), undefined)
 })
 
-function touchFixture(model, initialLayout) {
+function touchFixture(model, initialLayout, regions = []) {
   let layout = initialLayout, selection = {}, focus, key, captured
   const log = [], element = { setPointerCapture(id) { captured = id }, hasPointerCapture: id => id === captured,
     releasePointerCapture() { captured = undefined }, scrollTop: 0, scrollLeft: 0 }
   const controller = createDocumentTableTouchController({ element: () => element, enabled: () => true,
     model: () => model, layout: () => layout, selection: () => selection, origin: () => ({ x: 0, y: 0 }),
     viewport: () => ({ width: 560, height: layout.height + 100, zoom: 100 }), permission: () => ({ documentId: model.id, userId: 'local' }),
+    windowAt: point => documentTableTouchWindowAt(layout, point, regions),
     focusedTable: () => focus, setFocusedTable(id, slice) { focus = id; key = slice }, syncScroll() {},
     unresolved(previous) { assert.equal(previous, selection); selection = {}; log.push({ unresolved: true }) },
     publish(value, editing) { selection = value; log.push({ value, editing }) } })
@@ -926,4 +927,223 @@ test('manual cursor failure on a replica clears structure and consumes the tap b
   assert.equal(fixture.tap(body).tableSelection.kind, 'cell')
   assert.equal(fixture.tap(body).tableSelection, undefined)
   assert.equal(fixture.log.at(-1).editing, true)
+})
+
+test('mobile viewport inset selects the continuation once and supplies no phantom cell on later taps', () => {
+  const { model, layout, viewport } = wideTableFixture()
+  const windows = documentTableViewports(layout, { ...viewport, zoom: 200 }, false, new Map())
+  const projected = projectDocumentTableViewports(layout, windows)
+  const head = projected.tableFragments.find(fragment => fragment.repeatedHeader)
+  const regions = [...windows.values()], region = regions.find(entry => entry.key === documentTableTouchKey(head))
+  assert.ok(region.leading > 0)
+  const point = { x: region.x + region.leading / 2, y: head.y + 10 }
+  assert.equal(hitTestDocumentTableTouch(projected, point), undefined)
+  assert.equal(documentTableTouchWindowAt(projected, point, regions), region)
+  const fixture = touchFixture(model, projected, regions)
+  assert.equal(fixture.tap(point).tableSelection.pageAffinity, head.page)
+  fixture.tap(point); fixture.tap(point)
+  assert.equal(fixture.log.length, 1)
+  assert.equal(fixture.key, region.key)
+  assert.equal(fixture.tap({ ...point, x: head.x + 35 }).tableSelection.kind, 'cell')
+  assert.equal(fixture.captured, undefined)
+})
+
+function nestedWindows() {
+  const outer = tableBlock('outer', 1, 2), inner = tableBlock('inner', 1, 4)
+  tableForBlock(outer).columnWidths = [280, 200]
+  tableForBlock(outer).rows[0].cells[1].blocks = [inner]
+  const model = documentWith([outer]), layout = layoutDocument(model, measurer)
+  const viewport = { width: 300, height: 600, scrollLeft: 0, scrollTop: 0, zoom: 100 }
+  const windows = offsets => documentTableViewports(layout, viewport, true, new Map(offsets))
+  return { model, layout, windows }
+}
+
+test('a nested table keeps offscreen glyphs while parent and child scroll independently', () => {
+  const { layout, windows } = nestedWindows(), original = layout.lines.find(line => line.target.cellBlockId === 'inner-p-0-3')
+  assert.ok(original)
+  const regions = windows([['outer', 220], ['inner', 208]]), child = [...regions.values()].find(region => region.tableId === 'inner')
+  assert.equal(child.width, 192); assert.equal(child.scrollLeft, 208)
+  const projected = projectDocumentTableViewports(layout, regions)
+  const line = projected.lines.find(entry => entry.target.cellBlockId === original.target.cellBlockId)
+  assert.equal(line.x, original.x - 428)
+  assert.equal(line, projected.pageContent[line.page].lines.find(entry => entry.target.cellBlockId === original.target.cellBlockId))
+  const point = { x: line.x + 4, y: line.y + line.height / 2 }
+  assert.equal(hitTestDocumentTableTouch(projected, point).cell.columnIndex, 3)
+  assert.equal(hitTestDocument(projected, point.x, point.y).cellBlockId, original.target.cellBlockId)
+  const sibling = layout.cells.find(cell => cell.cellId === 'outer-cell-0-0')
+  assert.equal(projected.cells.find(cell => cell.cellId === sibling.cellId).x, sibling.x - 220)
+  assert.equal(layout.lines.find(line => line.target.cellBlockId === 'inner-p-0-3').x, original.x)
+})
+
+test('an initially hidden nested caret reveals the inner window and its ancestor in one pass', () => {
+  const { layout, windows } = nestedWindows(), line = layout.lines.find(item => item.target.cellBlockId === 'inner-p-0-3')
+  const focus = { ...line.target, offset: 1, pageAffinity: line.page }
+  const before = windows([]), child = [...before.values()].find(region => region.tableId === 'inner')
+  assert.equal(child.visible.width, 0); assert.equal(documentTableScrollbar(child, 1, false), undefined)
+  const changes = documentTableCaretOffsets(layout, before, focus)
+  assert.deepEqual(changes.map(change => change.tableId), ['inner', 'outer'])
+  const after = windows(changes.map(change => [change.tableId, change.value]))
+  const projected = projectDocumentTableViewports(layout, after), caret = caretRect(projected, focus)
+  assert.ok(caret?.width > 0)
+  assert.ok(caret.x + caret.width <= layout.pages[0].content.x + layout.pages[0].content.width + 1e-6)
+  assert.deepEqual(documentTableCaretOffsets(layout, after, focus), [])
+})
+
+
+test('modern projected cells beyond the sheet of paper own their visible glyphs, taps and selection frame', () => {
+  const { model, layout, viewport } = wideTableFixture()
+  const canvas = { ...viewport, pageAlign: 'start', pagePaddingX: 0, width: 450 }
+  const windows = documentTableViewports(layout, canvas, false, new Map())
+  const view = projectDocumentTableViewports(layout, windows), first = view.tableFragments[0]
+  const region = [...windows.values()].find(item => item.key === documentTableTouchKey(first))
+  const point = { x: first.x + 330, y: first.y + 12 }
+  assert.ok(point.x > layout.pages[0].x + layout.pages[0].width)
+  assert.equal(hitTestDocumentTableTouch(layout, point), undefined)
+  const hit = hitTestDocumentTableTouch(view, point)
+  assert.equal(hit.cell.columnIndex, 3)
+  assert.equal(documentTableTouchCaret(view, hit, point, true).cellBlockId, 'table-p-0-3')
+  assert.equal(hitTestDocumentTableTouch(view, { ...point, x: region.x + region.width + 1 }), undefined)
+  assert.equal(documentTableTouchWindowAt(view, { ...point, y: layout.pages[0].y - 1 }, windows.values()), undefined)
+  const fixture = touchFixture(model, view, [...windows.values()])
+  fixture.tap(point)
+  const selection = fixture.tap(point)
+  assert.equal(selection.tableSelection.range.startColumn, 3)
+  const { commands } = sceneFromDocument(model, view, canvas, { selection, focused: false, caretVisible: false,
+    composing: false, images: new Map(), tocPrimaryColor: '#336699', mobileFocusedTableId: 'table', mobileTableSliceKey: region.key })
+  assert.ok(commands.some(cmd => cmd.kind === 'rect' && cmd.fill === 'rgba(51, 102, 153, 0.07)' && cmd.x > 300))
+})
+
+test('a modern leading inset extending past paper captures a table only, with no cell or neighboring page', () => {
+  const { layout, viewport, model } = wideTableFixture()
+  const windows = documentTableViewports(layout, { ...viewport, width: 600 }, false, new Map())
+  const view = projectDocumentTableViewports(layout, windows), header = view.tableFragments.find(item => item.repeatedHeader)
+  const regions = [...windows.values()], region = regions.find(item => item.key === documentTableTouchKey(header))
+  const point = { x: region.x + 1, y: header.y + 8 }
+  assert.ok(point.x < view.pages[header.page].x)
+  assert.equal(hitTestDocumentTableTouch(view, point), undefined)
+  assert.equal(documentTableTouchWindowAt(view, point, regions), region)
+  const fixture = touchFixture(model, view, regions)
+  assert.equal(fixture.tap(point).tableSelection.pageAffinity, header.page)
+  fixture.tap(point)
+  assert.equal(fixture.log.length, 1)
+})
+
+
+test('traditional table threshold counts the actual left offset and distinguishes a declared width from the grid', () => {
+  const viewport = { width: 300, height: 600, zoom: 100, scrollLeft: 0, scrollTop: 0 }
+  function regions(width, indent, declared, traditional = true) {
+    const block = tableBlock('offset', 1, 2), table = tableForBlock(block)
+    table.columnWidths = [width / 2, width / 2]
+    table.style.indent = indent
+    if (declared) table.style.width = width
+    const layout = layoutDocument(documentWith([block]), measurer)
+    return [...documentTableViewports(layout, viewport, traditional, new Map([['offset', 100]])).values()]
+  }
+  assert.equal(regions(260, 0, false).length, 0)
+  assert.equal(regions(260, 12, false)[0].maxScroll, 12)
+  assert.equal(regions(260, 12, false, false).length, 0)
+  assert.equal(regions(275, 0, false)[0].scrollLeft, 15)
+  assert.equal(regions(275, 0, true).length, 0)
+  assert.equal(regions(300, 0, true)[0].width, 280)
+  assert.equal(regions(300, 0, true)[0].scrollLeft, 20)
+  assert.equal(regions(300, 0, true, false)[0].width, 260)
+})
+
+test('a cell uses remaining width after the nested indent even when the unindented table would fit', () => {
+  const outer = tableBlock('outer', 1, 1), inner = tableBlock('nested', 1, 2)
+  tableForBlock(outer).columnWidths = [208]
+  tableForBlock(outer).rows[0].cells[0].blocks = [inner]
+  tableForBlock(inner).style.indent = 15
+  const layout = layoutDocument(documentWith([outer]), measurer)
+  const viewport = { width: 600, height: 400, zoom: 100, scrollLeft: 0, scrollTop: 0 }
+  for (const traditional of [true, false]) {
+    const windows = documentTableViewports(layout, viewport, traditional, new Map())
+    const [nested] = windows.values()
+    assert.equal(nested.tableId, 'nested')
+    assert.equal(nested.width, 185)
+    assert.equal(nested.maxScroll, 15)
+  }
+})
+
+
+test('scrollbar is reachable on the first move or press without selection and cancels on denied view', () => {
+  const { regions } = wideTableFixture(), region = { ...[...regions.values()][0], scrollLeft: 0 }
+  const bar = documentTableScrollbar(region, 1, false), writes = []
+  let allowed = true, captured, stopped = 0
+  const element = { setPointerCapture(id) { captured = id }, hasPointerCapture: id => id === captured,
+    releasePointerCapture() { captured = undefined } }
+  const controller = createDocumentTableScrollController({ enabled: () => true, element: () => element, scale: () => 1,
+    origin: () => ({ x: 0, y: 0 }), activeKey: () => undefined, regions: () => [region], point: event => event,
+    allowed: id => allowed && id === region.tableId, offset: (id, value) => writes.push([id, value]), draw() {} })
+  const event = { x: bar.thumb.x + 8, y: bar.thumb.y + 2, pointerId: 7, button: 0, preventDefault() {}, stopPropagation() { stopped++ } }
+  assert.equal(controller.command(), undefined)
+  assert.equal(controller.move({ ...event, y: bar.track.y - 2 }), false)
+  assert.equal(controller.command().width, 6)
+  assert.equal(controller.move(event), true)
+  assert.equal(controller.command().width, 8)
+  controller.leave()
+  assert.equal(controller.command(), undefined)
+  assert.equal(controller.down(event), true)
+  assert.equal(captured, 7)
+  assert.equal(stopped, 2)
+  allowed = false
+  controller.move({ ...event, x: event.x + 24 })
+  assert.equal(captured, undefined)
+  assert.equal(controller.dragging, false)
+  assert.equal(controller.down(event), false)
+  assert.equal(controller.wheel({ ...event, y: region.y + 5, deltaX: 24, deltaY: 0 }), false)
+  assert.deepEqual(writes, [])
+})
+
+
+test('a nested last-column request exposes the visible interval through both windows in one publication', () => {
+  const { layout, windows } = nestedWindows()
+  const fragment = layout.tableFragments.find(item => item.tableId === 'inner')
+  const before = windows([]), changes = documentTableColumnOffsets(fragment, before, 3, 3)
+  assert.deepEqual(changes.map(change => change.tableId), ['inner', 'outer'])
+  const after = windows(changes.map(change => [change.tableId, change.value]))
+  const projected = projectDocumentTableViewports(layout, after)
+  const last = projected.cells.find(cell => cell.tableId === 'inner' && cell.columnIndex === 3)
+  assert.equal(last.clip.width, 100)
+  assert.equal(hitTestDocumentTableTouch(projected, { x: last.x + 90, y: last.y + 10 }, documentTableTouchKey(fragment)).cell.cellId, last.cellId)
+  assert.deepEqual(documentTableColumnOffsets(fragment, after, 3, 3), [])
+  assert.equal(documentTableColumnOffsets(fragment, after, 0, 3, true), undefined)
+  assert.equal(documentTableColumnOffsets(fragment, after, 3, 4), undefined)
+  const back = documentTableColumnOffsets(fragment, after, 0, 0)
+  assert.equal(back[0].value, 0)
+  assert.equal([...before.values()].every(region => region.scrollLeft === 0), true)
+})
+
+
+test('drag edge follows a partially exposed inner table and stops on either limit or vertical exit', () => {
+  const { windows } = nestedWindows(), regions = windows([['outer', 130], ['inner', 80]])
+  const child = [...regions.values()].find(item => item.tableId === 'inner'), bounds = child.visible
+  assert.ok(bounds.width < child.width && bounds.width > 64)
+  const point = { x: bounds.x + bounds.width, y: bounds.y + bounds.height / 2 }
+  assert.equal(documentTableDragOffset(child, point, 1), 104)
+  assert.equal(documentTableDragOffset(child, { ...point, x: bounds.x }, 1), 56)
+  assert.equal(documentTableDragOffset(child, { ...point, y: bounds.y - 1 }, 1), undefined)
+  assert.equal(documentTableDragOffset({ ...child, scrollLeft: child.maxScroll }, point, 1), undefined)
+  assert.equal(documentTableDragOffset({ ...child, scrollLeft: 0 }, { ...point, x: bounds.x }, 1), undefined)
+  assert.equal(documentTableDragOffset({ ...child, visible: { ...bounds, width: 0 } }, point, 1), undefined)
+})
+
+
+test('overlapping same-depth tables use desktop last and mobile first skeleton order, retaining the drag owner', () => {
+  const first = tableBlock('back', 1, 1), second = tableBlock('front', 1, 1)
+  for (const [block, width] of [[first, 75], [second, 175]]) {
+    const table = tableForBlock(block)
+    table.columnWidths = [width]
+    table.style.positioning = { horizontal: { anchor: 'page', offset: 40 }, vertical: { anchor: 'page', offset: 30 },
+      distances: { left: 0, top: 0, right: 0, bottom: 0 }, allowOverlap: true }
+  }
+  const layout = layoutDocument(documentWith([first, second]), measurer), point = { x: 50, y: 40 }
+  assert.equal(hitTestDocumentTable(layout, point.x, point.y).fragment.tableId, 'front')
+  assert.equal(hitTestDocumentTable(layout, point.x, point.y, 'back').fragment.tableId, 'back')
+  assert.equal(hitTestDocumentTableTouch(layout, point).fragment.tableId, 'back')
+  const front = layout.tableFragments.find(item => item.tableId === 'front')
+  assert.equal(hitTestDocumentTableTouch(layout, point, documentTableTouchKey(front)).fragment.tableId, 'front')
+  const reversed = { ...layout, tableFragments: [...layout.tableFragments].reverse() }
+  assert.equal(hitTestDocumentTable(reversed, point.x, point.y).fragment.tableId, 'back')
+  assert.equal(hitTestDocumentTableTouch(reversed, point).fragment.tableId, 'front')
 })

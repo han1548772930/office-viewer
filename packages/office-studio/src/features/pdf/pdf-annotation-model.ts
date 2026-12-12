@@ -1,3 +1,4 @@
+import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from './pdf-content-object-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 import { PDF_BUILTIN_STAMPS } from './pdf-stamps.ts'
 
@@ -7,9 +8,25 @@ export type PdfAnnotationBounds = readonly [number, number, number, number]
 export type PdfAnnotationQuad = readonly [PdfPoint, PdfPoint, PdfPoint, PdfPoint]
 export type PdfAnnotationColor = readonly [number, number, number]
 
+export interface PdfAnnotationPaint {
+  readonly color?: PdfAnnotationColor
+  readonly inheritOpacity: boolean
+  readonly style: PdfDividerStrokeStyle
+}
+
+/** Editable frame before reflection and rotation. Native points are already projected. */
+export interface PdfAnnotationFrame {
+  readonly bounds: PdfAnnotationBounds
+  readonly angle: number
+  readonly flipX: boolean
+  readonly flipY: boolean
+}
+
 /** Annotation coordinates are relative to the visible page, with the origin at its top left. */
 export interface PdfAnnotationInput {
   kind: PdfAnnotationKind
+  paint?: PdfAnnotationPaint
+  frame?: PdfAnnotationFrame
   visible?: boolean
   locked?: boolean
   bounds: PdfAnnotationBounds
@@ -27,7 +44,9 @@ export interface PdfAnnotationInput {
   stampDate?: string
 }
 
-export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'reviewState' | 'stampName' | 'stampDate' | 'visible' | 'locked'>> {
+export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'reviewState' | 'stampName' | 'stampDate' | 'visible' | 'locked' | 'frame' | 'paint'>> {
+  readonly paint?: PdfAnnotationPaint
+  readonly frame?: PdfAnnotationFrame
   readonly visible?: boolean
   readonly locked?: boolean
   readonly readOnly?: boolean
@@ -132,7 +151,16 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     || reviewState !== undefined && (kind !== 'text' || !input.parentId || reviewState !== 'completed' && reviewState !== 'none')) {
     throw new TypeError('Invalid PDF annotation appearance or content.')
   }
-  const { bounds } = input
+  const { bounds, frame, paint } = input
+  if (paint !== undefined && (!paint || kind === 'text' || kind === 'stamp' || !paint.style
+    || paint.color !== undefined && !tuple(paint.color, 3) || typeof paint.inheritOpacity !== 'boolean')) {
+    throw new TypeError('Invalid PDF annotation stroke.')
+  }
+  if (frame !== undefined && (!frame || kind === 'text' || kind === 'stamp' || !tuple(frame.bounds, 4)
+    || frame.bounds[0] >= frame.bounds[2] || frame.bounds[1] >= frame.bounds[3] || !Number.isFinite(frame.angle)
+    || Math.abs(frame.angle) >= 360 || typeof frame.flipX !== 'boolean' || typeof frame.flipY !== 'boolean')) {
+    throw new TypeError('Invalid PDF annotation frame.')
+  }
   const sourceQuads = input.quads ?? (['highlight', 'underline', 'strikeout', 'squiggly'].includes(kind) ? [[
     [bounds[0], bounds[1]], [bounds[2], bounds[1]], [bounds[0], bounds[3]], [bounds[2], bounds[3]],
   ]] : [])
@@ -151,6 +179,10 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     || (kind === 'text' || kind === 'stamp' ? quads.length > 0 : !quads.length)) throw new TypeError('Invalid PDF annotation geometry.')
   return Object.freeze({
     kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, quads, strokes,
+    ...(paint && { paint: Object.freeze({ inheritOpacity: paint.inheritOpacity, style: normalizePdfDividerStyle(paint.style),
+      ...(paint.color && { color: Object.freeze([...paint.color]) as PdfAnnotationColor }) }) }),
+    ...(frame && { frame: Object.freeze({ bounds: Object.freeze([...frame.bounds]) as PdfAnnotationBounds,
+      angle: frame.angle, flipX: frame.flipX, flipY: frame.flipY }) }),
     ...(input.visible === undefined ? {} : { visible: input.visible }),
     ...(input.locked === undefined ? {} : { locked: input.locked }),
     color: Object.freeze([...color]) as PdfAnnotationColor, opacity, lineWidth, content, author,
@@ -166,16 +198,25 @@ export function rotateAnnotation(annotation: PdfAuthoredAnnotation, rotation: Pd
   const delta = (rotation - original + 360) % 360
   if (!delta) return value
   const transform = ([x, y]: PdfPoint): PdfPoint => delta === 90 ? [1 - y, x] : delta === 180 ? [1 - x, 1 - y] : [y, 1 - x]
-  const { bounds } = annotation
+  const { bounds, frame } = annotation
   const corners = [[bounds[0], bounds[1]], [bounds[2], bounds[1]], [bounds[0], bounds[3]], [bounds[2], bounds[3]]] as const
   const transformed = corners.map(transform)
   const xs = transformed.map(([x]) => x), ys = transformed.map(([, y]) => y)
   return {
     ...value,
+    ...(frame && { frame: rotatedFrame(frame, transform, delta) }),
     bounds: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
     quads: annotation.quads.map(quad => [transform(quad[0]), transform(quad[1]), transform(quad[2]), transform(quad[3])]),
     strokes: annotation.strokes.map(stroke => stroke.map(transform)),
   }
+}
+
+function rotatedFrame(frame: PdfAnnotationFrame, transform: (point: PdfPoint) => PdfPoint, delta: number): PdfAnnotationFrame {
+  const [l, t, r, b] = frame.bounds
+  const [x1, y1] = transform([l, t]), [x2, y2] = transform([r, b])
+  // Conjugating a reflection by a page quarter-turn exchanges the local axes.
+  return { angle: frame.angle, flipX: delta % 180 ? frame.flipY : frame.flipX, flipY: delta % 180 ? frame.flipX : frame.flipY,
+    bounds: [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)] }
 }
 
 export function annotationCost(annotation: PdfAnnotation): { points: number; text: number } {

@@ -17,7 +17,13 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }
-  const { unitId, pageId, objectId, tableTheme, pageIds, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel, preserveScroll } = value as PdfWorkbenchActionParams
+  const { unitId, pageId, objectId, annotationPlacement, tableTheme, pageIds, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel, preserveScroll } = value as PdfWorkbenchActionParams
+  if (annotationPlacement !== undefined) {
+    const { bounds, angle } = annotationPlacement ?? {}
+    if (!pageId || !objectId || setting !== undefined || !Array.isArray(bounds) || bounds.length !== 4
+      || ![...bounds].every(v => Number.isFinite(v) && v >= 0 && v <= 1) || bounds[2] <= bounds[0]
+      || bounds[3] <= bounds[1] || !Number.isFinite(angle)) throw new TypeError('Invalid PDF annotation placement.')
+  }
   if (pageId !== undefined && (typeof pageId !== 'string' || !pageId)
     || objectId !== undefined && (typeof objectId !== 'string' || !objectId.trim() || objectId.length > 256)
     || pageIds !== undefined && (!Array.isArray(pageIds) || !pageIds.length || pageIds.length > 4000
@@ -41,6 +47,8 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   }
   return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns, selectionStart, selectionEnd,
     ...(objectId === undefined ? {} : { objectId }),
+    ...(annotationPlacement && { annotationPlacement: Object.freeze({ angle: annotationPlacement.angle,
+      bounds: Object.freeze([...annotationPlacement.bounds] as const) }) }),
     ...(tableTheme === undefined ? {} : { tableTheme: normalizePdfTableTheme(tableTheme) }),
     ...(preserveScroll === undefined ? {} : { preserveScroll }),
     ...(openPanel === undefined ? {} : { openPanel }),

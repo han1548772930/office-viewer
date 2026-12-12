@@ -7,6 +7,7 @@ import { documentTextColor, findDocumentBlock, orderedSelection, sameTarget, sel
 import { caretRect, documentStoryCaretRect, type DocumentLayout, type LayoutStoryLine } from '../layout/document-layout'
 import { codeBlockData, tokenizeCode, type CodeToken, type CodeTokenKind, type DocumentCodeBlockData } from '../code-blocks/code-blocks.ts'
 import { documentTocHighlightLayout } from '../toc/document-toc-layout'
+import { documentTablePageBounds } from '../layout/document-table-interaction'
 import { appendDocumentTableCell } from './document-table-scene'
 import { documentTableGrid, expandDocumentTableRange } from '../model/document-table-grid'
 import { documentTableDisplayFragments } from '../layout/document-table-touch-slice'
@@ -241,17 +242,17 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       .sort((a, b) => a.layer - b.layer || b.item.width * b.item.height - a.item.width * a.item.height)
     for (const background of backgrounds) {
       if (!visible(background.item)) continue
-      if (background.kind === 'cell') appendDocumentTableCell(commands, background.item, rect(background.item), rect(layout.pages[pageIndex]!), scale,
+      if (background.kind === 'cell') appendDocumentTableCell(commands, background.item, rect(background.item), rect(documentTablePageBounds(layout.pages[pageIndex]!, background.item)), scale,
         background.item.clip ? rect(background.item.clip) : undefined, snapTableBorders)
       else appendDocumentContainerDecoration(commands, background.item, rect(background.item), background.item.clip
-        ? intersectRect(rect(layout.pages[pageIndex]!), rect(background.item.clip)) : rect(layout.pages[pageIndex]!), scale)
+        ? intersectRect(rect(documentTablePageBounds(layout.pages[pageIndex]!, background.item)), rect(background.item.clip)) : rect(layout.pages[pageIndex]!), scale)
     }
     for (const divider of content.dividers) {
       if (!visible(divider) || divider.height <= 0 || divider.width <= 0) continue
       const vertical = divider.vertical === true, width = (vertical ? divider.width : divider.height) * scale
       const length = (vertical ? divider.height : divider.width) * scale
       const color = documentTextColor(divider.color === 'auto' ? '#000000' : divider.color ?? '#b3bdca')
-      const clip = divider.clip ? intersectRect(rect(layout.pages[pageIndex]!), rect(divider.clip)) : rect(layout.pages[pageIndex]!)
+      const clip = divider.clip ? intersectRect(rect(documentTablePageBounds(layout.pages[pageIndex]!, divider)), rect(divider.clip)) : rect(layout.pages[pageIndex]!)
       const append = (from: number, to: number) => commands.push({ kind: 'line', x1: x(divider.x) + (vertical ? 0 : from),
         y1: y(divider.y) + (vertical ? from : 0), x2: x(divider.x) + (vertical ? 0 : to),
         y2: y(divider.y) + (vertical ? to : 0), color, width, clip })
@@ -269,7 +270,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     for (const image of content.images.map(projectedImage).filter(image => image.wrappingStyle !== 'inFrontOfText').sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))) {
       if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
     const source = options.images.get(image.src)
-    const clip = image.clip ? intersectRect(rect(layout.pages[pageIndex]!), rect(image.clip)) : rect(layout.pages[pageIndex]!)
+    const clip = image.clip ? intersectRect(rect(documentTablePageBounds(layout.pages[pageIndex]!, image)), rect(image.clip)) : rect(layout.pages[pageIndex]!)
     if (appendOle(image, clip)) continue
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
     else {
@@ -323,7 +324,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const visibleCode = new Map<string, { data: DocumentCodeBlockData; tokens: CodeToken[] } | undefined>()
   for (const line of visibleLines) {
     if (!visibleTextLine(line) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
-    const clip = line.clip ? intersectRect(rect(layout.pages[line.page]!), rect(line.clip)) : rect(layout.pages[line.page]!)
+    const clip = line.clip ? intersectRect(rect(documentTablePageBounds(layout.pages[line.page]!, line)), rect(line.clip)) : rect(layout.pages[line.page]!)
     if (clip.width <= 0 || clip.height <= 0) continue
     if (editor?.revisionMarkers && documentRevisionOnLine(editor.revisionMarkers, line.target.cellBlockId ?? line.target.blockId, line.start, line.end)) {
       const markX = Math.max(clip.x + 2, x(line.x) - Math.max(3, 5 * scale))
@@ -351,7 +352,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
     if (line.codeBlock?.containerId && line.codeBlock.showLineNumbers && line.codeBlock.numberVisible) commands.push({ kind: 'text',
       x: x((line.codeBlock.gutterX ?? line.x) - 10), y: y(line.baseline), text: String(line.codeBlock.lineNumber), font: `${10 * scale}px Consolas, monospace`, color: '#8a96a5', align: 'right', baseline: 'alphabetic',
-      clip: line.codeBlock.gutterClip ? intersectRect(rect(layout.pages[line.page]!), rect(line.codeBlock.gutterClip)) : clip })
+      clip: line.codeBlock.gutterClip ? intersectRect(rect(documentTablePageBounds(layout.pages[line.page]!, line)), rect(line.codeBlock.gutterClip)) : clip })
     if (line.marker) {
       const font = line.markerStyle?.font.replace(/([\d.]+)px/, (_whole, fontSize: string) => `${Number(fontSize) * scale}px`) ?? `${14 * scale}px Arial`
       commands.push({ kind: 'text', x: x(line.markerStyle?.x ?? line.x - 6), y: y(line.baseline), text: line.marker, font,
@@ -416,7 +417,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
     const source = options.images.get(image.src), page = layout.pages[image.page]
     if (!page) continue
-    const clip = image.clip ? intersectRect(rect(page), rect(image.clip)) : rect(page)
+    const clip = image.clip ? intersectRect(rect(documentTablePageBounds(page, image)), rect(image.clip)) : rect(page)
     if (appendOle(image, clip)) continue
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
     else commands.push({ kind: 'rect', ...rect(image), fill: interaction?.placeholderBackground ?? '#f1f4f8', stroke: interaction?.placeholderBorder ?? '#ccd5e0', clip })
@@ -473,7 +474,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const mobileKey = editor?.mobileFocusedTableId === structuralView.tableId ? editor.mobileTableSliceKey : undefined
     for (const fragment of documentTableDisplayFragments(selectionLayout.tableFragments ?? [], mobileKey, structuralView)) {
       if (fragment.tableId !== structuralView.tableId || !visiblePages.has(fragment.page) || !visible(fragment)) continue
-      const bounds = intersectRect(windowRect, layout.pages[fragment.page]!)
+      const bounds = intersectRect(windowRect, documentTablePageBounds(layout.pages[fragment.page]!, fragment))
       const frame = documentTableSelectionFrame(fragment, structuralView, bounds)
       if (!frame) continue
       commands.push({ kind: 'rect', ...rect(frame.bounds), fill: `rgba(${primary}, 0.07)`, stroke: primaryColor, strokeWidth: 1, pixelSnap: true })

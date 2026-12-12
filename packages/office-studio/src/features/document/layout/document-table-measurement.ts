@@ -4,7 +4,7 @@ import { documentTableCellTarget, documentTableGrid, type DocumentTableGridCell 
 import { documentTableCellBorders, documentTableCellFill, documentTableCellMargin,
   documentTableRowProperties, DOCUMENT_TABLE_MIN_ROW_HEIGHT } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
-import type { DocumentTextLayoutDisplay, LayoutCell, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect, LayoutTableRowMetric } from './document-layout-types'
+import type { DocumentTextLayoutDisplay, LayoutCell, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect, LayoutTableRowMetric, LayoutFlowLocation } from './document-layout-types'
 import { measureDocumentTableColumnSteps } from './document-table-intrinsic-widths'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
@@ -26,7 +26,10 @@ export const documentTableSoftKeep = (interval: TableVerticalInterval): boolean 
 export const documentTableActiveKeep = (interval: TableVerticalInterval, start: number): boolean => interval.kind === 'row'
   || interval.kind === 'paragraph' && (interval.firstLineEnd === undefined
     ? interval.start >= start - 1e-6 : interval.firstLineEnd > start + 1e-6)
-export interface MeasuredDocumentTable extends LayoutRect {
+export interface MeasuredDocumentTable extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** A declared table width survives measurement separately from grid widths. */
+  explicitTableWidth?: boolean
+  nestedViewportWidth?: number
   tableId: string; depth: number; columnWidths: number[]; rows: LayoutTableRowMetric[]
   clip?: LayoutRect
   continuedBefore?: boolean
@@ -48,6 +51,14 @@ export function documentTableVisibleContent(item: LayoutLine | LayoutImage): Lay
     return intersectTableRect({ ...item.clip, y: item.y, height: item.height }, item.clip)
   }
   return item.clip ? intersectTableRect(item, item.clip) : item
+}
+
+/** Pagination must keep the vertical band of horizontal overflow content.
+ * The original clip remains in place for unscrolled output and printing. */
+export function documentTablePaginationContent(item: LayoutLine | LayoutImage): LayoutRect {
+  const inner = item.tableInnerClip
+  if (!inner || !item.clip) return documentTableVisibleContent(item)
+  return documentTableVisibleContent({ ...item, clip: { ...item.clip, x: item.x + inner.left, width: inner.width } })
 }
 
 function translatedClipped<T extends LayoutRect & { clip?: LayoutRect }>(item: T, dx: number, dy: number, parent: LayoutRect): T {
@@ -118,6 +129,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     rowHeights: heights, rowStarts: starts, headerRowCount,
     headerHeight: starts[headerRowCount]!, lines: [], cells: [], images: [], dividers: [], tables: [], containers: [], indivisible: [] }
   result.tables.push({ tableId: block.id, depth, x: 0, y: 0, width: result.width, height: result.height, continuedBefore: consumed > 0,
+    ...(table.style?.width != null ? { explicitTableWidth: true } : {}),
     columnWidths: widths, rows: table.rows.map((row, index) => ({ row: index, id: row.id, y: starts[index]!, height: heights[index]!, contentHeight: heights[index]! })) })
   for (const [index, content] of contents.entries()) {
     const owner = content.owner, margin = documentTableCellMargin(table, owner.cell)
@@ -150,7 +162,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
   }
   for (const item of [...result.lines, ...result.images]) {
-    const visible = documentTableVisibleContent(item)
+    const visible = documentTablePaginationContent(item)
     if (visible.width > 0 && visible.height > EPSILON) result.indivisible.push({ start: visible.y, end: visible.y + visible.height, kind: 'glyphs' in item ? 'line' : 'image' })
   }
   properties.forEach((row, index) => { if (!row.allowSplit) result.indivisible.push({ start: starts[index]!, end: starts[index + 1]!, kind: 'row' }) })

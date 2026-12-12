@@ -275,3 +275,39 @@ test('range picking rejects foreign sessions, hidden sheets and unavailable dest
   assert.equal(f.ui.pickRange(f.ui.rangeCanvas.value.owner, { startRow: -1, endRow: 6, startColumn: 3, endColumn: 7 }), false)
   assert.equal(f.ui.open.value, true); f.ui.cancel(request.id); assert.equal(await pending, false)
 })
+
+test('nested selector owns a separate draft and rejects old drags after returning to the same tab', async t => {
+  const f = fixture(t, { picking: true }), pending = f.execute(), request = await session(f)
+  const draft = { ...request.draft, positionType: 'existing', positionReference: '' }
+  assert.ok(f.ui.openRangeDialog(request.id, 'positionReference', draft))
+  const dialog = f.ui.rangeDialog.value, old = f.ui.rangeCanvas.value
+  assert.ok(f.ui.displayPickSheet(ids.host))
+  f.ui.updateRangeDialog(dialog.id, 'B10')
+  assert.ok(f.ui.displayPickSheet(ids.source))
+  assert.equal(dialog.text, "'Reports'!B10")
+  const point = { startRow: 2, endRow: 2, startColumn: 3, endColumn: 3 }
+  assert.equal(old.canSelect(point), false)
+  old.onPreview(point)
+  assert.equal(dialog.text, "'Reports'!B10")
+  assert.equal(request.draft.positionReference, '')
+  assert.equal(await f.ui.confirm(request.id, draft), false)
+  assert.ok(f.ui.finishRangeDialog(dialog.id))
+  assert.equal(request.draft.positionReference, '')
+  assert.ok(f.ui.openRangeDialog(request.id, 'positionReference', draft))
+  const next = f.ui.rangeDialog.value
+  assert.equal(f.ui.finishRangeDialog(dialog.id, true), false)
+  next.composing = true
+  assert.equal(f.ui.displayPickSheet(ids.host), false)
+  assert.equal(f.ui.finishRangeDialog(next.id, true), false)
+  next.composing = false
+  assert.ok(f.ui.displayPickSheet(ids.host))
+  f.ui.updateRangeDialog(next.id, 'B10,C11')
+  assert.equal(f.ui.finishRangeDialog(next.id, true), false)
+  assert.ok(next.error)
+  f.ui.updateRangeDialog(next.id, 'B10')
+  assert.ok(f.ui.finishRangeDialog(next.id, true))
+  assert.equal(request.draft.positionReference, "'Reports'!B10")
+  assert.equal(f.studio.editor.history.units[ids.unit].undo.length, 0)
+  assert.ok(await f.ui.confirm(request.id, request.draft)); assert.ok(await pending)
+  assert.equal(f.studio.editor.history.units[ids.unit].undo.length, 2)
+})

@@ -7,7 +7,7 @@ import type { WorkbookRevisionAction, WorkbookRevisionCell, WorkbookRevisionRow 
 const props = defineProps<{ open: boolean; rows: readonly WorkbookRevisionRow[]; error?: string }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]; closed: []
-  locate: [row: WorkbookRevisionRow]; review: [row: WorkbookRevisionRow, action: WorkbookRevisionAction]
+  locate: [row: WorkbookRevisionRow, side: 'destination' | 'source']; review: [row: WorkbookRevisionRow, action: WorkbookRevisionAction]
 }>()
 const { token } = theme.useToken()
 const pageSize = 24
@@ -47,8 +47,11 @@ function revisionDescription(row: WorkbookRevisionRow): string {
           <ArrowRight :size="14" aria-hidden="true" /><span>{{ row.cellMove ? [row.sheetName, row.address].filter(Boolean).join(' · ') : row.sheetRename?.currentName ?? cellText(row.after) }}</span>
         </Flex>
         <Flex wrap="wrap" gap="small" align="center">
-          <Button v-if="row.canLocate" size="small" @click="emit('locate', row)">
-            <template #icon><LocateFixed :size="14" /></template>定位
+          <Button v-if="row.canLocateSource" size="small" @click="emit('locate', row, 'source')">
+            <template #icon><LocateFixed :size="14" /></template>定位来源
+          </Button>
+          <Button v-if="row.canLocate" size="small" @click="emit('locate', row, 'destination')">
+            <template #icon><LocateFixed :size="14" /></template>{{ row.cellMove ? '定位目标' : '定位' }}
           </Button>
           <span v-if="row.reviewed" class="revision-details">{{ row.reviewed === 'accept' ? '已审阅' : '已拒绝' }}</span>
           <Button v-if="row.canAccept" size="small" @click="emit('review', row, 'accept')">

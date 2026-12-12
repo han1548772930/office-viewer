@@ -1,10 +1,11 @@
+import { transformPdfAnnotation } from '../features/pdf/pdf-annotation-transform.ts'
 import type { FPdfPage } from './pdf-facade.ts'
 import { pdfElementPageSize, projectedPdfElementBounds, type PdfPageElementPlacement, type PdfElementTransformInput, type PdfElementTransform } from './pdf-structured-content.ts'
 import { pdfDefaultAnnotationAppearance, normalizeAnnotation, type PdfAnnotation, type PdfAnnotationInput,
   type PdfAnnotationColor, type PdfAnnotationQuad, type PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
-import { pdfDividerStrokeColor } from '../features/pdf/pdf-content-object-model.ts'
+import { normalizePdfDividerStyle, pdfDividerStrokeColor, type PdfDividerStrokeStyle } from '../features/pdf/pdf-content-object-model.ts'
 
-export interface PdfAnnotationStroke { color?: string | PdfAnnotationColor; width?: number; opacity?: number }
+export interface PdfAnnotationStroke extends Partial<PdfDividerStrokeStyle> { color?: string | PdfAnnotationColor; width?: number }
 export interface PdfAnnotationStyle {
   fill?: { color: string | PdfAnnotationColor } | null
   stroke?: PdfAnnotationStroke | null
@@ -37,17 +38,25 @@ function appearance(kind: PdfAnnotation['kind'], style: PdfAnnotationStyle): Par
   if (fill && kind === 'ink') throw new TypeError('PDF ink does not support fill.')
   if (fill !== undefined) patch.color = fill === null ? defaults.color : pdfDividerStrokeColor(fill.color)
   if (stroke === null) {
+    patch.paint = undefined
     patch.lineWidth = defaults.lineWidth
-    if (fill === undefined) patch.color = defaults.color
-  } else if (stroke) {
+    if (kind === 'ink') { patch.color = defaults.color; patch.opacity = defaults.opacity }
+  } else if (stroke !== undefined) {
+    if (!stroke || typeof stroke !== 'object' || Array.isArray(stroke) || Object.keys(stroke).some(key =>
+      !['color', 'width', 'opacity', 'dash', 'dashPhase', 'lineCap', 'lineJoin', 'miterLimit'].includes(key))) {
+      throw new TypeError('Invalid PDF annotation stroke.')
+    }
     if (stroke.width !== undefined) patch.lineWidth = stroke.width
-    if (stroke.color !== undefined) {
-      const color = pdfDividerStrokeColor(stroke.color)
-      if (fill && patch.color?.some((v, i) => v !== color[i])) throw new TypeError('PDF annotation requires a single paint color.')
-      patch.color = color
+    const color = stroke.color === undefined ? undefined : pdfDividerStrokeColor(stroke.color)
+    if (kind === 'ink' || kind === 'text' || kind === 'stamp') {
+      if (color) patch.color = color
+    }
+    if (kind !== 'text' && kind !== 'stamp') {
+      patch.paint = { ...(kind !== 'ink' && color ? { color } : {}), inheritOpacity: kind === 'ink' || stroke.opacity === undefined,
+        style: normalizePdfDividerStyle({ lineCap: 'round', lineJoin: 'round', ...stroke }) }
     }
   }
-  const opacity = style.opacity === undefined ? stroke?.opacity : style.opacity
+  const opacity = style.opacity === undefined && kind === 'ink' ? stroke?.opacity : style.opacity
   if (opacity !== undefined) {
     if (opacity !== null && (!Number.isFinite(opacity) || opacity < 0 || opacity > 1)) throw new RangeError('Invalid PDF annotation opacity.')
     patch.opacity = opacity ?? defaults.opacity
@@ -55,11 +64,18 @@ function appearance(kind: PdfAnnotation['kind'], style: PdfAnnotationStyle): Par
   return patch
 }
 
+function publicStroke(item: PdfAnnotation): PdfAnnotationStroke {
+  const paint = item.paint, color = item.kind === 'ink' ? item.color : paint?.color
+  const { opacity, ...style } = paint?.style ?? {}
+  return { ...style, width: item.lineWidth, ...(color && { color: colorHex(color) }),
+    ...(item.kind === 'ink' ? { opacity: item.opacity } : paint && !paint.inheritOpacity ? { opacity } : {}) }
+}
+
 /** Point-based public geometry is converted once to the displayed-page fractions used by the writer. */
 export function insertPdfAnnotation(page: FPdfPage, options: PdfAnnotationInsertOptions): FPdfAnnotation {
   const kind = options.annotationType
   if (!['highlight', 'underline', 'strikeout', 'squiggly', 'ink'].includes(kind)) throw new RangeError('Unsupported PDF annotation type.')
-  if (options.rotation !== undefined && options.rotation !== 0) throw new RangeError('PDF annotation rotation requires explicit point geometry.')
+  if (options.rotation !== undefined && !Number.isFinite(options.rotation)) throw new RangeError('Invalid PDF annotation rotation.')
   const bounds = projectedPdfElementBounds(page, { ...options, width: options.width ?? 144, height: options.height ?? 36 }, 36)
   const [width, height] = pdfElementPageSize(page)
   const relative = (point: PdfPoint): PdfPoint => {
@@ -84,6 +100,10 @@ export function insertPdfAnnotation(page: FPdfPage, options: PdfAnnotationInsert
     }
     input = { kind, bounds, quads: quadPoints?.length ? quadPoints.map(quad => projectQuad(quad, relative)) : undefined,
       ...appearance(kind, { fill: color === undefined ? undefined : { color }, stroke, opacity }) }
+  }
+  if (options.rotation) {
+    const frame = { bounds, angle: options.rotation % 360, flipX: false, flipY: false }
+    input = { ...input, ...transformPdfAnnotation(normalizeAnnotation(input), frame, [width, height]) }
   }
   const id = page.addAnnotation(input, { id: options.id, index: options.index })
   if (!id) throw new Error('PDF annotation insertion was not accepted.')
@@ -112,14 +132,16 @@ export class FPdfAnnotation {
   }
   getAnnotationType(): PdfAnnotation['kind'] { return this.getData().kind }
   getTransform(): PdfElementTransform {
-    const [left, top, right, bottom] = this.getData().bounds, [w, h] = pdfElementPageSize(this.page)
-    return { left: left * w, top: top * h, width: (right - left) * w, height: (bottom - top) * h, rotation: 0, flipX: false, flipY: false }
+    const item = this.getData(), frame = item.frame
+    const [left, top, right, bottom] = frame?.bounds ?? item.bounds, [w, h] = pdfElementPageSize(this.page)
+    return { left: left * w, top: top * h, width: (right - left) * w, height: (bottom - top) * h,
+      rotation: frame?.angle ?? 0, flipX: frame?.flipX ?? false, flipY: frame?.flipY ?? false }
   }
   getMarkup(): Readonly<PdfAnnotationMarkup> | null {
     const item = this.getData()
     if (!item.quads.length) return null
     const [w, h] = pdfElementPageSize(this.page)
-    return { color: colorHex(item.color), opacity: item.opacity, stroke: { width: item.lineWidth },
+    return { color: colorHex(item.color), opacity: item.opacity, stroke: publicStroke(item),
       quadPoints: item.quads.map(quad => projectQuad(quad, ([x, y]) => [x * w, y * h])) }
   }
   getInk(): Readonly<PdfAnnotationInk> | null {
@@ -127,12 +149,12 @@ export class FPdfAnnotation {
     if (item.kind !== 'ink') return null
     const [w, h] = pdfElementPageSize(this.page)
     return { paths: item.strokes.map(path => path.map(([x, y]): PdfPoint => [x * w, y * h])),
-      stroke: { color: colorHex(item.color), width: item.lineWidth, opacity: item.opacity } }
+      stroke: publicStroke(item) }
   }
   getStyle(): Readonly<PdfAnnotationStyle> {
     const item = this.getData(), color = colorHex(item.color)
     return { ...(item.kind !== 'ink' && { fill: { color } }), opacity: item.opacity,
-      stroke: { width: item.lineWidth, ...(item.kind === 'ink' && { color }) } }
+      stroke: publicStroke(item) }
   }
   setStyle(style: PdfAnnotationStyle): this {
     const current = this.getData()
@@ -142,17 +164,12 @@ export class FPdfAnnotation {
   setSize(width: number, height: number): this { return this.setTransform({ ...this.getTransform(), width, height }) }
   setRotation(rotation: number): this { return this.setTransform({ ...this.getTransform(), rotation }) }
   setTransform(transform: PdfElementTransformInput): this {
-    const current = this.getData(), [l, t, r, b] = current.bounds
+    const current = this.getData()
     const { left, top, width, height, rotation, flipX = false, flipY = false } = transform
-    if (![left, top, width, height, rotation].every(Number.isFinite) || rotation % 360 !== 0 || flipX !== false || flipY !== false) {
-      throw new RangeError('PDF annotation rotation and reflection require explicit point geometry.')
-    }
+    if (!Number.isFinite(rotation)) throw new RangeError('Invalid PDF annotation rotation.')
     const bounds = projectedPdfElementBounds(this.page, { left, top, width, height }, 36)
-    if (bounds.every((value, index) => value === current.bounds[index])) return this
-    const project = ([x, y]: PdfPoint): PdfPoint => [bounds[0] + (x - l) / (r - l) * (bounds[2] - bounds[0]),
-      bounds[1] + (y - t) / (b - t) * (bounds[3] - bounds[1])]
-    return this.change(current, { bounds, quads: current.quads.map(quad => projectQuad(quad, project)),
-      strokes: current.strokes.map(path => path.map(project)) })
+    const patch = transformPdfAnnotation(current, { bounds, angle: rotation % 360 || 0, flipX, flipY }, pdfElementPageSize(this.page))
+    return this.change(current, patch)
   }
   private change(current: PdfAnnotation, patch: Partial<PdfAnnotationInput>): this {
     const next = normalizeAnnotation({ ...current, ...patch })

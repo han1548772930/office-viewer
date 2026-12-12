@@ -3964,3 +3964,57 @@ test('annotation ordering survives a native round trip with a later insertion be
   await saveAndReopenPdf(page, viewport)
   await expect.poll(order).toEqual(['layer-new', 'layer-last', 'layer-first'])
 })
+
+
+test('markup panel transforms survive native save, reopen and a second edit', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.getPageByIndex(0)!.insertAnnotation({ id: 'rotating-mark', annotationType: 'highlight', left: 64, top: 64, width: 60, height: 20 })
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: pdf.getId(), value: 'open' })
+  })
+  const button = page.locator('[data-pdf-annotation-id="rotating-mark"]').getByRole('button', { name: '批注旋转与翻转' })
+  await button.click()
+  await page.getByRole('menuitem', { name: '向右旋转 90°' }).click()
+  const transform = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!
+    .getElementById('rotating-mark')!.getTransform())
+  await expect.poll(async () => (await transform()).rotation).toBe(90)
+  await button.click()
+  await page.getByRole('menuitem', { name: '水平翻转' }).click()
+  await expect.poll(async () => (await transform()).flipX).toBe(true)
+  await saveAndReopenPdf(page, viewport)
+  const restored = await transform()
+  expect(restored).toMatchObject({ rotation: 90, flipX: true, flipY: false })
+  expect(restored.width).toBeCloseTo(60)
+  expect(restored.height).toBeCloseTo(20)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    officeAPI.getActivePdf()!.getPageByIndex(0)!.getElementById('rotating-mark')!.setRotation(0)
+  })
+  await saveAndReopenPdf(page, viewport)
+  expect(await transform()).toMatchObject({ rotation: 0, flipX: true })
+})
+
+
+test('the annotation style dialog edits an independent dashed outline without changing the fill', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.getPageByIndex(0)!.insertAnnotation({ id: 'outline', annotationType: 'highlight', markup: { color: '#ffff00', opacity: .4 } })
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: pdf.getId(), value: 'open' })
+  })
+  await page.locator('[data-pdf-annotation-id="outline"]').getByRole('button', { name: '编辑批注' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑高亮' })
+  await dialog.getByRole('checkbox', { name: '自定义描边' }).check()
+  await dialog.getByRole('checkbox', { name: '沿用批注不透明度' }).uncheck()
+  await dialog.getByRole('spinbutton', { name: '描边不透明度' }).fill('75')
+  await dialog.getByRole('textbox', { name: '虚线长度' }).fill('4 2')
+  await dialog.getByRole('button', { name: '应用' }).click()
+  await expect(dialog).toBeHidden()
+  await saveAndReopenPdf(page, viewport)
+  const restored = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!
+    .getAnnotationElements().find(mark => mark.getId() === 'outline')!.getStyle())
+  expect(restored).toMatchObject({ fill: { color: '#ffff00' }, stroke: { opacity: .75, dash: [4, 2] } })
+  expect(restored.opacity).toBeCloseTo(.4)
+})

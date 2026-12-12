@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 use crate::navigation::link_write;
+use crate::PdfDividerStrokeStyle;
 
 use super::stamp;
 
@@ -24,6 +25,8 @@ const MAX_TOTAL_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_COPY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AP_BYTES: usize = 12 * 1024 * 1024;
 const MAX_LINE_WIDTH: f64 = 72.0;
+// The editor's two CSS pixels at 100% become a fixed physical distance in a PDF AP.
+const WAVE_AMPLITUDE_PT: f64 = 2.0 * 72.0 / 96.0;
 
 type Point = [f64; 2];
 type Quad = [Point; 4];
@@ -94,12 +97,146 @@ impl PdfAnnotationReviewState {
     }
 }
 
+/// Optional stroke independent of the markup fill. All lengths are physical points.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PdfAnnotationPaint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    pub inherit_opacity: bool,
+    pub style: PdfDividerStrokeStyle,
+}
+
+impl PdfAnnotationPaint {
+    fn validate(&self, kind: PdfAnnotationKind) -> Result<(), PdfError> {
+        if !(kind.is_text_markup() || kind == PdfAnnotationKind::Ink)
+            || self.color.is_some_and(|rgb| !rgb.iter().all(|component| (0.0..=1.0).contains(component)))
+        {
+            return Err(PdfError::Invalid("Invalid PDF annotation stroke"));
+        }
+        self.style.validate()
+    }
+
+    fn read(document: &Document, owner: &Dictionary, kind: PdfAnnotationKind) -> Option<Self> {
+        let dict = owner.get_deref(b"OfficeViewerAnnotationStroke", document).ok()?.as_dict().ok()?;
+        let color = match array(document, dict, b"Color") {
+            Some([r, g, b]) => Some([number(document, r)?, number(document, g)?, number(document, b)?]),
+            None => None,
+            _ => return None,
+        };
+        let paint = Self {
+            color,
+            inherit_opacity: dict.get(b"InheritOpacity").ok()?.as_bool().ok()?,
+            style: PdfDividerStrokeStyle::read(document, dict).ok()??,
+        };
+        paint.validate(kind).ok()?;
+        Some(paint)
+    }
+
+    // ISO 32000-1, Tables 164 and 166. An explicit BS takes precedence over Border,
+    // even when it specifies a solid line. Do not infer an outline on filled highlights.
+    fn native_dash(document: &Document, owner: &Dictionary, frame: PageFrame, kind: PdfAnnotationKind) -> Option<Self> {
+        if !matches!(kind, PdfAnnotationKind::Ink | PdfAnnotationKind::Underline
+            | PdfAnnotationKind::Strikeout | PdfAnnotationKind::Squiggly) {
+            return None;
+        }
+        let lengths = if owner.has(b"BS") {
+            let border = owner.get_deref(b"BS", document).ok()?.as_dict().ok()?;
+            if border.get_deref(b"S", document).ok()?.as_name().ok()? != b"D" {
+                return None;
+            }
+            array(document, border, b"D")?
+        } else {
+            let legacy = array(document, owner, b"Border")?.get(3)?;
+            document.dereference(legacy).ok()?.1.as_array().ok()?.as_slice()
+        };
+        if lengths.is_empty() || lengths.len() > 32 {
+            return None;
+        }
+        let dash = lengths.iter().map(|entry| Some(number(document, entry)? * frame.user_unit))
+            .collect::<Option<Vec<_>>>()?;
+        let paint = Self {
+            color: None,
+            inherit_opacity: true,
+            style: PdfDividerStrokeStyle { dash, ..Default::default() },
+        };
+        paint.validate(kind).ok()?;
+        Some(paint)
+    }
+
+    fn write(&self, owner: &mut Dictionary, frame: PageFrame, width: f64) {
+        let mut data = dictionary! { "DividerStyle" => self.style.metadata(), "InheritOpacity" => self.inherit_opacity };
+        if let Some(rgb) = self.color {
+            data.set("Color", rgb.into_iter().map(Object::Real).collect::<Vec<_>>());
+        }
+        owner.set("OfficeViewerAnnotationStroke", data);
+        if !self.style.dash.is_empty() {
+            let dash = self.style.dash.iter().map(|n| Object::Real(n / frame.user_unit)).collect::<Vec<_>>();
+            owner.set("BS", dictionary! { "Type" => "Border", "W" => width, "S" => "D", "D" => dash });
+        }
+    }
+}
+
+/// Original editing frame in displayed-page fractions. The PDF's standard point
+/// arrays remain the source of the appearance, even without this metadata.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PdfAnnotationFrame {
+    pub bounds: [f64; 4],
+    pub angle: f64,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+impl PdfAnnotationFrame {
+    fn valid(self, kind: PdfAnnotationKind) -> bool {
+        (kind.is_text_markup() || kind == PdfAnnotationKind::Ink)
+            && valid_bounds(self.bounds)
+            && self.angle.abs() < 360.0
+    }
+
+    fn read(document: &Document, dict: &Dictionary, frame: PageFrame, kind: PdfAnnotationKind) -> Option<Self> {
+        let metadata = dict.get_deref(b"OfficeViewerAnnotationFrame", document).ok()?.as_dict().ok()?;
+        let raw = page_tree::box_coordinates(document, metadata.get(b"Box").ok()?).ok()?;
+        let rotation = scalar(document, metadata, b"Rotation")?;
+        if ![0.0, 90.0, 180.0, 270.0].contains(&rotation) {
+            return None;
+        }
+        let mut value = Self {
+            bounds: frame.screen_bounds(raw)?,
+            angle: scalar(document, metadata, b"Angle")?,
+            flip_x: metadata.get(b"FlipX").ok()?.as_bool().ok()?,
+            flip_y: metadata.get(b"FlipY").ok()?.as_bool().ok()?,
+        };
+        if (frame.rotation - rotation as i32) % 180 != 0 {
+            mem::swap(&mut value.flip_x, &mut value.flip_y);
+        }
+        value.valid(kind).then_some(value)
+    }
+
+    fn write(self, dict: &mut Dictionary, frame: PageFrame) {
+        let [l, t, r, b] = self.bounds;
+        let raw = point_bounds(frame.user([l, t]), frame.user([r, b]));
+        dict.set("OfficeViewerAnnotationFrame", dictionary! {
+            "Box" => raw.into_iter().map(Object::Real).collect::<Vec<_>>(),
+            "Angle" => self.angle,
+            "Rotation" => frame.rotation,
+            "FlipX" => self.flip_x,
+            "FlipY" => self.flip_y,
+        });
+    }
+}
+
 /// Native annotation geometry in the displayed, cropped page frame.
 /// Quad vertices retain the text's writing axis in TL/TR/BL/BR order.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PdfNativeAnnotation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paint: Option<PdfAnnotationPaint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<PdfAnnotationFrame>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,6 +271,10 @@ pub struct PdfNativeAnnotation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PdfAnnotationSpec {
+    #[serde(default)]
+    pub paint: Option<PdfAnnotationPaint>,
+    #[serde(default)]
+    pub frame: Option<PdfAnnotationFrame>,
     #[serde(default)]
     pub visible: Option<bool>,
     #[serde(default)]
@@ -584,6 +725,9 @@ pub(crate) fn read_annotations(
             let parent_ordinal =
                 ref_id(document, annotation, b"IRT").and_then(|id| refs.get(&id).copied());
             output.push(PdfNativeAnnotation {
+                paint: PdfAnnotationPaint::read(document, annotation, kind)
+                    .or_else(|| PdfAnnotationPaint::native_dash(document, annotation, frame, kind)),
+                frame: PdfAnnotationFrame::read(document, annotation, frame, kind),
                 visible: (flags & HIDDEN != 0).then_some(false),
                 locked: (flags & LOCKED != 0).then_some(true),
                 read_only: (flags & (READ_ONLY | LOCKED_CONTENTS) != 0).then_some(true),
@@ -658,7 +802,11 @@ fn annotation_geometry(
     spec: &PdfAnnotationSpec,
     remaining_points: &mut usize,
 ) -> Result<NativeGeometry, PdfError> {
+    if let Some(paint) = &spec.paint {
+        paint.validate(spec.kind)?;
+    }
     if !valid_bounds(spec.bounds)
+        || spec.frame.is_some_and(|placement| !placement.valid(spec.kind))
         || !spec.color.iter().all(|value| (0.0..=1.0).contains(value))
         || !(0.0..=1.0).contains(&spec.opacity)
         || !(0.0..=MAX_LINE_WIDTH).contains(&spec.line_width)
@@ -740,10 +888,11 @@ fn annotation_geometry(
         if !valid_pdf_point(*point) {
             return Err(PdfError::Invalid("Invalid PDF annotation user coordinates"));
         }
-        let margin = if spec.kind == PdfAnnotationKind::Ink {
-            line_width / 2.0
-        } else {
-            0.0
+        let margin = match spec.kind {
+            PdfAnnotationKind::Squiggly => WAVE_AMPLITUDE_PT / frame.user_unit + line_width / 2.0,
+            PdfAnnotationKind::Ink | PdfAnnotationKind::Underline | PdfAnnotationKind::Strikeout => line_width / 2.0,
+            PdfAnnotationKind::Highlight if spec.paint.is_some() => line_width / 2.0,
+            _ => 0.0,
         };
         rect[0] = rect[0].min(point[0] - margin);
         rect[1] = rect[1].min(point[1] - margin);
@@ -811,11 +960,14 @@ impl Appearance {
 fn appearance(
     spec: &PdfAnnotationSpec,
     geometry: &NativeGeometry,
+    user_unit: f64,
     budget: &mut usize,
 ) -> Result<Stream, PdfError> {
     let [red, green, blue] = spec.color;
+    let stroke_opacity = spec.paint.as_ref().filter(|p| !p.inherit_opacity)
+        .map_or(spec.opacity, |p| p.style.opacity);
     let mut state =
-        dictionary! { "Type" => "ExtGState", "CA" => spec.opacity, "ca" => spec.opacity };
+        dictionary! { "Type" => "ExtGState", "CA" => stroke_opacity, "ca" => spec.opacity };
     if spec.kind == PdfAnnotationKind::Highlight {
         state.set("BM", "Multiply");
     }
@@ -828,43 +980,43 @@ fn appearance(
         ),
         origin: [left, bottom],
     };
-    let mut segments = 0usize;
+    if let Some(paint) = &spec.paint {
+        if let Some([r, g, b]) = paint.color {
+            writeln!(&mut ap.stream, "{r:.6} {g:.6} {b:.6} RG").expect("writing a String cannot fail");
+        }
+        paint.style.write_line_style(&mut ap.stream, line_width, user_unit);
+    }
     for &[a, b, c, d] in &geometry.quads {
         if spec.kind == PdfAnnotationKind::Highlight {
             ap.polygon(&[a, b, d, c]);
-            ap.stream.push_str("f\n");
+            ap.stream.push_str(if spec.paint.is_some() { "B\n" } else { "f\n" });
             continue;
         }
-        let text_height = (distance(a, c) + distance(b, d)) / 2.0;
-        let stroke_width = if line_width > 0.0 {
-            line_width.min(text_height * 0.3)
-        } else {
-            text_height * 0.075
-        };
-        ap.line_width(stroke_width);
-        let baseline = if spec.kind == PdfAnnotationKind::Strikeout {
-            0.5
-        } else {
-            0.12
-        };
-        let start = mix(c, a, baseline);
-        let end = mix(d, b, baseline);
-        if spec.kind != PdfAnnotationKind::Squiggly {
-            ap.line(start, end);
+        ap.line_width(line_width);
+        if spec.kind == PdfAnnotationKind::Strikeout {
+            ap.line(mix(c, a, 0.5), mix(d, b, 0.5));
             continue;
         }
-        let wavelength = (text_height * 0.3).max(stroke_width * 2.0);
-        let count = (distance(start, end) / wavelength).ceil().clamp(1.0, 128.0) as usize * 2;
-        segments = segments.saturating_add(count);
-        if segments > MAX_POINTS {
-            return Err(PdfError::Limit);
+        if spec.kind == PdfAnnotationKind::Underline {
+            ap.line(c, d);
+            continue;
         }
-        ap.point(start, "m");
-        for step in 1..=count {
-            let t = step as f64 / count as f64;
-            let amplitude = if step % 2 == 1 { 0.16 } else { 0.0 };
-            let point = mix(mix(c, d, t), mix(a, b, t), baseline + amplitude);
-            ap.point(point, "l");
+        // Use the bottom edge as the baseline. Follow the quad's own outward
+        // normal so that rotation and reflections also transform the wave.
+        let length = distance(c, d);
+        if length <= f64::EPSILON {
+            continue;
+        }
+        let mut normal = [(d[1] - c[1]) / length, (c[0] - d[0]) / length];
+        if normal[0] * (a[0] - c[0]) + normal[1] * (a[1] - c[1]) > 0.0 {
+            normal = [-normal[0], -normal[1]];
+        }
+        ap.point(c, "m");
+        for step in 1..=8 {
+            let [x, y] = mix(c, d, f64::from(step) / 8.0);
+            let sign = if step % 2 == 1 { 1.0 } else { -1.0 };
+            let offset = sign * WAVE_AMPLITUDE_PT / user_unit;
+            ap.point([x + normal[0] * offset, y + normal[1] * offset], "l");
         }
         ap.stream.push_str("S\n");
     }
@@ -1538,6 +1690,7 @@ fn plan_page(
             objects.insert(id, original.into());
             continue;
         }
+        let geometry = annotation_geometry(frame, spec, &mut budget.point_count)?;
         let stamp_update = if spec.kind == PdfAnnotationKind::Stamp {
             resolve_stamp_update(document, &original, spec)?
         } else {
@@ -1563,7 +1716,7 @@ fn plan_page(
                 None
             }
         } else {
-            Some(appearance(spec, &geometry, &mut budget.ap_bytes)?)
+            Some(appearance(spec, &geometry, frame.user_unit, &mut budget.ap_bytes)?)
         };
         let appearance_id = if let Some(appearance) = appearance {
             let appearance_id = budget.object_id()?;
@@ -1580,6 +1733,16 @@ fn plan_page(
             appearance_id,
             spec.replace_ordinal.is_some(),
         );
+        if let Some(paint) = &spec.paint {
+            paint.write(&mut annotation, frame, spec.line_width / frame.user_unit);
+        } else {
+            annotation.remove(b"OfficeViewerAnnotationStroke");
+        }
+        if let Some(placement) = spec.frame {
+            placement.write(&mut annotation, frame);
+        } else {
+            annotation.remove(b"OfficeViewerAnnotationFrame");
+        }
         if let Some((preset, date)) = stamp_update {
             stamp::set_name(&mut annotation, preset, frame.rotation(), date.as_deref());
         }
@@ -1753,8 +1916,8 @@ mod tests {
     use lopdf::{self, Document, Object, ObjectId, Stream, dictionary};
 
     use super::{
-        PdfAnnotationKind, PdfAnnotationReviewState, PdfAnnotationSpec, corners, read_annotations,
-        read_string, write_annotations,
+        PageFrame, PdfAnnotationFrame, PdfAnnotationKind, PdfAnnotationPaint, PdfAnnotationReviewState,
+        PdfAnnotationSpec, PdfDividerStrokeStyle, corners, read_annotations, read_string, scalar, write_annotations,
     };
     use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 
@@ -1845,6 +2008,8 @@ mod tests {
     fn spec(id: &str, kind: PdfAnnotationKind) -> PdfAnnotationSpec {
         let bounds = [0.2, 0.25, 0.5, 0.4];
         PdfAnnotationSpec {
+            paint: None,
+            frame: None,
             visible: None,
             locked: None,
             state_only: false,
@@ -1893,6 +2058,88 @@ mod tests {
             .iter()
             .map(|entry| entry.as_reference().expect("native annotation references"))
             .collect()
+    }
+
+    #[test]
+    fn imported_dash_uses_page_units_and_respects_border_precedence() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let frame = PageFrame::new(&document, pages[0]).expect("scaled page");
+        let dash = document.add_object(vec![Object::from(3), Object::from(1)]);
+        let mut owner = dictionary! {
+            "Border" => vec![0.into(), 0.into(), 1.into(), Object::Reference(dash)],
+        };
+        let read = |owner: &lopdf::Dictionary| {
+            PdfAnnotationPaint::native_dash(&document, owner, frame, PdfAnnotationKind::Ink)
+        };
+        assert_eq!(read(&owner).expect("legacy dash").style.dash, vec![6.0, 2.0]);
+        owner.set("BS", dictionary! { "S" => "S" });
+        assert!(read(&owner).is_none());
+        owner.set("BS", dictionary! { "S" => "D", "D" => vec![Object::from(2), Object::from(0), Object::from(4)] });
+        assert_eq!(read(&owner).expect("BS dash").style.dash, vec![4.0, 0.0, 8.0]);
+        assert!(PdfAnnotationPaint::native_dash(&document, &owner, frame, PdfAnnotationKind::Highlight).is_none());
+        for invalid in [vec![-1, 2], vec![0, 0], vec![1; 33]] {
+            owner.set("BS", dictionary! { "S" => "D", "D" => invalid.into_iter().map(Object::from).collect::<Vec<_>>() });
+            assert!(read(&owner).is_none());
+        }
+    }
+
+    #[test]
+    fn highlight_stroke_and_fill_have_separate_color_opacity_and_dash_on_reopen() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let source = pdf_bytes(&mut document);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let mut mark = spec("outlined", PdfAnnotationKind::Highlight);
+        let paint = PdfAnnotationPaint {
+            color: Some([1.0, 0.0, 0.0]), inherit_opacity: false,
+            style: PdfDividerStrokeStyle { opacity: 0.75, dash: vec![4.0, 2.0], dash_phase: 0.5,
+                line_cap: crate::PdfDividerLineCap::Square, line_join: crate::PdfDividerLineJoin::Bevel,
+                ..Default::default() },
+        };
+        mark.paint = Some(paint.clone());
+        first.annotations.push(mark);
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        let output = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES).expect("valid annotation fixture");
+        let reopened = Document::load_mem(&output).expect("valid annotation fixture");
+        let inventory = read_annotations(&reopened, &pages).expect("valid annotation fixture");
+        let item = inventory.iter().find(|item| item.id == "outlined").expect("valid annotation fixture");
+        assert_eq!(item.paint.as_ref(), Some(&paint));
+        assert_eq!(item.opacity, 0.5);
+        assert_eq!(item.color, [0.25, 0.5, 0.75]);
+        let native = reopened.get_dictionary(native_ids(&reopened, pages[0])[item.ordinal]).expect("valid annotation fixture");
+        let normal = native.get(b"AP").expect("valid annotation fixture").as_dict().expect("valid annotation fixture").get_deref(b"N", &reopened).expect("valid annotation fixture").as_stream().expect("valid annotation fixture");
+        let operations = std::str::from_utf8(&normal.content).expect("valid annotation fixture");
+        assert!(operations.contains("1.000000 0.000000 0.000000 RG"));
+        assert!(operations.contains("2 J 2 j") && operations.contains(" d\n") && operations.contains("h\nB\n"));
+        let resources = normal.dict.get(b"Resources").expect("valid annotation fixture").as_dict().expect("valid annotation fixture");
+        let state = resources.get(b"ExtGState").expect("valid annotation fixture").as_dict().expect("valid annotation fixture").get(b"GS0").expect("valid annotation fixture").as_dict().expect("valid annotation fixture");
+        assert_eq!(scalar(&reopened, state, b"CA"), Some(0.75));
+        assert_eq!(scalar(&reopened, state, b"ca"), Some(0.5));
+    }
+
+    #[test]
+    fn projected_ink_retains_an_independent_editing_frame_in_user_space() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let source = pdf_bytes(&mut document);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let mut ink = spec("rotated-ink", PdfAnnotationKind::Ink);
+        let placement = PdfAnnotationFrame {
+            bounds: [0.25, 0.25, 0.5, 0.5], angle: 90.0, flip_x: true, flip_y: false,
+        };
+        ink.frame = Some(placement);
+        first.annotations.push(ink);
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        let output = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES).expect("valid annotation fixture");
+        let reopened = Document::load_mem(&output).expect("valid annotation fixture");
+        let inventory = read_annotations(&reopened, &pages).expect("valid annotation fixture");
+        let item = inventory.iter().find(|item| item.id == "rotated-ink").expect("valid annotation fixture");
+        assert_eq!(item.frame, Some(placement));
+        let native = reopened.get_dictionary(native_ids(&reopened, pages[0])[item.ordinal]).expect("valid annotation fixture");
+        assert!(native.has(b"InkList") && native.has(b"AP"));
+        let mut rotated = PageFrame::new(&reopened, pages[0]).expect("valid annotation fixture");
+        rotated.rotation = 180;
+        let changed = PdfAnnotationFrame::read(&reopened, native, rotated, item.kind).expect("valid annotation fixture");
+        assert_eq!(changed.bounds, [0.5, 0.25, 0.75, 0.5]);
+        assert!(!changed.flip_x && changed.flip_y);
     }
 
     #[test]
@@ -2174,10 +2421,7 @@ mod tests {
                 "the appearance draws geometry using its graphics state"
             );
             if kind == PdfAnnotationKind::Squiggly {
-                assert!(
-                    content.matches(" l\n").count() > 3,
-                    "squiggly markup draws repeated wave segments"
-                );
+                assert_eq!(content.matches(" l\n").count(), 8, "one eight-segment wave per run");
             }
         }
         let new_parent = annotations

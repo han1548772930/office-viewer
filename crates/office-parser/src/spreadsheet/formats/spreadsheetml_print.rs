@@ -356,6 +356,7 @@ mod tests {
               </x:PageSetup>
               <x:FitToPage />
               <x:Print><x:FitWidth>1</x:FitWidth><x:FitHeight>0</x:FitHeight><x:PaperSizeIndex>5</x:PaperSizeIndex>
+                <x:PrintErrors>Dash</x:PrintErrors>
                 <x:LeftToRight/><x:HorizontalResolution>600</x:HorizontalResolution><x:Gridlines/><x:RowColHeadings/></x:Print>
             </x:WorksheetOptions>
             <x:PageBreaks>
@@ -391,6 +392,7 @@ mod tests {
             settings["render"]["headerFooterSetting"]["bottomRight"],
             "@TotalPage"
         );
+        assert_eq!(settings["printErrors"], "dash", "preserve legacy error substitution");
         assert_eq!(settings["firstPageNumber"].as_f64(), Some(5.0));
         assert_eq!(
             settings["printAreas"],

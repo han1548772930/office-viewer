@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Alert, ColorPicker, Form, FormItem, Input, InputNumber, Modal } from 'antdv-next'
+import { Alert, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Checkbox, Select } from 'antdv-next'
+import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from '../../features/pdf/pdf-content-object-model.ts'
 import { annotationHex, annotationRgb, PDF_ANNOTATION_LABELS, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import type { PdfAnnotationDialogRequest } from './use-pdf-annotations.ts'
 
 const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string; locked?: boolean }>()
 const emit = defineEmits<{ submit: [style: PdfAnnotationStyle, content: string]; cancel: []; closed: [] }>()
 const draft = ref({ color: '#ffcc00', opacity: 100 as number | null, lineWidth: 1.5 as number | null, content: '' })
+const stroke = ref({ enabled: false, color: '', inheritColor: true, inheritOpacity: true, opacity: 100 as number | null,
+  dash: '', phase: 0 as number | null, cap: 'round' as PdfDividerStrokeStyle['lineCap'], join: 'round' as PdfDividerStrokeStyle['lineJoin'] })
+const supportsStroke = computed(() => props.request && !['text', 'stamp'].includes(props.request.kind))
+const independent = computed(() => supportsStroke.value && props.request?.kind !== 'ink')
 const composing = ref(false)
 const validation = ref('')
 const title = computed(() => {
@@ -18,12 +23,17 @@ const title = computed(() => {
   return `${PDF_ANNOTATION_LABELS[request.kind]}样式`
 })
 const editableContent = computed(() => !!props.request?.annotation || !!props.request?.input)
-const lineWidthEnabled = computed(() => !!props.request && !['text', 'highlight'].includes(props.request.kind))
+const lineWidthEnabled = computed(() => !!props.request && !['text', 'highlight'].includes(props.request.kind) || stroke.value.enabled)
 
 watch(() => props.request, request => {
   validation.value = ''
   composing.value = false
   if (!request) return
+  const paint = request.style.paint
+  stroke.value = { enabled: !!paint, color: annotationHex(paint?.color ?? request.style.color), inheritColor: !paint?.color,
+    inheritOpacity: paint?.inheritOpacity ?? true, opacity: (paint?.style.opacity ?? request.style.opacity) * 100,
+    dash: paint?.style.dash.join(' ') ?? '', phase: paint?.style.dashPhase ?? 0,
+    cap: paint?.style.lineCap ?? 'round', join: paint?.style.lineJoin ?? 'round' }
   draft.value = { color: annotationHex(request.style.color), opacity: Math.round(request.style.opacity * 100),
     lineWidth: request.style.lineWidth, content: request.annotation?.content ?? request.input?.content ?? '' }
 }, { immediate: true })
@@ -42,7 +52,29 @@ function confirm(): void {
     return
   }
   validation.value = ''
-  emit('submit', { color: rgb, opacity: opacity / 100, lineWidth }, content)
+  const appearance: PdfAnnotationStyle = { color: rgb, opacity: opacity / 100, lineWidth }
+  if (supportsStroke.value) {
+    const pen = stroke.value
+    if (!pen.enabled) appearance.paint = undefined
+    else {
+      const inkColor = independent.value && !pen.inheritColor ? annotationRgb(pen.color) : undefined
+      const inheritOpacity = !independent.value || pen.inheritOpacity
+      if (independent.value && !pen.inheritColor && !inkColor || !inheritOpacity && pen.opacity == null || pen.phase == null) {
+        validation.value = '请填写有效的描边颜色、不透明度和虚线偏移。'
+        return
+      }
+      try {
+        const dash = pen.dash.trim() ? pen.dash.trim().split(/[\s,，]+/).map(Number) : []
+        const style = normalizePdfDividerStyle({ dash, dashPhase: pen.phase, lineCap: pen.cap, lineJoin: pen.join,
+          miterLimit: props.request.style.paint?.style.miterLimit, opacity: inheritOpacity ? 1 : pen.opacity! / 100 })
+        appearance.paint = { style, inheritOpacity, ...(inkColor && { color: inkColor }) }
+      } catch {
+        validation.value = '请检查描边参数。虚线长度最多 32 个非负数，且不能全为零。'
+        return
+      }
+    }
+  }
+  emit('submit', appearance, content)
 }
 </script>
 
@@ -50,9 +82,22 @@ function confirm(): void {
   <Modal :open="!!request" :title="title" width="min(440px, calc(100vw - 24px))" :focusable="{ focusTriggerAfterClose: false }"
     :closable="{ afterClose: () => emit('closed'), disabled: composing }" :keyboard="!composing" :mask="{ closable: false }"
     ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: composing || locked }" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')">
-    <Form v-if="request" :model="draft" layout="vertical" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
+    <Form v-if="request" :model="draft" layout="vertical" style="max-height: 65dvh; overflow-y: auto" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="颜色"><ColorPicker v-model:value="draft.color" aria-label="批注颜色" value-format="hex" disabled-alpha show-text /></FormItem>
       <FormItem label="不透明度"><InputNumber v-model:value="draft.opacity" aria-label="批注不透明度" :min="0" :max="100" :precision="0" suffix="%" /></FormItem>
+      <FormItem v-if="supportsStroke"><Checkbox v-model:checked="stroke.enabled">{{ independent ? '自定义描边' : '自定义笔触' }}</Checkbox></FormItem>
+      <template v-if="supportsStroke && stroke.enabled">
+        <template v-if="independent">
+          <FormItem><Checkbox v-model:checked="stroke.inheritColor">沿用批注颜色</Checkbox></FormItem>
+          <FormItem v-if="!stroke.inheritColor" label="描边颜色"><ColorPicker v-model:value="stroke.color" aria-label="描边颜色" value-format="hex" disabled-alpha show-text /></FormItem>
+          <FormItem><Checkbox v-model:checked="stroke.inheritOpacity">沿用批注不透明度</Checkbox></FormItem>
+          <FormItem v-if="!stroke.inheritOpacity" label="描边不透明度"><InputNumber v-model:value="stroke.opacity" aria-label="描边不透明度" :min="0" :max="100" suffix="%" /></FormItem>
+        </template>
+        <FormItem label="虚线长度（pt）"><Input v-model:value="stroke.dash" aria-label="虚线长度" placeholder="线段和间隔用空格分隔，留空为实线" :maxlength="512" /></FormItem>
+        <FormItem label="虚线偏移"><InputNumber v-model:value="stroke.phase" aria-label="虚线偏移" :min="0" :max="1000000" suffix="pt" /></FormItem>
+        <FormItem label="线帽"><Select v-model:value="stroke.cap" aria-label="线帽" :options="[{ value: 'butt', label: '平头' }, { value: 'round', label: '圆头' }, { value: 'square', label: '方头' }]" /></FormItem>
+        <FormItem label="连接"><Select v-model:value="stroke.join" aria-label="连接" :options="[{ value: 'miter', label: '尖角' }, { value: 'round', label: '圆角' }, { value: 'bevel', label: '斜角' }]" /></FormItem>
+      </template>
       <FormItem v-if="lineWidthEnabled" label="线宽"><InputNumber v-model:value="draft.lineWidth" aria-label="批注线宽" :min="0" :max="72" :step="0.5" suffix="pt" /></FormItem>
       <FormItem v-if="editableContent" label="内容"><Input.TextArea v-model:value="draft.content" aria-label="批注内容" :rows="5" :maxlength="Math.max(16000, request.annotation?.content.length ?? 0)" /></FormItem>
       <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />

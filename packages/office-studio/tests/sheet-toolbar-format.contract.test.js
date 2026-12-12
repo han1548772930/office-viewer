@@ -183,7 +183,7 @@ test('expanded Ribbon offers executable style/data intents and Pro analysis entr
   assert.deepEqual(ribbonInvocation(items.find(item => item.title === '筛选条件')), { commandId: 'sheet.operation.open-data-panel', params: 'filter' })
   assert.deepEqual(ribbonInvocation(items.find(item => item.title === '自定义排序')), { commandId: 'sheet.operation.open-data-panel', params: 'sort' })
   assert.deepEqual(ribbonInvocation(items.find(item => item.title === '所有边框')), { commandId: 'sheet.command.set-borders', params: 'all' })
-  assert.ok(tabs.find(tab => tab.id === 'data').groups.flatMap(group => group.items).some(item => item.commandId === 'sheet.operation.open-slicer'))
+  assert.ok(tabs.find(tab => tab.id === 'data').groups.flatMap(group => group.items).some(item => item.commandId === 'sheet.operation.open-slicer-insert-dialog' && item.params?.control === 'slicer'))
 })
 
 test('concrete function examples retain their scalar fixture results as the source descriptor catalog expands', () => {

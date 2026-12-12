@@ -74,28 +74,31 @@ export interface DocumentTableHorizontalViewport {
 }
 type TableViewportChange = { scrollLeft: number } | { startColumn: number; endColumn: number }
 export function documentTableViewportChange(id: DocumentTableViewportCommandId, input: DocumentTableUiInput): TableViewportChange {
-  if (!input.tableId || input.host || input.range || input.kind || input.type
+  if (!input.tableId || (input.host && input.host.kind !== 'story') || input.range || input.kind || input.type
     || (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft
       ? input.scrollLeft === undefined || input.startColumn !== undefined || input.endColumn !== undefined
       : input.scrollLeft !== undefined || input.startColumn === undefined || (input.endColumn ?? input.startColumn) < input.startColumn)) {
-    throw new TypeError('正文表格定位需要表格标识和对应的位置或列范围。')
+    throw new TypeError('正文或页眉页脚表格定位需要表格标识和对应的位置或列范围。')
   }
   return id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft ? { scrollLeft: input.scrollLeft! }
     : { startColumn: input.startColumn!, endColumn: input.endColumn ?? input.startColumn! }
 }
 interface TableViewportOwner {
+  readonly host?: DocumentAuxiliaryBlockHost
   read(tableId: string): DocumentTableHorizontalViewport | null
   apply(tableId: string, change: TableViewportChange): boolean
 }
 const viewports = new WeakMap<OfficeStudio, Map<string, TableViewportOwner>>()
-export function bindDocumentTableViewport(api: OfficeStudio, source: DocumentModel, controller: TableViewportOwner): Disposable {
+export function bindDocumentTableViewport(api: OfficeStudio, source: DocumentModel, controller: Omit<TableViewportOwner, 'host'>,
+  host?: DocumentAuxiliaryBlockHost): Disposable {
   const unitId = source.id
-  if (!unitId || api.isDisposed || api.getDocumentModel(unitId) !== source) return { dispose() {} }
+  if (!unitId || api.isDisposed || api.getDocumentModel(unitId) !== source || host && host.kind !== 'story') return { dispose() {} }
   const history = api.editor.history.units[unitId]
   const units = viewports.get(api) ?? new Map<string, TableViewportOwner>()
   const live = () => !api.isDisposed && api.activeDocumentId === unitId && api.editor.state.activeKind === 'document'
     && api.getDocumentModel(unitId) === source && api.editor.history.units[unitId] === history
   const owner: TableViewportOwner = {
+    host: host && { ...host },
     read: tableId => live() ? controller.read(tableId) : null,
     apply: (tableId, change) => live() && controller.apply(tableId, change),
   }
@@ -106,16 +109,19 @@ export function bindDocumentTableViewport(api: OfficeStudio, source: DocumentMod
     if (!units.size && viewports.get(api) === units) viewports.delete(api)
   } }
 }
-export function getDocumentTableHorizontalViewport(api: OfficeStudio, unitId: string, tableId: string): DocumentTableHorizontalViewport | null {
+export function getDocumentTableHorizontalViewport(api: OfficeStudio, unitId: string, tableId: string,
+  host?: DocumentAuxiliaryBlockHost): DocumentTableHorizontalViewport | null {
+  if (host !== undefined) validateDocumentBlockHost(host)
   const owner = viewports.get(api)?.get(unitId)
-  if (!owner || api.isDisposed || api.activeDocumentId !== unitId || api.editor.state.activeKind !== 'document') return null
+  if (!owner || !sameDocumentBlockHost(owner.host, host) || api.isDisposed || api.activeDocumentId !== unitId || api.editor.state.activeKind !== 'document') return null
   const model = api.getDocumentModel(unitId)
   if (!model) return null
   const context = { documentId: unitId, userId: api.currentUserId }
   assertDocumentPermission(model.permissionRules ?? [], context, 'view')
-  const block = findDocumentBlock(model, tableId)
+  const scoped = host ? documentModelForBlockHost(model, host) : model
+  const block = findDocumentBlock(scoped, tableId)
   if (!block || !tableForBlock(block)) return null
-  assertDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForBlock(model, tableId))
+  assertDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForBlock(scoped, tableId))
   const state = owner.read(tableId)
   return state ? { ...state } : null
 }
@@ -187,7 +193,7 @@ function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
   const change = positioning ? documentTableViewportChange(id, input) : undefined
   const revision = api.getDocumentRevision(unitId), history = api.editor.history.units[unitId], historyGeneration = api.editor.history.captureSavepoint(unitId).generation
   const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state), userId = api.currentUserId
-  const host = positioning ? undefined : Object.hasOwn(input, 'host') ? input.host : session?.location.kind === 'body' ? session.location.host : undefined
+  const host = positioning || Object.hasOwn(input, 'host') ? input.host : session?.location.kind === 'body' ? session.location.host : undefined
   const scoped = host ? documentModelForBlockHost(source, host) : source
   const owner = editors.get(api)?.get(unitId), signature = workbookCommandParamsSignature(raw), activeId = api.activeDocumentId, activeKind = api.editor.state.activeKind
   if (input.expectedRevision !== undefined && input.expectedRevision !== revision
@@ -223,10 +229,10 @@ export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
     const { source, scoped, unitId, input, session, host } = target, permission = { documentId: unitId, userId: target.userId }
     assertDocumentPermission(source.permissionRules ?? [], permission, 'view')
     if (id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft || id === DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns) {
-      if (!target.viewport || !input.tableId) return false
-      const block = findDocumentBlock(source, input.tableId), table = block && tableForBlock(block)
+      if (!target.viewport || !input.tableId || !sameDocumentBlockHost(target.viewport.host, host)) return false
+      const block = findDocumentBlock(scoped, input.tableId), table = block && tableForBlock(block)
       if (!table) return false
-      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(source, input.tableId))
+      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(scoped, input.tableId))
       const change = target.change
       if (!change) return false
       if ('endColumn' in change && change.endColumn >= documentTableGrid(table).columnCount) throw new RangeError('表格列范围越界。')

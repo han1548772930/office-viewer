@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sheetOutlineCanvasCommandLevel } from '../../features/sheet-outline/sheet-outline-view.ts'
 import '../../platform/ribbon/office-menu-popup.css'
 import { readOfficeEmbeddedSheetDrawing } from '../../features/collaboration/office-server-embedding'
 import { officeEmbedClientPoint, officeEmbedHasInnerBoundary } from '../../features/embedding/office-embed-client-point'
@@ -368,6 +369,7 @@ function openFilterHeader(control: SheetFilterHeaderControl): void {
   else emit('open-filter-column', control.column)
 }
 const headerDrag = ref<(SheetAxisHeaderMoveSource & { pointerStart: number; moved: boolean; copy: boolean; destination?: number; allowed: boolean; revision?: number })>()
+const hoveredOutlineId = ref<string>()
 const resizeHover = shallowRef<{ axis: SheetInteractionAxis; index: number }>()
 const freezeHover = ref<SheetInteractionAxis>()
 const resizeCoordinate = ref<number>()
@@ -451,7 +453,7 @@ const cellPaintOptions = computed<Parameters<typeof createSpreadsheetCellPaint>[
       headerBackground: token.value.colorBgLayout, headerActiveBackground: interactionTint(token.value.colorPrimary, .07),
       headerText: token.value.colorText, headerBorder: token.value.colorBorder,
       headerCornerBackground: token.value.colorBgLayout, headerMarker: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
-      outline: token.value.colorTextSecondary, frozen: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
+      outline: canvasThemeColors.value?.['gray.300'] ?? token.value.colorBorder, frozen: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
     }),
     region: region.value,
     cellControlInsets: (row, column) => pivotControlInsets.value.get(`${row}:${column}`),
@@ -514,7 +516,7 @@ const sceneLayers = computed(() => {
     canViewPresenceRange: range => canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
       && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user'),
     formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
-    crosshairHighlight: props.crosshairHighlight, formulaReferenceRanges: formulaReferenceRanges.value, formulaReferenceColor: token.value.colorInfo,
+    hoveredOutlineId: hoveredOutlineId.value, crosshairHighlight: props.crosshairHighlight, formulaReferenceRanges: formulaReferenceRanges.value, formulaReferenceColor: token.value.colorInfo,
     ...watermarkCanvas.sceneOptions.value, suppressFreezeGuides: true,
   }, cellPaint.value)
   if (props.printPages?.length) {
@@ -642,7 +644,8 @@ function changeOutlineControl(control: (typeof outlineToggleRects.value)[number]
 }
 function changeOutlineLevel(control: (typeof outlineLevelButtons.value)[number]): void {
   if (control.disabled || !outlineOwnerCurrent(control.owner) || !canChangeOutline(control.axis)) return
-  emit('context-command', 'sheet.command.set-outline-level', { ...control.owner, axis: control.axis, level: control.level })
+  const level = props.sheet.outline && sheetOutlineCanvasCommandLevel(props.sheet.outline, control.axis, control.level)
+  if (level) emit('context-command', 'sheet.command.set-outline-level', { ...control.owner, axis: control.axis, level })
 }
 const fullSize = computed(() => chartPage.value ? {
   width: `${Math.max(viewport.value.width, chartPage.value.width * props.zoom / 100)}px`,
@@ -899,6 +902,12 @@ const formatPainterCursor = computed(() => {
 const themeStyle = computed(() => ({
   '--sheet-canvas-background': token.value.colorBgContainer,
   '--sheet-canvas-text': token.value.colorText,
+  '--sheet-outline-stroke': canvasThemeColors.value?.['gray.300'] ?? token.value.colorBorder,
+  '--sheet-outline-text': canvasThemeColors.value?.['gray.500'] ?? token.value.colorTextSecondary,
+  '--sheet-outline-hover': canvasThemeColors.value?.['primary.50'] ?? token.value.colorPrimaryBg,
+  '--sheet-outline-pressed': canvasThemeColors.value?.['primary.700'] ?? token.value.colorPrimaryActive,
+  '--sheet-outline-disabled': canvasThemeColors.value?.['gray.200'] ?? token.value.colorBorderSecondary,
+  '--sheet-outline-muted': canvasThemeColors.value?.['gray.400'] ?? token.value.colorTextDisabled,
   '--sheet-canvas-primary': token.value.colorPrimary,
   '--sheet-canvas-border': token.value.colorBorder,
   '--sheet-canvas-control-hover': token.value.colorFillTertiary,
@@ -1686,7 +1695,7 @@ function retireChartHover(next?: string): void {
   if (previous && previous !== next) emit('chart-hover-leave', previous)
 }
 function drawingHover(cursor?: string): void {
-  clearValidationHover(); hoveredNoteAddress.value = undefined; dismissHyperlinkPopup(); fillHandleHovered.value = false
+  hoveredOutlineId.value = undefined; clearValidationHover(); hoveredNoteAddress.value = undefined; dismissHyperlinkPopup(); fillHandleHovered.value = false
   if (cursor && root.value) root.value.style.cursor = cursor
 }
 function resetDrawingCursor(): void {
@@ -1702,7 +1711,7 @@ function resetDrawingHover(): void {
 function onCanvasPointerLeave(): void {
   retireChartHover()
   hideHyperlinkPopupSoon()
-  clearValidationHover(); hoveredNoteAddress.value = undefined; fillHandleHovered.value = false
+  hoveredOutlineId.value = undefined; clearValidationHover(); hoveredNoteAddress.value = undefined; fillHandleHovered.value = false
   resizeHover.value = undefined; freezeHover.value = undefined
   resetDrawingCursor()
 }
@@ -2351,6 +2360,9 @@ function onPointerDown(event: PointerEvent) {
     fillPreview.value = undefined
     lastPointer = position
     if (root.value) root.value.style.cursor = 'crosshair'
+  } else if (hit.kind === 'outline-line') {
+    if (event.button === 0 && !props.formulaReferencePick && !props.formatPainter) emit('select-header', hit, event)
+    return
   } else if (hit.kind === 'outline-toggle') {
     const control = outlineToggleRects.value.find(control => control.axis === hit.axis && control.groupId === hit.groupId)
     if (control) changeOutlineControl(control)
@@ -2478,6 +2490,8 @@ function onPointerMove(event: PointerEvent) {
   if (fillDrag) updateFillDragTarget(position)
   if (root.value && !fillDrag) {
     const hover = geometry.value.hitTest(position.x, position.y, viewport.value)
+    hoveredOutlineId.value = (hover?.kind === 'outline-line' || hover?.kind === 'outline-toggle') && canChangeOutline(hover.axis, hover.groupId)
+      ? hover.groupId : undefined
     if ((cellNotesByAddress.value.size || cellThreadsByAddress.value.size) && hover?.kind === 'cell' && !props.editingKey) {
       const merge = geometry.value.mergeAt(hover.row, hover.column)
       hoveredNoteAddress.value = cellAddress(merge?.startRow ?? hover.row, merge?.startColumn ?? hover.column)
@@ -2496,7 +2510,7 @@ function onPointerMove(event: PointerEvent) {
     if (link && !contextMenuOpen.value) scheduleHyperlinkPopup(link)
     else hideHyperlinkPopupSoon()
     const hasHyperlink = Boolean(link)
-    root.value.style.cursor = props.readOnly ? hasHyperlink ? 'pointer' : 'cell' : freezeHover.value ? 'move' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeHover.value?.axis === 'column' ? 'col-resize' : resizeHover.value?.axis === 'row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
+    root.value.style.cursor = props.readOnly ? hasHyperlink || hover?.kind === 'outline-line' ? 'pointer' : 'cell' : freezeHover.value ? 'move' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-line' || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeHover.value?.axis === 'column' ? 'col-resize' : resizeHover.value?.axis === 'row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
   }
 }
 function onPointerUp(event: PointerEvent) {
@@ -3435,6 +3449,8 @@ watch([() => props.sheet.id, () => props.currentUserId, () => props.copyRange, (
 watch(() => props.formatPainter, () => { copyDashOffset.value = 0; queueRender() })
 watch([useRichTextEditor, editorFocused, composing, reducedMotion, () => props.editingKey, () => props.editSessionId,
   () => props.editSelection?.start, () => props.editSelection?.end, () => props.editValue, editorCaretAffinity], restartCaretBlink)
+watch(hoveredOutlineId, queueRender)
+watch([() => props.sheet, () => props.readOnly, () => props.currentUserId, () => viewport.value.scrollTop, () => viewport.value.scrollLeft], () => { hoveredOutlineId.value = undefined })
 watch(canvasThemeColors, queueRender)
 watch([() => smartArtCanvas.menuPosition.value, () => drawingCanvas.menuPosition.value, () => imageCanvas.menuPosition.value,
   () => props.shapeToolbarVisible, viewport, token], drawingToolbarObstacles.schedule, { flush: 'post' })
@@ -3604,7 +3620,8 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     </Dropdown>
     <Tooltip v-for="control in outlineToggleRects" :key="`outline-${control.axis}-${control.groupId}`" :title="control.label">
       <Button class="outline-control outline-toggle" :style="{ left: `${control.x}px`, top: `${control.y}px` }"
-        type="default" size="small" :aria-label="control.label" :aria-expanded="!control.collapsed" :disabled="control.disabled"
+        type="default" size="small" :aria-label="control.label" :aria-expanded="!control.collapsed"
+        :class="{ 'outline-hover': hoveredOutlineId === control.groupId }" @pointerenter="hoveredOutlineId = control.disabled ? undefined : control.groupId" @pointerleave="hoveredOutlineId = undefined" :disabled="control.disabled"
         @pointerdown.stop @keydown.stop @dblclick.stop @click.stop="changeOutlineControl(control)">
         <component :is="control.collapsed ? Plus : Minus" :size="10" aria-hidden="true" />
       </Button>
@@ -3643,7 +3660,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     </Tooltip>
     <Tooltip v-for="control in outlineLevelButtons" :key="`outline-${control.axis}-level-${control.level}`" :title="control.label">
       <Button class="outline-control outline-level" :style="{ left: `${control.x}px`, top: `${control.y}px` }"
-        :type="control.active ? 'primary' : 'default'" size="small" :aria-label="control.label" :aria-pressed="control.active" :disabled="control.disabled"
+        type="default" size="small" :aria-label="control.label" :aria-pressed="control.active" :disabled="control.disabled"
         @pointerdown.stop @keydown.stop @dblclick.stop @click.stop="changeOutlineLevel(control)">{{ control.level }}</Button>
     </Tooltip>
     <SheetValidationCellControl v-if="!readOnly && validationCellEntry && validationCellControlPosition" :key="validationCellEntry.hostKey"
@@ -3702,7 +3719,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
 .canvas-hyperlink-tip-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .sheet-paste-options { position: absolute; z-index: 4; display: inline-flex; align-items: center; justify-content: center; gap: 2px; width: 44px; height: 24px; padding: 0 4px; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); border-color: var(--sheet-canvas-border); }
 .sheet-paste-options:focus-visible { outline: 2px solid var(--sheet-canvas-primary); outline-offset: 1px; }
-.outline-control { position: absolute; z-index: 3; box-sizing: border-box; width: 14px; height: 14px; min-width: 14px; min-height: 14px; margin: 0; padding: 0; border: 1px solid var(--sheet-canvas-border); border-radius: 1px; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); box-shadow: none; line-height: 10px; }
+.outline-control { position: absolute; z-index: 3; box-sizing: border-box; width: 14px; height: 14px; min-width: 14px; min-height: 14px; margin: 0; padding: 0; border: 1px solid var(--sheet-outline-stroke); border-radius: 3px; color: var(--sheet-outline-text); background: var(--sheet-canvas-background); box-shadow: none; line-height: 10px; }
 .sheet-header-unhide { position: absolute; z-index: 4; min-width: 0; min-height: 0; margin: 0; padding: 0; border-radius: 0; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); line-height: 1; }
 .sheet-filter-header { position: absolute; z-index: 4; min-width: 0; min-height: 0; padding: 0; border-radius: 1px; box-shadow: none; }
 .sheet-filter-header:not(:disabled) { color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); border-color: var(--sheet-canvas-border); }
@@ -3713,8 +3730,12 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
 .sheet-pivot-control:not(:disabled):hover { background: var(--sheet-canvas-control-hover); }
 .sheet-pivot-filter-icon { display: inline-flex; align-items: center; justify-content: center; }
 .outline-control :deep(.ant-btn-icon) { display: inline-flex; align-items: center; justify-content: center; }
-.outline-level { font-size: 9px; }
-.outline-level.ant-btn-primary { color: var(--sheet-canvas-primary-text); background: var(--sheet-canvas-primary); border-color: var(--sheet-canvas-primary); }
+.outline-level { font-size: 12px; }
+.outline-control:not(:disabled):is(:hover, .outline-hover) { color: var(--sheet-canvas-primary); background: var(--sheet-outline-hover); border-color: var(--sheet-canvas-primary); }
+.outline-toggle[aria-expanded="false"]:not(:disabled) { color: var(--sheet-canvas-primary-text); background: var(--sheet-canvas-primary); border-color: var(--sheet-canvas-primary); }
+.outline-toggle[aria-expanded="false"]:not(:disabled):hover { background: var(--sheet-outline-pressed); border-color: var(--sheet-outline-pressed); }
+.outline-control:disabled { color: var(--sheet-outline-muted); border-color: var(--sheet-outline-disabled); background: var(--sheet-canvas-background); }
+.outline-toggle[aria-expanded="false"]:disabled { background: var(--sheet-outline-disabled); }
 .canvas-cell-input { position: absolute; z-index: 3; display: block; box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; background: transparent; user-select: text; touch-action: auto; }
 .canvas-cell-input :deep(.ant-select-input) { height: 100%; }
 .canvas-cell-input :deep(.ant-select-content) { height: 100%; min-height: 0; }

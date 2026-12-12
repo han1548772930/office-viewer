@@ -797,8 +797,8 @@ test('data analysis keeps canonical table/chart insertion and retained settings 
   const items = flatten(tabs)
   const analysis = tabs.find(tab => tab.id === 'data').groups.find(group => group.id === 'pivot')
   assert.deepEqual(placeRibbonGridItems(analysis.items).map(p => [p.item.commandId, p.row, p.column, p.rowSpan]), [
-    [PIVOT_UI.selectPivotTableRange, 1, 1, 1], ['sheet.operation.open-slicer', 1, 2, 1], ['sheet.operation.open-pivot', 1, 3, 1],
-    [PIVOT_UI.insert, 2, 1, 1], ['sheet.operation.open-timeline', 2, 2, 1], ['sheet.operation.open-pivot-chart', 2, 3, 1],
+    [PIVOT_UI.selectPivotTableRange, 1, 1, 1], ['sheet.operation.open-slicer-insert-dialog', 1, 2, 1], ['sheet.operation.open-pivot', 1, 3, 1],
+    [PIVOT_UI.insert, 2, 1, 1], ['sheet.operation.open-slicer-insert-dialog', 2, 2, 1], ['sheet.operation.open-pivot-chart', 2, 3, 1],
   ])
   const media = tabs.find(tab => tab.id === 'insert').groups.find(group => group.id === 'media')
   assert.ok(media.items.some(item => item.commandId === 'sheet.operation.open-sparkline-selector'))
@@ -828,6 +828,9 @@ test('slicer and timeline roots use their current source capabilities independen
     const items = flatten(createSheetRibbon({ ...state, slicerAvailable, timelineAvailable, chartAvailable }))
     assert.equal(items.find(item => item.id === 'sheet.operation.open-slicer').disabled, !slicerAvailable)
     const timeline = items.find(item => item.id === 'sheet.operation.open-timeline')
+    const slicer = items.find(item => item.id === 'sheet.operation.open-slicer')
+    assert.deepEqual(ribbonInvocation(slicer), { commandId: 'sheet.operation.open-slicer-insert-dialog', params: { control: 'slicer' } })
+    assert.deepEqual(ribbonInvocation(timeline), { commandId: 'sheet.operation.open-slicer-insert-dialog', params: { control: 'timeline' } })
     assert.equal(timeline.disabled, !timelineAvailable)
     assert.equal(timeline.icon, CalendarDays)
   }

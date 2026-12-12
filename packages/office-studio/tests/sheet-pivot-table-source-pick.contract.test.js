@@ -174,3 +174,20 @@ test('disposing the owning scope releases the pending preview and reference', as
   assert.equal(f.ui.request.value, undefined); assert.deepEqual(f.state(), before)
   assert.equal(await f.ui.begin(reference), undefined)
 })
+
+test('sidebar source pins typed coordinates to the displayed sheet and suspends drags during IME', async () => {
+  const f = fixture(), before = f.state(), pending = f.ui.begin(reference), request = f.ui.request.value
+  const old = f.ui.canvas.value, range = { startRow: 1, endRow: 2, startColumn: 0, endColumn: 1 }
+  f.ui.composing.value = true
+  assert.ok(f.previews[0].lifecycle.busy())
+  f.previews[0].lifecycle.cancel()
+  assert.equal(f.ui.display(ids.other), false); assert.equal(f.ui.confirm(request.id), false)
+  assert.equal(f.ui.pick(old.owner, range), false)
+  f.ui.composing.value = false
+  f.ui.update(request.id, 'D3:H7'); assert.ok(f.ui.display(ids.other))
+  assert.equal(request.reference, reference)
+  assert.ok(f.ui.display(ids.source)); assert.equal(old.canSelect(range), false)
+  old.onPreview(range); assert.equal(request.reference, reference)
+  assert.equal(f.ui.confirm(request.id), true); assert.equal(await pending, reference)
+  assert.deepEqual(f.state(), before)
+})

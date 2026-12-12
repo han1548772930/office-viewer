@@ -2,7 +2,7 @@ import { effectScope, shallowRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PdfAnnotation } from '../src/features/pdf/pdf-annotation-model.ts'
 import { pdfAnnotationStyle } from '../src/components/pdf/pdf-annotation-tools.ts'
-import { usePdfPagePointer, type PdfPagePointerContext } from '../src/components/pdf/use-pdf-page-pointer.ts'
+import { projectAnnotationGesture, usePdfPagePointer, type PdfPagePointerContext } from '../src/components/pdf/use-pdf-page-pointer.ts'
 import { pdfPointerFixture } from './helpers/pdf-pointer-fixture.ts'
 
 const frames = new Map<number, FrameRequestCallback>()
@@ -14,18 +14,20 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-function fixture(kind: 'region' | 'text' | 'ink' | 'note' | 'stamp' | 'click' = 'region') {
+function fixture(kind: 'region' | 'text' | 'ink' | 'note' | 'stamp' | 'transform' | 'click' = 'region') {
   const native = pdfPointerFixture()
   const startText = vi.fn(() => kind === 'text')
   const context = shallowRef<PdfPagePointerContext>({
     owner: {}, page: { id: 'page', width: 400, height: 500, rotation: 0, sourceIndex: 0 },
-    revision: 4, width: 400, height: 500, enabled: true, marking: false, filling: false, stampMovable: kind === 'stamp',
+    revision: 4, width: 400, height: 500, enabled: true, marking: false, filling: false, stampMovable: kind === 'stamp', annotationTransformable: kind === 'transform',
     region: kind === 'region' ? 'link' : undefined, annotation: kind === 'ink' ? 'ink' : kind === 'note' ? 'text' : undefined,
     style: pdfAnnotationStyle('ink'), startText,
   })
   const stamp = { id: 'stamp', kind: 'stamp', bounds: [.2, .2, .4, .4] } as PdfAnnotation
-  const selected = shallowRef<string>()
-  const callbacks = { selectStamp: vi.fn((id: string) => { selected.value = id; return true }),
+  const selected = shallowRef<string>(kind === 'transform' ? 'mark' : undefined)
+  const mark = { ...stamp, id: 'mark', kind: 'highlight' as const }
+  const callbacks = { applyAnnotation: vi.fn(), annotationHit: () => kind === 'transform' ? { item: mark } : undefined,
+    selectStamp: vi.fn((id: string) => { selected.value = id; return true }),
     placeRegion: vi.fn((_region: import('../src/features/pdf/pdf-link-model.ts').PdfRectangle) => {}),
     moveStamp: vi.fn((_id: string, _bounds: readonly number[], _revision: number) => {}),
     moveText: vi.fn((_point: { x: number; y: number }) => {}), textSettled: vi.fn(),
@@ -167,5 +169,42 @@ describe('PDF page input ownership', () => {
     expect(h.native.captures.size).toBe(0)
     h.native.window.dispatchEvent(new Event('blur'))
     expect(h.callbacks.placeRegion).not.toHaveBeenCalled()
+  })
+})
+
+describe('active PDF annotation controls', () => {
+  it('moves only the selected annotation and commits the release coordinates once', () => {
+    const h = fixture('transform')
+    try {
+      h.start(); h.pointer.move(h.native.event(.45, .45)); h.flush()
+      expect(h.pointer.annotationPreview.value?.bounds[0]).toBeCloseTo(.4)
+      h.pointer.end(h.native.event(.5, .5)); h.pointer.end(h.native.event(.6, .6))
+      expect(h.callbacks.applyAnnotation).toHaveBeenCalledTimes(1)
+      const [id, frame, revision] = h.callbacks.applyAnnotation.mock.calls[0]!
+      expect([id, revision]).toEqual(['mark', 4])
+      expect(frame.bounds[0]).toBeCloseTo(.45)
+      expect(h.callbacks.moveStamp).not.toHaveBeenCalled()
+      expect(h.startText).not.toHaveBeenCalled()
+      h.start(); h.selected.value = 'other'; h.pointer.end(h.native.event(.7, .7))
+      expect(h.callbacks.applyAnnotation).toHaveBeenCalledTimes(1)
+    } finally { h.scope.stop() }
+  })
+  it('drops a pending frame if update permission disappears', () => {
+    const h = fixture('transform')
+    try {
+      h.start(); h.pointer.move(h.native.event(.5, .5))
+      h.context.value = { ...h.context.value, annotationTransformable: false }
+      h.flush(); h.pointer.end(h.native.event(.75, .75))
+      expect(h.pointer.annotationPreview.value).toBeUndefined()
+      expect(h.callbacks.applyAnnotation).not.toHaveBeenCalled()
+    } finally { h.scope.stop() }
+  })
+  it('rotates about the physical center and limits motion to the projected page bounds', () => {
+    const item = { bounds: [.2, .1, .8, .9], frame: { bounds: [.25, .25, .75, .75], angle: 30 } } as PdfAnnotation
+    const projected = projectAnnotationGesture(item, 'rotate', { x: .5, y: 0 }, { x: 1, y: .5 }, 500, 200)
+    expect(projected.angle).toBeCloseTo(120)
+    const moved = projectAnnotationGesture(item, undefined, { x: 0, y: 0 }, { x: 1, y: 1 }, 500, 200)
+    expect(moved.bounds[0]).toBeCloseTo(.45)
+    expect(moved.bounds[1]).toBeCloseTo(.35)
   })
 })

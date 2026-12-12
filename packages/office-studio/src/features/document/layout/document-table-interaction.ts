@@ -1,3 +1,4 @@
+import { sameDocumentBlockHost } from '../model/document-block-host'
 import type { DocumentModel } from '../../../domain/model'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../model/document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../model/document-table-grid'
@@ -22,15 +23,29 @@ const contains = (rectangle: LayoutRect, x: number, y: number) => rectangle.widt
   && x >= rectangle.x && x < rectangle.x + rectangle.width && y >= rectangle.y && y < rectangle.y + rectangle.height
 
 /** Choose the deepest visible owner, retaining logical coordinates and physical-page affinity. */
+/** A projected table may use canvas space on either side of the paper.
+ * Pagination, parity pages and ordinary document content retain their bounds. */
+export function documentTablePageBounds(page: LayoutRect, item: LayoutRect): LayoutRect {
+  const window = (item as LayoutTableFragment).tableViewportBounds
+  return window ? { x: window.x, width: window.width, y: page.y, height: page.height } : page
+}
+
 export function hitTestDocumentTable(layout: DocumentLayout, x: number, y: number, tableId?: string): DocumentTableHit | undefined {
   const page = documentPageAtPoint(layout.pages, x, y)
   const pageCells = page ? layout.pageContent[page.index]?.cells ?? layout.cells : layout.cells
-  const cells = pageCells.filter(cell => cell.tableId && cell.cellId && (!tableId || cell.tableId === tableId) && contains(documentTableVisibleRect(cell), x, y))
-    .sort((left, right) => (right.depth ?? 0) - (left.depth ?? 0) || left.width * left.height - right.width * right.height)
-  for (const cell of cells) {
-    const fragment = layout.tableFragments?.find(candidate => candidate.tableId === cell.tableId && candidate.page === cell.page
-      && candidate.depth === (cell.depth ?? 0) && candidate.repeatedHeader === !!cell.repeatedHeader && contains(documentTableVisibleRect(candidate), x, y))
-    if (fragment) return { cell, fragment }
+  // Desktop body hits use reverse skeleton order. Parent tables are published
+  // before their nested tables. A smaller unrelated cell has no priority.
+  const tables = layout.tableFragments ?? []
+  for (let index = tables.length - 1; index >= 0; index--) {
+    const fragment = tables[index]!
+    if (tableId && tableId !== fragment.tableId || page && page.index !== fragment.page
+      || !contains(documentTableVisibleRect(fragment), x, y)) continue
+    const cell = pageCells.find(candidate => candidate.tableId === fragment.tableId && candidate.cellId
+      && candidate.page === fragment.page && (candidate.depth ?? 0) === fragment.depth
+      && !!candidate.repeatedHeader === fragment.repeatedHeader && candidate.column === fragment.column
+      && candidate.sectionId === fragment.sectionId && candidate.sectionFragment === fragment.sectionFragment
+      && sameDocumentBlockHost(candidate.host, fragment.host) && contains(documentTableVisibleRect(candidate), x, y))
+    if (cell) return { cell, fragment }
   }
 }
 

@@ -1,3 +1,4 @@
+import { bindDocumentTableViewport, getDocumentTableHorizontalViewport } from '../src/api/document-table-ui-commands.ts'
 // Deferred DOC-06/DOC-13/14/16/17 block-host, Facade and transaction drafts.
 // Product modules and these assertions have not been executed in this phase.
 import assert from 'node:assert/strict'
@@ -464,4 +465,26 @@ test('a batch inserted row inherits the actual nested paragraph format without c
     assert.equal(row.cells[0].blocks[0].type, 'paragraph'); assert.equal(row.cells[0].blocks[0].style.align, 'right')
     assert.equal(row.cells[0].blocks[0].style.lineHeight, 2); assert.equal(row.cells[0].blocks[0].children, undefined)
   }
+})
+
+
+test.each(hostCases.slice(0, 6))('%s viewport stays in the bound segment without a history entry', (label, host, t) => {
+  const { studio, document } = open(t, fixture(host)), source = studio.getDocumentModel(document.id)
+  const segmentId = documentSegmentIdForHost(source, host), table = document.getTable('table', segmentId)
+  const calls = [], count = undoCount(studio, document)
+  const binding = bindDocumentTableViewport(studio, source, {
+    read: tableId => ({ tableId, page: 0, viewportLeft: 10, viewportWidth: 160, leadingInsetLeft: 0,
+      contentWidth: 240, scrollLeft: 22, maxScrollLeft: 80, isDraggingScrollbar: false }),
+    apply: (id, change) => { calls.push([id, change]); return true },
+  }, { ...host })
+  assert.equal(getDocumentTableHorizontalViewport(studio, document.id, 'body-table'), null)
+  assert.equal(document.getTable('body-table').setScrollLeft(20), false)
+  assert.equal(getDocumentTableHorizontalViewport(studio, document.id, 'table', host).scrollLeft, 22)
+  assert.equal(table.setScrollLeft(15), true)
+  assert.equal(table.ensureColumnRangeVisible(1, 2), true)
+  assert.deepEqual(calls, [['table', { scrollLeft: 15 }], ['table', { startColumn: 1, endColumn: 2 }]])
+  binding.dispose()
+  assert.equal(table.setScrollLeft(0), false)
+  assert.equal(getDocumentTableHorizontalViewport(studio, document.id, 'table', host), null)
+  assert.equal(undoCount(studio, document), count)
 })

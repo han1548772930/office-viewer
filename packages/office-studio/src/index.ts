@@ -44,6 +44,7 @@ export { sheetThreadPanelRows, type SheetThreadRow, type SheetThreadScope, type 
 export { sheetHyperlinkTargetIncludesSelection, SHEET_HYPERLINK_OPERATIONS, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND,
   type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, type SheetHyperlinkDraft,
   type SheetHyperlinkAddress, type RemoveSheetHyperlinkInput } from './features/sheet-workbench/sheet-hyperlink.ts'
+export { SHEET_SLICER_INSERT_DIALOG, bindSheetSlicerUiHost, type SheetSlicerUiHost, type SheetSlicerUiInput } from './api/sheet-slicer-ui-commands.ts'
 export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
   type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
 export { FPdf, FPdfPage, PDF_COMMANDS, type FPdfPageElement } from './api/pdf-facade.ts'
@@ -91,6 +92,7 @@ export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchAction
 export type { PdfDestination } from './features/pdf/pdf-destination.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
 export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions, PdfLinkQuad, PdfLinkTarget, PdfPageLink, PdfPermissionProvider, PdfRectangle, PdfRenderOptions, PdfSearchOptions, PdfSnapshot, PdfUnitOptions } from './api/pdf-facade.ts'
+export type { PdfAnnotationFrame, PdfAnnotationPaint } from './features/pdf/pdf-annotation-model.ts'
 export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from './api/pdf-facade.ts'
 export { PDF_BUILTIN_STAMPS, type PdfBuiltinStamp } from './features/pdf/pdf-stamps.ts'
 export type { PdfVisualSignatureMethod } from './features/pdf/pdf-content-object-model.ts'

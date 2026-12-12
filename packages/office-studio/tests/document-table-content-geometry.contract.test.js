@@ -1,4 +1,7 @@
 // Deferred batch 14; do not execute before the unified verification phase.
+import { layoutDocumentAuxiliaryBlocks, documentLayoutForBlockHost } from '../src/features/document/layout/document-auxiliary-layout.ts'
+import { documentTableViewports, projectDocumentStoryTableViewports } from '../src/features/document/layout/document-table-viewport.ts'
+import { hitTestDocumentTableTouch } from '../src/features/document/layout/document-table-touch-hit.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { onTestFinished, test } from 'vitest'
@@ -205,4 +208,35 @@ test.each(['pageBreak', 'columnBreak'])('note content retains a %s below structu
   assert.equal(projection.text, 'After break')
   assert.deepEqual(projection.content.blocks, before.blocks)
   assert.deepEqual(content, before)
+})
+
+
+test.each(['header', 'footer'])('%s wide table reuses one horizontal offset across pages without moving body or peer', story => {
+  const model = createBlankDocument(), block = tableBlock('shared', 1, 3)
+  tableForBlock(block).columnWidths = [160, 160, 160]
+  putStory(model, story, [block])
+  const host = { kind: 'story', sectionId: 'first', story }, peer = story === 'header' ? 'footer' : 'header'
+  const pages = [0, 1].map(index => ({ index, x: 0, y: index * 520, width: 300, height: 500 }))
+  const copies = pages.map(page => layoutDocumentAuxiliaryBlocks(model, host, {
+    x: 20, y: page.y + (story === 'header' ? 10 : 410), width: 260, height: 80,
+  }, page.index, page.index + 1, 2, measurer, story === 'footer'))
+  const other = { ...copies[0], host: { ...host, story: peer } }
+  const layout = { pages, width: 300, height: 1020, cells: [{ tableId: 'shared', x: 45 }], auxiliaryContent: [...copies, other],
+    pageHeaderFooters: copies.map(copy => ({ [story + 'BlockLayout']: copy, [peer + 'BlockLayout']: other })) }
+  const scoped = documentLayoutForBlockHost(layout, host)
+  const regions = documentTableViewports(scoped, { width: 360, height: 540, zoom: 100, scrollLeft: 0 }, true, new Map([['shared', 220]]))
+  assert.equal(regions.size, 2)
+  const projected = projectDocumentStoryTableViewports(layout, scoped, host, regions)
+  assert.equal(projected.cells, layout.cells)
+  assert.equal(projected.auxiliaryContent[2], other)
+  const editing = documentLayoutForBlockHost(projected, host)
+  for (const page of pages) {
+    const view = projected.auxiliaryContent[page.index], last = view.cells.find(cell => cell.columnIndex === 2)
+    assert.equal(projected.pageHeaderFooters[page.index][story + 'BlockLayout'], view)
+    assert.equal(projected.pageHeaderFooters[page.index][peer + 'BlockLayout'], other)
+    assert.equal(last.x, copies[page.index].cells.find(cell => cell.columnIndex === 2).x - 220)
+    const hit = hitTestDocumentTableTouch(editing, { x: last.x + 15, y: last.y + last.height / 2 })
+    assert.equal(hit.cell.columnIndex, 2)
+    assert.equal(hit.fragment.page, page.index)
+  }
 })

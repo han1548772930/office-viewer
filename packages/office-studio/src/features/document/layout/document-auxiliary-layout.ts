@@ -95,7 +95,7 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
     combControls.set(blockId, controls.map(control => ({ ...control, startOffset: project(control.startOffset), endOffset: project(control.endOffset, true) })))
   }
   const measured = measureDocumentBlockCollections([display.model.blocks], { width: bounds.width, markers, measurer,
-    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height,
+    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height, storyTables: host.kind === 'story',
     display: { ...documentTocLayoutContext(model), ...noteDisplay, ...documentShapeLayoutContext(model), combControls, paragraphBorderTraditional: documentUsesTraditionalPagination(model),
       paragraphCompatibilityMode: documentCompatibilityMode(model), paragraphKeepLinesDefault: scoped.defaultStyle?.paragraph.keepLines ?? false } })
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,

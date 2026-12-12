@@ -3,7 +3,7 @@ import type { RenderRect } from '../contracts'
 import { normalizeSheetFreeze } from '../../domain/sheet-freeze.ts'
 import { hiddenSheetRows, hiddenSheetColumns, sheetAxisViewHiddenSpans } from '../../features/sheet-workbench/sheet-row-visibility.ts'
 import { isSheetCellCoverable } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
-import { getSheetOutlineLevelControls, getSheetOutlineViewModels, type SheetOutlineViewModel } from '../../features/sheet-outline/sheet-outline-view.ts'
+import { sheetOutlineCanvasLevels, getSheetOutlineViewModels, type SheetOutlineViewModel } from '../../features/sheet-outline/sheet-outline-view.ts'
 import { effectiveSheetRowSizes, sheetAxisSpanAt, SparseAxisIndex as AxisIndex } from '../../domain/sheet-axis.ts'
 export { SparseAxisIndex as AxisIndex } from '../../domain/sheet-axis.ts'
 
@@ -21,11 +21,13 @@ export interface SpreadsheetPageLayout {
   originX: number; originY: number; paddingX: number; paddingY: number; width: number; height: number
 }
 export interface GridRange { startRow: number; startColumn: number; endRow: number; endColumn: number; rangeType?: 0 | 1 | 2 | 3 }
-export type GridHit = { kind: 'cell'; row: number; column: number; key: string } | { kind: 'fill-handle'; range: GridRange } | { kind: 'row'; row: number } | { kind: 'column'; column: number } | { kind: 'all' } | { kind: 'resize-row'; row: number; size: number } | { kind: 'resize-column'; column: number; size: number } | { kind: 'outline-toggle'; axis: 'row' | 'column'; groupId: string; collapsed: boolean } | { kind: 'outline-level'; axis: 'row' | 'column'; level: number }
+export type GridHit = { kind: 'cell'; row: number; column: number; key: string } | { kind: 'fill-handle'; range: GridRange } | { kind: 'row'; row: number } | { kind: 'column'; column: number } | { kind: 'all' } | { kind: 'resize-row'; row: number; size: number } | { kind: 'resize-column'; column: number; size: number } | { kind: 'outline-line'; axis: 'row' | 'column'; groupId: string } | { kind: 'outline-toggle'; axis: 'row' | 'column'; groupId: string; collapsed: boolean } | { kind: 'outline-level'; axis: 'row' | 'column'; level: number }
 export interface OutlineControlRect extends RenderRect { axis: 'row' | 'column'; groupId: string; collapsed: boolean }
 export interface OutlineLevelControlRect extends RenderRect { axis: 'row' | 'column'; level: number; active: boolean }
 export const SHEET_OUTLINE_CONTROL_SIZE = 14
-const OUTLINE_LANE_SIZE = 18
+const OUTLINE_LANE_SIZE = 20
+const OUTLINE_BUTTON_PADDING = 3
+const OUTLINE_LINE_HIT_SIZE = 6
 
 /** Persistent drawing coordinates retain the base header; these fields describe the viewport host. */
 export function gridViewportHeaders(viewport: GridViewport): { width: number; height: number } {
@@ -35,10 +37,10 @@ export const GRID_HEADER_WIDTH = 44
 export const GRID_HEADER_HEIGHT = 26
 
 export function sheetOutlineHeaderExtents(outline: SpreadsheetRenderSheet['outline']): { width: number; height: number } {
-  const rows = outline ? getSheetOutlineLevelControls(outline, 'row').length : 0
-  const columns = outline ? getSheetOutlineLevelControls(outline, 'column').length : 0
-  return { width: GRID_HEADER_WIDTH + (rows ? rows * OUTLINE_LANE_SIZE + 4 : 0),
-    height: GRID_HEADER_HEIGHT + (columns ? columns * OUTLINE_LANE_SIZE + 4 : 0) }
+  const rows = outline ? sheetOutlineCanvasLevels(outline, 'row').length : 0
+  const columns = outline ? sheetOutlineCanvasLevels(outline, 'column').length : 0
+  return { width: GRID_HEADER_WIDTH + (rows ? rows * OUTLINE_LANE_SIZE : 0),
+    height: GRID_HEADER_HEIGHT + (columns ? columns * OUTLINE_LANE_SIZE : 0) }
 }
 
 interface MergeEntry { range: GridRange; order: number }
@@ -157,16 +159,16 @@ export class SpreadsheetGeometry {
   readonly columnOutlineGutterHeight: number
   readonly page?: SpreadsheetPageLayout
   private readonly outlineViews: Record<'row' | 'column', SheetOutlineViewModel[]>
-  private readonly outlineLevels: Record<'row' | 'column', ReturnType<typeof getSheetOutlineLevelControls>>
+  private readonly outlineLevels: Record<'row' | 'column', ReturnType<typeof sheetOutlineCanvasLevels>>
   constructor(sheet: SpreadsheetRenderSheet, page?: SpreadsheetPageLayout) {
     this.sheet = sheet
     this.page = page
     this.outlineViews = { row: !page && sheet.outline ? getSheetOutlineViewModels(sheet.outline, 'row', sheet.rowCount) : [],
       column: !page && sheet.outline ? getSheetOutlineViewModels(sheet.outline, 'column', sheet.columnCount) : [] }
-    this.outlineLevels = { row: !page && sheet.outline ? getSheetOutlineLevelControls(sheet.outline, 'row') : [],
-      column: !page && sheet.outline ? getSheetOutlineLevelControls(sheet.outline, 'column') : [] }
-    this.rowOutlineGutterWidth = this.outlineLevels.row.length ? this.outlineLevels.row.length * OUTLINE_LANE_SIZE + 4 : 0
-    this.columnOutlineGutterHeight = this.outlineLevels.column.length ? this.outlineLevels.column.length * OUTLINE_LANE_SIZE + 4 : 0
+    this.outlineLevels = { row: !page && sheet.outline ? sheetOutlineCanvasLevels(sheet.outline, 'row') : [],
+      column: !page && sheet.outline ? sheetOutlineCanvasLevels(sheet.outline, 'column') : [] }
+    this.rowOutlineGutterWidth = this.outlineLevels.row.length ? this.outlineLevels.row.length * OUTLINE_LANE_SIZE : 0
+    this.columnOutlineGutterHeight = this.outlineLevels.column.length ? this.outlineLevels.column.length * OUTLINE_LANE_SIZE : 0
     this.headerWidth = page?.paddingX ?? GRID_HEADER_WIDTH + this.rowOutlineGutterWidth
     this.headerHeight = page?.paddingY ?? GRID_HEADER_HEIGHT + this.columnOutlineGutterHeight
     // Parsed Office sheets carry their default axis sizes. The workbench keeps
@@ -343,11 +345,21 @@ export class SpreadsheetGeometry {
     if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return undefined
     if (!this.rows.count || !this.columns.count) return undefined
     for (const control of this.outlineLevelRects()) if (containsPoint(control, x, y)) return { kind: 'outline-level', axis: control.axis, level: control.level }
-    for (const control of this.outlineToggleRects(viewport)) if (containsPoint(control, x, y)) return { kind: 'outline-toggle', axis: control.axis, groupId: control.groupId, collapsed: control.collapsed }
+    for (const control of this.outlineToggleRects(viewport).reverse()) if (containsPoint(control, x, y)) return { kind: 'outline-toggle', axis: control.axis, groupId: control.groupId, collapsed: control.collapsed }
     if (x < this.headerWidth && y < this.headerHeight) {
       return x >= this.rowOutlineGutterWidth && y >= this.columnOutlineGutterHeight ? { kind: 'all' } : undefined
     }
-    if (x < this.rowOutlineGutterWidth || y < this.columnOutlineGutterHeight) return undefined
+    if (x < this.rowOutlineGutterWidth || y < this.columnOutlineGutterHeight) {
+      for (const line of this.outlineBracketLines(viewport).reverse()) {
+        const row = line.axis === 'row'
+        if (row ? line.x1 !== line.x2 : line.y1 !== line.y2) continue
+        const distance = row ? x - line.x1 : y - line.y1, along = row ? y : x
+        if (Math.abs(distance) <= OUTLINE_LINE_HIT_SIZE / 2 && along >= (row ? line.y1 : line.x1) && along <= (row ? line.y2 : line.x2)) {
+          return { kind: 'outline-line', axis: line.axis, groupId: line.groupId }
+        }
+      }
+      return undefined
+    }
     const scale = viewport.zoom
     const frozenWidth = this.frozenWidth * scale, frozenHeight = this.frozenHeight * scale
     const columnOffset = this.sheetOriginX + (x - this.headerWidth + (x >= this.headerWidth + frozenWidth ? viewport.scrollLeft : 0)) / scale
@@ -375,8 +387,8 @@ export class SpreadsheetGeometry {
   }
   outlineLevelRects(): OutlineLevelControlRect[] {
     return (['row', 'column'] as const).flatMap(axis => this.outlineLevels[axis].map(control => ({
-      ...control, x: axis === 'row' ? 2 + (control.level - 1) * OUTLINE_LANE_SIZE : this.rowOutlineGutterWidth + 14,
-      y: axis === 'row' ? this.columnOutlineGutterHeight + 6 : 2 + (control.level - 1) * OUTLINE_LANE_SIZE,
+      ...control, x: axis === 'row' ? OUTLINE_BUTTON_PADDING + (control.level - 1) * OUTLINE_LANE_SIZE : this.headerWidth - SHEET_OUTLINE_CONTROL_SIZE - OUTLINE_BUTTON_PADDING,
+      y: axis === 'row' ? this.headerHeight - SHEET_OUTLINE_CONTROL_SIZE - OUTLINE_BUTTON_PADDING : OUTLINE_BUTTON_PADDING + (control.level - 1) * OUTLINE_LANE_SIZE,
       width: SHEET_OUTLINE_CONTROL_SIZE, height: SHEET_OUTLINE_CONTROL_SIZE,
     })))
   }
@@ -399,15 +411,18 @@ export class SpreadsheetGeometry {
         } else {
           const boundary = header + (index.offset(view.anchorBoundary) - origin) * viewport.zoom
             - (view.anchorBoundary <= frozen ? 0 : scroll)
-          center = view.summaryAtStart ? boundary + 2 + SHEET_OUTLINE_CONTROL_SIZE / 2
-            : boundary - 2 - SHEET_OUTLINE_CONTROL_SIZE / 2
+          center = view.summaryAtStart ? boundary + OUTLINE_BUTTON_PADDING + SHEET_OUTLINE_CONTROL_SIZE / 2
+            : boundary - OUTLINE_BUTTON_PADDING - SHEET_OUTLINE_CONTROL_SIZE / 2
           // An outline spanning the whole axis has no adjacent summary cell.
           // Keep its collapsed boundary reachable even when every detail is hidden.
-          if (view.collapsed) center = Math.max(header + 2 + SHEET_OUTLINE_CONTROL_SIZE / 2, center)
+          if (view.collapsed) center = Math.max(header + OUTLINE_BUTTON_PADDING + SHEET_OUTLINE_CONTROL_SIZE / 2, center)
         }
         const position = center - SHEET_OUTLINE_CONTROL_SIZE / 2
-        if (position < header || position + SHEET_OUTLINE_CONTROL_SIZE > extent) continue
-        const lane = 2 + (view.depth - 1) * OUTLINE_LANE_SIZE
+        const anchored = view.anchor !== null && index.size(view.anchor) > 0
+        const fixed = anchored ? view.anchor! < frozen : view.anchorBoundary <= frozen && frozen > first
+        const split = header + (index.offset(frozen) - origin) * viewport.zoom
+        if (position < (fixed ? header : split) || position + SHEET_OUTLINE_CONTROL_SIZE > (fixed ? Math.min(split, extent) : extent)) continue
+        const lane = OUTLINE_BUTTON_PADDING + (view.depth - 1) * OUTLINE_LANE_SIZE
         rects.push({ axis, groupId: view.id, collapsed: view.collapsed,
           x: axis === 'row' ? lane : position, y: axis === 'row' ? position : lane,
           width: SHEET_OUTLINE_CONTROL_SIZE, height: SHEET_OUTLINE_CONTROL_SIZE })
@@ -428,7 +443,7 @@ export class SpreadsheetGeometry {
       const frozenEnd = Math.min(extent, header + (index.offset(frozen) - origin) * viewport.zoom)
       for (const view of this.outlineViews[axis]) {
         if (view.collapsed) continue
-        const lane = 9 + (view.depth - 1) * OUTLINE_LANE_SIZE
+        const lane = OUTLINE_LANE_SIZE / 2 + (view.depth - 1) * OUTLINE_LANE_SIZE
         const add = (start: number, end: number, offset: number, low: number, high: number) => {
           if (end < start || high <= low) return
           const rawStart = header + (index.offset(start) - origin) * viewport.zoom - offset
@@ -437,10 +452,15 @@ export class SpreadsheetGeometry {
           if (last <= first) return
           const line = (a: number, b: number, tick = false) => lines.push({ axis, groupId: view.id,
             x1: axis === 'row' ? lane : a, y1: axis === 'row' ? a : lane,
-            x2: axis === 'row' ? lane + (tick ? 4 : 0) : b, y2: axis === 'row' ? b : lane + (tick ? 4 : 0) })
-          line(first, last)
-          if (rawStart >= low && start === view.start) line(first, first, true)
-          if (rawEnd <= high && end === view.end) line(last, last, true)
+            x2: axis === 'row' ? lane + (tick ? 8 : 0) : b, y2: axis === 'row' ? b : lane + (tick ? 8 : 0) })
+          const summary = view.anchor
+          const adjacent = summary !== null && (summary < frozen) === (start < frozen) && index.size(summary) > 0
+            ? header + (index.offset(summary) - origin + index.size(summary) / 2) * viewport.zoom - offset : undefined
+          const before = view.summaryAtStart && view.start === start && adjacent !== undefined ? Math.max(low, adjacent) : first
+          const after = !view.summaryAtStart && view.end === end && adjacent !== undefined ? Math.min(high, adjacent) : last
+          line(before, after)
+          if (!view.summaryAtStart && rawStart >= low && start === view.start) line(first, first, true)
+          if (view.summaryAtStart && rawEnd <= high && end === view.end) line(last, last, true)
         }
         add(Math.max(view.start, first), Math.min(view.end, frozen - 1), 0, header, frozenEnd)
         add(Math.max(view.start, frozen), view.end, scroll, frozenEnd, extent)

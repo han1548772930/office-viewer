@@ -224,3 +224,17 @@ test('read-only contextual entries are disabled and the public connection comman
     { pivotTables: [{ subUnitId: other, pivotTableId: secondary }], ownedPivotCharts: [] }), { slicer: ids.slicer, secondary: ids.secondary, other: ids.other })
   assert.equal(result.result, false); assert.deepEqual(result.model, before.model); assert.equal(result.history.undo, before.history.undo)
 })
+
+test('connection dialog keeps its checked rows and worksheet columns through a header drag', async () => {
+  await openConnections(); const before = await state()
+  await expect(dialog().locator('.slicer-connection-head')).toContainText('名称工作表')
+  await secondary().check()
+  const title = await dialog().locator('.slicer-dialog-title').boundingBox(), start = await dialog().boundingBox()
+  assert.equal(Math.round(start.width), 400)
+  await page.mouse.move(title.x + 10, title.y + 8); await page.mouse.down()
+  await page.mouse.move(title.x + 90, title.y + 38, { steps: 6 }); await page.mouse.up()
+  await expect.poll(async () => Math.round((await dialog().boundingBox()).x - start.x)).toBe(80)
+  await expect(secondary()).toBeChecked()
+  await dialog().getByRole('button', { name: '取消', exact: true }).click()
+  assert.deepEqual((await state()).model, before.model)
+})

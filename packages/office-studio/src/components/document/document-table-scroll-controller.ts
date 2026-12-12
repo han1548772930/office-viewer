@@ -4,10 +4,11 @@ import { documentTableScrollbar, documentTableScrollbarOffset, documentTableWhee
   type DocumentTableViewport } from '../../features/document/layout/document-table-viewport'
 
 type Point = Pick<LayoutRect, 'x' | 'y'>
-const inside = (r: LayoutRect, p: Point) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
+const inside = (r: LayoutRect, p: Point) => r.width > 0 && r.height > 0 && p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
 
 interface ScrollHost {
   enabled(): boolean
+  allowed?(tableId: string): boolean
   regions(): Iterable<DocumentTableViewport>
   scale(): number
   origin(): Point
@@ -21,14 +22,31 @@ interface ScrollHost {
 export function createDocumentTableScrollController(host: ScrollHost) {
   let hover: string | undefined, hot = false
   let drag: { pointer: number; key: string; start: number; left: number; travel: number } | undefined
+  const allowed = (item: DocumentTableViewport) => host.allowed?.(item.tableId) !== false
   const activeRegion = () => {
     const key = drag?.key ?? hover ?? host.activeKey()
-    if (key) for (const item of host.regions()) if (item.key === key) return item
+    if (key) for (const item of host.regions()) if (item.key === key && allowed(item)) return item
   }
   function regionAt(point: Point) {
     let found: DocumentTableViewport | undefined
-    for (const item of host.regions()) if (inside(item, point)) found = item
+    for (const item of host.regions()) if (inside(item.visible ?? item, point) && allowed(item) && (!found || (item.depth ?? 0) >= (found.depth ?? 0))) found = item
     return found
+  }
+  // The strip from the table bottom to the track keeps the controller
+  // active. Only the track consumes events, including a first direct press.
+  function scrollbarAt(point: Point, bridge: boolean) {
+    let match: { region: DocumentTableViewport; bar: NonNullable<ReturnType<typeof documentTableScrollbar>>; track: boolean } | undefined
+    for (const region of host.regions()) {
+      if (point.y < region.y + region.height || point.y > region.y + region.height + 14 / host.scale()) continue
+      const bar = documentTableScrollbar(region, host.scale(), false)
+      if (!bar || point.x < bar.track.x || point.x > bar.track.x + bar.track.width) continue
+      const track = inside(bar.track, point)
+      if (!track && !bridge || !allowed(region)) continue
+      if (!match || track && !match.track || track === match.track && (region.depth ?? 0) >= (match.region.depth ?? 0)) {
+        match = { region, bar, track }
+      }
+    }
+    return match
   }
   function hoverRegion(key?: string, over = false) {
     if (hover === key && hot === over) return
@@ -50,13 +68,16 @@ export function createDocumentTableScrollController(host: ScrollHost) {
   }
   function down(event: PointerEvent) {
     if (drag || !host.enabled() || event.button !== 0 || event.isPrimary === false) return false
-    const region = activeRegion(), element = host.element()
-    if (!region || !element) return false
-    const point = host.point(event), bar = documentTableScrollbar(region, host.scale(), hot)
-    if (!point || !bar || !inside(bar.track, point)) return false
+    const element = host.element(), point = host.point(event)
+    const hit = point && scrollbarAt(point, false)
+    if (!point || !element || !hit) return false
+    const { region } = hit
+    const bar = documentTableScrollbar(region, host.scale(), true)!
     event.preventDefault()
+    event.stopPropagation?.()
+    hoverRegion(region.key, true)
     if (inside(bar.thumb, point)) {
-      try { element.setPointerCapture(event.pointerId) } catch { return true }
+      try { element.setPointerCapture(event.pointerId) } catch { cancel(); return true }
       drag = { pointer: event.pointerId, key: region.key, start: point.x, left: region.scrollLeft, travel: bar.travel }
       host.draw()
     } else {
@@ -68,19 +89,23 @@ export function createDocumentTableScrollController(host: ScrollHost) {
   function move(event: PointerEvent) {
     if (drag && drag.pointer !== event.pointerId) return true
     if (!host.enabled()) { cancel(); return false }
-    const point = host.point(event), region = activeRegion()
+    const point = host.point(event)
     if (drag) {
+      const region = activeRegion()
       if (!point || !region) { cancel(); return true }
       event.preventDefault()
+      event.stopPropagation?.()
       host.offset(region.tableId, documentTableScrollbarOffset(region, drag.left, point.x - drag.start, drag.travel))
       return true
     }
-    if (!point) return false
-    const bar = region && documentTableScrollbar(region, host.scale(), false)
-    if (region && bar && inside(bar.track, point)) { hoverRegion(region.key, true); return true }
-    if (region && bar && point.y >= region.y && point.y < bar.track.y && point.x >= region.x && point.x <= region.x + region.width)
-      hoverRegion(region.key)
-    else hoverRegion(regionAt(point)?.key)
+    if (!point) { hoverRegion(); return false }
+    const bar = scrollbarAt(point, true)
+    if (bar) {
+      hoverRegion(bar.region.key, bar.track)
+      if (bar.track) event.stopPropagation?.()
+      return bar.track
+    }
+    hoverRegion(regionAt(point)?.key)
     return false
   }
   function cancel() {

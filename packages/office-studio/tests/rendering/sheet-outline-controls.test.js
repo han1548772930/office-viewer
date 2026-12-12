@@ -5,6 +5,7 @@ import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
 import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
 import { createSheetOutlineState, addSheetOutlineGroup, getCollapsedOutlineIndexes, setSheetOutlineCollapsed, setSheetOutlineLevel } from '../../src/features/sheet-outline/sheet-outline.ts'
 import { createBlankWorkbook } from '../../src/domain/model.ts'
+import { sheetOutlineCanvasCommandLevel } from '../../src/features/sheet-outline/sheet-outline-view.ts'
 import { OfficeStudio } from '../../src/api/office-studio.ts'
 
 function geometryFor(outline) {
@@ -41,9 +42,9 @@ test('outline level buttons and bracket drawing commands are present for each gr
     })
   }
   const scene = createSpreadsheetScene(geometry, viewport, { activeCell: 'A1', selectedCells: [] })
-  assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'row').length, 6)
-  assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'column').length, 3)
-  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#4E5565'))
+  assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'row').length, 4)
+  assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'column').length, 2)
+  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#A8B0BD' && command.width === 2))
   assert.ok(!scene.commands.some(command => command.kind === 'rect' && command.width === 12 && command.height === 12))
   const canvas = readFileSync(new URL('../../src/components/spreadsheet/SpreadsheetCanvas.vue', import.meta.url), 'utf8')
   assert.match(canvas, /<Tooltip\s+v-for="control in outlineToggleRects"/)
@@ -89,4 +90,35 @@ test('Canvas group hits drive the public command and restore visible geometry th
     assert.equal(live().outline.groups[0].collapsed, true)
     assert.equal(geometryFor(live().outline).rows.size(2), 0)
   } finally { studio.dispose() }
+})
+
+test('outline gutter uses the hidden depth, toggles the complete axis and preserves the explicit Office level API', () => {
+  let state = addSheetOutlineGroup(createSheetOutlineState(), 'row', 2, 10, 20, 'parent')
+  state = addSheetOutlineGroup(state, 'row', 3, 6, 20, 'child')
+  state = addSheetOutlineGroup(state, 'column', 1, 2, 10, 'other')
+  const geometry = geometryFor(state)
+  assert.deepEqual(geometry.outlineLevelRects().map(({ axis, level, x, y }) => [axis, level, x, y]), [
+    ['row', 1, 3, 29], ['row', 2, 23, 29], ['column', 1, 67, 3],
+  ])
+  assert.equal(sheetOutlineCanvasCommandLevel(state, 'row', 3), undefined)
+  state = setSheetOutlineLevel(state, 'row', sheetOutlineCanvasCommandLevel(state, 'row', 2))
+  assert.equal(state.groups.find(group => group.id === 'child').collapsed, true)
+  assert.equal(sheetOutlineCanvasCommandLevel(state, 'row', 1), 3)
+  assert.equal(sheetOutlineCanvasCommandLevel(state, 'column', 1), 1)
+  state = setSheetOutlineLevel(state, 'row', 1)
+  assert.equal(geometryFor(state).rowOutlineGutterWidth, 40)
+  assert.deepEqual(geometryFor(state).outlineToggleRects(viewport).filter(item => item.axis === 'row').map(item => item.groupId), ['parent'])
+})
+
+test('outline hit width is six pixels, follows the visible segment and draws the hovered group in the theme color', () => {
+  const state = addSheetOutlineGroup(createSheetOutlineState(), 'row', 2, 7, 20, 'details')
+  const geometry = geometryFor(state), y = geometry.headerHeight + 3 * 24
+  for (const x of [7, 10, 13]) assert.deepEqual(geometry.hitTest(x, y, viewport), { kind: 'outline-line', axis: 'row', groupId: 'details' })
+  for (const x of [6, 14]) assert.equal(geometry.hitTest(x, y, viewport), undefined)
+  const scene = createSpreadsheetScene(geometry, viewport, { activeCell: 'A1', selectedCells: [], hoveredOutlineId: 'details', interactionTheme: { primary: '#901234' } })
+  assert.ok(scene.commands.some(c => c.kind === 'line' && c.width === 2 && c.color === '#901234' && c.x1 === 10 && c.x2 === 18))
+  const frozen = new SpreadsheetGeometry({ ...geometry.sheet, freeze: { rows: 2, columns: 0 } })
+  const scrolled = { ...viewport, scrollTop: 150 }
+  assert.equal(frozen.outlineToggleRects(scrolled).length, 0)
+  assert.equal(frozen.hitTest(10, frozen.headerHeight + 32, scrolled), undefined)
 })

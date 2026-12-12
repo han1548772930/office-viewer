@@ -32,6 +32,7 @@ import { planSheetPrint, assertSheetPrintTask, yieldSheetPrint, waitSheetPrint a
 import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
 import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
 import { prepareSheetPrintShapeAsync } from './sheet-print-shapes.ts'
+import { readLegacyPrintErrors } from '../../parser/workbookPrintSettings.ts'
 import { unresolvedSheetPrintSource, sheetPrintNativeHeader } from './sheet-print-office-source.ts'
 import { nativePrintHeaderFont, nativePrintHeaderResources, type PreparedNativePrintHeader } from './sheet-print-native-header.ts'
 import { sheetShapePictureResources } from '../sheet-shapes/sheet-shape-media.ts'
@@ -77,6 +78,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     metadata: workbook.metadata, tables: workbook.tables, formulaWorkbook: workbook }
   const sparklineRequests = new Map<string, Set<SparklineSpec>>(), sparklineSamples = new Map<string, SparklinePreparedBatch>()
   const conditionalStatistics = new Map<string, ConditionalFormatStatistics>()
+  const nativeErrorText = new Map<string, string>()
   const nativeHeaders = new Map<string, PreparedNativePrintHeader>()
   let conditionalExpressions: ConditionalFormatExpressions | undefined, conditionalSheet: string | undefined
   let conditionalReserved = 0
@@ -126,7 +128,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     chartReadGuards.length = 0
     sparklineSamples.clear(); sparklineRequests.clear()
     conditionalStatistics.clear()
-    nativeHeaders.clear()
+    nativeHeaders.clear(); nativeErrorText.clear()
     conditionalExpressions?.dispose(); conditionalExpressions = undefined; conditionalReserved = 0
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
@@ -134,7 +136,11 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const target of plan.targets) assertRead(target.sheetId, target.range)
     for (const [sheetId, sheet] of plan.sheets) {
       const native = sheetPrintNativeHeader(workbook, sheetId, settings)
-      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea)
+      const legacyMode = readLegacyPrintErrors(workbook.sheets.find(item => item.id === sheetId)?.metadata?.printOfficeSource)
+      const mode = plan.settings.sheets?.[sheetId]?.printErrors ?? legacyMode
+      const replacement = mode === 'blank' ? '' : mode === 'dash' ? '--' : mode === 'NA' ? '#N/A' : undefined
+      if (replacement !== undefined) nativeErrorText.set(sheetId, replacement)
+      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea, legacyMode !== undefined)
       if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
       if (native) {
         const prepared = nativePrintHeaderResources(native.header, native.native)
@@ -308,7 +314,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         const source = (unitId === undefined || unitId === workbook.id ? sparklineContext.sheets
           : sparklineContext.externalWorkbooks?.find(book => book.unitId === unitId)?.sheets)?.find(sheet => sheet.id === sheetId)
         return !!source && canReadSparkline(source, range, unitId)
-      }, sparklineContext, sparklineSamples, conditionalStatistics, nativeHeaders,
+      }, sparklineContext, sparklineSamples, conditionalStatistics, nativeHeaders, nativeErrorText,
       prepareConditionalPage: (page: SheetPrintPage): Promise<ConditionalFormatFormulaReader> => {
         const run = conditionalQueue.then(async () => {
           assertCurrent()

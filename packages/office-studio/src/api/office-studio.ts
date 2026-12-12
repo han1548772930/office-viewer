@@ -1,6 +1,7 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { captureOfficeHistoryCommandTarget, registerOfficeHistoryCommands } from './office-history-commands.ts'
 import { captureSheetActivationTarget, registerSheetActivationCommands } from './sheet-activation-commands.ts'
+import { captureSheetSlicerUiCommandTarget, SHEET_SLICER_INSERT_DIALOG } from './sheet-slicer-ui-commands.ts'
 import { captureSheetHyperlinkUiCommandTarget } from './sheet-hyperlink-ui-commands.ts'
 import { captureSheetTabUiCommandTarget, clearSheetTabUiHosts, isSheetTabUiCommand, registerSheetTabUiCommands } from './sheet-tab-ui-commands.ts'
 import { captureSheetPivotChartUiCommandTarget, clearSheetPivotChartUiHosts, isSheetPivotChartUiCommand,
@@ -5305,6 +5306,7 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    if (commandId === SHEET_SLICER_INSERT_DIALOG) return captureSheetSlicerUiCommandTarget(this, params)
     const hyperlinkUiTarget = captureSheetHyperlinkUiCommandTarget(this, commandId, params)
     if (hyperlinkUiTarget) return hyperlinkUiTarget
     const pivotTableUiTarget = captureSheetPivotTableUiCommandTarget(this, commandId, params)

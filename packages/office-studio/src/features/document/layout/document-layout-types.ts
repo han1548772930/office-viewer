@@ -30,8 +30,14 @@ export interface LayoutRect { x: number; y: number; width: number; height: numbe
 export type DocumentPageLayoutType = 'vertical' | 'horizontal'
 export interface LayoutFlowLocation {
   sectionId: string; sectionFragment: number; column: number
-  /** Body table owning this strip, including nested content. Layout-only. */
+  /** Screen-only outer table window. It can extend horizontally beyond the paper. */
+  tableViewportBounds?: Pick<LayoutRect, 'x' | 'width'>
+  /** Table owning this strip, including nested content. Layout-only. */
   tableRootId?: string
+  /** Wide nested tables, from the outer cell to the innermost owner. */
+  tableWindowPath?: readonly string[]
+  /** Horizontal content clip relative to the item, before clipping to its parent cell. */
+  tableInnerClip?: { left: number; width: number }
 }
 export type LayoutTabLeader = 'none' | 'dots' | 'dashes' | 'underline' | 'middleDots'
 /** A transient destination in wrapped text; right is CSS px from the line's text origin.
@@ -139,6 +145,9 @@ export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlo
 export interface LayoutTableRowMetric { row: number; id: string; y: number; height: number; contentHeight?: number }
 /** A table can have several fragments on pages/columns; repeated headers share model IDs. */
 export interface LayoutTableFragment extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** A declared table width survives measurement separately from grid widths. */
+  explicitTableWidth?: boolean
+  nestedViewportWidth?: number
   /** The opening fragment's offsets from the column and the unpositioned text cursor. */
   textAnchorOffset?: Pick<LayoutRect, 'x' | 'y'>
   /** Transient source cursor for a repeated pagination pass; never serialized into a document. */

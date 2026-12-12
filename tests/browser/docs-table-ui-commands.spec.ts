@@ -721,3 +721,43 @@ test('Docs Facade reveals the last cell, clamps negative positions and keeps sel
   await expect.poll(async () => (await offset())?.left).toBe(0)
   expect(await snapshot(page)).toEqual(before)
 })
+
+
+test('holding a wide-table selection at either edge keeps scrolling, release stops without adding an edit', async ({ page }) => {
+  await seed(page, 'grid')
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const table = officeAPI.getActiveDocument()!.getTables()[0]!
+    for (const column of [0, 1, 2]) table.setColumnWidth(column, 800)
+  })
+  const position = () => page.locator('.document-scroll').first().evaluate(element => {
+    let component = element.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentCanvasViewport') component = component.parent
+    const state = component?.setupState as { viewport: DocumentViewport; editingLayout: DocumentLayout
+      tableWindows: Map<string, { tableId: string; x: number; width: number; scrollLeft: number }> } | undefined
+    const region = [...(state?.tableWindows?.values() ?? [])].find(item => item.tableId === 'table-ui-browser')
+    if (!region || !state) return null
+    const { viewport, editingLayout: layout } = state, scale = viewport.zoom / 100
+    const cell = layout.cells.find(item => item.tableId === region.tableId && item.row === 0 && item.columnIndex === 0)
+    if (!cell || cell.width < 700) return null
+    const box = element.getBoundingClientRect()
+    const origin = viewport.pageAlign === 'start' ? (viewport.pagePaddingX ?? 0) - (layout.pages[0]?.x ?? 0) * scale
+      : Math.max(0, (element.clientWidth - layout.width * scale) / 2)
+    const x = box.left + origin - element.scrollLeft
+    return { offset: region.scrollLeft, left: x + region.x * scale + 2, right: x + (region.x + region.width) * scale - 2,
+      start: x + (cell.x + 55) * scale, y: box.top + (cell.y + cell.height / 2) * scale - element.scrollTop }
+  })
+  await expect.poll(position).not.toBeNull()
+  const point = (await position())!, before = await snapshot(page)
+  await page.mouse.move(point.start, point.y)
+  await page.mouse.down()
+  try {
+    await page.mouse.move(point.right, point.y)
+    await expect.poll(async () => (await position())?.offset).toBeGreaterThan(72)
+    await page.mouse.move(point.left, point.y)
+    await expect.poll(async () => (await position())?.offset).toBe(0)
+  } finally { await page.mouse.up() }
+  const after = await snapshot(page)
+  expect(after.model).toEqual(before.model)
+  expect(after.undo).toBe(before.undo)
+  expect((await position())?.offset).toBe(0)
+})

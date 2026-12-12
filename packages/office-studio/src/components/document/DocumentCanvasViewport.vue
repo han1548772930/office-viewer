@@ -5,7 +5,7 @@ import type { DocumentSpellingMatch } from '../../features/document/spelling/doc
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Popover, Tooltip, theme, TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
-import { bindDocumentTableViewport, documentTableViewportChange, type DocumentTableViewportCommandId, type DocumentTableUiInput } from '../../api/document-table-ui-commands'
+import { DOCUMENT_TABLE_VIEWPORT_COMMANDS, bindDocumentTableViewport, documentTableViewportChange, type DocumentTableViewportCommandId, type DocumentTableUiInput } from '../../api/document-table-ui-commands'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { OfficeFontList } from '../../platform/ribbon/ribbon-fonts'
 import type { ComputeClientOptions } from '../../compute/client'
@@ -62,12 +62,12 @@ import { documentTableRangeBetweenHits, documentTableSelectionAtHit, documentTab
 import { navigateDocumentTableSelection, type DocumentTableKeyboardCursor } from '../../features/document/model/document-table-navigation'
 import { documentTableCommandState } from '../../features/document/commands/table-commands'
 import { assertDocumentTextSelectionEditable } from '../../features/document/services/document-text-formatting'
-import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
+import { permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import DocumentTableOverlay from './DocumentTableOverlay.vue'
 import { createDocumentTableTouchController } from './document-table-touch-controller'
-import { hitTestDocumentTableTouch } from '../../features/document/layout/document-table-touch-hit'
+import { hitTestDocumentTableTouch, documentTableTouchWindowAt } from '../../features/document/layout/document-table-touch-hit'
 import { createDocumentTableScrollController } from './document-table-scroll-controller'
-import { documentTableViewports, projectDocumentTableViewports, documentTableCaretScroll, documentTableDragOffset, documentTableColumnScroll, reconcileDocumentTableOffsets } from '../../features/document/layout/document-table-viewport'
+import { documentTableViewports, projectDocumentStoryTableViewports, projectDocumentTableViewports, documentTableCaretOffsets, documentTableDragOffset, documentTableColumnOffsets, reconcileDocumentTableOffsets } from '../../features/document/layout/document-table-viewport'
 import { documentTableTouchKey, documentTableTouchSlice } from '../../features/document/layout/document-table-touch-slice'
 import { usesCompactTableTools } from '../../features/document/layout/document-table-touch'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
@@ -249,18 +249,35 @@ const sourceLayout = shallowRef<DocumentLayout>(emptyLayout())
 const pagePresentationLayout = computed(() => projectDocumentPagePresentation(sourceLayout.value,
   { pageLayoutType: props.pageLayoutType, pageMarginLeft: props.pageMarginLeft, pageMarginTop: props.pageMarginTop }))
 const codeScrollOffsets = shallowRef<Record<string, number>>({})
-const tableOffsets = shallowRef<ReadonlyMap<string, number>>(new Map())
+const bodyTableOffsets = shallowRef<ReadonlyMap<string, number>>(new Map())
+const storyTableOffsets = shallowRef<ReadonlyMap<string, number>>(new Map())
+const storyTableHost = computed(() => !props.inspectionHost && props.host?.kind === 'story' ? props.host : undefined)
+const tableSourceLayout = computed(() => documentLayoutForBlockHost(pagePresentationLayout.value, storyTableHost.value))
+const tableOffsets = computed({ get: () => storyTableHost.value ? storyTableOffsets.value : bodyTableOffsets.value,
+  set(offsets: ReadonlyMap<string, number>) {
+    if (storyTableHost.value) storyTableOffsets.value = offsets
+    else bodyTableOffsets.value = offsets
+  } })
 // Vertical page scrolling does not change any horizontal table window.
 const tableCanvasWidth = computed(() => viewport.value.width)
 const tableCanvasLeft = computed(() => viewport.value.scrollLeft)
 const tableCanvasZoom = computed(() => viewport.value.zoom)
 const tableCanvasAlign = computed(() => viewport.value.pageAlign)
 const tableCanvasPadding = computed(() => viewport.value.pagePaddingX)
-const tableWindows = computed(() => documentTableViewports(pagePresentationLayout.value, {
+const tableCanvasViewport = computed<DocumentViewport>(() => ({
   width: tableCanvasWidth.value, height: 0, zoom: tableCanvasZoom.value, scrollLeft: tableCanvasLeft.value, scrollTop: 0,
   pageAlign: tableCanvasAlign.value, pagePaddingX: tableCanvasPadding.value,
-}, documentUsesTraditionalPagination(props.model), tableOffsets.value))
-const tableLayout = computed(() => projectDocumentTableViewports(pagePresentationLayout.value, tableWindows.value))
+}))
+const bodyTableWindows = computed(() => documentTableViewports(pagePresentationLayout.value, tableCanvasViewport.value,
+  documentUsesTraditionalPagination(props.model), bodyTableOffsets.value))
+const tableWindows = computed(() => storyTableHost.value ? documentTableViewports(tableSourceLayout.value, tableCanvasViewport.value,
+  documentUsesTraditionalPagination(props.model), storyTableOffsets.value) : bodyTableWindows.value)
+const bodyTableLayout = computed(() => projectDocumentTableViewports(pagePresentationLayout.value, bodyTableWindows.value))
+const tableLayout = computed(() => storyTableHost.value ? projectDocumentStoryTableViewports(bodyTableLayout.value,
+  tableSourceLayout.value, storyTableHost.value, tableWindows.value) : bodyTableLayout.value)
+watch(storyTableHost, (next, previous) => {
+  if (!sameDocumentBlockHost(next, previous)) storyTableOffsets.value = new Map()
+}, { flush: 'sync' })
 const sourceCodeScrollRegions = computed(() => documentCodeScrollRegions(tableLayout.value))
 const layout = computed(() => projectDocumentCodeScroll(tableLayout.value, codeScrollOffsets.value, sourceCodeScrollRegions.value))
 const structuredOverlay = ref<{ cancelInteraction: () => void }>()
@@ -1049,13 +1066,23 @@ const documentScrollbars = useDocumentScrollbar({ model: () => props.model, root
     && fontsReady && fontSet?.status !== 'loading' && documentUsesTraditionalPagination(props.model)
     ? documentViewportLocation(layout.value, viewport.value).pageIndex : undefined,
   changed: phase => syncViewport('scroll', phase), redraw: requestDraw })
+function applyTableOffsets(changes: readonly { tableId: string; value: number }[]) {
+  if (!changes.every(change => tableWindowViewAllowed(change.tableId))) return false
+  let next: Map<string, number> | undefined
+  for (const { tableId, value } of changes) {
+    if (((next ?? tableOffsets.value).get(tableId) ?? 0) === value) continue
+    next ??= new Map(tableOffsets.value)
+    if (value) next.set(tableId, value)
+    else next.delete(tableId)
+  }
+  if (next) {
+    tableOffsets.value = next
+    requestDraw()
+  }
+  return true
+}
 function setTableScrollOffset(tableId: string, value: number) {
-  if ((tableOffsets.value.get(tableId) ?? 0) === value) return
-  const next = new Map(tableOffsets.value)
-  if (value) next.set(tableId, value)
-  else next.delete(tableId)
-  tableOffsets.value = next
-  requestDraw()
+  applyTableOffsets([{ tableId, value }])
 }
 function selectedTableWindowKey() {
   if (mobileTableSliceKey.value) return mobileTableSliceKey.value
@@ -1068,19 +1095,28 @@ function selectedTableWindowKey() {
   }
 }
 function tableViewportEnabled() {
-  return active && !disposed && !props.host && !legacyStoryActive.value && !inspectionActive.value && !freehandMode.value
+  return active && !disposed && (!props.host || !!storyTableHost.value) && !legacyStoryActive.value && !inspectionActive.value && !freehandMode.value
     && !composing.value && !storyComposing.value && scrollbarViewAllowed.value && layoutSource === displayModel.value
 }
+function tableWindowViewAllowed(tableId: string) {
+  const context = props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }
+  return resolveDocumentPermission(props.model.permissionRules ?? [], context, 'view',
+    permissionTargetsForBlock(editingModel.value, tableId)).allowed
+}
+const tableScrollLocked = computed(() => !!props.tableCommandLocked?.(DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft))
 const tableScroll = createDocumentTableScrollController({
-  enabled: () => tableWindows.value.size > 0 && tableViewportEnabled(),
+  allowed: tableWindowViewAllowed,
+  enabled: () => tableWindows.value.size > 0 && !tableScrollLocked.value && tableViewportEnabled(),
   regions: () => tableWindows.value.values(), scale: () => viewport.value.zoom / 100,
   activeKey: selectedTableWindowKey, element: () => scrollRef.value, origin: () => sceneOffset(layout.value, viewport.value),
   point: event => coordinatesFromEvent(event), offset: setTableScrollOffset, draw: requestDraw,
 })
-watch([pagePresentationLayout, tableCanvasZoom, tableCanvasWidth, () => props.host, scrollbarViewAllowed], () => tableScroll.cancel())
+watch([pagePresentationLayout, tableCanvasZoom, tableCanvasWidth, tableCanvasLeft, tableCanvasAlign, tableCanvasPadding,
+  () => props.model, () => props.host, () => props.inspectionHost, scrollbarViewAllowed, tableScrollLocked], () => tableScroll.cancel())
 function reconcileTableScroll() {
   if (layoutController || layoutSource !== props.model || inspectionActive.value || preview.value || tableCanvasWidth.value <= 1) return
-  tableOffsets.value = reconcileDocumentTableOffsets(tableOffsets.value, tableWindows.value.values())
+  bodyTableOffsets.value = reconcileDocumentTableOffsets(bodyTableOffsets.value, bodyTableWindows.value.values())
+  if (storyTableHost.value) storyTableOffsets.value = reconcileDocumentTableOffsets(storyTableOffsets.value, tableWindows.value.values())
 }
 watch([tableCanvasWidth, tableCanvasZoom, tableCanvasAlign, tableCanvasPadding, pagePresentationLayout], reconcileTableScroll)
 function currentTableViewport(tableId: string) {
@@ -1089,25 +1125,24 @@ function currentTableViewport(tableId: string) {
   const regions = [...tableWindows.value.values()].filter(item => item.tableId === tableId)
   const region = regions.find(item => item.key === key) ?? regions[0]
   if (!region) return
-  const fragment = pagePresentationLayout.value.tableFragments?.find(item => documentTableTouchKey(item) === region.key)
+  const fragment = tableSourceLayout.value.tableFragments?.find(item => documentTableTouchKey(item) === region.key)
   if (fragment) return { region, fragment }
 }
 function applyTablePosition(tableId: string, change: ReturnType<typeof documentTableViewportChange>) {
   const current = currentTableViewport(tableId)
-  if (!current || tableScroll.dragging) return false
+  if (!current || tableScroll.dragging || !tableWindowViewAllowed(tableId)) return false
+  if (props.tableCommandLocked?.('scrollLeft' in change ? DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft : DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns)) return false
   const { region, fragment } = current
-  const value = 'scrollLeft' in change ? Math.max(0, Math.min(region.maxScroll, change.scrollLeft))
-    : documentTableColumnScroll(region, fragment.columnWidths, change.startColumn, change.endColumn)
-  if (value === undefined) return false
-  setTableScrollOffset(tableId, value)
-  return true
+  if ('scrollLeft' in change) return applyTableOffsets([{ tableId, value: Math.max(0, Math.min(region.maxScroll, change.scrollLeft)) }])
+  const changes = documentTableColumnOffsets(fragment, tableWindows.value, change.startColumn, change.endColumn)
+  return !!changes && applyTableOffsets(changes)
 }
 function positionTable(id: DocumentTableViewportCommandId, input: DocumentTableUiInput) {
   const change = documentTableViewportChange(id, input)
-  return !!input.tableId && applyTablePosition(input.tableId, change)
+  return !!input.tableId && sameDocumentBlockHost(input.host, props.host) && applyTablePosition(input.tableId, change)
 }
 const tableCanvasActive = ref(true)
-watch([() => props.studio, () => props.model, tableCanvasActive], ([studio, model, enabled], _, cleanup) => {
+watch([() => props.studio, () => props.model, tableCanvasActive, storyTableHost], ([studio, model, enabled, host], _, cleanup) => {
   if (!studio || !enabled || !model.id) return
   const binding = bindDocumentTableViewport(studio, model, {
     read(tableId) {
@@ -1119,7 +1154,7 @@ watch([() => props.studio, () => props.model, tableCanvasActive], ([studio, mode
         scrollLeft: region.scrollLeft, maxScrollLeft: region.maxScroll, isDraggingScrollbar: tableScroll.draggingKey === region.key }
     },
     apply: applyTablePosition,
-  })
+  }, host)
   cleanup(() => binding.dispose())
 }, { immediate: true, flush: 'sync' })
 const scrollbarTooltip = documentScrollbars.tooltip
@@ -1204,6 +1239,8 @@ const tableTouch = createDocumentTableTouchController({
   model: () => editingModel.value, layout: () => editingLayout.value, viewport: () => viewport.value,
   origin: () => sceneOffset(layout.value, viewport.value),
   permission: () => props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' },
+  windowAt: point => (!props.host || !!storyTableHost.value) && tableWindows.value.size
+    ? documentTableTouchWindowAt(editingLayout.value, point, tableWindows.value.values()) : undefined,
   selection: () => props.selection, focusedTable: () => mobileFocusedTableId.value,
   setFocusedTable(id, key) {
     mobileFocusedTableId.value = id
@@ -1262,13 +1299,15 @@ watch([viewportContainerRef, viewportRootRef, () => tablePanel.value?.element, c
 }, { flush: 'post' })
 watch(() => tablePanel.value?.dragging, () => panelBinding?.schedule(), { flush: 'post' })
 // Refresh only after the viewport has published the new physical layout.
+watch(pagePresentationLayout, () => tableTouch.stopInertia())
 watch(editingLayout, () => tableTouch.layoutChanged(), { flush: 'post' })
 // Equivalent host permission objects can be republished with the selection.
 // Only an actual context change should break the same-cell tap sequence.
 watch([tableTouchEnabled, () => props.model.id, () => JSON.stringify(props.permissionContext), () => JSON.stringify(props.model.permissionRules)],
   () => tableTouch.cancel(true))
-watch([editingModel, () => props.selection], () => tableTouch.selectionChanged())
+watch(editingModel, () => tableTouch.selectionChanged())
 watch(() => props.selection, () => {
+  tableTouch.selectionChanged()
   clearNoteHover()
   const view = props.selection.tableSelection, range = tableKeyboardCursor?.range
   if (tableKeyboardCursor && (!view || view.tableId !== tableKeyboardCursor.tableId || view.range.startRow !== range!.startRow
@@ -1304,7 +1343,8 @@ watch(codeScrollOffsets, requestDraw)
 watch([() => props.model.id, () => props.studio, () => props.permissionContext?.userId], () => {
   tableScroll.cancel()
   drawingControlOwner.clear()
-  tableOffsets.value = new Map()
+  bodyTableOffsets.value = new Map()
+  storyTableOffsets.value = new Map()
   codeScrollOffsets.value = {}
   clearContentControlHover()
 })
@@ -1617,7 +1657,7 @@ function onDocumentVisibilityChange() {
   if(!documentVisible.value)cancelObjectUiOnBlur()
   if (documentVisible.value) scheduleDraw()
 }
-function cancelObjectUiOnBlur(){tableScroll.cancel();tableTouch.cancel();closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();documentScrollbars.cancel()}
+function cancelObjectUiOnBlur(){cancelSelectionDrag();tableScroll.cancel();tableTouch.cancel();closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();documentScrollbars.cancel()}
 
 function relayout() {
   if (disposed || !active || !hostRef.value) return
@@ -1974,7 +2014,13 @@ function pointerDown(event: PointerEvent) {
   if (event.pointerType !== 'touch') tableTouch.cancel(true)
   if (documentScrollbars.pointerDown(event)) return
   if (tableScroll.dragging) { tableScroll.cancel(); return }
-  if (tableScroll.down(event)) { tableTouch.cancel(); return }
+  if (tableScroll.down(event)) {
+    tableTouch.cancel()
+    drawingCursor.value = 'pointer'
+    hoverTable.value = undefined
+    chartContentHover.clear(); clearContentControlHover(); clearHyperlinkHover(); clearNoteHover()
+    return
+  }
   chartContentHover.clear()
   clearContentControlHover()
   if (!active || disposed || event.button !== 0 || composing.value || storyComposing.value) return
@@ -2323,13 +2369,19 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
     return
   }
   if (!dragAnchor && !tableDragAnchor) return
+  // Keep the last text endpoint when the pointer leaves a cell. A structural
+  // range takes ownership only after the controller's movement threshold.
   const tableHit = tableDragAnchor && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y, tableDragAnchor.fragment.tableId) : undefined
   const crossedCell = tableHit && tableDragAnchor && tableHit.cell.cellId !== tableDragAnchor.cell.cellId
   if (tableDragAnchor && tableHit && tableDragAnchor.fragment.tableId === tableHit.fragment.tableId
     && (tableStructuralDrag || crossedCell && tableDragStart && Math.hypot(coordinates.x - tableDragStart.x, coordinates.y - tableDragStart.y) >= 4)) {
-    tableStructuralDrag = true
     const range = documentTableRangeBetweenHits(editingModel.value, tableDragAnchor, tableHit, props.selection)
-    if (range) select(crossedCell ? range : documentTableSelectionAtHit(editingModel.value, tableHit, props.selection), true, true)
+    if (range) {
+      tableStructuralDrag = true
+      dragAnchor = undefined
+      latexDragSelection = undefined
+      select(crossedCell ? range : documentTableSelectionAtHit(editingModel.value, tableHit, props.selection), true, true)
+    }
     return
   }
   if (tableStructuralDrag || crossedCell || !dragAnchor) return
@@ -2363,20 +2415,30 @@ function startDragAutoscroll(pointer: DocumentTableDragPointer, source: 'selecti
   if (!dragScrollFrame) dragScrollFrame = requestAnimationFrame(scrollDrag)
 }
 
-function scrollTableSelectionEdge() {
+function repeatTableSelectionEdge() {
   tableScrollTimer = undefined
+  if (dragScrollSource !== 'selection' || !dragScrollPointer) return
+  // A pointer may have moved out of the table while this timeout owned the
+  // scroll loop. Give page scrolling a frame even without a new pointermove.
+  if (!scrollTableSelectionEdge() && !dragScrollFrame && dragScrollPointer && dragScrollSource === 'selection') {
+    dragScrollFrame = requestAnimationFrame(scrollDrag)
+  }
+}
+function scrollTableSelectionEdge() {
   const pointer = dragScrollPointer
   if (!active || disposed || !pointer || dragScrollSource !== 'selection' || !tableDragAnchor || dragSelectionSource !== props.model
-    || pointer.pointerId !== selectionPointerId.value || !scrollbarViewAllowed.value || !tableWindows.value.size) return false
+    || pointer.pointerId !== selectionPointerId.value || !tableViewportEnabled() || tableScrollLocked.value || !tableWindows.value.size
+    || !sameDocumentBlockHost(tableDragAnchor.fragment.host, props.host)) return false
   const key = documentTableTouchKey(tableDragAnchor.fragment)
   const region = [...tableWindows.value.values()].find(item => item.key === key)
   const point = region && coordinatesFromEvent(pointer)
   if (!region || !point) return false
   const offset = documentTableDragOffset(region, point, viewport.value.zoom / 100)
-  if (offset === undefined) return false
-  setTableScrollOffset(region.tableId, offset)
+  if (offset === undefined || !applyTableOffsets([{ tableId: region.tableId, value: offset }])) return false
   updateDragSelection(pointer)
-  tableScrollTimer = setTimeout(scrollTableSelectionEdge, 16)
+  if (dragScrollSource === 'selection' && selectionPointerId.value === pointer.pointerId && tableScrollTimer === undefined) {
+    tableScrollTimer = setTimeout(repeatTableSelectionEdge, 16)
+  }
   return true
 }
 function scrollDrag() {
@@ -2544,16 +2606,16 @@ function doubleClick(event: MouseEvent) {
 
 function revealTableColumns() {
   const view = displaySelection.value.tableSelection
-  if (!view || !tableWindows.value.size || props.host || tableScroll.dragging) return
+  if (!view || !tableWindows.value.size || props.host && !storyTableHost.value || tableScroll.dragging) return
   const key = selectedTableWindowKey()
   const region = [...tableWindows.value.values()].find(item => item.key === key)
   if (!region) return
-  const fragment = pagePresentationLayout.value.tableFragments?.find(item => documentTableTouchKey(item) === key)
+  const fragment = tableSourceLayout.value.tableFragments?.find(item => documentTableTouchKey(item) === key)
   if (!fragment) return
   const start = tableKeyboardCursor?.focus.column ?? view.range.startColumn
   const end = tableKeyboardCursor?.focus.column ?? view.range.endColumn
-  const offset = documentTableColumnScroll(region, fragment.columnWidths, start, end, true)
-  if (offset !== undefined) setTableScrollOffset(view.tableId, offset)
+  const changes = documentTableColumnOffsets(fragment, tableWindows.value, start, end, true)
+  if (changes) applyTableOffsets(changes)
 }
 function ensureCaretVisible() {
   if (props.tableInputCleared) return
@@ -2562,8 +2624,10 @@ function ensureCaretVisible() {
   if (!element || !focused.value || selectionPointerId.value !== undefined || dragScrollSource || selectedImageIds.value.length) return
   revealTableColumns()
   if (!displaySelection.value.tableSelection) {
-    const reveal = !props.host && documentTableCaretScroll(pagePresentationLayout.value, tableWindows.value, displaySelection.value.focus)
-    if (reveal) setTableScrollOffset(reveal.tableId, reveal.value)
+    if (!props.host || storyTableHost.value) {
+      const offsets = documentTableCaretOffsets(tableSourceLayout.value, tableWindows.value, displaySelection.value.focus)
+      applyTableOffsets(offsets)
+    }
     const code = documentCodeCaretScrollOffset(sourceEditingLayout.value, displaySelection.value.focus, codeScrollOffsets.value, sourceCodeScrollRegions.value)
     if (code && Math.abs(code.offset - (codeScrollOffsets.value[code.key] ?? 0)) > 1e-6) codeScrollOffsets.value = { ...codeScrollOffsets.value, [code.key]: code.offset }
   }

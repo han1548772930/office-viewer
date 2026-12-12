@@ -12,7 +12,7 @@ function same(left: unknown, right: unknown): boolean {
 }
 /** A native field that the browser cannot interpret remains explicit until
  * the user supplies a different supported setting for that same field. */
-export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings, nativeHeaderReady = false, usesPrintArea = true): string[] {
+export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings, nativeHeaderReady = false, usesPrintArea = true, legacyErrorsResolved = false): string[] {
   const sheet = workbook.sheets.find(sheet => sheet.id === sheetId), source = sheet?.metadata?.printOfficeSource
   if (!record(source) || !Array.isArray(source.unresolved)) return []
   const rawBaseline = source.diagnosticBaseline ?? source.baseline
@@ -25,6 +25,7 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
   }
   const localChanged = (keys: readonly string[]): boolean => keys.some(key => !same(baseline[key], perSheet?.[key as keyof NonNullable<typeof perSheet>]))
   return source.unresolved.filter((code): code is string => typeof code === 'string').filter(code => {
+    if (code === 'SHEET_PRINT_NATIVE_COMMENTS_ERRORS') return !legacyErrorsResolved
     if (code === 'SHEET_PRINT_PAPER_SIZE_UNMAPPED') return !changed('layout', ['paperSize', 'pageSizeCustom'])
     if (code === 'SHEET_PRINT_NATIVE_MULTI_PAGE_FIT') return !changed('layout', ['scale', 'customScale', 'fitToPages'])
     if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_AREA') return usesPrintArea && !localChanged(['printAreas'])

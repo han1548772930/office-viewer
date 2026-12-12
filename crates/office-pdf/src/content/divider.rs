@@ -119,6 +119,23 @@ impl PdfDividerStrokeStyle {
         }
     }
 
+    pub(crate) fn write_line_style(&self, output: &mut String, line_width: f64, user_unit: f64) {
+        writeln!(
+            output,
+            "{line_width:.6} w {} J {} j {:.6} M",
+            self.line_cap as i64, self.line_join as i64, self.miter_limit
+        )
+        .expect("writing a String cannot fail");
+        if !self.dash.is_empty() {
+            output.push('[');
+            for length in &self.dash {
+                write!(output, "{:.6} ", length / user_unit).expect("writing a String cannot fail");
+            }
+            writeln!(output, "] {:.6} d", self.dash_phase / user_unit)
+                .expect("writing a String cannot fail");
+        }
+    }
+
     pub(crate) fn paint(
         &self,
         output: &mut String,
@@ -135,20 +152,7 @@ impl PdfDividerStrokeStyle {
             );
             output.push_str("/GS0 gs\n");
         }
-        writeln!(
-            output,
-            "{line_width:.6} w {} J {} j {:.6} M",
-            self.line_cap as i64, self.line_join as i64, self.miter_limit
-        )
-        .expect("writing a String cannot fail");
-        if !self.dash.is_empty() {
-            output.push('[');
-            for length in &self.dash {
-                write!(output, "{:.6} ", length / user_unit).expect("writing a String cannot fail");
-            }
-            writeln!(output, "] {:.6} d", self.dash_phase / user_unit)
-                .expect("writing a String cannot fail");
-        }
+        self.write_line_style(output, line_width, user_unit);
         let [width, height] = extent;
         let (from, to) = if flip_x { (width, 0.0) } else { (0.0, width) };
         let center = height / 2.0;

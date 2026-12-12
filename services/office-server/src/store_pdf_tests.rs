@@ -466,3 +466,33 @@ fn pdf_scoped_form_and_annotation_actions_are_checked_on_stable_author_paths() {
         "Review note"
     );
 }
+
+#[test]
+fn editable_pdf_annotation_geometry_and_stroke_are_validated_before_persistence() {
+    let mut fixture = Fixture::new();
+    let unit = "pdf-annotation-geometry";
+    let mut payload = creation(unit, b"%PDF fixture");
+    let annotation = json!({
+        "id":"a", "kind":"highlight", "bounds":[0.1,0.1,0.5,0.5],
+        "frame":{"bounds":[0.2,0.2,0.4,0.4],"angle":45,"flipX":false,"flipY":true},
+        "paint":{"color":[0.2,0.3,0.4],"inheritOpacity":false,"style":{
+            "opacity":0.4,"dash":[4,2],"dashPhase":1,"lineCap":"round","lineJoin":"bevel","miterLimit":10
+        }}
+    });
+    payload.model["pages"][0]["annotations"] = json!([annotation]);
+    let store = fixture.store();
+    store.create_unit_with_media("owner", payload).expect("valid placement and stroke");
+    for (index, path, value) in [
+        (0, vec![key("frame"), key("angle")], json!(360)),
+        (1, vec![key("paint"), key("style"), key("dash")], json!([0,0])),
+        (2, vec![key("paint"), key("color")], json!([0,2,0])),
+    ] {
+        let mut target = vec![key("pages"), id("p1"), key("annotations"), id("a")];
+        target.extend(path);
+        store.commit(unit, "owner", request(&format!("invalid-style-{index}"), 0,
+            vec![Mutation::Set { path: target, value }])).expect_err("invalid annotation patch");
+    }
+    let snapshot = store.snapshot(unit, "owner", None).unwrap();
+    assert_eq!(snapshot.revision, 0);
+    assert_eq!(snapshot.model["pages"][0]["annotations"][0], annotation);
+}

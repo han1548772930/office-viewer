@@ -16,6 +16,8 @@ const layout = computed(() => ({ ...props.value.layout, ...props.value.sheets?.[
   chosenSheets = computed(() => layout.value.subUnitIds.map(target => typeof target === 'string' ? target : target.id)),
   local = computed(() => props.value.sheets?.[sheetId.value]),
   tabs = [{ key: 'page', label: '页面' }, { key: 'content', label: '内容' }, { key: 'titles', label: '区域与分页' }, { key: 'header', label: '页眉页脚' }],
+  printErrorOptions = [{ value: 'displayed', label: '按显示内容' }, { value: 'blank', label: '空白' },
+    { value: 'dash', label: '双短划线（--）' }, { value: 'NA', label: '#N/A' }],
   alignOptions = [{ value: 'Start', label: '起始' }, { value: 'Middle', label: '居中' }, { value: 'End', label: '末尾' }],
   headerFields: Array<{ value: keyof SheetPrintRenderConfig['headerFooterSetting']; label: string }> = [{ value: 'topLeft', label: '页眉左侧' }, { value: 'topCenter', label: '页眉中间' }, { value: 'topRight', label: '页眉右侧' }, { value: 'bottomLeft', label: '页脚左侧' }, { value: 'bottomCenter', label: '页脚中间' }, { value: 'bottomRight', label: '页脚右侧' }],
   symbolOptions = Object.entries(SHEET_PRINT_HEADER_FOOTER_SYMBOLS).map(([label, value]) => ({ value, label: `${label} (${value})` }))
@@ -100,6 +102,8 @@ function footer(key: keyof SheetPrintRenderConfig['headerFooterSetting'], value:
         <FormItem label="手动分页：下一页首行序号"><Input v-model:value="rowBreaks" placeholder="21, 41" /></FormItem>
         <FormItem label="手动分页：下一页首列序号"><Input v-model:value="columnBreaks" placeholder="6, 11" /></FormItem>
         <FormItem><Button :disabled="disabled" @click="applyRanges">应用区域与分页</Button></FormItem>
+        <FormItem label="错误值打印为" :html-for="formId + '-errors'"><Select :id="formId + '-errors'" aria-label="错误值打印为"
+          :value="local?.printErrors ?? 'displayed'" :options="printErrorOptions" :disabled="disabled" @change="setLocal({ printErrors: $event })" /></FormItem>
         <FormItem label="起始页码"><InputNumber :value="local?.firstPageNumber ?? 1" :min="1" :max="32767" @change="$event !== null && setLocal({ firstPageNumber: Number($event) })" /></FormItem>
       </template>
       <template v-else>

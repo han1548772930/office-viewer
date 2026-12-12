@@ -1,6 +1,11 @@
 ﻿<script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, useId } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal, Select, Tabs, theme } from 'antdv-next'
+import { Grid2X2 } from 'lucide-vue-next'
+import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
+import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
+import { sparklinePickAddress, sparklinePickedText, sparklinePickGuides, type SparklineRangeField } from '../../features/sparkline/sheet-sparkline-range-pick.ts'
+import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 import { FOffice } from '../../api/facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -78,6 +83,38 @@ function sameSession(current: SparklinePanelDraft | undefined, captured: Sparkli
   return !disposed && props.open && draft.value === current && owner.value === captured && generation.value === request
     && !!captured && captured.studio === props.studio && captured.target.workbookId === props.workbookId && captured.target.sheetId === props.sheetId
 }
+const { startDrag, renderDialog, resetDrag } = useSheetDialogDrag(() => props.open && !busy.value && !composing.value)
+const pickField = ref<SparklineRangeField>(), pickEpoch = ref(0)
+function cancelRangePick() { pickField.value = undefined; pickEpoch.value++ }
+function beginRangePick(field: SparklineRangeField, toggle = false) {
+  if (disabled.value || !props.open || !draft.value || existing.value && draft.value.dataOperation === 'settings') return
+  if (toggle && pickField.value === field) { cancelRangePick(); return }
+  pickEpoch.value++; pickField.value = field
+}
+watch([generation, disabled, () => props.open], cancelRangePick, { flush: 'sync' })
+const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
+  const field = pickField.value, current = draft.value, captured = owner.value, request = generation.value, epoch = pickEpoch.value
+  if (!field || !current || !captured || disabled.value || !props.open) return
+  const item = existing.value && current.dataOperation === 'item'
+  return { owner: `${fieldId}:${modalSession.value}:${request}:${epoch}:${field}`, replacing: -1,
+    guides: sparklinePickGuides(captured, field, current[field]),
+    canSelect: hit => sameSession(current, captured, request) && epoch === pickEpoch.value && !disabled.value
+      && !!sparklinePickAddress(captured, field, hit, item) }
+})
+function pickRange(id: string, hit: GridRange, append = false) {
+  const field = pickField.value, current = draft.value, captured = owner.value, canvas = rangeCanvas.value
+  if (!field || !current || !captured || !canvas || canvas.owner !== id || !canvas.canSelect?.(hit)) return
+  const item = existing.value && current.dataOperation === 'item'
+  const address = sparklinePickAddress(captured, field, hit, item)
+  if (!address) return
+  current[field] = sparklinePickedText(current[field], address, append && !item)
+  error.value = ''; pickEpoch.value++
+}
+function escapePick(event: KeyboardEvent) {
+  if (pickField.value && !composing.value && !event.isComposing) { event.preventDefault(); event.stopPropagation(); cancelRangePick() }
+}
+defineExpose({ rangeCanvas, pickRange, cancelRangePick })
+
 function loadDraft(current: SparklinePanelSnapshot, operation: SparklinePanelDraft['dataOperation'] = draft.value?.dataOperation ?? 'settings', primary = draft.value?.primary): void {
   if (scope.value !== '*' && !current.selectedGroups.some(group => group.groupId === scope.value)) scope.value = '*'
   const next = createSparklinePanelDraft(current, scope.value === '*' ? undefined : scope.value, primary, operation)
@@ -122,6 +159,7 @@ const bindings = computed(() => {
     if (sameSession(current, captured, request) && current && typeof value === 'string' && !busy.value) current[key] = value
   }
   return {
+    focus: (field: SparklineRangeField, toggle = false) => { if (sameSession(current, captured, request)) beginRangePick(field, toggle) },
     source: (value: unknown) => updateText('sourceText', value), target: (value: unknown) => updateText('targetText', value),
     settings: (patch: SparklineSettingsInput) => {
       if (!sameSession(current, captured, request) || !current || busy.value || !composing.value && disabled.value) return
@@ -229,7 +267,7 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
   error.value = ''; status.value = ''
   if (open) {
     // A replacement opening owns a fresh dialog, independent of the prior exit motion.
-    modalSession.value += 1
+    resetDrag(); modalSession.value += 1
     const focused = typeof document === 'undefined' ? undefined : document.activeElement
     returnFocus = typeof HTMLElement !== 'undefined' && focused instanceof HTMLElement ? focused : undefined
     closingOwner = undefined; closingFocus = undefined; closingGeneration = generation.value
@@ -252,11 +290,13 @@ onBeforeUnmount(() => { disposed = true; preparationController?.abort(); prepara
 </script>
 
 <template>
-  <Modal :key="modalSession" :open="open" :title="t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图')"
-    :width="600" :footer="null" :root-style="appearance" :mask="{ closable: !composing }" :keyboard="!composing" :closable="{ disabled: composing, afterClose: afterClosed }"
-    :focus-trigger-after-close="false"  destroy-on-hidden @cancel="modalBindings.cancel">
+  <Modal :key="modalSession" :open="open" :width="400" :footer="null" :root-style="appearance" :mask="false" :scroll-lock="false"
+    :keyboard="!composing && !pickField" :closable="{ disabled: composing, afterClose: afterClosed }" :modal-render="renderDialog"
+    :focusable="{ trap: false, focusTriggerAfterClose: false }" :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }"
+    destroy-on-hidden @cancel="modalBindings.cancel">
+    <template #title><span class="sparkline-title" @pointerdown="startDrag">{{ t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图') }}</span></template>
     <Form v-if="draft" :key="generation" :model="draft" layout="vertical" class="sparkline-form" data-testid="sparkline-panel" :style="appearance"
-      @submit.prevent="bindings.apply" @compositionstart.capture="bindings.startComposition" @compositionend.capture="bindings.endComposition">
+      @keydown.esc="escapePick" @submit.prevent="bindings.apply" @compositionstart.capture="bindings.startComposition" @compositionend.capture="bindings.endComposition">
       <Alert v-if="stale" type="warning" title="内容、用户或历史已更改。当前草稿已保留，请重新读取后再应用。" show-icon>
         <template #action><Button size="small" :disabled="busy || composing" @click="bindings.reload">重新读取</Button></template>
       </Alert>
@@ -271,8 +311,14 @@ onBeforeUnmount(() => { disposed = true; preparationController?.abort(); prepara
         <Alert v-if="scope === '*' && selectedGroups.length > 1 && draft.dataOperation === 'settings'" type="info" title="只将修改过的设置应用到选区中的全部组；未修改的设置继续分别保留。" show-icon />
       </template>
       <div v-if="!existing || draft.dataOperation !== 'settings'" class="sparkline-data-grid">
-        <FormItem name="sourceText" :label="t('sheet.sparkline.source-range', '源数据区域')"><Input :value="draft.sourceText" :disabled="textDisabled" aria-label="迷你图源数据区域" placeholder="B1:E1; 销售趋势; '数据表'!局部名称" @update:value="bindings.source" /></FormItem>
-        <FormItem name="targetText" :label="t('sheet.sparkline.target-range', '放置区域')"><Input :value="draft.targetText" :disabled="textDisabled" aria-label="迷你图放置区域" placeholder="F1:F2 或 F1; H3" @update:value="bindings.target" /></FormItem>
+        <FormItem name="sourceText" :label="t('sheet.sparkline.source-range', '源数据区域')"><Input :value="draft.sourceText" :disabled="textDisabled" aria-label="迷你图源数据区域" placeholder="B1:E1; 销售趋势; '数据表'!局部名称" @update:value="bindings.source" @focus="bindings.focus('sourceText')">
+          <template #suffix><Button size="small" type="text" :disabled="disabled" :aria-pressed="pickField === 'sourceText'" :aria-label="t('sheet.sparkline.pick-source', '框选迷你图源数据区域')"
+            @pointerdown.prevent @click="bindings.focus('sourceText', true)"><Grid2X2 :size="16" /></Button></template>
+        </Input></FormItem>
+        <FormItem name="targetText" :label="t('sheet.sparkline.target-range', '放置区域')"><Input :value="draft.targetText" :disabled="textDisabled" aria-label="迷你图放置区域" placeholder="F1:F2 或 F1; H3" @update:value="bindings.target" @focus="bindings.focus('targetText')">
+          <template #suffix><Button size="small" type="text" :disabled="disabled" :aria-pressed="pickField === 'targetText'" :aria-label="t('sheet.sparkline.pick-target', '框选迷你图放置区域')"
+            @pointerdown.prevent @click="bindings.focus('targetText', true)"><Grid2X2 :size="16" /></Button></template>
+        </Input></FormItem>
         <div class="sparkline-range-help">{{ t('sheet.sparkline.multiple-ranges-help', '多个区域用分号分隔；单项数据修改只接受一个源区域和一个目标格。') }}</div>
       </div>
       <Tabs :active-key="tab" :items="tabs" :animated="false" :destroy-on-hidden="false" aria-label="迷你图设置标签页" @update:active-key="bindings.chooseTab" />
@@ -287,7 +333,9 @@ onBeforeUnmount(() => { disposed = true; preparationController?.abort(); prepara
 </template>
 
 <style scoped>
-.sparkline-form { min-width: 0; color: var(--sparkline-text); }
+.sparkline-title { display: block; cursor: move; touch-action: none; user-select: none; }
+.sparkline-form :deep([aria-pressed="true"]) { color: v-bind('token.colorPrimary'); }
+.sparkline-form { min-width: 0; max-height: 65vh; overflow: auto; color: var(--sparkline-text); }
 .sparkline-form :deep(.ant-form-item) { margin-bottom: 12px; }
 .sparkline-data-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .sparkline-range-help { margin-bottom: 12px; color: var(--sparkline-muted); font-size: 12px; line-height: 1.6; }

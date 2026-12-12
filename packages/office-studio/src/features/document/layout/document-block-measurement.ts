@@ -15,7 +15,7 @@ import { appendDocumentInlineImages, documentImageBox, documentImageGroupBox, do
 import { documentImageAtom } from '../images/document-image-atom'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentColumnMetrics, documentColumnWidths, documentDecoratedBlockInsets } from './document-structural-layout'
-import type { DocumentTextLayoutDisplay, LayoutCell, LayoutContainerDecoration, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
+import type { DocumentTextLayoutDisplay, LayoutCell, LayoutContainerDecoration, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect, LayoutFlowLocation } from './document-layout-types'
 import type { measureDocumentTable, measureDocumentTableSteps, MeasuredDocumentTable, TableVerticalInterval } from './document-table-measurement'
 import type { DocumentBlockSourceContinuation } from './document-block-continuation'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
@@ -34,6 +34,7 @@ export interface DocumentBlockMeasurementOptions {
   measureTableSteps?: typeof measureDocumentTableSteps
   target?: (blockId: string) => TextTarget
   tableCellId?: string
+  storyTables?: boolean
   tableDepth?: number
   nextTableDepth?: number
   maximumObjectHeight?: number
@@ -145,11 +146,26 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         const table = tableForBlock(paragraph)!, dx = left + documentTableHorizontalOffset(table, nested.width, contentWidth), offsetY = table.style?.offsetY ?? 0
         if (!Number.isFinite(offsetY)) throw new RangeError('表格纵向偏移必须是有限 CSS px')
         if (!started) cursor += Math.max(0, offsetY)
-        output.lines.push(...nested.lines.map(line => translateDocumentLine(line, dx, cursor)))
-        const shifted = <T extends LayoutRect & { clip?: LayoutRect }>(item: T): T => ({ ...translateDocumentRect(item, dx, cursor),
-          ...(item.clip ? { clip: translateDocumentRect(item.clip, dx, cursor) } : {}) })
+        // A nested CELL owns its content width, even in modern page mode.
+        // Preserve local X relative to each object across later page translations.
+        const nestedWidth = contentWidth - (dx - left)
+        const windowed = !!options.tableCellId && nestedWidth > 0 && nested.width > nestedWidth
+        function withWindow<T extends LayoutRect & Partial<LayoutFlowLocation> & { clip?: LayoutRect }>(item: T): T {
+          if (options.storyTables) {
+            const clip = item.clip ? { left: item.clip.x - item.x, width: item.clip.width } : { left: 0, width: item.width }
+            return { ...item, tableRootId: paragraph.id, tableInnerClip: item.tableInnerClip ?? clip }
+          }
+          if (!windowed) return item
+          const inner = item.tableInnerClip ?? (item.clip ? { left: item.clip.x - item.x, width: item.clip.width }
+            : { left: 0, width: item.width })
+          return { ...item, tableWindowPath: [paragraph.id, ...(item.tableWindowPath ?? [])], tableInnerClip: inner }
+        }
+        output.lines.push(...nested.lines.map(line => withWindow(translateDocumentLine(line, dx, cursor))))
+        const shifted = <T extends LayoutRect & Partial<LayoutFlowLocation> & { clip?: LayoutRect }>(item: T): T => withWindow({
+          ...translateDocumentRect(item, dx, cursor), ...(item.clip ? { clip: translateDocumentRect(item.clip, dx, cursor) } : {}) })
         output.cells.push(...nested.cells.map(shifted)); output.images.push(...nested.images.map(shifted)); output.dividers.push(...nested.dividers.map(shifted))
-        output.tables.push(...nested.tables.map(item => ({ ...shifted(item), rows: item.rows.map(row => ({ ...row, y: row.y + cursor })) })))
+        output.tables.push(...nested.tables.map(item => ({ ...shifted(item), rows: item.rows.map(row => ({ ...row, y: row.y + cursor })),
+          ...(windowed && item.tableId === paragraph.id ? { nestedViewportWidth: nestedWidth } : {}) })))
         output.containers.push(...nested.containers.map(shifted))
         output.indivisible.push(...nested.indivisible.map(interval => ({ ...interval, start: interval.start + cursor, end: interval.end + cursor,
           ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd + cursor }) })))

@@ -8,7 +8,7 @@ export type PdfMarkerKind = typeof PDF_MARKER_KINDS[number]
 export const PDF_ANNOTATION_LABELS: Record<PdfAnnotationKind, string> = {
   highlight: '高亮', underline: '下划线', strikeout: '删除线', squiggly: '波浪线', ink: '自由绘图', text: '便签', stamp: '图章',
 }
-export interface PdfAnnotationStyle { color: PdfAnnotationColor; opacity: number; lineWidth: number }
+export interface PdfAnnotationStyle { paint?: PdfAnnotationInput['paint']; color: PdfAnnotationColor; opacity: number; lineWidth: number }
 
 export function isPdfMarker(kind: PdfAnnotationKind | null): kind is PdfMarkerKind {
   return PDF_MARKER_KINDS.some(value => value === kind)
@@ -81,9 +81,11 @@ export function hitPdfAnnotation(annotations: readonly PdfAnnotation[], point: P
     if (annotation.kind === 'ink') {
       if (annotation.strokes.some(stroke => stroke.some((b, i) => i > 0 && pointOnStroke(point, stroke[i - 1]!, b, width, height, tolerance)))) return annotation
     } else if (annotation.kind === 'text' || annotation.kind === 'stamp') return annotation
-    else if (annotation.quads.some(quad => {
-      const xs = quad.map(([x]) => x), ys = quad.map(([, y]) => y)
-      return point[0] >= Math.min(...xs) && point[0] <= Math.max(...xs) && point[1] >= Math.min(...ys) && point[1] <= Math.max(...ys)
+    else if (annotation.quads.some(([a, b, c, d]) => {
+      // PDF markup uses a Z order. Traverse the perimeter in either winding.
+      const side = (u: PdfPoint, v: PdfPoint) => (v[0] - u[0]) * (point[1] - u[1]) - (v[1] - u[1]) * (point[0] - u[0])
+      const sides = [side(a, b), side(b, d), side(d, c), side(c, a)]
+      return sides.some(v => v !== 0) && (sides.every(v => v >= -1e-14) || sides.every(v => v <= 1e-14))
     })) return annotation
   }
 }
