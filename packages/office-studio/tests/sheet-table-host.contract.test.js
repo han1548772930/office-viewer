@@ -205,3 +205,40 @@ test('auxiliary table picks have isolated drafts, reject stale gestures and neve
     assert.equal(ui.confirm(ui.draft.value), true); assert.equal(h.history(), 1)
   } finally { h.dispose() }
 })
+
+
+test('manual edits and composition invalidate old table drag callbacks, while a helper preview keeps its gesture alive', () => {
+  const h = host(), c = h.controller
+  try {
+    c.openSelector(); c.beginPick()
+    const replacement = { startRow: 3, endRow: 7, startColumn: 1, endColumn: 3 }
+    const first = c.rangeCanvas.value
+    c.updateDraft('C3:D6'); c.pickRange(first.owner, replacement)
+    assert.equal(c.draft.value, 'C3:D6'); assert.equal(first.canSelect(replacement), false)
+    const second = c.rangeCanvas.value
+    c.stopPick(); c.beginPick(); c.pickRange(second.owner, replacement)
+    assert.equal(c.draft.value, 'C3:D6')
+    c.openAuxiliary(); const helper = c.rangeCanvas.value
+    helper.onPreview(replacement); assert.equal(c.auxiliary.value, 'B4:D8'); assert.equal(helper.canSelect(replacement), true)
+    c.updateDraft('D4:F8'); helper.onPreview(replacement); c.pickRange(helper.owner, replacement)
+    assert.equal(c.auxiliary.value, 'D4:F8'); c.closeAuxiliary(true)
+    assert.equal(c.draft.value, 'D4:F8'); assert.equal(c.open.value, true); assert.equal(h.history(), 0)
+  } finally { h.dispose() }
+})
+
+test('auxiliary acceptance applies a valid changed resize once and rejects invalid, cancelled or unchanged references', () => {
+  const h = host(), c = h.controller
+  try {
+    c.openSelector(); assert.equal(c.confirm('A1:B3'), true)
+    const id = h.model().tables[0].id, before = cloneModel(h.model()), depth = h.history()
+    assert.equal(c.openResize(id), true)
+    c.openAuxiliary(); c.updateDraft('A2:B4'); c.closeAuxiliary(true)
+    assert.match(c.auxiliaryError.value, /起始行相同/); assert.equal(c.auxiliary.value, 'A2:B4')
+    c.closeAuxiliary(false); assert.equal(c.draft.value, 'A1:B3')
+    c.openAuxiliary(); c.closeAuxiliary(true); assert.equal(c.open.value, true)
+    assert.deepEqual(h.model(), before); assert.equal(h.history(), depth)
+    c.openAuxiliary(); c.updateDraft('A1:B5'); c.closeAuxiliary(true); c.closeAuxiliary(true)
+    assert.equal(c.open.value, false); assert.deepEqual(h.model().tables[0].range, { ...range, endRow: 4 })
+    assert.equal(h.history(), depth + 1); h.book.undo(); assert.deepEqual(h.model().tables, before.tables)
+  } finally { h.dispose() }
+})

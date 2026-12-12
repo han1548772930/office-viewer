@@ -167,6 +167,7 @@ impl Store {
                 ],
             )?;
         }
+        crate::sheet_pivot_chart_contract::transition(&serde_json::Value::Null, &request.model)?;
         crate::pdf_model::validate_bindings(&transaction, &request.unit_id, &request.model)?;
         transaction.commit()?;
         Ok(Snapshot {

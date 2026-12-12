@@ -253,11 +253,12 @@ export function usePdfContentObjects(options: {
   function layer(direction: 'front' | 'back' | 'forward' | 'backward'): boolean {
     const owner = capture(), object = selected.value
     if (!owner || !object || !owns(owner)) return false
-    const from = objects.value.findIndex(value => value.id === object.id)
-    const index = direction === 'front' ? objects.value.length - 1 : direction === 'back' ? 0 : direction === 'forward' ? from + 1 : from - 1
-    if (from < 0 || index < 0 || index >= objects.value.length || from === index) return false
+    const slots = owner.pdf.getElementOrder(owner.pageId)
+    const from = slots.findIndex(value => value.layer === 'content' && value.id === object.id)
+    const index = direction === 'front' ? slots.length - 1 : direction === 'back' ? 0 : direction === 'forward' ? from + 1 : from - 1
+    if (from < 0 || index < 0 || index >= slots.length || from === index) return false
     try {
-      const changed = owner.pdf.moveContentObject(owner.pageId, object.id, index)
+      const changed = owner.pdf.moveElement(owner.pageId, 'content', object.id, index)
       if (changed && sameView(owner) && selectedId.value === object.id) restoreSoon()
       return changed
     } catch (reason) { options.report(reason); return false }

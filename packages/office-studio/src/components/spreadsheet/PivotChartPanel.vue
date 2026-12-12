@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, h, inject, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, Modal, Select, Switch, Tabs, theme } from 'antdv-next'
+import { pivotChartMemberLabel, pivotChartMemberList, togglePivotChartMembers } from '../../features/sheet-workbench/sheet-pivot-chart-members.ts'
 import { randomId } from '../../api/model-utils.ts'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { CellRange, PivotChartControls, PivotFieldArea, PivotTableOptions } from '../../domain/model.ts'
@@ -44,7 +45,7 @@ const owner = shallowRef<PivotTablePanelOwner>(), source = shallowRef<PivotChart
 const error = ref(''), status = ref(''), statusType = ref<'success' | 'info'>('info'), busy = ref(false), composing = ref(false)
 const modelRevision = ref(0), sourceKeyRead = ref(''), activeTab = ref('fields')
 const showAsValidity = ref<Record<string, boolean>>({})
-const filterOpen = ref(false), filterLoading = ref(false), filterId = ref(''), filterAll = ref(true), filterKeys = ref<string[]>([]), filterItems = ref<string[]>([]), filterError = ref('')
+const filterOpen = ref(false), filterLoading = ref(false), filterId = ref(''), filterSearch = ref(''), filterKeys = ref<string[]>([]), filterItems = ref<string[]>([]), filterError = ref('')
 let disposed = false, generation = 0, busyGeneration = 0, filterGeneration = 0, compositionGeneration = 0, pendingLoad = false
 let mutation: AbortController | undefined
 const host: PivotTablePanelHostContext = { studio: () => props.studio, workbookId: () => props.workbookId, sheetId: () => props.sheetId,
@@ -70,6 +71,11 @@ const navigationDisabled = computed(() => busy.value || composing.value || stale
 const inputDisabled = computed(() => busy.value || !composing.value && (!canConfigure.value || !sourceReady.value || stale.value))
 const showAsReport = computed(() => sourceReady.value && source.value ? pivotChartDraftShowDataAsReport(source.value.report, draft.value.fieldsConfig) : undefined)
 const showAsInvalid = computed(() => draft.value.fieldsConfig.fields.some(field => field.area === 'value' && showAsValidity.value[field.id] === false))
+const filterField = computed(() => draft.value.fieldsConfig.fields.find(field => field.id === filterId.value))
+const members = computed(() => sourceReady.value ? pivotChartMemberList(filterItems.value, filterKeys.value, filterSearch.value)
+  : pivotChartMemberList([], [], ''))
+const filterDisabled = computed(() => !props.open || !filterOpen.value || !props.active || navigationDisabled.value
+  || filterLoading.value || !!filterError.value || !filterField.value || filterField.value.area === 'value')
 const panelStyle = computed(() => ({ color: token.value.colorText, backgroundColor: token.value.colorBgElevated, '--panel-border': token.value.colorBorderSecondary }))
 const surfaceProps = computed(() => props.sidebar ? { role: 'complementary', 'aria-label': t('sheet.pivot-chart.insert', '数据透视图'),
   class: 'pivot-chart-sidebar', style: panelStyle.value } : { open: props.open, title: t('sheet.pivot-chart.title', '透视图'),
@@ -258,32 +264,43 @@ const tabItems = computed(() => [
 ])
 
 async function openFilter(id: string): Promise<void> {
-  if (navigationDisabled.value || !owner.value || !source.value) return
+  if (filterOpen.value || navigationDisabled.value || !owner.value || !source.value) return
   const current = draft.value, captured = owner.value, capturedSource = source.value, capturedGeneration = generation, request = ++filterGeneration
   const field = current.fieldsConfig.fields.find(item => item.id === id)
   if (!field || field.area === 'value') return
   filterId.value = id; filterOpen.value = true; filterLoading.value = true; filterError.value = ''
-  filterItems.value = []; filterAll.value = field.selectedItems === undefined; filterKeys.value = [...(field.selectedItems ?? [])]
+  filterItems.value = []; filterSearch.value = ''; filterKeys.value = [...(field.selectedItems ?? [])]
   const sameRequest = (): boolean => !disposed && props.open && filterOpen.value && request === filterGeneration
   const active = (): boolean => sameRequest() && currentSession(current, captured, capturedGeneration)
   try {
     const items = readPivotChartDraftFieldItems(workbook.value!, current, capturedSource, hostSheetId.value, id)
     if (!active()) { if (sameRequest()) filterError.value = '标签读取已过期，当前筛选草稿已保留。请关闭后重新读取。'; return }
     filterItems.value = [...new Set([...items, ...(field.selectedItems ?? [])])]
-    filterAll.value = field.selectedItems === undefined
     filterKeys.value = [...(field.selectedItems ?? filterItems.value)]
   } catch (reason) { if (sameRequest()) filterError.value = message(reason) }
   finally { if (sameRequest()) filterLoading.value = false }
 }
-function saveFilter(): void {
-  if (!filterOpen.value || navigationDisabled.value || filterLoading.value) return
-  editFields(() => setPivotChartDraftField(draft.value.fieldsConfig, filterId.value, { selectedItems: filterAll.value ? undefined : filterKeys.value }))
-  closeFilter()
+function publishFilter(patch: PivotChartDraftFieldSetting) {
+  const captured = owner.value
+  if (filterDisabled.value || !captured || !currentSession(draft.value, captured, generation)) return
+  try {
+    draft.value.fieldsConfig = setPivotChartDraftField(draft.value.fieldsConfig, filterId.value, patch)
+    error.value = ''; status.value = ''
+    closeFilter()
+  } catch (reason) { filterError.value = message(reason) }
 }
-function closeFilter(): void { if (!composing.value) { filterGeneration++; filterOpen.value = false; filterLoading.value = false } }
-function setFilterKeys(value: unknown): void {
-  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) return
-  filterKeys.value = value; filterAll.value = false
+function saveFilter() {
+  if (!filterKeys.value.length) return
+  publishFilter({ selectedItems: filterItems.value.length === filterKeys.value.length ? undefined : filterKeys.value })
+}
+function closeFilter(): void {
+  if (composing.value) return
+  filterGeneration++; filterOpen.value = false; filterLoading.value = false
+  filterItems.value = []; filterKeys.value = []; filterSearch.value = ''; filterId.value = ''; filterError.value = ''
+}
+function toggleMembers(targets: readonly string[], checked: boolean) {
+  if (filterDisabled.value) return
+  filterKeys.value = togglePivotChartMembers(filterItems.value, filterKeys.value, targets, checked)
 }
 
 async function mutate(kind: 'apply' | 'refresh' | 'remove'): Promise<void> {
@@ -435,16 +452,29 @@ onScopeDispose(() => { disposed = true; invalidate() })
     </Form>
     </div>
   </component>
-  <Modal :open="open && filterOpen" title="标签筛选" :width="480" :footer="null" :root-style="panelStyle" :mask="{ closable: false }"
-    :keyboard="!composing" :focus-trigger-after-close="true" @cancel="closeFilter">
+  <Modal :open="open && filterOpen" title="标签筛选" :width="360" :footer="null" :root-style="panelStyle" :mask="{ closable: false }"
+    :keyboard="!composing" :focus-trigger-after-close="true" destroy-on-hidden @cancel="closeFilter">
     <Form layout="vertical" class="pivot-chart-filter" :style="panelStyle" @submit.prevent="saveFilter" @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
-      <FormItem :label="null"><Checkbox v-model:checked="filterAll" :disabled="filterLoading || navigationDisabled">显示全部标签</Checkbox></FormItem>
-      <FormItem label="透视图筛选标签" :html-for="`${fieldId}-filter-labels`"><Select :id="`${fieldId}-filter-labels`" :value="sourceReady ? filterKeys : []" :options="(sourceReady ? filterItems : []).map(item => ({ value: item, label: item || '（空白）' }))" mode="multiple" show-search
-        aria-label="透视图筛选标签" :disabled="filterLoading || navigationDisabled" @change="setFilterKeys" /></FormItem>
+      <div class="pivot-member-sort">
+        <Button :aria-pressed="filterField?.sort === 'ascending'" :disabled="filterDisabled" @click="publishFilter({ sort: 'ascending' })">升序</Button>
+        <Button :aria-pressed="filterField?.sort === 'descending'" :disabled="filterDisabled" @click="publishFilter({ sort: 'descending' })">降序</Button>
+      </div>
+      <FormItem :label="null"><Input v-model:value="filterSearch" aria-label="透视图筛选标签" placeholder="搜索标签" allow-clear
+        :disabled="filterLoading || !!filterError || !sourceReady || stale && !composing" /></FormItem>
       <Alert v-if="filterLoading" type="info" title="正在读取真实来源标签…" show-icon />
-      <Alert v-if="filterError" type="error" :title="filterError" show-icon />
-      <Button :disabled="composing" @click="closeFilter">取消</Button>
-      <Button type="primary" :disabled="filterLoading || !!filterError || navigationDisabled" @click="saveFilter">应用标签筛选</Button>
+      <Alert v-else-if="filterError" type="error" :title="filterError" show-icon />
+      <div v-else class="pivot-member-scroller" role="group" aria-label="可用标签">
+        <Checkbox :checked="members.all" :indeterminate="members.partial" :disabled="filterDisabled || !members.visible.length"
+          @change="toggleMembers(members.visible, !members.all)">全选</Checkbox>
+        <Checkbox v-for="key in members.visible" :key="key" :checked="members.keys.has(key)" :disabled="filterDisabled"
+          @change="toggleMembers([key], !members.keys.has(key))"><span class="pivot-member-label" :title="pivotChartMemberLabel(key)">{{ pivotChartMemberLabel(key) }}</span></Checkbox>
+      </div>
+      <div class="pivot-member-actions">
+        <Button type="link" :disabled="filterDisabled || filterField?.selectedItems === undefined" @click="publishFilter({ selectedItems: undefined })">清除筛选</Button>
+        <Button :disabled="composing" @click="closeFilter">取消</Button>
+        <Button type="primary" :disabled="filterDisabled || !filterKeys.length" @click="saveFilter">确认</Button>
+      </div>
+      <Button v-if="!filterKeys.length && !filterDisabled" type="text" @click="publishFilter({ selectedItems: [] })">应用空筛选</Button>
     </Form>
   </Modal>
 </template>
@@ -454,6 +484,13 @@ onScopeDispose(() => { disposed = true; invalidate() })
 .pivot-chart-panel :deep(.ant-form-item), .pivot-chart-filter :deep(.ant-form-item) { min-width: 0; margin-bottom: 0; }
 .pivot-chart-panel footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 12px; border-top: 1px solid var(--panel-border); }
 .pivot-chart-panel footer span { flex: 1; }
+.pivot-member-sort { display: grid; grid-template-columns: 1fr 1fr; }
+.pivot-member-sort [aria-pressed=true] { background: v-bind('token.colorFillSecondary'); }
+.pivot-member-scroller { height: 300px; overflow-y: auto; padding: 8px; box-sizing: border-box; border: 1px solid var(--panel-border); border-radius: 8px; }
+.pivot-member-scroller :deep(.ant-checkbox-wrapper) { display: flex; align-items: center; height: 28px; margin: 0 0 4px; padding-inline: 22px 4px; }
+.pivot-member-label { display: block; max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pivot-member-actions { display: flex; align-items: center; gap: 12px; }
+.pivot-member-actions > :first-child { margin-inline-end: auto; }
 .pivot-chart-filter { display: grid; gap: 12px; min-width: 0; }
 .pivot-chart-appearance, .pivot-chart-controls { display: grid; gap: 14px; min-width: 0; }
 .pivot-chart-controls { padding-top: 12px; border-top: 1px solid var(--panel-border); }

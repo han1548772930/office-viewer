@@ -41,7 +41,7 @@ export async function openRenderedChartSettings(page: Page, chart: Locator) {
   await test.info().attach('chart-settings-entry-geometry', { body: JSON.stringify({ ...entry, menu: await menu.boundingBox() }), contentType: 'application/json' })
   await menu.click()
   await page.getByRole('menuitem', { name: /^编辑图表(?:\s+F2)?$/ }).click()
-  const editor = page.getByRole('dialog', { name: '图表设置', exact: true })
+  const editor = page.getByRole('dialog', { name: '编辑图表', exact: true })
   await expect(editor).toBeVisible()
   return editor
 }
@@ -51,8 +51,9 @@ export async function openStatisticalTypePanel(page: Page, editor: Locator) {
   return chartSettingsPanel(page, editor, '图型专属设置')
 }
 export async function selectChartSettingsTab(editor: Locator, tab: '样式' | '数据') {
-  const target = editor.getByRole('tab', { name: tab, exact: true })
-  if (await target.count()) { await target.click(); await expect(target).toHaveAttribute('aria-selected', 'true') }
+  const target = editor.getByRole('tab', { name: tab === '数据' ? '类型与数据' : '自定义样式', exact: true })
+  await target.click()
+  await expect(target).toHaveAttribute('aria-selected', 'true')
 }
 export async function openStatisticalDataPanel(page: Page, editor: Locator) {
   await selectChartSettingsTab(editor, '数据')

@@ -394,7 +394,7 @@ const shellOptions = computed(() => {
 .sparkline-form :deep([aria-pressed="true"]) { color: v-bind('token.colorPrimary'); }
 .sparkline-form { min-width: 0; max-height: 65vh; overflow: auto; color: var(--sparkline-text); }
 .sparkline-form.sparkline-sidebar { max-height: none; overflow: visible; }
-.sparkline-sidebar :deep(.sparkline-style-grid), .sparkline-sidebar :deep(.sparkline-points-grid) { grid-template-columns: minmax(0, 1fr); }
+.sparkline-sidebar :deep(.sparkline-style-grid) { grid-template-columns: minmax(0, 1fr); }
 .sparkline-form :deep(.ant-form-item) { margin-bottom: 12px; }
 .sparkline-data-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .sparkline-range-help { margin-bottom: 12px; color: var(--sparkline-muted); font-size: 12px; line-height: 1.6; }

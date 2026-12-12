@@ -59,6 +59,9 @@ pub struct PdfFormDesignWidgetSpec {
     pub bounds: [f64; 4],
     #[serde(default)]
     pub basis_rotation: Option<i32>,
+    /// Optional native /MK/R. Independent of the placement coordinate system.
+    #[serde(default)]
+    pub widget_rotation: Option<i32>,
     #[serde(default)]
     pub on_value: Option<String>,
 }
@@ -70,6 +73,10 @@ pub struct PdfFormDesignWidgetSpec {
 pub struct PdfFormDesignFieldSpec {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub mapping_name: Option<String>,
+    #[serde(default)]
+    pub quadding: Option<u8>,
     pub label: String,
     pub kind: PdfFormDesignKind,
     #[serde(default)]
@@ -325,6 +332,10 @@ fn validate_field(
     if !is_name(&field.id, MAX_ID_BYTES)
         || !is_name(&field.name, MAX_NAME_BYTES)
         || field.name.contains('.')
+        || field.mapping_name.as_deref().is_some_and(|name| !is_name(name, MAX_NAME_BYTES))
+        || field.quadding.is_some_and(|q| {
+            q > 2 || matches!(field.kind, PdfFormDesignKind::Checkbox | PdfFormDesignKind::Radio)
+        })
         || field.label.len() > MAX_NAME_BYTES
         || field.label.chars().any(char::is_control)
         || field.widgets.is_empty()
@@ -354,13 +365,14 @@ fn validate_field(
     }
     charge(
         text_bytes,
-        field.id.len() + field.name.len() + field.label.len(),
+        field.id.len() + field.name.len() + field.label.len() + field.mapping_name.as_ref().map_or(0, String::len),
     )?;
     charge(widget_count, field.widgets.len())?;
     let mut on_values = BTreeSet::new();
     for widget in &field.widgets {
         let [left, top, right, bottom] = widget.bounds;
         if widget.page_index >= page_count
+            || widget.widget_rotation.is_some_and(|r| !matches!(r, 0 | 90 | 180 | 270))
             || !widget
                 .bounds
                 .iter()
@@ -633,6 +645,12 @@ fn create_field(
         "FT" => kind, "T" => lopdf::text_string(&spec.name), "TU" => lopdf::text_string(&spec.label), "Ff" => flags,
         "DA" => Object::string_literal(format!("/{font} 0 Tf 0 g").into_bytes()),
     };
+    if let Some(q) = spec.quadding {
+        field.set("Q", i64::from(q));
+    }
+    if let Some(name) = &spec.mapping_name {
+        field.set("TM", lopdf::text_string(name));
+    }
     field.set(FIELD_ID_KEY.to_vec(), lopdf::text_string(&spec.id));
     if let Some(max) = spec.max_length {
         field.set("MaxLen", max as i64);
@@ -667,7 +685,7 @@ fn create_field(
         let mut native = dictionary! {
             "Type" => "Annot", "Subtype" => "Widget", "Rect" => rect, "P" => page, "Parent" => field_id, "F" => 4,
             "BS" => dictionary! { "W" => 1, "S" => "S" },
-            "MK" => dictionary! { "BG" => vec![Object::Integer(1)], "BC" => vec![Object::Real(0.40)], "R" => rotation },
+            "MK" => dictionary! { "BG" => vec![Object::Integer(1)], "BC" => vec![Object::Real(0.40)], "R" => widget.widget_rotation.unwrap_or(rotation) },
         };
         if matches!(
             spec.kind,
@@ -944,6 +962,8 @@ mod tests {
             id: id.into(),
             name: id.into(),
             label: format!("Field {id}"),
+            mapping_name: None,
+            quadding: None,
             kind,
             required: false,
             no_export: false,
@@ -960,6 +980,7 @@ mod tests {
                 page_index: 0,
                 bounds: [0.125, 0.25, 0.625, 0.5],
                 basis_rotation: None,
+                widget_rotation: None,
                 on_value: None,
             }],
         }
@@ -1060,6 +1081,9 @@ mod tests {
         let (mut document, pages) = empty_document();
         let mut text = field("text", PdfFormDesignKind::Text);
         text.required = true;
+        text.mapping_name = Some("contact.姓名".into());
+        text.quadding = Some(2);
+        text.widgets[0].widget_rotation = Some(180);
         text.read_only = true;
         text.multiline = true;
         text.max_length = Some(50);
@@ -1078,6 +1102,7 @@ mod tests {
             page_index: 1,
             bounds: [0.25, 0.25, 0.5, 0.5],
             basis_rotation: Some(0),
+            widget_rotation: None,
             on_value: Some("South".into()),
         });
         radio.default_value = Some(PdfFormValue::Button {
@@ -1114,6 +1139,9 @@ mod tests {
             .find(|field| field.design_id.as_deref() == Some("text"))
             .expect("authored field identity");
         assert_eq!(text.kind, PdfFormWidgetKind::Text);
+        assert_eq!(text.mapping_name.as_deref(), Some("contact.姓名"));
+        assert_eq!(text.quadding, 2);
+        assert_eq!(text.widget_rotation, 180);
         assert!(
             text.read_only && text.required && text.multiline,
             "native field flags survive initial appearance generation"

@@ -53,14 +53,16 @@ export function hitTestDocumentTable(layout: DocumentLayout, x: number, y: numbe
 }
 
 export function documentTableFragmentColumns(fragment: LayoutTableFragment): Array<{ column: number; start: number; end: number; width: number }> {
-  let x = fragment.x
+  let x = fragment.x + (fragment.gridInsetLeft ?? 0)
   return fragment.columnWidths.map((width, column) => { const start = x; x += width; return { column, start, end: x, width } })
 }
 
 export function documentTableFragmentRows(fragment: LayoutTableFragment): Array<LayoutTableRowMetric & { visibleTop: number; visibleBottom: number; ownsBottom: boolean }> {
   const clip = documentTableVisibleRect(fragment)
-  return fragment.rows.filter(row => row.y < clip.y + clip.height && row.y + row.height > clip.y).map(row => ({ ...row,
-    visibleTop: Math.max(row.y, clip.y), visibleBottom: Math.min(row.y + row.height, clip.y + clip.height),
+  const top = Math.max(clip.y, fragment.y + (fragment.gridInsetTop ?? 0))
+  const bottom = Math.min(clip.y + clip.height, fragment.y + fragment.height - (fragment.gridInsetBottom ?? 0))
+  return fragment.rows.filter(row => row.y < bottom - 1e-6 && row.y + row.height > top + 1e-6).map(row => ({ ...row,
+    visibleTop: Math.max(row.y, top), visibleBottom: Math.min(row.y + row.height, bottom),
     ownsBottom: row.y + row.height <= clip.y + clip.height + 1e-6 }))
 }
 

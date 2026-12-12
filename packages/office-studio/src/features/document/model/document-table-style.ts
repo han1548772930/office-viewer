@@ -72,9 +72,15 @@ export function assertDocumentTableColumnType(config: DocumentTableColumnTypeCon
 }
 
 export function documentTableCellMargin(table: DocumentTable, cell?: DocumentCell): DocumentTableCellMargin {
-  const margin = cell?.style.margin ?? table.style?.cellMargin
-  if (margin) assertDocumentTableMargin(margin)
-  return margin ? { ...margin } : { ...DOCUMENT_TABLE_DEFAULT_MARGIN }
+  const base = table.style?.cellMargin ?? DOCUMENT_TABLE_DEFAULT_MARGIN
+  const margin = cell?.style.margin, direct = cell?.style.marginSides
+  assertDocumentTableMargin(base)
+  if (!margin) return { ...base }
+  assertDocumentTableMargin(margin)
+  if (!direct) return { ...margin }
+  const result = { ...base }
+  for (const side of direct) result[side] = margin[side]
+  return result
 }
 
 export function documentTableCellFill(table: DocumentTable, cell: DocumentCell): string {
@@ -82,13 +88,71 @@ export function documentTableCellFill(table: DocumentTable, cell: DocumentCell):
   return typeof fill === 'string' ? fill : '#ffffff'
 }
 
-export function documentTableCellBorder(grid: DocumentTableGrid, owner: DocumentTableGridCell, side: DocumentTableBorderSide): DocumentTableBorder {
+export function documentTableBorderDefaults(table: DocumentTable, row: number) {
+  const overrides = table.rows[row]?.borderDefaults
+  return overrides ? { ...table.style?.borders, ...overrides } : table.style?.borders
+}
+
+export function documentTableRowSpacing(table: DocumentTable, index: number): number | undefined {
+  const row = table.rows[index]
+  const spacing = row?.cellSpacing ?? table.style?.inheritedRowCellSpacing ?? row?.defaultCellSpacing
+    ?? table.style?.cellSpacing ?? table.style?.inheritedCellSpacing
+  return spacing != null && Number.isFinite(spacing) && spacing >= 0 ? spacing : undefined
+}
+
+export function authoredCellBorder(grid: DocumentTableGrid, owner: DocumentTableGridCell, side: DocumentTableBorderSide): DocumentTableBorder | undefined {
   const outer = side === 'top' ? owner.row === 0 : side === 'bottom' ? owner.row + owner.rowSpan === grid.rowCount
     : side === 'left' ? owner.column === 0 : owner.column + owner.colSpan === grid.columnCount
   const tableSide = outer ? side : side === 'top' || side === 'bottom' ? 'insideHorizontal' : 'insideVertical'
-  const border = owner.cell.style.borders?.[side] ?? grid.table.style?.borders?.[tableSide] ?? DOCUMENT_TABLE_DEFAULT_BORDER
-  assertDocumentTableBorder(border)
-  return { ...border }
+  const border = owner.cell.style.borders?.[side] ?? grid.table.rows[owner.row]?.borderDefaults?.[tableSide] ?? grid.table.style?.borders?.[tableSide]
+  if (border) assertDocumentTableBorder(border)
+  return border
+}
+
+export function documentTableCellBorder(grid: DocumentTableGrid, owner: DocumentTableGridCell, side: DocumentTableBorderSide): DocumentTableBorder {
+  return { ...(authoredCellBorder(grid, owner, side) ?? DOCUMENT_TABLE_DEFAULT_BORDER) }
+}
+
+/** Border resolution is for painting only. Editing and serialization keep the
+ * independent values on both cells, including explicitly hidden sides. */
+export function documentTablePaintBorder(primary?: DocumentTableBorder, secondary?: DocumentTableBorder): DocumentTableBorder {
+  const visible = (border?: DocumentTableBorder) => !!border && border.width > 0 && border.color !== 'transparent'
+  if (primary && visible(primary)) return { ...primary }
+  if (secondary && visible(secondary)) return { ...secondary }
+  return { ...(primary ?? secondary ?? DOCUMENT_TABLE_DEFAULT_BORDER) }
+}
+
+/** Only an inherited inside-horizontal edge can acquire a different outer
+ * border on a traditional page break. Authored cell edges always win. */
+export function documentTablePageFrameBorders(grid: DocumentTableGrid, owner: DocumentTableGridCell) {
+  if (documentTableRowSpacing(grid.table, owner.row) !== undefined) return
+  const defaults = documentTableBorderDefaults(grid.table, owner.row), inside = defaults?.insideHorizontal
+  if (!defaults || !inside) return
+  const result: Partial<Record<'top' | 'bottom', DocumentTableBorder>> = {}
+  for (const side of ['top', 'bottom'] as const) {
+    if (owner.cell.style.borders?.[side]) continue
+    const row = side === 'top' ? owner.row - 1 : owner.row + owner.rowSpan
+    if (row < 0 || row >= grid.rowCount) continue
+    const neighbour = grid.cellAt(row, owner.column)
+    const secondary = neighbour && authoredCellBorder(grid, neighbour, side === 'top' ? 'bottom' : 'top')
+    const outer = defaults[side] ?? { ...inside, width: 0 }
+    assertDocumentTableBorder(outer)
+    result[side] = documentTablePaintBorder(outer, secondary)
+  }
+  return result.top || result.bottom ? result : undefined
+}
+
+export function documentTablePaintBorders(grid: DocumentTableGrid, owner: DocumentTableGridCell) {
+  const independent = documentTableRowSpacing(grid.table, owner.row) !== undefined
+  const side = (edge: DocumentTableBorderSide, neighbour: DocumentTableGridCell | undefined, opposite: DocumentTableBorderSide) =>
+    independent ? { ...(authoredCellBorder(grid, owner, edge) ?? { ...DOCUMENT_TABLE_DEFAULT_BORDER, width: 0 }) }
+      : documentTablePaintBorder(authoredCellBorder(grid, owner, edge), neighbour && authoredCellBorder(grid, neighbour, opposite))
+  return {
+    top: side('top', grid.cellAt(owner.row - 1, owner.column), 'bottom'),
+    right: side('right', grid.cellAt(owner.row, owner.column + owner.colSpan), 'left'),
+    bottom: side('bottom', grid.cellAt(owner.row + owner.rowSpan, owner.column), 'top'),
+    left: side('left', grid.cellAt(owner.row, owner.column - 1), 'right'),
+  }
 }
 
 export function documentTableCellBorders(grid: DocumentTableGrid, owner: DocumentTableGridCell): Record<DocumentTableBorderSide, DocumentTableBorder> {
@@ -108,10 +172,63 @@ export function documentTableColumnWidths(table: DocumentTable, columnCount: num
   return Array.from({ length: columnCount }, () => width / columnCount)
 }
 
-export function documentTableHorizontalOffset(table: DocumentTable, width: number, availableWidth: number): number {
+export function documentTablePreferredWidth(value: NonNullable<DocumentTable['style']>['preferredWidth'], reference: number): number | undefined {
+  if (value?.type !== 'dxa' && value?.type !== 'pct') return
+  const width = value.type === 'pct' ? reference * (value.value / 100) : value.value / 15
+  return Number.isFinite(width) && width > 0 ? width : undefined
+}
+
+export function documentTableHasWidth(table: DocumentTable): boolean {
+  return table.style?.width != null || documentTablePreferredWidth(table.style?.preferredWidth, 100) != null
+}
+
+/** A source grid with unspecified columns is projected for each host width.
+ * Resolve positive constraints in row order. A later span only fills holes. */
+export function resolveDocumentTableGridWidths(grid: DocumentTableGrid, available: number, frame = 0): number[] {
+  const { table, columnCount } = grid, style = table.style
+  const preferred = documentTablePreferredWidth(style?.preferredWidth, available)
+  const target = (preferred ?? style?.width ?? available) - frame
+  const source = style?.nativeGridTwips
+  const sparse = source?.length === columnCount && target > 0
+  const widths = sparse ? source.map(value => (value ?? 0) / 15) : documentTableColumnWidths(table, columnCount, available)
+  if (sparse) {
+    for (const owner of grid.anchors) {
+      const request = documentTablePreferredWidth(owner.cell.style.preferredWidth, target)
+      if (request == null) continue
+      let remaining = request, holes = 0
+      const end = owner.column + owner.colSpan
+      for (let index = owner.column; index < end; index++) {
+        remaining -= widths[index]!
+        if (!widths[index]) holes++
+      }
+      if (holes && remaining > 0) for (let index = owner.column; index < end; index++) {
+        if (!widths[index]) widths[index] = remaining / holes
+      }
+    }
+    const holes = widths.filter(width => !width).length
+    if (holes) {
+      const share = Math.max(1, target - widths.reduce((sum, width) => sum + width, 0)) / holes
+      widths.forEach((width, index) => { if (!width) widths[index] = share })
+    }
+  }
+  // Authored CSS grids already exclude their frame. Only native tblW is an outer width.
+  if (preferred != null && target > 0) {
+    const total = widths.reduce((sum, width) => sum + width, 0)
+    if (total > 0 && Math.abs(target - total) >= 0.01) return widths.map(width => width / total * target)
+  }
+  return widths
+}
+
+export function documentTableStartIndent(table: DocumentTable): number {
+  return table.style?.align === 'right' || table.style?.align === 'center' ? 0 : table.style?.indent ?? 0
+}
+
+export function documentTableHorizontalOffset(table: DocumentTable, width: number, availableWidth: number, traditional = false): number {
   const indent = table.style?.indent ?? 0
   if (!Number.isFinite(indent)) throw new RangeError('表格缩进必须是有限 CSS px')
-  return indent + (table.style?.align === 'center' ? (availableWidth - width) / 2 : table.style?.align === 'right' ? availableWidth - width : 0)
+  const remaining = availableWidth - width
+  const room = traditional && documentTableHasWidth(table) ? remaining : Math.max(0, remaining)
+  return table.style?.align === 'center' ? room / 2 : table.style?.align === 'right' ? room : indent
 }
 
 export function documentTableRowProperties(table: DocumentTable, row: number): {

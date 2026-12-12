@@ -128,6 +128,12 @@ test('local summary and level commands use atomic model actions and preserve the
 })
 
 test('selection labels use inclusive one-based row and spreadsheet column names', () => {
-  assert.equal(outlineSelectionLabel({ axis: 'row', start: 0, end: 2 }), '组合第 1–3 行')
-  assert.equal(outlineSelectionLabel({ axis: 'column', start: 25, end: 27 }, 'remove'), '取消分组 Z–AB 列')
+  assert.equal(outlineSelectionLabel({ axis: 'row', start: 0, end: 2 }), '将多行（1 - 3）分组')
+  assert.equal(outlineSelectionLabel({ axis: 'column', start: 25, end: 27 }, 'remove'), '取消将多列（Z - AB）分组')
+})
+
+
+test('outline action labels include both ends for a single row and the last XLSX column', () => {
+  assert.equal(outlineSelectionLabel({ axis: 'row', start: 3, end: 3 }, 'remove'), '取消将多行（4 - 4）分组')
+  assert.equal(outlineSelectionLabel({ axis: 'column', start: 16382, end: 16383 }), '将多列（XFC - XFD）分组')
 })

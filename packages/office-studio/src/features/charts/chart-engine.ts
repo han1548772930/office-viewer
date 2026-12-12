@@ -1,3 +1,4 @@
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import type {
   CellRange,
   CellScalar,
@@ -267,6 +268,15 @@ export function createChart(workbook: WorkbookModel, sheetId: string, config: Ch
 /** Normalize an edit independently of source I/O. A source-aware second pass
  * supplies conversion defaults from the very same records used for projection. */
 export function updateChartDefinition(workbook: WorkbookModel, chart: ChartModel, patch: ChartUpdatePatch, records?: ChartRecords): ChartModel {
+  // Both flavours of pivot chart derive their source from a report. The
+  // ordinary update command may receive unchanged fields from a full draft.
+  for (const key of ['pivotTableId', 'ownedPivot'] as const) {
+    if (Object.hasOwn(patch, key) && !equivalentModelData(patch[key], chart[key])) {
+      throw new TypeError('普通图表更新不能替换透视图报告归属。')
+    }
+  }
+  if ((chart.ownedPivot || chart.pivotTableId) && Object.hasOwn(patch, 'source')
+    && !equivalentModelData(patch.source, chart.source)) throw new TypeError('普通图表更新不能替换透视图报告来源。')
   const source = patch.source ? normalizeSource(patch.source) : chart.source
   const pivotTableId = Object.prototype.hasOwnProperty.call(patch, 'pivotTableId') ? patch.pivotTableId : chart.pivotTableId
   const ownedPivot = Object.hasOwn(patch, 'ownedPivot') ? patch.ownedPivot : chart.ownedPivot
@@ -283,6 +293,8 @@ export function updateChartDefinition(workbook: WorkbookModel, chart: ChartModel
     ...chart,
     ...defaults,
     ...patch,
+    id: chart.id,
+    sheetId: chart.sheetId,
     source,
     pivotTableId,
     ownedPivot: ownedPivot ? cloneModel(ownedPivot) : undefined,

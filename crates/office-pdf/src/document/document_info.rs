@@ -44,6 +44,7 @@ pub struct PdfDocumentInfo {
 #[non_exhaustive]
 pub struct PdfInspection {
     pub pages: Vec<PdfPageGeometry>,
+    pub element_stacks: Vec<Option<String>>,
     pub information: PdfDocumentInfo,
     pub outline: Vec<PdfOutlineItem>,
     pub links: Vec<PdfNativeLink>,
@@ -148,6 +149,14 @@ pub fn inspect_pdf_document_with_password(
         .collect();
     let page_labels =
         crate::document::page_labels::display_labels(&document, ids.len(), working_bytes / 8);
+    let mut counts = vec![(0, 0); ids.len()];
+    for item in &annotations { counts[item.source_index].1 += 1; }
+    for item in &content_objects { counts[item.source_index].0 += 1; }
+    let element_stacks = ids.iter().zip(counts).map(|(&id, (objects, notes))| {
+        content_objects::element_stack(&document, id)
+            .filter(|stack| content_objects::valid_element_stack(stack, Some(objects), Some(notes)))
+            .map(str::to_owned)
+    }).collect();
     let pages = ids
         .into_iter()
         .map(|page| page_tree::page_geometry(&document, page))
@@ -156,6 +165,7 @@ pub fn inspect_pdf_document_with_password(
     information.native_content_import_incomplete = native_content_import_incomplete;
     Ok(PdfInspection {
         pages,
+        element_stacks,
         outline,
         links,
         annotations,

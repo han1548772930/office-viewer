@@ -13,8 +13,8 @@ export type DocumentTableFormatTarget = { tableId: string } & (
   | { scope: 'row'; rowId: string }
   | { scope: 'cell'; rowId: string; cellId: string }
 )
-export type DocumentTableRowFormat = Pick<DocumentTableRow, 'height' | 'heightRule' | 'allowSplit'> & { nativeProperties?: unknown }
-export interface DocumentTableGridFormat { columnWidths?: number[]; width?: number }
+export type DocumentTableRowFormat = Pick<DocumentTableRow, 'height' | 'heightRule' | 'allowSplit' | 'cellSpacing'> & { nativeProperties?: unknown }
+export interface DocumentTableGridFormat extends Pick<DocumentTableStyle, 'preferredWidth' | 'nativeGridTwips'> { columnWidths?: number[]; width?: number }
 
 interface DocumentTableFormatIdentity {
   id: string
@@ -38,11 +38,11 @@ function tableOwner(model: DocumentModel, tableId: string) {
   }
 }
 
-export const documentTableRevisionStyleFields = ['align', 'indent', 'layout', 'cellMargin', 'borders', 'fill', 'background',
+export const documentTableRevisionStyleFields = ['preferredWidth', 'align', 'indent', 'layout', 'cellMargin', 'cellSpacing', 'borders', 'fill', 'background',
   'positioning', 'offsetY', 'nativeProperties'] as const
-const rowFields = ['height', 'heightRule', 'allowSplit', 'nativeProperties'] as const
-const cellFields = ['fill', 'background', 'verticalAlign', 'margin', 'borders', 'nativeProperties'] as const
-const gridFields = ['columnWidths', 'width'] as const
+const rowFields = ['height', 'heightRule', 'allowSplit', 'cellSpacing', 'nativeProperties'] as const
+const cellFields = ['preferredWidth', 'fill', 'background', 'verticalAlign', 'margin', 'marginSides', 'borders', 'nativeProperties'] as const
+const gridFields = ['columnWidths', 'width', 'preferredWidth', 'nativeGridTwips'] as const
 
 export function documentTableFormatKey(target: DocumentTableFormatTarget): string {
   return JSON.stringify([target.tableId, target.scope ?? 'table',
@@ -60,6 +60,9 @@ export function validateDocumentTableFormatRevision(change: DocumentTableFormatR
       if (columnWidths !== undefined && (!Array.isArray(columnWidths) || !columnWidths.length || columnWidths.length > 512
         || columnWidths.some(value => !Number.isFinite(value) || value <= 0))
         || width !== undefined && (!Number.isFinite(width) || width <= 0)) throw new TypeError('表格列宽修订无效。')
+      const { nativeGridTwips } = change.before
+      if (nativeGridTwips !== undefined && (!Array.isArray(nativeGridTwips) || nativeGridTwips.length !== columnWidths?.length
+        || nativeGridTwips.some(value => value !== null && (!Number.isSafeInteger(value) || value < 0)))) throw new TypeError('表格原生列宽修订无效。')
       fields = gridFields
       break
     }
@@ -77,6 +80,13 @@ export function validateDocumentTableFormatRevision(change: DocumentTableFormatR
       break
     default: throw new TypeError('表格属性修订范围无效。')
   }
+  if ('preferredWidth' in change.before) {
+    const preferred = change.before.preferredWidth
+    if (preferred !== undefined && (!preferred || !['auto', 'nil', 'dxa', 'pct'].includes(preferred.type)
+      || (preferred.type === 'dxa' || preferred.type === 'pct') && (!Number.isFinite(preferred.value) || preferred.value < 0))) throw new TypeError('表格首选宽度修订无效。')
+  }
+  if ('cellSpacing' in change.before && change.before.cellSpacing !== undefined
+    && (!Number.isFinite(change.before.cellSpacing) || change.before.cellSpacing < 0)) throw new TypeError('表格间距修订无效。')
   if (Object.keys(change.before).some(key => !fields.includes(key))) throw new TypeError('表格属性修订包含未知字段。')
 }
 
@@ -115,13 +125,17 @@ function cellFormat(style: DocumentTableCellStyle): DocumentTableCellStyle {
 export function documentTableRowFormatSnapshot(table: NonNullable<ReturnType<typeof tableOwner>>['table'], index: number): DocumentTableRowFormat {
   const current = documentTableRowProperties(table, index), row = table.rows[index]!
   return { ...(current.height === undefined ? {} : { height: current.height }), heightRule: current.heightRule, allowSplit: current.allowSplit,
+    ...(row.cellSpacing === undefined ? {} : { cellSpacing: row.cellSpacing }),
     ...(row.style?.nativeProperties === undefined ? {} : { nativeProperties: cloneModel(row.style.nativeProperties) }) }
 }
 
 export function applyDocumentTableFormat(style: DocumentTableStyle | undefined, previous: DocumentTableStyle): DocumentTableStyle {
   const next = { ...style }
   for (const key of documentTableRevisionStyleFields) delete next[key]
-  return { ...next, ...documentTableFormatSnapshot(previous) }
+  const restored = { ...next, ...documentTableFormatSnapshot(previous) }
+  if (previous.preferredWidth?.type === 'dxa' && previous.preferredWidth.value > 0) restored.width = previous.preferredWidth.value / 15
+  else if (previous.preferredWidth || style?.preferredWidth) delete restored.width
+  return restored
 }
 
 export function restoreDocumentTableFormat(owner: NonNullable<ReturnType<typeof documentTableFormatRevisionOwner>>, change: DocumentTableFormatRevision): void {
@@ -132,15 +146,21 @@ export function restoreDocumentTableFormat(owner: NonNullable<ReturnType<typeof 
       if (columnWidths && columnWidths.length !== owner.grid.columnCount) throw new RangeError('表格列宽修订与当前网格不一致。')
       if (columnWidths) table.columnWidths = [...columnWidths]
       else delete table.columnWidths
-      if (width !== undefined) table.style = { ...table.style, width }
-      else if (table.style) delete table.style.width
+      // The original authored CSS contract stores width with the grid.
+      // For a native grid, tblW has its own independent tblPrChange owner.
+      if (!change.before.preferredWidth && !table.style?.preferredWidth) {
+        if (width !== undefined) table.style = { ...table.style, width }
+        else if (table.style) delete table.style.width
+      }
+      if (change.before.nativeGridTwips) (table.style ??= {}).nativeGridTwips = [...change.before.nativeGridTwips]
+      else if (table.style) delete table.style.nativeGridTwips
       break
     }
     case 'row': {
       const { nativeProperties, ...properties } = change.before
       const legacy = table.rowStyles?.[rowIndex!]
       if (legacy) for (const key of ['height', 'heightPx', 'heightTwips', 'heightRule', 'allowSplit', 'cantSplit']) delete legacy[key]
-      for (const key of ['height', 'heightRule', 'allowSplit'] as const) delete row![key]
+      for (const key of ['height', 'heightRule', 'allowSplit', 'cellSpacing'] as const) delete row![key]
       Object.assign(row!, properties)
       if (nativeProperties !== undefined) row!.style = { ...row!.style, nativeProperties: cloneModel(nativeProperties) }
       else if (row!.style) delete row!.style.nativeProperties
@@ -180,10 +200,20 @@ export function reconcileTrackedDocumentTableFormats(before: DocumentModel, afte
     record({ ...identity, before: format(prior.table.style) }, format(current.table.style))
     const gridFormat = (table: typeof prior.table): DocumentTableGridFormat => ({
       ...(table.columnWidths?.length ? { columnWidths: table.columnWidths } : {}),
+      ...(table.style?.preferredWidth ? { preferredWidth: table.style.preferredWidth } : {}),
+      ...(table.style?.nativeGridTwips ? { nativeGridTwips: table.style.nativeGridTwips } : {}),
       ...(table.style?.width === undefined ? {} : { width: table.style.width }),
     })
     if (documentTableGrid(prior.table).columnCount === documentTableGrid(current.table).columnCount) {
-      record({ ...identity, scope: 'grid', before: gridFormat(prior.table) }, gridFormat(current.table))
+      const previousGrid = gridFormat(prior.table), updatedGrid = gridFormat(current.table)
+      if (previousGrid.preferredWidth || updatedGrid.preferredWidth) {
+        // Compare only column geometry when preferred width is separately tracked.
+        delete previousGrid.preferredWidth
+        delete updatedGrid.preferredWidth
+        delete previousGrid.width
+        delete updatedGrid.width
+      }
+      record({ ...identity, scope: 'grid', before: previousGrid }, updatedGrid)
     }
     const previousRows = new Map(prior.table.rows.map((row, index) => [row.id, { row, index }]))
     for (const [index, row] of current.table.rows.entries()) {

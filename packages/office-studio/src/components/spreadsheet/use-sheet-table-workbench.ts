@@ -1,4 +1,8 @@
-import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
+import { sheetTableResizeDraft } from '../../features/sheet-tables/sheet-table-settings-draft.ts'
+import { SHEET_TABLE_CONFIG_COMMAND } from '../../features/sheet-tables/sheet-table-config.ts'
+import { sheetRangesEqual } from '../../features/sheet-workbench/sheet-range-command.ts'
+import { computed, getCurrentInstance, provide, type InjectionKey, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { Disposable } from '../../api/events.ts'
 import type { CellRange } from '../../domain/model.ts'
@@ -12,15 +16,17 @@ interface SheetTableWorkbenchState {
   studio?: OfficeStudio; unitId?: string; sheetId: string; active: boolean; blocked: boolean; userId: string
   ranges: readonly CellRange[]
 }
+export const sheetTableControlHost: InjectionKey<SheetTableWorkbenchOptions & { openResize(tableId: string): boolean; resizing(): boolean }> = Symbol('sheet-table-controls')
 interface SheetTableWorkbenchOptions {
   state(): SheetTableWorkbenchState
   refresh(studio: OfficeStudio, unitId: string): void
   focus(): void
   canRestoreFocus(): boolean
 }
-interface SheetTableDialogOwner { studio: OfficeStudio; request: SheetTableSelectorRequest; generation: number; model: object }
+interface SheetTableDialogOwner { resize?: { tableId: string; selection: string }; studio: OfficeStudio; request: SheetTableSelectorRequest; generation: number; model: object }
 
 export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
+  if (getCurrentInstance()) provide(sheetTableControlHost, { ...options, openResize, resizing: () => !!pending.value?.resize })
   const open = ref(false), error = ref(''), draft = ref(''), picking = ref(false), pending = shallowRef<SheetTableDialogOwner>()
   const auxiliary = ref<string>(), auxiliaryError = ref('')
   const pickerGeneration = ref(0)
@@ -46,6 +52,21 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
     error.value = ''; draft.value = formatValidationRange(value.range); picking.value = false
     pending.value = owner; closeOwner = undefined; closeFocus = undefined; open.value = true
   }
+  function openResize(tableId: string): boolean {
+    const { active, blocked, studio, unitId, sheetId, userId } = options.state()
+    if (!active || blocked || !studio || !unitId || studio.isDisposed || studio.isReadOnly || open.value || stopped) return false
+    const model = studio.getWorkbookModel(unitId), table = model?.tables?.find(item => item.sheetId === sheetId && item.id === tableId)
+    if (!model || !table || studio.getCommandDisabledReasons(SHEET_TABLE_CONFIG_COMMAND, unitId).length) return false
+    const owner: SheetTableDialogOwner = { studio, model, generation: sequence,
+      resize: { tableId, selection: JSON.stringify(studio.getSelectionState(unitId, sheetId)) },
+      request: { requestId: `resize-${++pickerGeneration.value}`, unitId, sheetId, range: { ...table.range },
+        expectedRevision: studio.getWorkbookRevision(unitId), expectedHistoryGeneration: studio.editor.history.captureSavepoint(unitId).generation,
+        expectedUserId: userId } }
+    if (!current(owner)) return false
+    draft.value = formatValidationRange(table.range); error.value = ''; closeOwner = undefined; closeFocus = undefined
+    pending.value = owner; picking.value = true; open.value = true
+    return true
+  }
   function cancel(): void {
     auxiliary.value = undefined; auxiliaryError.value = ''
     closeOwner = pending.value
@@ -70,7 +91,25 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
       const validation = readDraftRange(owner, range.trim()).message
       if (validation) { error.value = validation; return false }
       const { requestId: _requestId, ...command } = owner.request
-      const changed = owner.studio.executeCommandSync(SHEET_TABLE_COMMANDS.add, { ...command, range, host: 'workbench' })
+      const resize = owner.resize
+      const assertResize = () => {
+        if (!resize || pending.value !== owner || !open.value || !current(owner) || options.state().blocked
+          || owner.studio.getCommandDisabledReasons(SHEET_TABLE_CONFIG_COMMAND, command.unitId).length
+          || JSON.stringify(owner.studio.getSelectionState(command.unitId, command.sheetId)) !== resize.selection) {
+          throw new Error('工作表、表格选区或权限已更改，请重新选择范围。')
+        }
+      }
+      const resizeRange = resize ? readDraftRange(owner, range.trim()).range : undefined
+      if (resize) {
+        assertResize()
+        if (!resizeRange) return false
+        if (sheetRangesEqual(resizeRange, owner.request.range)) { cancel(); return true }
+      }
+      const changed = resize ? owner.studio.executeCommandSync(SHEET_TABLE_CONFIG_COMMAND, bindWorkbookCommandGuard({
+        tableId: resize.tableId, unitId: command.unitId, sheetId: command.sheetId, host: 'workbench' as const,
+        expectedRevision: command.expectedRevision, expectedHistoryGeneration: command.expectedHistoryGeneration,
+        expectedUserId: command.expectedUserId, updateRange: { newRange: resizeRange },
+      }, assertResize)) : owner.studio.executeCommandSync(SHEET_TABLE_COMMANDS.add, { ...command, range, host: 'workbench' })
       if (!changed) return false
       const model = owner.studio.getWorkbookModel(owner.request.unitId)
       if (!model) { if (pending.value === owner) { cancel(); closeOwner = undefined }; return true }
@@ -100,12 +139,18 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
   const canSubmit = computed(() => {
     const owner = pending.value
     return !!(owner && !options.state().blocked && current(owner)
-      && !owner.studio.getCommandDisabledReasons(SHEET_TABLE_COMMANDS.add, owner.request.unitId).length)
+      && !owner.studio.getCommandDisabledReasons(owner.resize ? SHEET_TABLE_CONFIG_COMMAND : SHEET_TABLE_COMMANDS.add, owner.request.unitId).length)
   })
   function readDraftRange(owner: SheetTableDialogOwner, text: string): { range?: CellRange; message: string } {
     const workbook = owner.studio.getWorkbookModel(owner.request.unitId)
     const sheet = workbook?.sheets.find(item => item.id === owner.request.sheetId)
     if (!sheet || !workbook) return { message: '表格目标已关闭。' }
+    if (owner.resize) {
+      const table = workbook.tables?.find(item => item.id === owner.resize?.tableId && item.sheetId === sheet.id)
+      if (!table) return { message: '表格已删除。' }
+      const result = sheetTableResizeDraft(workbook, table, text)
+      return { range: result.range, message: result.error ?? '' }
+    }
     try {
       const range = sheetTableCreationRange(sheet, text)
       const intersects = (candidate: CellRange) => range.startRow <= candidate.endRow && range.endRow >= candidate.startRow
@@ -128,10 +173,12 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
   function closeAuxiliary(accept: boolean) {
     const owner = pending.value
     if (auxiliary.value === undefined) return
+    let commitResize = false
     if (accept) {
       if (!owner || !current(owner) || !canSubmit.value) return
       const result = readDraftRange(owner, auxiliary.value.trim())
-      if (!result.range) { auxiliaryError.value = result.message; return }
+      if (!result.range || result.message) { auxiliaryError.value = result.message; return }
+      commitResize = !!owner.resize && !sheetRangesEqual(result.range, owner.request.range)
       draft.value = formatValidationRange(result.range)
       error.value = ''
     }
@@ -139,15 +186,21 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
     auxiliary.value = undefined
     auxiliaryError.value = ''
     picking.value = false
+    if (commitResize && pending.value === owner) confirm(draft.value)
   }
   const validation = computed(() => draftRange.value?.message ?? '')
   function updateDraft(value: string): void {
     if (!open.value || !canSubmit.value) return
+    // A manually edited reference supersedes any still-captured pointer gesture.
+    pickerGeneration.value++
+    writeDraft(value)
+  }
+  function writeDraft(value: string): void {
     if (auxiliary.value !== undefined) { auxiliary.value = value; auxiliaryError.value = ''; return }
     draft.value = value; error.value = ''
   }
   function beginPick(): void { if (open.value && canSubmit.value) picking.value = true }
-  function stopPick(): void { picking.value = false }
+  function stopPick(): void { pickerGeneration.value++; picking.value = false }
   function targetOwner(owner: SheetTableDialogOwner): string { return `sheet-table-range:${owner.request.requestId}${pickerGeneration.value ? `:${pickerGeneration.value}` : ''}` }
   const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
     const owner = pending.value, range = draftRange.value?.range
@@ -161,13 +214,13 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
   function pickRange(id: string, range: GridRange): void {
     const owner = pending.value
     if (!owner || !open.value || !picking.value || !canSubmit.value || id !== targetOwner(owner)) return
-    updateDraft(formatValidationRange({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }))
+    writeDraft(formatValidationRange({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }))
   }
   watch(() => options.state().studio, studio => { subscription?.dispose(); subscription = studio?.events.addEvent('SheetTableSelectorRequested', requested) }, { immediate: true, flush: 'sync' })
   watch(() => { const state = options.state(); return [state.studio, state.unitId, state.sheetId, state.active, state.userId] as const }, (state, previous) => {
     if (previous && state.some((value, index) => value !== previous[index])) { sequence++; cancel(); closeOwner = undefined }
   }, { flush: 'sync' })
   onScopeDispose(() => { stopped = true; sequence++; subscription?.dispose(); cancel(); closeOwner = undefined })
-  return { open, request, error, draft, auxiliary, auxiliaryError, openAuxiliary, closeAuxiliary, validation, picking, rangeCanvas, canSubmit, beginPick, stopPick, pickRange,
+  return { open, openResize, request, error, draft, auxiliary, auxiliaryError, openAuxiliary, closeAuxiliary, validation, picking, rangeCanvas, canSubmit, beginPick, stopPick, pickRange,
     updateDraft, openSelector, confirm, cancel, afterClose }
 }

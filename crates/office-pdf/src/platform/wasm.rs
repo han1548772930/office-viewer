@@ -44,9 +44,19 @@ use crate::security::signatures::{self, PdfSignatureRecord};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct InspectedPage<'a> {
+    width: f64,
+    height: f64,
+    rotation: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    element_stack: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct NativeResult<'a> {
     context: &'a TaskControl,
-    pages: Option<&'a [PdfPageGeometry]>,
+    pages: Option<&'a [InspectedPage<'a>]>,
     information: Option<&'a PdfDocumentInfo>,
     outline: Option<&'a [PdfOutlineItem]>,
     links: Option<&'a [PdfNativeLink]>,
@@ -231,9 +241,13 @@ pub async fn inspect_native_pdf(
         context.budget.max_working_bytes as usize,
     )
     .map_err(pdf_error)?;
+    let pages: Vec<_> = inspection.pages.iter().zip(&inspection.element_stacks)
+        .map(|(PdfPageGeometry { width, height, rotation, .. }, stack)| InspectedPage {
+            width: *width, height: *height, rotation: *rotation, element_stack: stack.as_deref(),
+        }).collect();
     bridge::to_control(&NativeResult {
         context: &context,
-        pages: Some(&inspection.pages),
+        pages: Some(&pages),
         information: Some(&inspection.information),
         outline: Some(&inspection.outline),
         links: Some(&inspection.links),
@@ -885,6 +899,8 @@ pub async fn merge_native_pdf(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RenderPage {
+    #[serde(default)]
+    bounds_only: bool,
     page: PdfPageSpec,
     dpi: u32,
     include_annotations: bool,
@@ -922,7 +938,7 @@ pub async fn render_native_pdf_page(
     bridge::yield_to_browser().await?;
     let working = (context.budget.max_working_bytes as usize).saturating_sub(images.len());
     let source = processing_input(source, password, working, PdfAccess::View, None)?;
-    let image = render::render_pdf_page_with_images(
+    let image = render::render_pdf_page_with_images_mode(
         source.map(|input| input.bytes),
         &request.page,
         request.dpi,
@@ -930,9 +946,29 @@ pub async fn render_native_pdf_page(
         images.as_inputs(),
         working,
         context.budget.max_output_bytes as usize,
+        request.bounds_only,
     )
     .map_err(pdf_error)?;
+    if request.bounds_only {
+        return painted_result(&context, &image, &stats);
+    }
     raster_result(&context, image, &mut stats)
+}
+
+fn painted_result(
+    context: &TaskControl,
+    image: &render::PdfRaster,
+    stats: &BoundaryCopyStats,
+) -> Result<JsValue, JsValue> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BoundsResult<'a> {
+        context: &'a TaskControl,
+        transfer: &'a BoundaryCopyStats,
+        painted_bounds: Vec<f64>,
+    }
+    let painted_bounds = image.painted_bounds().map(Vec::from).unwrap_or_default();
+    bridge::to_control(&BoundsResult { context, transfer: stats, painted_bounds })
 }
 
 fn raster_result(
@@ -1054,7 +1090,7 @@ pub async fn render_retained_native_pdf_page(
         byte_length,
         &mut stats,
         |document, available| {
-            render::render_pdf_page_from_document(
+            render::render_pdf_page_from_document_mode(
                 document,
                 index,
                 page,
@@ -1062,9 +1098,13 @@ pub async fn render_retained_native_pdf_page(
                 request.include_annotations,
                 available,
                 context.budget.max_output_bytes as usize,
+                request.bounds_only,
             )
         },
     )?;
+    if request.bounds_only {
+        return painted_result(&context, &image, &stats);
+    }
     raster_result(&context, image, &mut stats)
 }
 

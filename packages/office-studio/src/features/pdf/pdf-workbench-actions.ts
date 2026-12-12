@@ -213,6 +213,8 @@ export interface PdfWorkbenchActionParams {
   zoom?: PdfZoom
   layout?: PdfPageLayout
   at?: readonly [number, number]
+  /** SubmitCoordinates only. Local integer CSS pixels, independent of normalized page positions. */
+  widgetPoint?: readonly [number, number]
   rows?: number
   columns?: number
   selectionStart?: number

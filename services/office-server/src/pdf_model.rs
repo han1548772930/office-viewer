@@ -94,7 +94,7 @@ fn validate_page_links(page: &Value, native: bool, count: &mut usize) -> Result<
     Ok(())
 }
 
-fn valid_stamp_envelope(page: &Value, stamp: &Value, frame: &Value) -> bool {
+fn valid_icon_envelope(page: &Value, stamp: &Value, frame: &Value) -> bool {
     let (Some(mut width), Some(mut height)) = (page["width"].as_f64(), page["height"].as_f64()) else {
         return false;
     };
@@ -145,6 +145,11 @@ pub(crate) fn annotation_path(path: &[Segment]) -> bool {
         if pages == "pages" && ANNOTATION_COLLECTIONS.contains(&collection.as_str()))
 }
 
+pub(crate) fn element_stack_path(path: &[Segment]) -> bool {
+    matches!(path, [Segment::Key(pages), Segment::Id(_) | Segment::Index(_), Segment::Key(key), ..]
+        if pages == "pages" && key == "elementStack")
+}
+
 pub(crate) fn changes_page_owner(path: &[Segment]) -> bool {
     matches!(path.first(), Some(Segment::Key(pages)) if pages == "pages") && path.len() < 3
 }
@@ -169,10 +174,12 @@ pub(crate) fn replaced_annotations(before: &Value, after: &Value) -> Vec<Path> {
     let previous = identified(&before["pages"]);
     let next = identified(&after["pages"]);
     let mut paths = Vec::new();
-    for (page_id, page) in previous {
-        let Some(candidate) = next.get(page_id) else {
-            continue;
-        };
+    for (page_id, candidate) in next {
+        let original = previous.get(page_id);
+        if original.and_then(|page| page.get("elementStack")) != candidate.get("elementStack") {
+            paths.push(vec![Segment::Key("pages".into()), Segment::Id(page_id.into()), Segment::Key("elementStack".into())]);
+        }
+        let Some(page) = original else { continue };
         for collection in ANNOTATION_COLLECTIONS {
             let old_items = identified(&page[collection]);
             let new_items = identified(&candidate[collection]);
@@ -338,6 +345,7 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                         | "annotations"
                         | "removedAnnotations"
                         | "annotationOrder"
+                        | "elementStack"
                         | "textEdits"
                         | "textEditsBeforeObjects"
                         | "formValues"
@@ -353,6 +361,26 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
             return Err(ApiError::invalid(
                 "Invalid PDF page identity, dimensions or rotation.",
             ));
+        }
+        if let Some(stack) = page.get("elementStack") {
+            let stack = stack.as_str().ok_or_else(|| ApiError::invalid("Invalid PDF layer stack."))?;
+            let matches_count = |key: &str, count: usize| {
+                page.get(key).is_none_or(|items| items.as_array().is_some_and(|items| items.len() == count))
+            };
+            let blank = page.get("sourceIndex").is_some_and(Value::is_null);
+            let objects = stack.bytes().filter(|byte| *byte == b'C').count();
+            let notes = stack.len() - objects;
+            let authored = identified(&page["annotations"]);
+            let ordered = identified(&page["annotationOrder"]);
+            if !stack.contains("AC") || objects > MAX_PAGE_CONTENT_OBJECTS || notes > 1024
+                || authored.len() > notes
+                || page.get("annotationOrder").is_some() && authored.keys().any(|id| !ordered.contains_key(id))
+                || !stack.bytes().all(|byte| matches!(byte, b'C' | b'A'))
+                || !matches_count("contentObjects", objects) || !matches_count("annotationOrder", notes)
+                || blank && (page.get("contentObjects").is_none() || page.get("annotations").is_none()
+                    || !matches_count("annotations", notes)) {
+                return Err(ApiError::invalid("Invalid PDF layer stack."));
+            }
         }
         let original = page
             .get("sourceIndex")
@@ -478,9 +506,9 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                     if !valid_bounds || !frame["flipX"].is_boolean() || !frame["flipY"].is_boolean()
                         || !frame["angle"].as_f64().is_some_and(|angle| angle.abs() < 360.0)
                         || frame.as_object().is_none_or(|fields| fields.len() != 4)
-                        || object["kind"].as_str() == Some("text")
-                        || (object["kind"].as_str() == Some("stamp")
-                            && !valid_stamp_envelope(page, object, frame))
+                        || !object["parentId"].is_null()
+                        || (matches!(object["kind"].as_str(), Some("text" | "stamp"))
+                            && !valid_icon_envelope(page, object, frame))
                     {
                         return Err(ApiError::invalid("Invalid PDF annotation frame."));
                     }
@@ -576,6 +604,38 @@ mod tests {
     use serde_json::json;
 
     use super::validate;
+
+    #[test]
+    fn interleaving_requires_complete_blank_page_layers_and_valid_owners() {
+        let model = json!({
+            "id":"stack", "kind":"pdf", "version":1, "name":"Layers", "source":null, "imageAssets":[],
+            "pages":[{"id":"p1", "sourceIndex":null, "width":360, "height":540, "rotation":0,
+                "contentObjects":[{"id":"shape","kind":"rectangle"}],
+                "annotations":[{"id":"note","kind":"text"}], "annotationOrder":[{"id":"note"}],
+                "elementStack":"AC"}]
+        });
+        validate(&model, "stack").unwrap();
+        for invalid in ["ACC", "AAC", "CA", "A?C", ""] {
+            let mut changed = model.clone();
+            changed["pages"][0]["elementStack"] = json!(invalid);
+            assert!(validate(&changed, "stack").is_err());
+        }
+        for key in ["contentObjects", "annotations"] {
+            let mut missing = model.clone();
+            missing["pages"][0].as_object_mut().unwrap().remove(key);
+            assert!(validate(&missing, "stack").is_err());
+        }
+        let mut changed = model.clone();
+        changed["pages"][0]["annotationOrder"][0]["id"] = json!("other");
+        assert!(validate(&changed, "stack").is_err());
+        let mut plain = model.clone();
+        plain["pages"][0].as_object_mut().unwrap().remove("elementStack");
+        for before in [plain, json!({"pages":[]})] {
+            let paths = super::replaced_annotations(&before, &model);
+            assert_eq!(paths.len(), 1);
+            assert!(super::element_stack_path(&paths[0]));
+        }
+    }
 
     #[test]
     fn source_backed_images_and_raw_prefix_share_the_canonical_pdf_snapshot() {

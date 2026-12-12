@@ -2,6 +2,7 @@ import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { imageForBlock, tableForBlock, type TextTarget } from '../model/document-model'
 import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
+import { documentTableOuterGap } from './document-table-spacing'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { codeBlockData } from '../code-blocks/code-blocks'
@@ -143,9 +144,13 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             maximumObjectHeight, display, parentCode, options.continuation?.tables.get(paragraph.id))
           : options.measureTable(paragraph, contentWidth, markers, measurer, options.nextTableDepth ?? 0, maximumObjectHeight,
             display, parentCode, options.continuation?.tables.get(paragraph.id))
-        const table = tableForBlock(paragraph)!, dx = left + documentTableHorizontalOffset(table, nested.width, contentWidth), offsetY = table.style?.offsetY ?? 0
+        const table = tableForBlock(paragraph)!, dx = left + documentTableHorizontalOffset(table, nested.width, contentWidth, display?.paragraphBorderTraditional === true), offsetY = table.style?.offsetY ?? 0
         if (!Number.isFinite(offsetY)) throw new RangeError('表格纵向偏移必须是有限 CSS px')
         if (!started) cursor += Math.max(0, offsetY)
+        const traditional = display?.paragraphBorderTraditional === true
+        const insetTop = documentTableOuterGap(nested.rowBoxes?.[0], 'top', traditional, !!started)
+        const insetBottom = documentTableOuterGap(nested.rowBoxes?.at(-1), 'bottom', traditional, false)
+        cursor += insetTop
         // A nested CELL owns its content width, even in modern page mode.
         // Preserve local X relative to each object across later page translations.
         const nestedWidth = contentWidth - (dx - left)
@@ -165,11 +170,13 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           ...translateDocumentRect(item, dx, cursor), ...(item.clip ? { clip: translateDocumentRect(item.clip, dx, cursor) } : {}) })
         output.cells.push(...nested.cells.map(shifted)); output.images.push(...nested.images.map(shifted)); output.dividers.push(...nested.dividers.map(shifted))
         output.tables.push(...nested.tables.map(item => ({ ...shifted(item), rows: item.rows.map(row => ({ ...row, y: row.y + cursor })),
+          ...(item === nested.tables[0] && insetTop ? { gridInsetTop: insetTop } : {}),
+          ...(item === nested.tables[0] && insetBottom ? { gridInsetBottom: insetBottom } : {}),
           ...(windowed && item.tableId === paragraph.id ? { nestedViewportWidth: nestedWidth } : {}) })))
         output.containers.push(...nested.containers.map(shifted))
         output.indivisible.push(...nested.indivisible.map(interval => ({ ...interval, start: interval.start + cursor, end: interval.end + cursor,
           ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd + cursor }) })))
-        cursor += nested.height
+        cursor += nested.height + insetBottom
       } else if (paragraph.type === 'image') {
         const image = imageForBlock(paragraph)
         if (image) {

@@ -3,7 +3,7 @@ import { documentEditingBlockHost, type DocumentAuxiliaryBlockHost } from '../mo
 import { documentBlockAncestry, tableForBlock } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
-import { documentTableCellMargin, documentTableColumnWidths } from '../model/document-table-style'
+import { documentTableCellBox, documentTableProjectedColumns } from '../layout/document-table-spacing'
 import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { documentColumnMetrics, documentColumnWidths, documentDecoratedBlockInsets, documentInsetContentWidth } from '../model/document-structural-geometry'
 import type { DocumentStoryKey } from '../model/document-story'
@@ -99,8 +99,10 @@ export function documentBlockReferenceWidth(model: DocumentModel, blockId: strin
     if (table) {
       const grid = documentTableGrid(table), owner = grid.anchors.find(owner => documentTableCellBlocks(owner.cell).some(block => block.id === child.id))
       if (!owner) throw new RangeError('嵌套表格的真实单元格归属不存在。')
-      const widths = documentTableColumnWidths(table, grid.columnCount, available), margin = documentTableCellMargin(table, owner.cell)
-      available = documentInsetContentWidth(widths.slice(owner.column, owner.column + owner.colSpan).reduce((sum, width) => sum + width, 0), margin.left, margin.right)
+      const widths = documentTableProjectedColumns(grid, available)
+      const span = widths.slice(owner.column, owner.column + owner.colSpan).reduce((sum, width) => sum + width, 0)
+      const { margin } = documentTableCellBox(grid, owner, span)
+      available = documentInsetContentWidth(span, margin.left, margin.right)
     } else if (parent.type === 'columns') {
       const index = parent.columns!.columns.findIndex(column => column.blocks.some(block => block.id === child.id))
       if (index < 0) throw new RangeError('独立栏的目标块归属不存在。')

@@ -90,6 +90,9 @@ pub struct PdfPageSpec {
     /// IDs of materialized annotations in back-to-front order. Other Annots slots stay put.
     #[serde(default)]
     pub annotation_order: Vec<String>,
+    /// Back-to-front merge pattern of editable content and annotation slots.
+    #[serde(default)]
+    pub element_stack: Option<String>,
     #[serde(default)]
     pub text_edits: Vec<PdfTextEdit>,
     /// Prefix replayed against the source before applying its object plan.
@@ -118,6 +121,7 @@ impl PdfPageSpec {
             annotations: Vec::new(),
             remove_annotation_ordinals: Vec::new(),
             annotation_order: Vec::new(),
+            element_stack: None,
             text_edits: Vec::new(),
             text_edits_before_objects: None,
             form_values: Vec::new(),
@@ -485,6 +489,17 @@ pub(crate) fn write_pdf_with_images(
     working_bytes: usize,
     output_bytes: usize,
 ) -> Result<Vec<u8>, PdfError> {
+    write_pdf_for_output(source, pages, images, working_bytes, output_bytes, false)
+}
+
+pub(crate) fn write_pdf_for_output(
+    source: Option<&[u8]>,
+    pages: &[PdfPageSpec],
+    images: PdfImageInputs<'_>,
+    working_bytes: usize,
+    output_bytes: usize,
+    raster_annotations: bool,
+) -> Result<Vec<u8>, PdfError> {
     if pages.is_empty() {
         return Err(PdfError::Invalid("A PDF requires at least one page"));
     }
@@ -538,6 +553,13 @@ pub(crate) fn write_pdf_with_images(
             return Err(PdfError::Invalid("Invalid PDF source text edit prefix"));
         }
         text_edit::check_edit_budget(&page.text_edits)?;
+        if let Some(stack) = &page.element_stack {
+            if !content_objects::valid_element_stack(stack, page.content_objects.as_ref().map(Vec::len), None) {
+                return Err(PdfError::Invalid("Invalid PDF element stack"));
+            }
+            unchanged &= !raster_annotations && page.source_index.and_then(|index| original.get(index))
+                .and_then(|id| content_objects::element_stack(&document, *id)) == Some(stack.as_str());
+        }
         unchanged &= page.links.is_empty()
             && page.remove_link_ordinals.is_empty()
             && page.annotations.is_empty()
@@ -672,6 +694,19 @@ pub(crate) fn write_pdf_with_images(
         entries
             .as_array_mut()?
             .retain(|value| !matches!(value, Object::Null));
+    }
+    for (&id, plan) in children.iter().zip(pages) {
+        if let Some(stack) = &plan.element_stack {
+            document.get_dictionary_mut(id)?.set("OfficeViewerElementStack", Object::string_literal(stack.as_bytes().to_vec()));
+            if raster_annotations {
+                content_objects::compose_element_stack(&mut document, id, stack)?;
+            } else {
+                content_objects::validate_saved_stack(&document, id, stack)?;
+            }
+        } else if plan.content_objects.is_some() || !plan.annotations.is_empty()
+            || !plan.remove_annotation_ordinals.is_empty() || !plan.annotation_order.is_empty() {
+            document.get_dictionary_mut(id)?.remove(b"OfficeViewerElementStack");
+        }
     }
     let tree = document.get_dictionary_mut(root)?;
     tree.set("Count", children.len() as i64);

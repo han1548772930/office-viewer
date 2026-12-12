@@ -9,7 +9,7 @@ import { SHEET_BUILTIN_RANGE_THEME_NAMES } from '../src/features/sheet-workbench
 import { resolveSheetCellStyle } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { SHEET_TABLE_BUILTIN_THEME_NAMES, resolveSheetTableStyle } from '../src/features/sheet-tables/sheet-table-style.ts'
 import { SHEET_TABLE_THEME_COMMANDS, SHEET_TABLE_CUSTOM_THEME_LIMIT, createSheetTableCustomTheme, prepareSheetTableThemeChange,
-  setSheetTableThemeColor, sheetTableThemeInput } from '../src/features/sheet-tables/sheet-table-theme.ts'
+  setSheetTableThemeColor, sheetTableThemeTextColor, sheetTableThemeInput } from '../src/features/sheet-tables/sheet-table-theme.ts'
 
 // Deferred drafts: implementation phase does not execute tests/dev/type/build/Office checks.
 const target = { unitId: 'table-theme', sheetId: 'data', tableId: 'orders' }
@@ -242,4 +242,14 @@ test('pure theme changes do not revalidate unrelated existing invalid values', (
   const state = host(model)
   try { assert.doesNotThrow(() => state.table.addTheme(themeJSON)); assert.equal(state.model().sheets[0].cells['3:3'].value, 10) }
   finally { state.studio.dispose() }
+})
+
+
+test('custom table preview and stored font use the same fixed RGB brightness threshold', () => {
+  for (const [fill, text] of [['#7f7f7f', '#ffffff'], ['#808080', '#000000'], ['#f00', '#ffffff'], ['#0f0', '#000000'], ['#0000', '#000000']]) {
+    assert.equal(sheetTableThemeTextColor(fill), text)
+    assert.equal(setSheetTableThemeColor({ name: 'table-custom-1' }, 'lastRowStyle', fill).lastRowStyle.font.color, text)
+  }
+  assert.equal(sheetTableThemeTextColor('rgb(255, 0, 0)'), '#ffffff')
+  assert.equal(sheetTableThemeTextColor('rgba(0,0,0,0.2)'), '#000000')
 })

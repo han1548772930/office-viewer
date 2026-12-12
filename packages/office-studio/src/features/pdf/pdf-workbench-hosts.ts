@@ -17,7 +17,7 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }
-  const { unitId, pageId, objectId, annotationPlacement, tableTheme, pageIds, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel, preserveScroll } = value as PdfWorkbenchActionParams
+  const { unitId, pageId, objectId, annotationPlacement, tableTheme, pageIds, index, stampName, zoom, layout, value: setting, at, widgetPoint, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel, preserveScroll } = value as PdfWorkbenchActionParams
   if (annotationPlacement !== undefined) {
     const { bounds, angle } = annotationPlacement ?? {}
     if (!pageId || !objectId || setting !== undefined || !Array.isArray(bounds) || bounds.length !== 4
@@ -37,6 +37,8 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
     || setting !== undefined && typeof setting !== 'string' && !Number.isFinite(setting)
     || zoom !== undefined && zoom !== 'fit-page' && zoom !== 'fit-width' && !Number.isFinite(zoom)
     || layout !== undefined && layout !== 'single' && layout !== 'continuous'
+    || widgetPoint !== undefined && (!Array.isArray(widgetPoint) || widgetPoint.length !== 2
+      || !Array.from(widgetPoint).every(n => Number.isSafeInteger(n) && n >= 0 && n <= 0x7fffffff))
     || at !== undefined && (!Array.isArray(at) || at.length !== 2 || !at.every(point => Number.isFinite(point) && point >= 0 && point <= 1))
     || rows !== undefined && (!Number.isSafeInteger(rows) || rows < 1)
     || columns !== undefined && (!Number.isSafeInteger(columns) || columns < 1)
@@ -46,6 +48,7 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
     throw new TypeError('Invalid PDF workbench parameters.')
   }
   return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns, selectionStart, selectionEnd,
+    ...(widgetPoint === undefined ? {} : { widgetPoint: Object.freeze([widgetPoint[0], widgetPoint[1]] as const) }),
     ...(objectId === undefined ? {} : { objectId }),
     ...(annotationPlacement && { annotationPlacement: Object.freeze({ angle: annotationPlacement.angle,
       bounds: Object.freeze([...annotationPlacement.bounds] as const) }) }),

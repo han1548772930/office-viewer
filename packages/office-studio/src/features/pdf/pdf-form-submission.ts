@@ -6,7 +6,7 @@ import { normalizedPdfUri } from './pdf-link-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 
 type PdfFormActionProblem = 'invalidAction' | 'invalidFields' | 'invalidTarget' | 'actionChain' | 'unsupportedAction' | 'passiveTrigger' | 'readOnly'
-export type PdfFormSubmissionDiagnosticCode = PdfFormActionProblem | 'missingAction' | 'unsupportedFormat' | 'unsupportedFlags' | 'missingRequired' | 'unavailableField' | 'invalidValue' | 'fileSelect'
+export type PdfFormSubmissionDiagnosticCode = PdfFormActionProblem | 'missingAction' | 'unsupportedFormat' | 'unsupportedFlags' | 'missingRequired' | 'unavailableField' | 'invalidValue' | 'fileSelect' | 'missingCoordinates'
 export type PdfFormSubmissionFormat = 'urlEncoded' | 'xfdf' | 'fdf' | 'pdf'
 export type PdfFormSubmissionSelector = Readonly<{ kind: 'field' | 'name'; value: string }>
 
@@ -16,6 +16,7 @@ export interface NativePdfFormAction {
   readonly rotation: PdfPage['rotation']
   readonly bounds: PdfAnnotationBounds
   readonly label: string
+  readonly coordinateName?: string
   readonly actionType: string
   readonly event: string
   readonly target: string | null
@@ -28,6 +29,7 @@ export interface NativePdfFormAction {
 export interface NativePdfSubmissionField {
   readonly fieldId: string
   readonly name: string
+  readonly mappingName?: string
   readonly label: string
   readonly ancestorIds: readonly string[]
   readonly sourceIndices: readonly number[]
@@ -45,6 +47,7 @@ export interface NativePdfFormSubmission {
 }
 
 export interface PdfFormAction {
+  readonly requiresCoordinates?: boolean
   readonly id: string
   readonly pageId: string
   readonly bounds: PdfAnnotationBounds
@@ -60,6 +63,7 @@ export interface PdfFormAction {
 export interface PdfFormSubmissionField {
   readonly fieldId: string
   readonly name: string
+  readonly mappingName?: string
   readonly label: string
   readonly value: PdfFormValue
   readonly values: readonly string[]
@@ -67,6 +71,7 @@ export interface PdfFormSubmissionField {
 }
 
 export interface PdfFormSubmissionRequest {
+  readonly coordinates?: Readonly<{ name: string; x: number; y: number }>
   readonly actionId: string
   readonly target: string
   readonly format: PdfFormSubmissionFormat
@@ -113,6 +118,7 @@ const diagnostics: Record<PdfFormSubmissionDiagnosticCode, string> = {
   missingRequired: '请填写要求提交的必填字段。',
   unavailableField: '当前权限无法提交指定 PDF 字段。',
   invalidValue: 'PDF 字段含有当前提交编码无法表示的内容。',
+  missingCoordinates: '请在页面上点击原生提交按钮以提供位置。',
   fileSelect: '此 PDF 表单需要尚未支持的文件选取字段提交。',
 }
 export const validPdfFdfName = (name: unknown): name is string => typeof name === 'string' && name.length <= 3072
@@ -141,6 +147,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
       || ![0, 90, 180, 270].some(rotation => rotation === action.rotation)
       || !Array.isArray(action.bounds) || action.bounds.length !== 4 || !action.bounds.every(value => Number.isFinite(value) && value >= 0 && value <= 1)
       || action.bounds[0] >= action.bounds[2] || action.bounds[1] >= action.bounds[3] || !isText(action.label, 1024)
+      || action.coordinateName !== undefined && !isText(action.coordinateName, 1024)
       || !isText(action.actionType, 384) || !isText(action.event, 32) || action.target !== null && !isText(action.target, 4096)
       || action.baseUrl !== null && !isText(action.baseUrl, 4096) || typeof action.flags !== 'number' || !Number.isInteger(action.flags)
       || action.flags < 0 || action.flags > 0xffff_ffff || action.diagnostic !== null && ![
@@ -150,7 +157,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     if (action.selectors !== null && (!Array.isArray(action.selectors) || action.selectors.length > MAX_SELECTORS
       || action.selectors.some(selector => !isWasmRecord(selector) || selector.kind !== 'field' && selector.kind !== 'name' || !validPdfFieldId(selector.value)))) throw invalid()
     const entry = action as unknown as NativePdfFormAction
-    total += 128 + encoder.encode(entry.id + entry.label + entry.actionType + (entry.target ?? '') + (entry.baseUrl ?? '')).length
+    total += 128 + encoder.encode(entry.id + entry.label + (entry.coordinateName ?? '') + entry.actionType + (entry.target ?? '') + (entry.baseUrl ?? '')).length
       + (entry.selectors?.reduce((count, selector) => count + 24 + encoder.encode(selector.value).length, 0) ?? 0)
     if (total > MAX_DATA_BYTES) throw invalid()
     return Object.freeze({ ...entry, bounds: Object.freeze([...entry.bounds]) as PdfAnnotationBounds,
@@ -160,6 +167,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
   let widgets = 0
   const fields = input.fields.map((field): NativePdfSubmissionField => {
     if (!isWasmRecord(field) || !validPdfFieldId(field.fieldId) || fieldIds.has(field.fieldId) || !validPdfFieldId(field.name)
+      || field.mappingName !== undefined && !validPdfFieldId(field.mappingName)
       || !isText(field.label, 1024) || typeof field.required !== 'boolean' || typeof field.noExport !== 'boolean'
       || field.fileSelect !== undefined && typeof field.fileSelect !== 'boolean'
       || !Array.isArray(field.ancestorIds) || field.ancestorIds.length > 64 || !field.ancestorIds.every(validPdfFieldId)
@@ -174,7 +182,7 @@ export function normalizeNativePdfFormSubmission(input: unknown, pageCount: numb
     const value = normalizePdfFormValue(entry.value)
     const valueBytes = value.kind === 'text' ? encoder.encode(value.text).length
       : value.kind === 'choice' ? value.values.reduce((count, text) => count + encoder.encode(text).length, 0) : encoder.encode(value.name ?? '').length
-    total += 128 + encoder.encode(entry.name + entry.label + (entry.selectedExportValue ?? '')).length
+    total += 128 + encoder.encode(entry.name + (entry.mappingName ?? '') + entry.label + (entry.selectedExportValue ?? '')).length
       + valueBytes + entry.sourceIndices.length * 8 + entry.ancestorIds.reduce((count, id) => count + encoder.encode(id).length, 0)
       + entry.buttonExports.reduce((count, item) => count + 24 + encoder.encode(item.state + item.value).length + (item.fdfName?.length ?? 0), 0)
     if (total > MAX_DATA_BYTES || widgets > MAX_WIDGETS) throw invalid()
@@ -211,12 +219,16 @@ function presentation(action: NativePdfFormAction, page: PdfPage): PdfFormAction
   const target = action.target ? normalizedPdfFormSubmitTarget(action.target, action.baseUrl) : null
   // PDF 1.7 Table 8.86 retains GetMethod for SubmitPDF. Fetch cannot carry a
   // GET body; expose that unsupported combination instead of changing it to POST.
-  const diagnostic = action.diagnostic ?? (!submit ? 'unsupportedAction' : !target ? 'invalidTarget'
+  const requiresCoordinates = format === 'urlEncoded' && !!(flags & SUBMIT_COORDINATES)
+  const diagnostic = action.diagnostic ?? (action.actionType === 'ResetForm'
+    ? (flags & ~EXCLUDE_FIELDS) ? 'unsupportedFlags' : !['activate', 'mouseDown', 'mouseUp'].includes(action.event) ? 'passiveTrigger' : null
+    : !submit ? 'unsupportedAction' : !target ? 'invalidTarget'
     : format === 'pdf' ? method === 'GET' ? 'unsupportedFlags' : null
-    : (flags & ~KNOWN_FLAGS) || format === 'urlEncoded' && (flags & SUBMIT_COORDINATES) ? 'unsupportedFlags' : null)
+    : (flags & ~KNOWN_FLAGS) || requiresCoordinates && action.coordinateName === undefined ? 'unsupportedFlags' : null)
   return Object.freeze({
+    ...(requiresCoordinates ? { requiresCoordinates: true } : {}),
     id: action.id, pageId: page.id, bounds: Object.freeze(rotateContentBounds(action.bounds, action.rotation, page.rotation)),
-    label: action.label || '提交表单', actionType: action.actionType, event: action.event, target, format, method, diagnostic,
+    label: action.label || (action.actionType === 'ResetForm' ? '恢复默认值' : '提交表单'), actionType: action.actionType, event: action.event, target, format, method, diagnostic,
   })
 }
 
@@ -242,8 +254,18 @@ function selectedFields(action: NativePdfFormAction, fields: readonly NativePdfS
     }
     return false
   }
-  return fields.filter(field => !field.noExport && (!field.sourceIndices.length || field.sourceIndices.some(index => live.has(index)))
+  return fields.filter(field => (action.actionType === 'ResetForm' || !field.noExport) && (!field.sourceIndices.length || field.sourceIndices.some(index => live.has(index)))
     && (action.selectors === null || matches(field) !== Boolean(action.flags & EXCLUDE_FIELDS)))
+}
+
+/** Native ResetForm selectors use qualified /T names and field references.
+ * NoExport only affects transmission. Reset is local and never calls a service. */
+export function nativePdfResetTargets(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[], actionId: string): readonly string[] | null {
+  const action = submission?.actions.find(entry => entry.id === actionId && entry.actionType === 'ResetForm')
+  const page = action && pages.find(candidate => candidate.sourceIndex === action.sourceIndex)
+  if (!submission || !page || !action || presentation(action, page).diagnostic) return null
+  const live = new Set(pages.map(candidate => candidate.sourceIndex))
+  return selectedFields(action, submission.fields, live).map(field => field.fieldId)
 }
 
 function exportValue(field: NativePdfSubmissionField, value: PdfFormValue): { values: readonly string[]; fdfName?: string } {
@@ -261,6 +283,8 @@ function failure(code: PdfFormSubmissionDiagnosticCode, fields: readonly Pick<Pd
 }
 
 export interface PdfFormSubmissionPreparationOptions {
+  /** CSS pixel offsets from the displayed Widget's upper-left corner. */
+  readonly widgetPoint?: readonly [number, number]
   readonly formats?: readonly PdfFormSubmissionFormat[]
   readonly allowField?: (id: string) => boolean
 }
@@ -273,9 +297,15 @@ export function preparePdfFormSubmission(
   const action = submission?.actions.find(action => action.id === actionId)
   const page = action && pages.find(page => page.sourceIndex === action.sourceIndex)
   if (!submission || !action || !page) return failure('missingAction')
-  const { target, format, method, diagnostic } = presentation(action, page)
+  if (action.actionType !== 'SubmitForm') return failure('unsupportedAction')
+  const { target, format, method, diagnostic, requiresCoordinates } = presentation(action, page)
   if (diagnostic) return failure(diagnostic)
   if (!target || !format || !method || options.formats && !options.formats.includes(format)) return failure('unsupportedFormat')
+  const point = options.widgetPoint
+  if (requiresCoordinates && (!Array.isArray(point) || point.length !== 2 || !Array.from(point).every(value =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff))) return failure('missingCoordinates')
+  const coordinates = requiresCoordinates && point && action.coordinateName !== undefined
+    ? Object.freeze({ name: action.coordinateName, x: point[0], y: point[1] }) : undefined
   const live = new Set(pages.map(page => page.sourceIndex))
   // SubmitPDF sends the entire document. Field selectors and NoExport cannot
   // remove fields from those bytes, so permission checks cover every live field.
@@ -294,13 +324,16 @@ export function preparePdfFormSubmission(
     if (field.required && !field.noExport && !values.length) missing.push(field)
     if (format !== 'pdf' && !values.length && !(action.flags & INCLUDE_EMPTY)) continue
     if (format !== 'pdf' && field.fileSelect) fileFields.push(field)
-    if ((format === 'fdf' || format === 'xfdf') && !field.name.split('.').every(Boolean)
-      || format === 'xfdf' && (!xmlChars.test(field.name) || !values.every(value => xmlChars.test(value)))) malformed.push(field)
+    // Selection, diagnostics and permission checks use the original qualified name or ID.
+    const exportName = field.mappingName ?? field.name
+    if ((format === 'fdf' || format === 'xfdf') && !exportName.split('.').every(Boolean)
+      || format === 'xfdf' && (!xmlChars.test(exportName) || !values.every(value => xmlChars.test(value)))) malformed.push(field)
     entries.push(Object.freeze({ fieldId: field.fieldId, name: field.name, label: field.label, value,
+      ...(field.mappingName === undefined ? {} : { mappingName: field.mappingName }),
       values: Object.freeze([...values]), ...(fdfName ? { fdfName } : {}) }))
   }
   if (missing.length) return failure('missingRequired', missing)
   if (fileFields.length) return failure('fileSelect', fileFields)
   if (malformed.length) return failure('invalidValue', malformed)
-  return { ok: true, request: Object.freeze({ actionId, target, format, method, fields: Object.freeze(entries) }) }
+  return { ok: true, request: Object.freeze({ actionId, target, format, method, fields: Object.freeze(entries), ...(coordinates && { coordinates }) }) }
 }

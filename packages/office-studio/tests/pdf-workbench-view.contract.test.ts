@@ -4,6 +4,7 @@ import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
+import { pdfPanStep, pdfPanVelocity, pdfPinch } from '../src/features/pdf/pdf-touch-navigation.ts'
 import { pdfInputPageIndex, pdfWheelPercent, pdfWheelPage } from '../src/features/pdf/pdf-view-input.ts'
 
 describe('PDF-specific viewport input (pdfs-ui 1.6.3 zd / Ef / Ld)', () => {
@@ -324,4 +325,25 @@ it('captures the annotation frame independently of caller changes and rejects mi
   expect(() => routing.capture({ ...input, objectId: undefined })).toThrow()
   bounds[3] = .1
   expect(() => routing.capture(input)).toThrow()
+})
+
+
+describe('Mobile PDF viewport', () => {
+  it('keeps the initial scale across frames, updates the midpoint even at a limit and handles coincident contacts', () => {
+    const start = pdfPinch({ x: 10, y: 0 }, { x: 40, y: 40 }, 125)
+    expect(start.distance).toBe(50)
+    expect(pdfPinch({ x: 20, y: 0 }, { x: 80, y: 80 }, start)).toMatchObject({ x: 50, y: 40, percent: 250 })
+    expect(pdfPinch({ x: 10, y: 0 }, { x: 410, y: 0 }, start)).toMatchObject({ x: 210, percent: 400 })
+    const equal = pdfPinch({ x: 4, y: 4 }, { x: 4, y: 4 }, start)
+    expect(equal.percent).toBe(10)
+    expect(pdfPinch({ x: 0, y: 1 }, { x: 0, y: 3 }, equal).percent).toBe(20)
+  })
+  it('weights recent samples and caps speed and the duration of an inertial frame', () => {
+    const v = pdfPanVelocity([{ x: 9, y: 9, time: 0 }, { x: 1, y: -6, time: 21 }, { x: 3, y: -7, time: 101 }])
+    expect(v).toEqual({ x: 2.6, y: -4 })
+    expect(pdfPanStep(v, 1000)).toEqual(pdfPanStep(v, 32))
+    const a = pdfPanStep(v, 16), b = pdfPanStep(a.velocity, 16)
+    expect(a.dx + b.dx).toBeCloseTo(pdfPanStep(v, 32).dx)
+    expect(b.velocity.y).toBeGreaterThan(v.y)
+  })
 })

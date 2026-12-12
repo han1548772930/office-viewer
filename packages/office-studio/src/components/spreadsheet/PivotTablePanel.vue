@@ -2,7 +2,7 @@
 import '../../platform/ribbon/office-menu-popup.css'
 import { Alert, Button, Checkbox, Dropdown, Form, FormItem, Input, Modal, RadioGroup, Segmented, Select, Switch, theme } from 'antdv-next'
 import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
-import { ChevronDown, Ellipsis, Grid2X2, GripVertical, X } from 'lucide-vue-next'
+import { ChevronDown, Ellipsis, Grid2X2, GripVertical, Search, X } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { CellRange, PivotAggregation, PivotDateGroupingMode, PivotFieldArea, PivotShowDataAsInfo, PivotTableOptions, PivotValuePosition } from '../../domain/model'
 import {
@@ -31,7 +31,7 @@ import { adjustPivotTableValuesUiFieldEdit, pivotTableValuesUiFieldOrder, pivotV
 import PivotValuesFieldCard from '../../features/pivot/views/PivotValuesFieldCard.vue'
 import PivotValuesPositionFields from '../../features/pivot/views/PivotValuesPositionFields.vue'
 import { PIVOT_CHART_COMMANDS } from '../../features/pivot/services/pivot-chart-api-types.ts'
-import { readSheetPivotTablePanelSourceFields, sheetPivotTablePanelSourceChecked } from '../../features/pivot/services/sheet-pivot-table-panel-draft.ts'
+import { readSheetPivotTablePanelSourceFields, sheetPivotDimension, sheetPivotHiddenFilter, sheetPivotTablePanelSourceChecked } from '../../features/pivot/services/sheet-pivot-table-panel-draft.ts'
 import { prepareSheetPivotTablePanelSource, sheetPivotTablePanelSourceReference } from '../../features/pivot/services/sheet-pivot-table-ui.ts'
 import { readPivotTableSourceFields } from '../../features/pivot/services/pivot-table-configuration.ts'
 import PivotTableConfigFields from './PivotTableConfigFields.vue'
@@ -61,7 +61,19 @@ const dateGroupingRequest = shallowRef<{ mode: PivotDateGroupingMode; owner: Piv
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const t = (key: string, fallback: string) => translate(`sheets-pivot-ui.${key}`, fallback)
 const sidebarModes = computed(() => [{ value: 'fields', label: t('fieldPanel', '字段配置') }, { value: 'config', label: t('configPanel', '高级配置') }])
+const sourceMenuId = ref('')
 const draggedFieldId = ref('')
+let dragSession: { draft: PivotPanelDraft; owner: PivotTablePanelOwner; generation: number; signature: string } | undefined
+function endFieldDrag() {
+  dragSession = undefined
+  draggedFieldId.value = ''
+  draggedSourceField.value = false
+}
+function sourceMenuOpen(id: string, opened: boolean) {
+  if (!opened) { if (sourceMenuId.value === id) sourceMenuId.value = ''; return }
+  if (!panelNavigationDisabled.value && !panelStale.value && !settingsFieldId.value && (!props.sidebar || settingsEditable.value)) sourceMenuId.value = id
+}
+watch(fieldSearch, () => { sourceMenuId.value = '' })
 const draggedSourceField = ref(false)
 const draggedValues = shallowRef<{ draft: PivotPanelDraft; owner: PivotTablePanelOwner; generation: number; signature: string }>()
 const settingsFieldId = ref(''), panelElement = ref<HTMLElement>()
@@ -235,6 +247,7 @@ function loadDraft(pivotId = '') {
   if (composing.value || filterComposing.value) { pendingLoad = pivotId; return }
   filters.close(false)
   draggedValues.value = undefined
+  endFieldDrag(); sourceMenuId.value = ''; draggedValues.value = undefined
   panelGeneration++; settingsGeneration++; settingsRequest++; fieldActionRequest++; settingsBusy.value = false; settingsSession.value = undefined; owner.value?.revoke(); owner.value = undefined
   const model = workbook.value
   const search = props.sidebar && selectedId.value === pivotId ? fieldSearch.value : ''
@@ -388,8 +401,11 @@ async function applyFieldTool(change: PivotFieldToolChange) {
   finally { if (!disposed && request === fieldActionRequest && fieldCommand.value === controller) { fieldDialogBusy.value = false; fieldCommand.value = undefined } }
 }
 function sourceFieldMenu(field: PivotPanelField) {
+  const hidden = props.sidebar ? sheetPivotDimension(selectedPivot.value?.fields ?? [], field) : undefined
+  const generation = panelGeneration
   return {
     items: [
+      ...(sheetPivotHiddenFilter(hidden) ? [{ key: 'clear-filter', label: t('dialog.filter.clearFilter', '清除筛选') }] : []),
       { key: 'row', label: t('addToRow', '添加到行') },
       { key: 'column', label: t('addToColumn', '添加到列') },
       { key: 'value', label: t('addToValue', '添加到值') },
@@ -397,6 +413,13 @@ function sourceFieldMenu(field: PivotPanelField) {
     ],
     onClick: ({ key }: { key: string | number }) => {
       if (panelNavigationDisabled.value || settingsFieldId.value || panelStale.value) return
+      sourceMenuId.value = ''
+      if (generation !== panelGeneration || !draft.value?.fields.includes(field)) return
+      if (key === 'clear-filter' && hidden && sheetPivotHiddenFilter(hidden)) {
+        void executeSidebarCommand(session => ({ id: 'sheet.command.set-pivot-filter', input: { ...sidebarTarget(session),
+          tableFieldId: hidden.id, items: [], partialItems: [], isAll: true } }))
+        return
+      }
       if (key === 'row' || key === 'column' || key === 'value' || key === 'filter') {
         if (props.sidebar) void addSidebarSourceField(field, key)
         else editFieldDraft(field.fieldId, () => { field.area = key; if (key !== 'value') field.showDataAs = null })
@@ -406,6 +429,10 @@ function sourceFieldMenu(field: PivotPanelField) {
 }
 function startFieldDrag(fieldId: string, event: DragEvent, source = false) {
   if (panelNavigationDisabled.value || settingsFieldId.value || panelStale.value) { event.preventDefault(); return }
+  const current = draft.value, captured = owner.value
+  if (!current || !captured || !captured.current() || props.sidebar && !settingsEditable.value) { event.preventDefault(); return }
+  sourceMenuId.value = ''
+  dragSession = { draft: current, owner: captured, generation: panelGeneration, signature: JSON.stringify(current) }
   draggedFieldId.value = fieldId
   draggedSourceField.value = source
   draggedValues.value = undefined
@@ -417,7 +444,7 @@ function startFieldDrag(fieldId: string, event: DragEvent, source = false) {
 function startValuesDrag(event: DragEvent): void {
   const current = draft.value, captured = owner.value
   if (!current || !captured || panelNavigationDisabled.value || panelStale.value || !settingsEditable.value || !valuesState.value.visible) { event.preventDefault(); return }
-  draggedFieldId.value = ''; draggedSourceField.value = false; draggedValues.value = { draft: current, owner: captured, generation: panelGeneration, signature: JSON.stringify(current) }
+  endFieldDrag(); draggedValues.value = { draft: current, owner: captured, generation: panelGeneration, signature: JSON.stringify(current) }
   if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-office-pivot-values', 'values') }
 }
 function dropField(area: PivotPanelField['area'], event: DragEvent, beforeFieldId?: string) {
@@ -432,14 +459,16 @@ function dropField(area: PivotPanelField['area'], event: DragEvent, beforeFieldI
     const siblings = draft.value!.fields.filter(field => field.area === area), before = siblings.findIndex(field => field.fieldId === beforeFieldId)
     setValuesPosition(area, before < 0 ? siblings.length : before); return
   }
-  const fieldId = event.dataTransfer?.getData('text/plain') || draggedFieldId.value
+  const drag = dragSession, fieldId = draggedFieldId.value, fromSource = draggedSourceField.value
+  endFieldDrag()
+  if (!drag || !fieldId || drag.owner !== owner.value || drag.draft !== draft.value || drag.generation !== panelGeneration
+    || drag.signature !== JSON.stringify(drag.draft) || !drag.owner.current()) return
   const fields = draft.value?.fields
   const currentIndex = fields?.findIndex(candidate => candidate.fieldId === fieldId) ?? -1
   if (!fields || currentIndex < 0) return
-  if (beforeFieldId === fieldId) return
+  if (beforeFieldId === fieldId && !(props.sidebar && fromSource && area === 'value')) return
   if (props.sidebar) {
-    const field = fields[currentIndex]!, fromSource = draggedSourceField.value
-    draggedFieldId.value = ''; draggedSourceField.value = false
+    const field = fields[currentIndex]!
     if (area === 'unused') { if (!fromSource) void removeSidebarFields([fieldId]); return }
     const siblings = fields.filter(item => item.area === area && (fromSource || item.fieldId !== fieldId)), before = siblings.findIndex(item => item.fieldId === beforeFieldId)
     if (fromSource) void addSidebarSourceField(field, area, before < 0 ? siblings.length : before)
@@ -603,11 +632,11 @@ function removeSidebarFields(fieldIds: string[]) {
 function addSidebarSourceField(field: PivotPanelField, area: PivotFieldArea, index?: number) {
   return executeSidebarCommand(session => {
     const report = session.owner.getWorkbook().pivotTables?.find(item => item.id === session.pivotId),
-      existing = report?.fields.find(item => item.sourceColumn === field.sourceColumn),
+      existing = sheetPivotDimension(report?.fields ?? [], field),
       position = index ?? report?.fields.filter(item => item.area === area && (area === 'value' || item.id !== existing?.id)).length ?? 0
     if (!report) throw new Error('数据透视表已被删除。')
     return { id: 'sheet.command.set-pivot-field', input: { ...sidebarTarget(session), fieldId: field.sourceFieldId ?? field.sourceColumn - report.source.range.startCol,
-      area, index: position, ...(area === 'value' ? { separateInstance: true } : existing ? { instanceId: existing.id } : {}) } }
+      area, index: position, ...(area === 'value' || !existing ? { separateInstance: true } : { instanceId: existing.id }) } }
   })
 }
 function moveSidebarField(field: PivotPanelField, area: PivotFieldArea, index?: number) {
@@ -818,18 +847,19 @@ watch(() => busy.value || sourcePickBusy.value || !!dateGroupingRequest.value ||
         <section v-if="!sidebar || sidebarMode === 'fields'" class="pivot-area-layout" :aria-label="t('fieldPanel', '字段配置')">
           <div class="pivot-source-area" aria-label="未放置字段">
             <span class="pivot-area-title">{{ t('sourceFieldTile', '数据源字段') }}</span>
-            <p class="pivot-source-description">{{ t(sidebar ? 'mobile.sourceFieldDescription' : 'sourceFieldDescription', '选择字段并将其添加到透视表区域') }}</p>
-            <FormItem class="pivot-search-item"><Input v-model:value="fieldSearch" :aria-label="t('searchFieldPlaceholder', '查找字段')" :placeholder="t('searchFieldPlaceholder', '查找字段')" allow-clear size="small" /></FormItem>
-            <div class="pivot-field-list" @dragover.prevent @drop="dropField('unused', $event)">
-              <div v-for="field in visibleFields" :key="field.fieldId" class="pivot-source-field" :class="{ 'is-dragging': draggedFieldId === field.fieldId }" :data-field-id="field.fieldId" :draggable="!panelNavigationDisabled && (!sidebar || settingsEditable)" @dragstart="startFieldDrag(field.fieldId, $event, true)" @dragend="draggedFieldId = ''; draggedSourceField = false">
+            <p class="pivot-source-description">{{ t('sourceFieldDescription', '选择字段并将其添加到透视表区域') }}</p>
+            <FormItem class="pivot-search-item"><Input v-model:value="fieldSearch" :aria-label="t('searchFieldPlaceholder', '查找字段')" :placeholder="t('searchFieldPlaceholder', '查找字段')" allow-clear><template #prefix><Search :size="16" /></template></Input></FormItem>
+            <div class="pivot-field-list" data-testid="pivot-source-field-viewport" @dragover.prevent @drop="dropField('unused', $event)">
+              <div v-for="field in visibleFields" :key="field.fieldId" class="pivot-source-field" :class="{ 'is-dragging': draggedFieldId === field.fieldId }" :data-field-id="field.fieldId" :draggable="!panelNavigationDisabled && (!sidebar || settingsEditable)" @dragstart="startFieldDrag(field.fieldId, $event, true)" @dragend="endFieldDrag" @contextmenu.prevent.stop="sourceMenuOpen(field.fieldId, true)">
+                <GripVertical :size="16" class="pivot-field-grip" aria-hidden="true" />
                 <Checkbox :checked="sourceChecked(field.fieldId)" :aria-label="`添加字段 ${field.fieldName}`" @change="toggleField(field.fieldId, !sourceChecked(field.fieldId))" />
                 <span class="pivot-field-name" :title="field.fieldName">{{ field.fieldName }}</span>
-                  <Dropdown :trigger="['click']" placement="bottomRight" :menu="sourceFieldMenu(field)" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" :aria-label="`字段 ${field.fieldName} 添加到区域`"><ChevronDown :size="16" /></Button></Dropdown>
+                  <Dropdown :trigger="['click']" placement="bottomRight" :open="sourceMenuId === field.fieldId" @open-change="open => sourceMenuOpen(field.fieldId, open)" :menu="sourceFieldMenu(field)" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" :aria-label="`字段 ${field.fieldName} 添加到区域`"><ChevronDown :size="16" /></Button></Dropdown>
               </div>
               <p v-if="!visibleFields.length" class="pivot-empty">{{ t('noMatchingFields', '没有匹配的字段') }}</p>
             </div>
           </div>
-          <div class="pivot-area-grid">
+          <div class="pivot-area-grid" data-testid="pivot-field-areas">
             <section v-for="area in fieldAreas" :key="area.area" class="pivot-area" :aria-label="`${area.label}区域`" @dragover.prevent @drop="dropField(area.area, $event)">
               <h3 class="pivot-area-title">{{ t(area.area, area.label) }}</h3>
               <div class="pivot-field-list">
@@ -838,7 +868,7 @@ watch(() => busy.value || sourcePickBusy.value || !!dateGroupingRequest.value ||
                   :disabled="panelNavigationDisabled || panelStale || !settingsEditable" @change="setValuesPosition" @drag-start="startValuesDrag"
                   @drag-end="draggedValues = undefined" @dragover.prevent @drop="dropField(area.area, $event, area.fields[valuesState.effectiveIndex]?.fieldId)" />
                 <div v-else class="pivot-field" :class="{ 'is-dragging': draggedFieldId === item.field.fieldId }" :data-field-id="item.field.fieldId" draggable="true"
-                  @dragover.prevent @drop="dropField(area.area, $event, item.field.fieldId)" @dragstart="startFieldDrag(item.field.fieldId, $event)" @dragend="draggedFieldId = ''">
+                  @dragover.prevent @drop="dropField(area.area, $event, item.field.fieldId)" @dragstart="startFieldDrag(item.field.fieldId, $event)" @dragend="endFieldDrag">
                 <GripVertical class="pivot-field-grip" :size="16" aria-hidden="true" /><span class="pivot-field-name" :title="item.field.displayName ?? item.field.fieldName">{{ item.field.displayName ?? item.field.fieldName }}</span>
                   <Dropdown :trigger="['click']" placement="bottomRight" :menu="fieldMenu(item.field)" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" :aria-label="`字段 ${item.field.fieldName} 操作`"><Ellipsis :size="16" /></Button></Dropdown>
                 </div>
@@ -934,15 +964,19 @@ watch(() => busy.value || sourcePickBusy.value || !!dateGroupingRequest.value ||
 .pivot-sidebar-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; min-height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--pivot-border); font-size: 14px; font-weight: 500; }
 .pivot-sidebar-modes { flex: 0 0 auto; margin: 12px; }
 .pivot-table-sidebar > .pivot-panel { flex: 1; min-height: 0; padding: 0 12px 16px; overflow-y: auto; }
-.pivot-table-sidebar .pivot-form { gap: 20px; padding: 16px 0; }
-.pivot-table-sidebar .pivot-area-layout { display: flex; flex-direction: column; gap: 20px; min-height: 0; }
-.pivot-table-sidebar .pivot-source-area { min-height: 0; padding: 0; }
-.pivot-table-sidebar .pivot-field-list { height: auto; min-height: 48px; overflow: visible; padding: 4px; border: 0; border-radius: 12px; }
-.pivot-table-sidebar .pivot-area-grid { display: flex; flex-direction: column; gap: 16px; }
-.pivot-table-sidebar .pivot-area { min-height: 0; padding: 0; }
-.pivot-table-sidebar .pivot-field { grid-template-columns: 12px minmax(0, 1fr) auto; gap: 2px; min-height: 48px; }
-.pivot-table-sidebar .pivot-source-field { min-height: 48px; }
-.pivot-table-sidebar .pivot-field-name { font-size: 14px; }
+.pivot-table-sidebar .pivot-form { gap: 16px; padding-top: 16px; flex: 1 0 auto; }
+.pivot-table-sidebar .pivot-area-layout { display: flex; flex-direction: column; gap: 16px; flex: 1; }
+.pivot-table-sidebar .pivot-source-area { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0; }
+.pivot-table-sidebar .pivot-source-area .pivot-field-list { flex: 1 1 0; min-height: 48px; padding: 8px 16px; gap: 0; }
+.pivot-table-sidebar .pivot-area-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; flex-shrink: 0; }
+.pivot-table-sidebar .pivot-area { min-width: 0; min-height: 0; padding: 0; }
+.pivot-table-sidebar .pivot-area-title { font-size: 14px; }
+.pivot-table-sidebar .pivot-area .pivot-field-list { height: 161px; border-radius: 8px; overflow-x: hidden; }
+.pivot-table-sidebar .pivot-source-field { box-sizing: border-box; height: 32px; min-height: 32px; border-radius: 6px; }
+.pivot-table-sidebar .pivot-source-field:is(:hover, :focus-within, .is-dragging) { background: v-bind('token.colorFillSecondary'); }
+.pivot-source-field .pivot-field-name { min-width: 0; flex: 1; }
+.pivot-table-sidebar .pivot-source-field :deep(.ant-btn) { width: 20px; height: 20px; padding: 0; }
+.pivot-table-sidebar .pivot-source-field:not(:hover, :focus-within) :deep(.ant-btn:not([aria-expanded=true])) { opacity: 0; }
 .pivot-source-reference { display: flex; align-items: center; gap: 4px; }
 .pivot-source-reference :deep(.ant-input) { min-width: 0; }
 .pivot-sidebar-settings { display: flex; justify-content: flex-end; border-top: 1px solid var(--pivot-border); padding-top: 8px; }

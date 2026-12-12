@@ -15,7 +15,7 @@ function fieldTree(fields: readonly PdfFormSubmissionField[]): FormNode {
   const root: FormNode = { children: new Map(), fields: [] }
   for (const field of fields) {
     let level = root
-    for (const part of field.name.split('.')) {
+    for (const part of (field.mappingName ?? field.name).split('.')) {
       let child = level.children.get(part)
       if (!child) {
         child = { children: new Map(), fields: [] }
@@ -84,7 +84,7 @@ function encodedFields(fields: readonly PdfFormSubmissionField[]): URLSearchPara
   const params = new URLSearchParams()
   const lineEndings = (value: string) => value.replace(/\r\n|\r|\n/gu, '\r\n')
   for (const field of fields) {
-    const name = lineEndings(field.name)
+    const name = lineEndings(field.mappingName ?? field.name)
     for (const value of field.values.length ? field.values : ['']) params.append(name, lineEndings(value))
   }
   return params
@@ -108,6 +108,12 @@ export function createBrowserPdfFormSubmissionService(fetcher: typeof fetch = (.
           redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' }
         if (request.format === 'urlEncoded') {
           const params = encodedFields(request.fields)
+          if (request.coordinates) {
+            const { name, x, y } = request.coordinates
+            const prefix = name ? `${name}.` : ''
+            params.append(`${prefix}x`, String(x))
+            params.append(`${prefix}y`, String(y))
+          }
           if (request.method === 'GET') {
             for (const [name, value] of params) target.searchParams.append(name, value)
           } else init.body = params

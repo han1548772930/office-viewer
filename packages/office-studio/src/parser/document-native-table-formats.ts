@@ -2,6 +2,7 @@ import type { DocumentModel } from '../domain/model'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
 import { documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import { tableForBlock } from '../features/document/model/document-model'
+import { resolveDocumentTableGridWidths } from '../features/document/model/document-table-style'
 import { documentTableGrid } from '../features/document/model/document-table-grid'
 import { documentTableCellFormatSnapshot, documentTableFormatSnapshot, type DocumentTableFormatRevision, type DocumentTableFormatSnapshot } from '../features/document/model/document-table-format-revisions'
 import { documentRevisionTableBlocks } from '../features/document/model/document-table-row-revisions'
@@ -61,9 +62,22 @@ export function importedDocumentTableFormats(model: DocumentModel, revisions: re
     if (data.gridFormatRevision === undefined && data.rows === undefined) continue
     const grid = documentTableGrid(table)
     const gridSource = record(record(data.gridFormatRevision).prior), nativeWidths = array(gridSource.columnWidthsTwips)
-    if (nativeWidths.length === grid.columnCount && nativeWidths.every(width => typeof width === 'number' && Number.isSafeInteger(width) && width > 0)) {
-      const columnWidths = nativeWidths.map(width => Number(width) / 15)
-      register(data.gridFormatRevision, 'table_grid', [], () => ({ scope: 'grid', before: { columnWidths, width: columnWidths.reduce((sum, width) => sum + width, 0) } }))
+    if (nativeWidths.length === grid.columnCount && nativeWidths.every(width => width === null
+      || typeof width === 'number' && Number.isSafeInteger(width) && width >= 0 && width <= 2147483647)) {
+      const source = nativeWidths as (number | null)[]
+      const sparse = source.some(width => !width)
+      const preferredWidth = table.style?.preferredWidth
+      const columnWidths = sparse ? resolveDocumentTableGridWidths({ ...grid,
+        table: { ...table, style: { ...table.style, nativeGridTwips: source } },
+      }, table.style?.width ?? 600) : source.map(width => Number(width) / 15)
+      // tblGridChange owns column geometry only. Preserve the current tblW
+      // measurement kind when the old grid is accepted as a rejection target.
+      register(data.gridFormatRevision, 'table_grid', [], () => ({ scope: 'grid', before: {
+        columnWidths,
+        ...(sparse ? { nativeGridTwips: [...source] } : {}),
+        ...(preferredWidth ? { preferredWidth: { ...preferredWidth }, ...(table.style?.width != null ? { width: table.style.width } : {}) }
+          : { width: columnWidths.reduce((sum, width) => sum + width, 0) }),
+      } }))
     }
     const anchors = new Map(grid.anchors.map(owner => [owner.row + ':' + owner.column, owner]))
     for (const [rowIndex, item] of array(data.rows).entries()) {

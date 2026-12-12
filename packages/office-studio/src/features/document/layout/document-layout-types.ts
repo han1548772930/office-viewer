@@ -1,5 +1,5 @@
 import type { DocumentCalloutConfig, DocumentDefaultStyle, DocumentPageField } from '../../../domain/model'
-import type { DocumentImage, DocumentRun, DocumentTableBorder, DocumentTableBorderSide, TextTarget } from '../model/document-model'
+import type { DocumentImage, DocumentRun, DocumentTableCellMargin, DocumentTableBorder, DocumentTableBorderSide, TextTarget } from '../model/document-model'
 import type { LatexLayout } from '../latex/latex-formula'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
@@ -86,6 +86,8 @@ export interface LayoutGlyph extends LayoutRect {
   text: string; offset: number; end: number; run: DocumentRun; font: string; naturalWidth?: number; bidiLevel?: number; bidiBaseLevel?: number; direction?: 'ltr' | 'rtl'; shaped?: DocumentShapedCluster; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress
 }
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Distance from the right edge to the baseline of a clockwise tbRlV line. */
+  verticalBaseline?: number
   /** One child viewport occupies this full flow rectangle; source text stays in the host model. */
   embedded?: true
   host?: DocumentAuxiliaryBlockHost
@@ -121,6 +123,15 @@ export interface LayoutCell extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   target: TextTarget; fill: string; page: number; clip?: LayoutRect
   tableId?: string; cellId?: string; row?: number; columnIndex?: number; rowSpan?: number; colSpan?: number; depth?: number
+  /** Local document units. Hit testing keeps the full logical grid rectangle. */
+  spacingInsets?: DocumentTableCellMargin
+  contentMargin?: DocumentTableCellMargin
+  /** Source rows inside a vertical merge retain independent page-start borders. */
+  pageFrameBorders?: Partial<Record<'top' | 'bottom', DocumentTableBorder>>
+  mergePageTops?: Array<{ row: number; border: DocumentTableBorder; frame?: DocumentTableBorder; right: DocumentTableBorder }>
+  /** Per-row side runs relative to this physical slice, never source coordinates. */
+  continuationSides?: Array<{ start: number; end: number; right: DocumentTableBorder }>
+  continuationTop?: DocumentTableBorder
   borders?: Record<DocumentTableBorderSide, DocumentTableBorder>; continuedBefore?: boolean; continuedAfter?: boolean; repeatedHeader?: boolean
 }
 export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
@@ -142,9 +153,14 @@ export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlo
   codeWrap?: boolean
   columnGroup?: { columnIds: string[]; widths: number[]; gap: number; horizontalPadding: number; minHeight: number; stacked: boolean }
 }
-export interface LayoutTableRowMetric { row: number; id: string; y: number; height: number; contentHeight?: number }
+export interface LayoutTableRowMetric { resizeInset?: number; spacingFrame?: import('./document-table-spacing').DocumentTableFrame; row: number; id: string; y: number; height: number; contentHeight?: number }
 /** A table can have several fragments on pages/columns; repeated headers share model IDs. */
 export interface LayoutTableFragment extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Per-strip outer clearance does not belong to a logical row. */
+  gridInsetTop?: number
+  gridInsetBottom?: number
+  /** Distance from the frame origin to the physical column grid. */
+  gridInsetLeft?: number
   /** A declared table width survives measurement separately from grid widths. */
   explicitTableWidth?: boolean
   nestedViewportWidth?: number

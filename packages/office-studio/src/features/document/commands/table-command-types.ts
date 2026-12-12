@@ -28,6 +28,8 @@ export interface DocumentTableStylePatch {
   columnWidths?: number[]
   layout?: DocumentTableStyle['layout']
   cellMargin?: DocumentTableCellMargin | null
+  /** Zero separates cell edges. Null removes the table override. */
+  cellSpacing?: number | null
 }
 
 export interface DocumentTableInsertOptions {
@@ -73,6 +75,8 @@ export type DocumentTableCommand = DocumentTableCommandTarget & (
   | { id: 'doc.command.table-move-rows'; fromRow?: number; toRow: number; count?: number; position: 'before' | 'after' }
   | { id: 'doc.command.table-move-columns'; fromColumn?: number; toColumn: number; count?: number; position: 'before' | 'after' }
   | { id: 'doc.command.table-move'; targetBlockId?: string; targetOffset?: number; position?: 'before' | 'after'; deltaX?: number; deltaY?: number;
+    /** Measured inline origin before dragging, relative to the current text column. */
+    inlineOffsetX?: number
     /** A physical move converts aligned axes to offsets relative to the current page. */
     pagePosition?: { x: number; y: number } }
   | ({ id: 'doc.command.table-resize-row'; row?: number } & DocumentTableRowPropertiesPatch)

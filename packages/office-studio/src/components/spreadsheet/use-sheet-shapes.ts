@@ -244,10 +244,12 @@ export function useSheetShapes(context: Context) {
   function placement(kind: SheetShapePlacement['kind']): void { const current = shape.value, workbook = model(), sheet = workbook.sheets.find(sheet => sheet.id === context.sheetId()); if (current && sheet) { const axes = sheetClipboardObjectAxes(workbook, sheet); patch({ placement: sheetShapePlacementFromGeometry(sheetShapeDrawingGeometry(current, axes), kind, axes) }) } }
   function patch(value: SheetShapePatch): boolean { return run(SHEET_SHAPE_COMMANDS.update, { shapeId: targetId.value || selectedShape.value?.id, patch: value }) }
   function captureLayerEdit() {
-    const api = context.studio(), unit = context.workbook().id, sheet = context.sheetId(), user = context.userId(), owner = lifetime
+    const api = context.studio(), view = context.workbook(), unit = view.id, sheet = context.sheetId(), user = context.userId(), owner = lifetime, popup = popupGeneration
     const revision = api && unit && !api.isDisposed ? api.getWorkbookRevision(unit) : context.revision?.()
-    return () => !disposed && owner === lifetime && objectListOpen.value && context.active() && context.userId() === user
-      && context.studio() === api && context.workbook().id === unit && context.sheetId() === sheet && !api?.isDisposed
+    const generation = api && unit && !api.isDisposed ? api.editor.history.captureSavepoint(unit).generation : context.historyGeneration?.()
+    return () => !disposed && owner === lifetime && popup === popupGeneration && objectListOpen.value && context.active() && context.userId() === user
+      && context.studio() === api && context.workbook() === view && view.id === unit && context.sheetId() === sheet && !api?.isDisposed
+      && (api && unit ? api.editor.history.captureSavepoint(unit).generation : context.historyGeneration?.()) === generation
       && (api && unit ? api.getWorkbookRevision(unit) : context.revision?.()) === revision
   }
   function patchObject(ref: SheetDrawingRef, properties: SheetDrawingPropertiesPatch): boolean {

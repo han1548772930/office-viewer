@@ -616,6 +616,12 @@ pub(crate) fn sanitize_document(
         None
     };
     filter_annotations(document, work.annotation_lists, &work.objects)?;
+    if options.annotations {
+        // Links, widgets and file attachments have no slot in this merge pattern.
+        for page in pages {
+            document.get_dictionary_mut(page)?.remove(b"OfficeViewerElementStack");
+        }
+    }
     if options.metadata {
         document.trailer.remove(b"Info");
         document.catalog_mut()?.remove(b"Metadata");
@@ -1232,6 +1238,7 @@ mod tests {
             "Type" => "Page", "Parent" => page_root, "Contents" => content, "Annots" => annotations,
             "MediaBox" => [0, 0, 300, 400].into_iter().map(Object::from).collect::<Vec<_>>(),
             "AF" => vec![Object::Reference(file)],
+            "OfficeViewerElementStack" => Object::string_literal(b"AC".to_vec()),
         }.into());
         doc.objects.insert(page_root, dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)] }.into());
         let root = doc.add_object(dictionary! {
@@ -1356,6 +1363,7 @@ mod tests {
             },
         );
         assert_eq!(annots(&saved, page), [link, attachment, widget]);
+        assert!(!saved.get_dictionary(page).unwrap().has(b"OfficeViewerElementStack"));
         assert!(
             saved.objects.contains_key(&embedded) && saved.objects.contains_key(&field_appearance),
             "notes cleanup preserves independently selected attachments and forms"
@@ -1370,6 +1378,7 @@ mod tests {
         );
         let catalog = saved.catalog().expect("retained source catalog");
         let names = child_dict(&saved, catalog, b"Names").expect("unrelated name trees remain");
+        assert!(saved.get_dictionary(page).unwrap().has(b"OfficeViewerElementStack"));
         assert!(
             !catalog.has(b"AF")
                 && !catalog.has(b"Collection")

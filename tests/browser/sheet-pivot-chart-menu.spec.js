@@ -267,3 +267,27 @@ for (const paired of [false, true]) test(`nested range accept and Escape preserv
   assert.equal(published.model.pivotTables[0].anchor.subUnitId, ids.host)
   assert.equal(published.history.undo, before.history.undo + (paired ? 2 : 1))
 })
+
+test('desktop source context menu keeps measures when adding a dimension, with one history entry', async () => {
+  await source()
+  await button(UI.selector).click()
+  await selector().getByRole('button', { name: /^确\s*定$/ }).click()
+  const panel = page.getByTestId('pivot-table-panel'), areas = panel.getByTestId('pivot-field-areas')
+  const fields = panel.getByTestId('pivot-source-field-viewport')
+  await expect(areas).toBeVisible()
+  const boxes = await areas.locator('.pivot-area').evaluateAll(nodes => nodes.map(node => {
+    const { x, y } = node.getBoundingClientRect(); return { x, y }
+  }))
+  assert.equal(boxes[0].y, boxes[1].y); assert.equal(boxes[2].y, boxes[3].y)
+  assert.equal(boxes[0].x, boxes[2].x); assert.ok(boxes[1].x > boxes[0].x)
+  const amount = fields.locator('.pivot-source-field').filter({ hasText: 'Amount' }).first()
+  await amount.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '添加到值' }).click()
+  await expect(areas.locator('.pivot-area').nth(3)).toContainText('Amount')
+  const before = await state()
+  await amount.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '添加到行' }).click()
+  await expect(areas.locator('.pivot-area').nth(2)).toContainText('Amount')
+  await expect(areas.locator('.pivot-area').nth(3)).toContainText('Amount')
+  assert.equal((await state()).history.undo, before.history.undo + 1)
+})

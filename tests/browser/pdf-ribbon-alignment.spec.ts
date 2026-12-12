@@ -957,3 +957,43 @@ test('continuous PDF format painter applies to two objects, keeps native history
   await viewport.press('ControlOrMeta+z')
   await expect.poll(formats).toEqual([{ bold: true, fontSize: 29 }, { bold: true, fontSize: 29 }, { bold: false, fontSize: 12 }])
 })
+
+
+test('Mobile PDF pinch previews the strip, commits via the view command and drops interrupted contacts', async ({ page }) => {
+  await page.goto('/?pdfNavigation=mobile')
+  await page.getByRole('navigation', { name: '工作台', exact: true }).getByRole('tab', { name: 'PDF' }).click()
+  const view = page.locator('.pdf-viewport.is-mobile-editor')
+  const canvas = view.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+  await expect(canvas).toBeVisible()
+  const revision = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 150 })
+    return pdf.getRevision()
+  })
+  const input = page.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })
+  await expect(input).toHaveValue('150%')
+  async function gesture(interrupt: boolean) {
+    return canvas.evaluate(async (paper, cancel) => {
+      const host = paper.closest('.pdf-viewport')!, layer = paper.closest<HTMLElement>('.pdf-page-strip')!
+      const { left, top } = host.getBoundingClientRect()
+      function send(type: string, id: number, x: number) {
+        paper.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 51,
+          button: 0, bubbles: true, cancelable: true, clientX: left + x, clientY: top + 150 }))
+      }
+      send('pointerdown', 51, 100)
+      send('pointerdown', 52, 200)
+      send('pointermove', 52, 300)
+      await new Promise(requestAnimationFrame)
+      const preview = layer.style.transform
+      if (cancel) window.dispatchEvent(new Event('blur'))
+      send('pointerup', 52, 300)
+      send('pointerup', 51, 100)
+      return { preview, after: layer.style.transform }
+    }, interrupt)
+  }
+  expect(await gesture(true)).toEqual({ preview: expect.stringContaining('scale(2)'), after: '' })
+  await expect(input).toHaveValue('150%')
+  expect(await gesture(false)).toEqual({ preview: expect.stringContaining('scale(2)'), after: '' })
+  await expect(input).toHaveValue('300%')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
+})

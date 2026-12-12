@@ -28,7 +28,7 @@ async function choose(page: Page, selector: Locator, label: string): Promise<voi
 async function prompt(page: Page): Promise<Locator> {
   const grid = page.getByRole('grid', { name: '工作表画布' })
   await grid.focus(); await page.keyboard.press('Alt+Shift+ArrowRight')
-  const dialog = page.getByRole('dialog', { name: '组合行列', exact: true })
+  const dialog = page.getByRole('dialog', { name: /^分\s*组$/, exact: true })
   await expect(dialog).toBeVisible(); return dialog
 }
 async function outlineRibbonButton(page: Page, title: string): Promise<Locator> {
@@ -52,8 +52,9 @@ async function settings(page: Page): Promise<Locator> {
 test('single-area shortcut opens an Ant axis prompt and publishes the chosen column group', async ({ page }) => {
   await setup(page)
   const before = await read(page), dialog = await prompt(page)
-  await choose(page, dialog.getByRole('combobox', { name: '分组方向', exact: true }), '组合 D–F 列')
-  await dialog.getByRole('button', { name: /^确\s*定$/ }).click(); await expect(dialog).toBeHidden()
+  await expect(dialog.getByRole('combobox')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '将多行（3 - 5）分组' })).toBeEnabled()
+  await dialog.getByRole('button', { name: '将多列（D - F）分组' }).click(); await expect(dialog).toBeHidden()
   await expect.poll(async () => (await read(page)).workbook.sheets[0].outline?.groups).toMatchObject([{ axis: 'column', start: 3, end: 5, collapsed: false }])
   const after = await read(page)
   expect(after.revision).toBe(before.revision + 1); expect(after.history).toBe(before.history + 1)
@@ -78,10 +79,10 @@ test('a content edit makes the axis draft stale until explicit reread', async ({
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.addColumnOutline(7, 2)
   })
   await expect(dialog.getByRole('alert')).toContainText('更改')
-  await expect(dialog.getByRole('button', { name: /^确\s*定$/ })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: '将多行（3 - 5）分组' })).toBeDisabled()
   await dialog.getByRole('button', { name: '重新读取', exact: true }).click()
-  await expect(dialog.getByRole('button', { name: /^确\s*定$/ })).toBeEnabled()
-  await dialog.getByRole('button', { name: /^确\s*定$/ }).click()
+  await expect(dialog.getByRole('button', { name: '将多行（3 - 5）分组' })).toBeEnabled()
+  await dialog.getByRole('button', { name: '将多行（3 - 5）分组' }).click()
   await expect.poll(async () => (await read(page)).workbook.sheets[0].outline?.groups.length).toBe(2)
   expect((await read(page)).workbook.sheets[0].outline?.groups).toEqual(expect.arrayContaining([
     expect.objectContaining({ axis: 'row', start: 2, end: 4 }), expect.objectContaining({ axis: 'column', start: 7, end: 8 }),
@@ -198,5 +199,27 @@ test('switching worksheets dismisses obsolete summary settings and rejects their
   await expect(currentDialog).toContainText('明细下方')
   await currentDialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(currentDialog).toBeHidden()
+  await expect(page.getByRole('grid', { name: '工作表画布' })).toBeFocused()
+})
+
+
+test('outline removal acts on the enabled axis once and ignores an obsolete choice', async ({ page }) => {
+  await setup(page)
+  const group = await prompt(page)
+  const row = group.getByRole('button', { name: '将多行（3 - 5）分组' })
+  await row.evaluate(element => Reflect.set(window, 'outlineOldAxis', element))
+  await row.press('Enter'); await expect(group).toBeHidden()
+  const before = await read(page)
+  await page.getByRole('grid', { name: '工作表画布' }).focus()
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  const dialog = page.getByRole('dialog', { name: '取消分组', exact: true })
+  await expect(dialog.getByRole('button', { name: '取消将多列（D - F）分组' })).toBeDisabled()
+  await page.evaluate(() => Reflect.get(window, 'outlineOldAxis')?.click())
+  expect((await read(page)).history).toBe(before.history)
+  await dialog.getByRole('button', { name: '取消将多行（3 - 5）分组' }).click()
+  await expect(dialog).toBeHidden()
+  const after = await read(page)
+  expect(after.workbook.sheets[0].outline?.groups ?? []).toEqual([])
+  expect(after.history).toBe(before.history + 1)
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeFocused()
 })

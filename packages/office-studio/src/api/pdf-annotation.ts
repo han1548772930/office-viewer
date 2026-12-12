@@ -184,10 +184,10 @@ export class FPdfAnnotation {
   bringForward(): this { return this.move((index, length) => Math.min(index + 1, length - 1)) }
   sendBackward(): this { return this.move(index => Math.max(index - 1, 0)) }
   private move(destination: (index: number, length: number) => number): this {
-    const annotations = this.page.getAnnotations(), current = annotations.findIndex(item => item.id === this.id)
+    const annotations = this.page.getElementOrder(), current = annotations.findIndex(item => item.layer === 'annotation' && item.id === this.id)
     if (current < 0) throw new Error('PDF annotation no longer exists.')
     const index = destination(current, annotations.length)
-    if (current !== index && !this.page.moveAnnotation(this.id, index)) throw new Error('PDF annotation reorder was not accepted.')
+    if (current !== index && !this.page.moveElement('annotation', this.id, index)) throw new Error('PDF annotation reorder was not accepted.')
     return this
   }
   remove(): void {

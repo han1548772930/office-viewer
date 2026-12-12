@@ -60,3 +60,18 @@ test('replacing the native PDF requires whole-unit Edit based on blob identity',
   assert.throws(() => assertOfficePdfPolicyChange(policy([pageGrant]), userId, original, next), denied)
   assert.doesNotThrow(() => assertOfficePdfPolicyChange(policy([], true), userId, original, next))
 })
+
+
+test('changing PDF layer order requires both page rights even with unchanged annotation and shape records', () => {
+  const note = { id: 'memo', rotation: 0 as const, ...normalizeAnnotation({ kind: 'text', bounds: [.1, .15, .25, .3], content: 'Review' }) }
+  const before = withPage({ annotations: [note] })
+  const after = withPage({ annotations: [note], elementStack: 'AC' })
+  const comment: OfficeServerGrant = { ...pageGrant, grantId: 'comment', actions: ['comment'] }
+  for (const [from, to] of [[before, after], [after, before]] as const) {
+    assert.throws(() => assertOfficePdfPolicyChange(policy([pageGrant]), userId, from, to), denied)
+    assert.throws(() => assertOfficePdfPolicyChange(policy([comment]), userId, from, to), denied)
+    assert.doesNotThrow(() => assertOfficePdfPolicyChange(policy([pageGrant, comment]), userId, from, to))
+  }
+  const withoutPage = { ...before, pages: [before.pages[1]!] }
+  assert.throws(() => assertOfficePdfPolicyChange(policy([], true), userId, withoutPage, after), denied)
+})

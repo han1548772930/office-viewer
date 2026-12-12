@@ -540,3 +540,27 @@ test('removing a connected owned chart retains surviving report connections and 
     book.undo(); assert.deepEqual(json(book.save()), before)
   } finally { studio.dispose() }
 })
+
+
+test.each(['owned', 'linked'])('ordinary chart command respects the %s report source without changing history', async ownership => {
+  const f = setup({ ownership, configured: true })
+  try {
+    const before = json(model(f)), baseline = history(f), revision = f.studio.getWorkbookRevision(f.unitId)
+    const chart = before.charts.find(item => item.id === 'chart-a')
+    const update = patch => f.studio.executeCommand('sheet.command.update-chart', { unitId: f.unitId, chartId: chart.id, patch })
+    for (const patch of [
+      { source: { ...chart.source, orientation: 'rows' } },
+      { source: { ...chart.source, range: { ...chart.source.range, endRow: chart.source.range.endRow + 1 } } },
+      { source: { ...chart.source, sheetId: 'foreign' } },
+      ownership === 'owned' ? { ownedPivot: { ...chart.ownedPivot, revision: 100 } } : { pivotTableId: 'another-report' },
+    ]) {
+      await assert.rejects(update(patch), /替换/)
+      assert.deepEqual(json(model(f)), before)
+      assert.equal(history(f), baseline)
+      assert.equal(f.studio.getWorkbookRevision(f.unitId), revision)
+    }
+    assert.equal(await update({ title: 'New caption', source: chart.source }), true)
+    assert.equal(model(f).charts.find(item => item.id === chart.id).title, 'New caption')
+    assert.equal(history(f), baseline + 1)
+  } finally { f.dispose() }
+})

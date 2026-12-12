@@ -1,3 +1,4 @@
+import { documentTableSpacedFrames, appendDocumentTableFrame } from '../src/features/document/rendering/document-table-scene.ts'
 import { documentTableCommandState as axisCommandState, documentTableSelection as readAxisSelection, executeDocumentTableCommand as runAxisCommand } from '../src/features/document/commands/table-commands.ts'
 import { documentTableSelectedTextTargets as axisTextTargets, createDocumentTableViewSelection as makeAxisView } from '../src/features/document/model/document-table-selection.ts'
 import { documentTableContextContains as axisContextContains } from '../src/features/document/layout/document-table-interaction.ts'
@@ -1894,4 +1895,686 @@ test('selection endpoints and copy permissions cover only the selected original 
   assert.equal(second.focus.cellBlockId, 'access-p-1-1')
   assert.equal(slotClipboardPermissions(model, first, context).copy, false)
   assert.equal(slotClipboardPermissions(model, second, context).copy, true)
+})
+
+
+test('split restores distinct visual properties and keeps edits on covered column slots', () => {
+  const model = documentWith([tableBlock('paint', 2, 2)])
+  const rows = tableForBlock(model.blocks[0]).rows
+  const inner = { width: 3, color: '#ee1100', style: 'dash' }
+  rows[0].cells[0].style = { background: '#eeeeee', borders: { right: inner } }
+  rows[1].cells[0].style = { verticalAlign: 'top', fill: '#00ff00' }
+  rows[1].cells[1].style = { margin: { top: 9, left: 7, bottom: 3, right: 2 }, borders: { left: inner } }
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'paint', range), { id: 'doc.command.table-merge-cells' })
+  let view = documentTableAxisSelection(model, 'paint', 'column', 1, 1, merged)
+  view = runAxisCommand(model, view, { id: 'doc.command.table-set-background', color: '#556677' })
+  view = runAxisCommand(model, view, { id: 'doc.command.table-set-vertical-align', value: 'bottom' })
+  view = runAxisCommand(model, view, { id: 'doc.command.table-set-cell-margin', marginPatch: { left: 12 } })
+  runAxisCommand(model, view, { id: 'doc.command.table-unmerge-cells' })
+  const after = tableForBlock(model.blocks[0]).rows
+  assert.deepEqual(after[0].cells[0].style, { background: '#eeeeee', borders: { right: inner } })
+  assert.deepEqual(after[1].cells[0].style, { verticalAlign: 'top', fill: '#00ff00' })
+  assert.deepEqual(after[0].cells[1].style.margin, { top: 4, right: 4, bottom: 4, left: 12 })
+  assert.deepEqual(after[1].cells[1].style.margin, { top: 9, right: 2, bottom: 3, left: 12 })
+  assert.deepEqual(after[1].cells[1].style.borders, { left: inner })
+  for (const row of after) {
+    assert.equal(row.cells[1].style.fill, '#556677')
+    assert.equal(row.cells[1].style.verticalAlign, 'bottom')
+  }
+})
+
+test('deleting the anchor column promotes the surviving original appearance', () => {
+  const model = documentWith([tableBlock('promote', 1, 2)])
+  const cells = tableForBlock(model.blocks[0]).rows[0].cells
+  cells[0].style = { fill: '#bb0000' }
+  cells[1].style = { background: '#eeeecc', verticalAlign: 'center' }
+  const view = makeAxisView(model, 'promote', { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 })
+  const merged = runAxisCommand(model, view, { id: 'doc.command.table-merge-cells' })
+  const first = documentTableAxisSelection(model, 'promote', 'column', 0, 0, merged)
+  runAxisCommand(model, first, { id: 'doc.command.table-delete-columns' })
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows[0].cells[0].style, { background: '#eeeecc', verticalAlign: 'center' })
+})
+
+for (const mode of ['source', 'destination']) test(`paste ${mode} retains each covered cell's color on split`, () => {
+  const from = documentWith([tableBlock('colors', 1, 2)]), to = documentWith([tableBlock('target', 1, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  tableForBlock(from.blocks[0]).rows[0].cells[1].style.fill = '#123456'
+  tableForBlock(to.blocks[0]).rows[0].cells[1].style.fill = '#abcdef'
+  runAxisCommand(from, makeAxisView(from, 'colors', range), { id: 'doc.command.table-merge-cells' })
+  const plan = planMergedPaste(to, makeAxisView(to, 'target', range), from.blocks, { documentId: to.id, userId: 'local-user' }, mode)
+  runAxisCommand(plan.model, plan.selection, { id: 'doc.command.table-unmerge-cells' })
+  assert.equal(tableForBlock(plan.model.blocks[0]).rows[0].cells[1].style.fill, mode === 'source' ? '#123456' : '#abcdef')
+})
+
+
+test('editing the inside edge of a local merge keeps both sides on split without replacing the perimeter', () => {
+  const model = documentWith([tableBlock('line', 2, 2)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const top = { width: 1, color: '#332211', style: 'solid' }
+  const right = { width: 4, color: '#112233', style: 'dot' }
+  tableForBlock(model.blocks[0]).rows[0].cells[0].style.borders = { top }
+  const merged = runAxisCommand(model, makeAxisView(model, 'line', range), { id: 'doc.command.table-merge-cells' })
+  const selected = documentTableAxisSelection(model, 'line', 'column', 0, 0, merged)
+  const command = { id: 'doc.command.table-set-border', preset: 'right', border: right }
+  model.permissionRules = [{ id: 'deny-right', scope: 'paragraph', targetId: 'line-p-1-1', action: 'edit', effect: 'deny', userIds: ['local-user'] }]
+  assert.equal(axisCommandState(model, selected, command).available, false)
+  const before = copy(model)
+  assert.throws(() => runAxisCommand(model, selected, command))
+  assert.deepEqual(model, before)
+  model.permissionRules = []
+  const edited = runAxisCommand(model, selected, command)
+  runAxisCommand(model, edited, { id: 'doc.command.table-unmerge-cells' })
+  const rows = tableForBlock(model.blocks[0]).rows
+  assert.deepEqual(rows[0].cells[0].style.borders.top, top)
+  for (const row of rows) {
+    assert.deepEqual(row.cells[0].style.borders.right, right)
+    assert.deepEqual(row.cells[1].style.borders.left, right)
+    assert.equal(row.cells[1].style.borders.right, undefined)
+  }
+})
+
+for (const column of [0, 1]) test(`column ${column} format and text alignment respect covered paragraph permissions`, () => {
+  const model = documentWith([tableBlock('align', 2, 2)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'align', range), { id: 'doc.command.table-merge-cells' })
+  model.permissionRules = [{ id: 'deny-other', scope: 'paragraph', targetId: `align-p-1-${1 - column}`, action: 'edit', effect: 'deny', userIds: ['local-user'] }]
+  let selected = documentTableAxisSelection(model, 'align', 'column', column, column, merged)
+  const other = documentTableAxisSelection(model, 'align', 'column', 1 - column, 1 - column, merged)
+  for (const command of [{ id: 'doc.command.table-set-text-align', value: 'right' },
+    { id: 'doc.command.table-set-background', color: '#ee99aa' },
+    { id: 'doc.command.table-set-vertical-align', value: 'center' },
+    { id: 'doc.command.table-set-cell-margin', marginPatch: { bottom: 10 } }]) {
+    assert.equal(axisCommandState(model, selected, command).available, true)
+    assert.equal(axisCommandState(model, other, command).available, false)
+    selected = runAxisCommand(model, selected, command)
+  }
+  const cell = tableForBlock(model.blocks[0]).rows[0].cells[0]
+  cell.blocks.forEach((block, index) => {
+    assert.equal(block.style.align === 'right', index % 2 === column)
+    assert.equal(cell.mergeOrigin.cells[index].appearance.fill === '#ee99aa', index % 2 === column)
+  })
+})
+
+
+test('direct cell input edits only the logical slot and supplies the same binding identity as matrix input', () => {
+  const model = documentWith([tableBlock('write', 2, 2)])
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'write', range), { id: 'doc.command.table-merge-cells' })
+  model.permissionRules = [{ id: 'protected', scope: 'paragraph', targetId: 'write-p-0-0', action: 'edit', effect: 'deny', userIds: ['local-user'] }]
+  const command = { id: 'doc.command.table-set-cell-text', tableId: 'write', row: 1, column: 0, text: 'changed\nsecond' }
+  const edits = planSlotInput(model, command, { blockId: 'write', range })
+  assert.equal(edits[0].tableCell.slotIndex, 2)
+  assert.equal(axisCommandState(model, merged, { ...command, row: 0 }).available, false)
+  const before = copy(model)
+  const next = runAxisCommand(model, merged, command)
+  assert.deepEqual(slotBindingSources(before, model, { originTextEdits: edits }), [])
+  const cell = tableForBlock(model.blocks[0]).rows[0].cells[0]
+  assert.deepEqual(cell.blocks.map(block => runText(block.runs)), ['Row0Col0', 'Row0Col1', 'changed', 'second', 'Row1Col1'])
+  assert.equal(next.focus.cellBlockId, cell.blocks[3].id)
+  model.permissionRules = []
+  runAxisCommand(model, makeAxisView(model, 'write', range), { id: 'doc.command.table-unmerge-cells' })
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows[1].cells[0].blocks.map(block => runText(block.runs)), ['changed', 'second'])
+})
+
+for (const changeType of [true, false]) test(`covered dropdown identity survives split only with the same column configuration, changed=${changeType}`, () => {
+  const model = documentWith([tableBlock('choice', 1, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  const config = { type: 'dropdown', dropdownOptions: [{ id: 'a', label: 'same' }, { id: 'b', label: 'same' }] }
+  tableForBlock(model.blocks[0]).columnTypes = { 1: config }
+  const merged = runAxisCommand(model, makeAxisView(model, 'choice', range), { id: 'doc.command.table-merge-cells' })
+  const command = { id: 'doc.command.table-set-cell-text', row: 0, column: 1, text: 'same', optionId: 'b' }
+  assert.equal(axisCommandState(model, merged, { ...command, column: 0 }).available, false)
+  runAxisCommand(model, merged, command)
+  const view = makeAxisView(model, 'choice', range)
+  if (changeType) {
+    runAxisCommand(model, view, { id: 'doc.command.table-set-column-type', column: 1, config: { type: 'text' } })
+    runAxisCommand(model, view, { id: 'doc.command.table-set-column-type', column: 1, config })
+  }
+  runAxisCommand(model, view, { id: 'doc.command.table-unmerge-cells' })
+  const cells = tableForBlock(model.blocks[0]).rows[0].cells
+  assert.equal(cells[0].style.selectedDropdownOptionId, undefined)
+  assert.equal(cells[1].style.selectedDropdownOptionId, changeType ? undefined : 'b')
+  assert.equal(runText(cells[1].blocks[0].runs), 'same')
+})
+
+test('single-cell writes cannot drop a newly inserted paragraph from an unpartitionable merge', () => {
+  const model = documentWith([tableBlock('safe-write', 1, 2)])
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'safe-write', range), { id: 'doc.command.table-merge-cells' })
+  tableForBlock(model.blocks[0]).rows[0].cells[0].blocks.push(paragraph('extra-block', 'keep'))
+  const before = copy(model), command = { id: 'doc.command.table-set-cell-text', row: 0, column: 0, text: 'x' }
+  assert.equal(axisCommandState(model, merged, command).available, false)
+  assert.throws(() => runAxisCommand(model, merged, command))
+  assert.deepEqual(model, before)
+})
+
+
+import { documentTableTypedControlRect as typedControlBox } from '../src/features/document/layout/document-table-controls.ts'
+import { documentTableFormatSlots as readFormatSlots } from '../src/features/document/model/document-table-merge-origin.ts'
+import { documentTableGrid as readFormatGrid } from '../src/features/document/model/document-table-grid.ts'
+
+test('table style controls read the covered column rather than the owner projection', () => {
+  const model = documentWith([tableBlock('read-color', 1, 2)])
+  const range = { startRow: 0, startColumn: 0, endRow: 0, endColumn: 1 }
+  const table = tableForBlock(model.blocks[0])
+  table.rows[0].cells[1].style = { fill: '#123456', verticalAlign: 'center', margin: { top: 8, bottom: 7, left: 6, right: 5 } }
+  runAxisCommand(model, makeAxisView(model, 'read-color', range), { id: 'doc.command.table-merge-cells' })
+  const before = copy(model), grid = readFormatGrid(tableForBlock(model.blocks[0]))
+  const slots = readFormatSlots(grid, grid.anchors, { ...range, startColumn: 1 })
+  assert.equal(slots.cells.length, 1)
+  assert.equal(slots.cellAt(0, 1), slots.cells[0])
+  assert.equal(slots.cells[0].cell.style.fill, '#123456')
+  assert.equal(slots.cells[0].cell.style.verticalAlign, 'center')
+  assert.equal(slots.cells[0].cell.style.margin.left, 6)
+  assert.deepEqual(model, before)
+})
+
+for (const kind of ['checkbox', 'dropdown']) test(`projected ${kind} fits the correct physical slice, viewport and clip`, () => {
+  const cell = { tableId: 'typed', x: -15, y: 100, width: 110, height: 50, page: 2,
+    clip: { x: 0, y: 100, width: 100, height: 50 } }
+  const fragment = { tableId: 'typed', x: -15, y: 96, width: 200, height: 60, page: 2, clip: cell.clip }
+  const viewport = { x: 0, y: 90, width: 100, height: 80 }, margin = { top: 5, right: 5, bottom: 5, left: 5 }
+  const box = (c = cell, f = fragment, v = viewport) => typedControlBox(c, margin, kind, 2, v, [f])
+  assert.deepEqual(box(), { x: kind === 'checkbox' ? 81 : 77, y: 105, width: kind === 'checkbox' ? 9 : 13, height: 13 })
+  assert.equal(box({ ...cell, clip: { ...cell.clip, width: 89 } }), undefined)
+  assert.equal(box(cell, { ...fragment, page: 3 }), undefined)
+  assert.equal(box(cell, { ...fragment, repeatedHeader: true }), undefined)
+  assert.equal(box(cell, fragment, { ...viewport, y: 106 }), undefined)
+  assert.equal(box({ ...cell, width: 12 }), undefined)
+  assert.equal(box({ ...cell, host: { kind: 'story', sectionId: 's', story: 'header' } }), undefined)
+})
+
+
+import { documentTablePaintBorder as resolvePaintEdge } from '../src/features/document/model/document-table-style.ts'
+import { appendDocumentTableCell as paintOneCell, documentTableExposedEdges as paintLeadingEdges } from '../src/features/document/rendering/document-table-scene.ts'
+
+test('paint chooses the visible primary, falls back to its neighbour and respects deliberate zero width', () => {
+  const main = { width: 2, color: '#536511', style: 'solid' }, adjacent = { width: 5, color: '#ff1111', style: 'dash' }
+  assert.deepEqual(resolvePaintEdge(main, adjacent), main)
+  assert.deepEqual(resolvePaintEdge({ ...main, color: 'transparent' }, adjacent), adjacent)
+  assert.deepEqual(resolvePaintEdge({ ...main, width: 0 }, adjacent), adjacent)
+  assert.equal(resolvePaintEdge(undefined, { ...adjacent, width: 0 }).width, 0)
+  assert.notEqual(resolvePaintEdge(main, adjacent), main)
+})
+
+test('only exposed parts of the leading edge draw when the preceding row omits columns', () => {
+  const cell = { tableId: 'seam', page: 2, x: 5, y: 40, width: 100, height: 30, fill: '#fefefe' }
+  const above = { ...cell, x: 15, y: 10, width: 64 }, left = { ...cell, x: -5, width: 10 }
+  const other = { ...above, x: 5, width: 100, host: { kind: 'story', sectionId: 's', story: 'footer' } }
+  const exposed = paintLeadingEdges([cell, above, left, other, { ...other, host: undefined, page: 3 }])
+  assert.deepEqual(exposed.get(cell), { left: [], top: [{ start: 0, end: 10 }, { start: 74, end: 100 }] })
+  const fills = [], edges = []
+  paintOneCell(fills, cell, { x: 10, y: 80, width: 200, height: 60 }, { x: 0, y: 0, width: 220, height: 160 }, 2, undefined, false, exposed.get(cell), edges)
+  assert.deepEqual(fills.map(item => item.kind), ['rect'])
+  assert.deepEqual(edges.filter(edge => edge.y1 === 80 && edge.y2 === 80).map(edge => [edge.x1, edge.x2]), [[10, 30], [158, 210]])
+  assert.equal(edges.some(edge => edge.x1 === 10 && edge.x2 === 10), false)
+})
+
+for (const headerRowCount of [0, 1]) test(`vertical merge draws a continuation top at the first body row, headers=${headerRowCount}`, () => {
+  const block = tableBlock('merged-edge', 9, 2), table = tableForBlock(block)
+  table.headerRowCount = headerRowCount
+  table.rows.forEach(row => { row.height = 36; row.heightRule = 'exact'; row.allowSplit = false })
+  const border = { width: 2, style: 'solid', color: '#692a14' }
+  for (const row of table.rows.slice(2, 7)) row.cells[0].style.borders = { top: border }
+  const model = documentWith([block])
+  const view = makeAxisView(model, 'merged-edge', { startRow: 1, endRow: 6, startColumn: 0, endColumn: 0 })
+  runAxisCommand(model, view, { id: 'doc.command.table-merge-cells' })
+  const layout = layoutDocument(model, measurer)
+  const part = layout.cells.find(cell => cell.cellId === 'merged-edge-cell-1-0' && cell.continuedBefore)
+  assert.deepEqual(part.continuationTop, border)
+  assert.equal(part.mergePageTops, undefined)
+  const commands = []
+  paintOneCell(commands, part, part, layout.pages[part.page], 1)
+  assert.equal(commands.some(item => item.kind === 'line' && item.y1 === part.y && item.y2 === part.y && item.color === border.color), true)
+  const ordinary = []
+  paintOneCell(ordinary, { ...part, rowSpan: 1, continuationTop: undefined }, part, layout.pages[part.page], 1)
+  assert.equal(ordinary.some(item => item.kind === 'line' && item.y1 === part.y && item.y2 === part.y), false)
+})
+
+
+for (const style of ['dot', 'dash']) test(`${style} ink keeps its document pitch through zoom, width changes and clipping`, () => {
+  const off = { width: 0, color: '#112233', style: 'solid' }
+  const source = { x: 0.25, y: 8.25, width: 160, height: 60 }, page = { x: 0, y: 0, width: 400, height: 240 }
+  const draw = (width, snap, clip) => {
+    const commands = []
+    const cell = { ...source, fill: '#ffffff', borders: { top: { width, style, color: '#415261' }, bottom: off, left: off, right: off } }
+    paintOneCell(commands, cell, source, page, 1.5, clip, snap)
+    return commands.filter(command => command.kind === 'line')
+  }
+  const normal = draw(1, false), thick = draw(3, true), length = style === 'dot' ? 3 : 9
+  assert.equal(normal[0].x2 - normal[0].x1, length)
+  assert.equal(thick[1].x1 - thick[0].x1, 2 * length)
+  assert.deepEqual(normal.map(item => item.x1), thick.map(item => item.x1))
+  assert.equal(thick.every(item => item.pixelSnap && item.width === 4.5), true)
+  assert.equal(normal.some(item => item.pixelSnap), false)
+  const clipped = draw(3, true, { x: length * 4 + 0.75, y: 1, width: 70, height: 80 })
+  assert.equal(clipped[0].x1, thick[2].x1)
+  assert.equal(clipped[0].y1, source.y)
+})
+
+
+for (const repeat of [false, true]) test(`traditional page edges distinguish authored borders, internal rules and repeated headers, repeat=${repeat}`, () => {
+  const block = tableBlock('page-frame', 14, 2), table = tableForBlock(block)
+  const line = color => ({ color, style: 'solid', width: 2 })
+  const top = line('#610011'), bottom = line('#006611'), insideHorizontal = line('#001166'), authored = line('#444444')
+  table.style.borders = { top, bottom, insideHorizontal }
+  table.headerRowCount = repeat ? 1 : 0
+  for (const row of table.rows) {
+    row.height = 36
+    row.allowSplit = false
+    row.heightRule = 'exact'
+    row.cells[1].style.borders = { top: authored, bottom: authored }
+  }
+  const model = documentWith([block]), before = copy(model), layout = layoutDocument(model, measurer)
+  const first = layout.cells.filter(cell => cell.page === 0 && cell.columnIndex === 0).at(-1)
+  const next = layout.cells.find(cell => cell.page === 1 && cell.columnIndex === 0 && !cell.repeatedHeader)
+  assert.deepEqual(first.borders.bottom, bottom)
+  assert.deepEqual(next.borders.top, repeat ? insideHorizontal : top)
+  if (repeat) assert.deepEqual(layout.cells.find(cell => cell.page === 1 && cell.repeatedHeader).borders.bottom, insideHorizontal)
+  for (const cell of layout.cells.filter(cell => cell.columnIndex === 1)) {
+    assert.deepEqual(cell.borders.top, authored)
+    assert.deepEqual(cell.borders.bottom, authored)
+    assert.equal(cell.pageFrameBorders, undefined)
+  }
+  assert.deepEqual(model, before)
+})
+
+
+test('row defaults override only supplied sides and explicit edges survive pagination', () => {
+  const block = tableBlock('row-frame', 3, 2), table = tableForBlock(block)
+  const line = color => ({ width: 2, style: 'solid', color })
+  const insideHorizontal = line('#2288aa'), left = line('#335599'), top = line('#993366'), explicit = line('#aa8844')
+  table.style.borders = { top: line('#555555'), insideHorizontal, left }
+  table.rows[1].borderDefaults = { top, insideHorizontal: line('#334455') }
+  table.rows[1].cells[1].style.borders = { top: explicit }
+  const measured = measureDocumentTable(block, 260, new Map(), measurer)
+  const [first, second] = measured.cells.filter(cell => cell.row === 1)
+  assert.deepEqual(first.borders.left, left)
+  assert.deepEqual(first.borders.top, table.rows[1].borderDefaults.insideHorizontal)
+  assert.deepEqual(first.pageFrameBorders.top, top)
+  assert.deepEqual(second.borders.top, explicit)
+  assert.equal(second.pageFrameBorders?.top, undefined)
+})
+
+test('table spacing rejects invalid patches atomically, preserves row overrides and distinguishes null from zero', () => {
+  const block = tableBlock('spacing-command', 2, 2), table = tableForBlock(block)
+  table.rows[1].defaultCellSpacing = 3
+  const model = documentWith([block]), before = copy(model)
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }
+  const view = () => makeAxisView(model, block.id, range)
+  const command = cellSpacing => ({ id: 'doc.command.table-set-style', patch: { cellSpacing, indent: 8 } })
+  for (const invalid of [-1, Infinity, NaN, '2']) {
+    assert.equal(axisCommandState(model, view(), command(invalid)).available, false)
+    assert.throws(() => runAxisCommand(model, view(), command(invalid)))
+    assert.deepEqual(model, before)
+  }
+  const measure = () => measureDocumentTable(model.blocks[0], 260, new Map(), measurer).cells
+  assert.equal(measure()[0].spacingInsets, undefined)
+  runAxisCommand(model, view(), command(0))
+  const cells = measure()
+  assert.equal(cells[0].spacingInsets.left, 0)
+  assert.equal(cells[0].borders.right.width, 0)
+  assert.equal(cells[2].spacingInsets.left, 6)
+  runAxisCommand(model, view(), command(null))
+  assert.equal(measure()[0].spacingInsets, undefined)
+  assert.equal(measure()[2].spacingInsets.left, 6)
+  assert.equal(Object.hasOwn(tableForBlock(model.blocks[0]).style, 'cellSpacing'), false)
+})
+
+test('spaced cells share vertical content insets but retain their own border rectangles and full hit grid', () => {
+  const block = tableBlock('row-spacing', 2, 2), table = tableForBlock(block)
+  const line = width => ({ width, style: 'solid', color: '#225566' })
+  table.style.cellSpacing = 3
+  table.rows[0].cells[0].style.borders = { top: line(2), left: line(4), bottom: line(2) }
+  table.rows[0].cells[1].style.margin = { top: 9, bottom: 4, left: 4, right: 4 }
+  table.rows[0].cells[1].style.borders = { top: line(6) }
+  table.rows[0].cells[0].rowSpan = 2
+  table.rows[1].cells.shift()
+  table.rows[1].defaultCellSpacing = 10
+  table.rows[1].cellSpacing = 5
+  const before = copy(block), measured = measureDocumentTable(block, 260, new Map(), measurer)
+  const [merged, peer] = measured.cells
+  assert.deepEqual(merged.spacingInsets, { top: 9, left: 8, right: 3, bottom: 6 })
+  assert.deepEqual(merged.contentMargin, { top: 18, left: 14, right: 7, bottom: 11 })
+  assert.equal(merged.contentMargin.top, peer.contentMargin.top)
+  assert.equal(merged.x, 2)
+  assert.equal(measured.lines[0].clip.x, merged.x + 14)
+  const commands = []
+  paintOneCell(commands, merged, merged, { x: 0, y: 0, width: 260, height: 300 }, 1)
+  assert.equal(commands[0].width, 100)
+  assert.equal(commands[1].x1, merged.x + 8)
+  assert.equal(commands[1].x2, merged.x + 97)
+  assert.equal(commands[1].y1, 9)
+  assert.deepEqual(block, before)
+})
+
+test('narrow spacing retains one text unit while automatic sizing accounts for both outside gaps', () => {
+  const block = tableBlock('narrow-space', 1, 1), table = tableForBlock(block)
+  table.columnWidths = [9]
+  table.style.cellSpacing = 4
+  const measure = () => measureDocumentTable(block, 260, new Map(), measurer)
+  const fixed = measure()
+  assert.equal(fixed.cells[0].contentMargin.left, 4)
+  assert.equal(fixed.lines[0].clip.width, 1)
+  table.style.layout = 'auto'
+  const expanded = measure().width
+  table.style.cellSpacing = 0
+  assert.equal(expanded - measure().width, 16)
+})
+
+test('spaced frames share one perimeter across repeated headers without painting the internal join', () => {
+  const block = tableBlock('spacing-frame', 9, 2), table = tableForBlock(block)
+  table.style.cellSpacing = 1
+  table.headerRowCount = 1
+  const line = width => ({ width, style: 'solid', color: '#cc1144' })
+  table.style.borders = { top: line(2), bottom: line(4), left: line(2), right: line(2) }
+  table.rows[0].borderDefaults = { left: line(6) }
+  for (const row of table.rows) { row.heightRule = 'exact'; row.height = 36; row.allowSplit = false }
+  const layout = layoutDocument(documentWith([block]), measurer)
+  const fragments = layout.tableFragments.filter(item => item.page === 1)
+  const [header, body] = documentTableSpacedFrames(fragments)
+  assert.equal(header.fragment.repeatedHeader, true)
+  assert.equal(header.y, body.y)
+  assert.equal(header.height, header.fragment.height + body.fragment.height)
+  assert.equal(body.borders.left.width, 6)
+  const commands = []
+  for (const frame of [header, body]) appendDocumentTableFrame(commands, frame, frame, frame.fragment, layout.pages[1], 1, true)
+  const horizontal = commands.filter(item => item.y1 === item.y2 && item.y1 >= item.clip.y && item.y1 <= item.clip.y + item.clip.height)
+  assert.deepEqual(horizontal.map(item => item.y1), [header.y + 1, header.y + header.height - 2])
+  assert.equal(horizontal.every(item => item.pixelSnap && item.x1 === header.x + 3), true)
+})
+
+
+for (const repeat of [0, 1]) test(`continued merged sides resolve each row's neighbour and close once, repeat=${repeat}`, () => {
+  const block = tableBlock('side-rows', 10, 2), table = tableForBlock(block)
+  const border = color => ({ color, width: 2, style: 'solid' })
+  const top = border('#aa33aa'), closing = border('#881133')
+  table.headerRowCount = repeat
+  table.style.borders = { top, insideHorizontal: border('#4488ff') }
+  const colours = table.rows.map((row, index) => {
+    row.heightRule = 'exact'; row.height = 36; row.allowSplit = false
+    const left = border(`#1122a${index}`)
+    row.cells[1].style.borders = { left }
+    row.cells[0].style.borders = { right: { ...left, width: 0 }, ...(index === 7 ? { bottom: closing } : {}) }
+    return left.color
+  })
+  const model = documentWith([block])
+  runAxisCommand(model, makeAxisView(model, block.id, { startRow: 1, endRow: 7, startColumn: 0, endColumn: 0 }), { id: 'doc.command.table-merge-cells' })
+  const before = copy(model), layout = layoutDocument(model, measurer)
+  const parts = layout.cells.filter(cell => cell.cellId === 'side-rows-cell-1-0' && cell.continuedBefore)
+  assert.ok(parts.length >= 2)
+  for (const part of parts) {
+    const neighbours = layout.cells.filter(cell => cell.page === part.page && cell.columnIndex === 1 && !cell.repeatedHeader && cell.row <= 7)
+    assert.deepEqual(part.continuationTop, top)
+    assert.equal(part.mergePageTops, undefined)
+    const commands = []
+    paintOneCell(commands, part, part, layout.pages[part.page], 1)
+    const right = commands.filter(item => item.kind === 'line' && item.x1 === item.x2 && item.x1 === part.x + part.width)
+    assert.deepEqual(right.map(item => [item.y1, item.y2, item.color]), neighbours.map(cell => [cell.y, cell.y + cell.height, colours[cell.row]]))
+    assert.equal(commands.filter(item => item.color === closing.color).length, part.continuedAfter ? 0 : 1)
+  }
+  assert.deepEqual(model, before)
+})
+
+
+for (const rule of ['atLeast', 'exact']) test(`separated ${rule} row size converts from the measured box back to the authored height once`, () => {
+  const block = tableBlock('separated-height', 1, 2), table = tableForBlock(block)
+  const row = table.rows[0]
+  row.height = 50; row.heightRule = rule; row.cellSpacing = 2
+  row.cells[0].style.borders = { top: { width: 3, style: 'solid', color: '#256788' } }
+  row.cells[1].style.borders = { bottom: { width: 5, style: 'solid', color: '#122334' } }
+  const model = documentWith([block]), measure = () => measureDocumentTable(model.blocks[0], 260, new Map(), measurer).tables[0].rows[0]
+  const before = measure(), inset = rule === 'exact' ? 12 : 20
+  assert.equal(before.height, 50 + inset)
+  assert.equal(before.resizeInset, inset)
+  const view = makeAxisView(model, block.id, { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 })
+  runAxisCommand(model, view, { id: 'doc.command.table-resize-row', row: 0, heightRule: rule, height: before.contentHeight - before.resizeInset + 6 })
+  assert.equal(tableForBlock(model.blocks[0]).rows[0].height, 56)
+  assert.equal(measure().height, before.height + 6)
+})
+
+test('a covered row on the next page uses split merge side rules before ordinary separated cell insets', () => {
+  const block = tableBlock('separated-resume', 8, 2), table = tableForBlock(block)
+  table.style.cellSpacing = 2
+  for (const row of table.rows) { row.height = 34; row.heightRule = 'exact'; row.allowSplit = false }
+  table.rows[0].cells[0].rowSpan = 6
+  for (const row of table.rows.slice(1, 6)) row.cells.shift()
+  const layout = layoutDocument(documentWith([block]), measurer)
+  const parts = layout.cells.filter(cell => cell.cellId === 'separated-resume-cell-0-0')
+  assert.equal(parts[0].spacingInsets.left, 4)
+  assert.equal(parts[1].spacingInsets, undefined)
+  assert.ok(parts[1].continuationSides.length > 0)
+  assert.ok(layout.cells.find(cell => cell.page === parts[1].page && cell.columnIndex === 1).spacingInsets)
+})
+
+
+for (const [align, offset] of [['left', 17], ['center', 30], ['right', 60]]) test(`inline ${align} table uses a single horizontal origin when moved`, () => {
+  const block = tableBlock('align-move', 2, 2), table = tableForBlock(block)
+  Object.assign(table.style, { align, indent: 17 })
+  const model = documentWith([block]), location = () => {
+    const layout = layoutDocument(model, measurer)
+    return layout.tableFragments[0].x - layout.pages[0].content.x
+  }
+  const view = () => makeAxisView(model, block.id, { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 })
+  assert.equal(location(), offset)
+  runAxisCommand(model, view(), { id: 'doc.command.table-move', deltaY: 5 })
+  assert.equal(location(), offset)
+  assert.equal(tableForBlock(model.blocks[0]).style.align, align)
+  runAxisCommand(model, view(), { id: 'doc.command.table-move', deltaX: 6, inlineOffsetX: offset })
+  assert.equal(location(), offset + 6)
+  assert.equal(tableForBlock(model.blocks[0]).style.align, 'left')
+  const before = copy(model)
+  assert.throws(() => runAxisCommand(model, view(), { id: 'doc.command.table-move', deltaX: 4, inlineOffsetX: Infinity }))
+  assert.deepEqual(model, before)
+})
+
+for (const [align, overflow] of [['center', -10], ['right', -20]]) test(`traditional ${align} permits negative offsets only with a declared table width`, () => {
+  const block = tableBlock('align-wide', 1, 2), table = tableForBlock(block)
+  table.style.align = align
+  table.style.indent = 40
+  table.columnWidths = [140, 140]
+  const model = documentWith([block]), position = () => {
+    const layout = layoutDocument(model, measurer)
+    return layout.tableFragments[0].x - layout.pages[0].content.x
+  }
+  assert.equal(position(), 0)
+  table.style.width = 280
+  assert.equal(position(), overflow)
+})
+
+
+test('independent frame halves move the grid, hit seam and column-reveal target without resizing columns', () => {
+  const block = tableBlock('spaced-columns', 2, 2), table = tableForBlock(block)
+  const line = width => ({ width, color: '#44aa99', style: 'solid' })
+  table.style.cellSpacing = 3
+  table.style.borders = { left: line(4), right: line(6) }
+  table.rows[1].borderDefaults = { left: line(8) }
+  const layout = layoutDocument(documentWith([block]), measurer), frame = layout.tableFragments[0]
+  assert.equal(frame.width, 207)
+  assert.equal(frame.gridInsetLeft, 4)
+  assert.deepEqual(frame.columnWidths, [100, 100])
+  assert.equal(layout.cells[0].x, frame.x + 4)
+  assert.equal(hitTestDocumentTable(layout, frame.x + 102, frame.y + 15).cell.columnIndex, 0)
+  assert.equal(hitTestDocumentTable(layout, frame.x + 104, frame.y + 15).cell.columnIndex, 1)
+  const viewport = { width: 500, height: 360, zoom: 100, scrollLeft: 0, scrollTop: 0 }
+  const narrow = { ...layout, pages: layout.pages.map(page => ({ ...page, content: { ...page.content, width: 125 } })) }
+  const regions = documentTableViewports(narrow, viewport, true, new Map())
+  assert.deepEqual(documentTableColumnOffsets(frame, regions, 1, 1), [{ tableId: block.id, value: 79 }])
+  assert.deepEqual(table.columnWidths, [100, 100])
+})
+
+
+for (const repeat of [false, true]) test(`outer gaps preserve source row cuts and repeated header space, repeat=${repeat}`, () => {
+  const block = tableBlock('vertical-gaps', 11, 2), table = tableForBlock(block)
+  table.style.cellSpacing = 3
+  table.headerRowCount = repeat ? 1 : 0
+  for (const row of table.rows) { row.heightRule = 'exact'; row.height = 30; row.allowSplit = false }
+  const model = documentWith([block]), before = copy(model), layout = layoutDocument(model, measurer)
+  const body = layout.tableFragments.filter(item => !item.repeatedHeader)
+  assert.ok(body.length >= 3)
+  assert.equal(body[0].gridInsetTop, 3)
+  assert.equal(body[1].gridInsetTop ?? 0, 0)
+  assert.equal(body[0].gridInsetBottom ?? 0, 0)
+  assert.equal(body.at(-1).gridInsetBottom, 3)
+  assert.equal(body.at(-1).sourceEnd, 11 * 36)
+  assert.equal(body[0].sourceEnd, body[1].sourceStart)
+  const headers = layout.tableFragments.filter(item => item.repeatedHeader)
+  assert.equal(headers.length, repeat ? body.length - 1 : 0)
+  for (const header of headers) {
+    assert.equal(header.height, 39)
+    assert.equal(header.gridInsetTop, 3)
+    assert.equal(header.y + header.height, body.find(item => item.page === header.page).y)
+    assert.deepEqual(documentTableFragmentRows(header).map(item => item.row), [0])
+    assert.equal(hitTestDocumentTableTouch(layout, { x: header.x + 10, y: header.y + 1 }), undefined)
+  }
+  for (const frame of body) {
+    const rows = documentTableFragmentRows(frame)
+    assert.ok(rows.every(item => item.height === 36))
+    assert.equal(frame.height, frame.sourceEnd - frame.sourceStart + (frame.gridInsetTop ?? 0) + (frame.gridInsetBottom ?? 0))
+  }
+  assert.deepEqual(model, before)
+})
+
+test('nested table reserves the outer gap exactly once inside the parent content box', () => {
+  const outer = tableBlock('gap-parent', 1, 1), nested = tableBlock('gap-child', 1, 1)
+  tableForBlock(outer).columnWidths = [160]
+  tableForBlock(outer).rows[0].cells[0].blocks = [nested]
+  const inner = tableForBlock(nested)
+  inner.style.cellSpacing = 3
+  inner.rows[0].heightRule = 'exact'; inner.rows[0].height = 32
+  const layout = layoutDocument(documentWith([outer]), measurer)
+  const fragment = layout.tableFragments.find(item => item.tableId === nested.id)
+  const parent = layout.cells.find(cell => cell.tableId === outer.id), child = layout.cells.find(cell => cell.tableId === nested.id)
+  assert.equal(child.y, fragment.y + 3)
+  assert.equal(fragment.height, child.height + 6)
+  assert.equal(parent.height, fragment.height + 8)
+  assert.equal(child.clip.y, parent.y + 4)
+})
+
+
+test('a single automatic empty table terminator does not enlarge an authored minimum or lose its insertion line', () => {
+  const block = tableBlock('terminator', 1, 1), table = tableForBlock(block), row = table.rows[0]
+  Object.assign(row, { heightRule: 'atLeast', height: 12 })
+  const cell = row.cells[0], empty = paragraph('end', '')
+  Object.assign(empty.style, { spacingRule: 'auto', lineHeight: 3 })
+  cell.blocks = [empty]
+  const measure = () => measureDocumentTable(block, 260, new Map(), measurer)
+  const result = measure()
+  assert.equal(result.height, 12)
+  assert.equal(result.lines.length, 1)
+  assert.equal(result.lines[0].target.cellBlockId, 'end')
+  assert.ok(result.lines[0].clip.height > 0)
+  for (const spacingRule of ['exact', 'atLeast']) {
+    Object.assign(empty.style, { spacingRule, lineHeight: 28 })
+    assert.ok(measure().height >= 36)
+  }
+  Object.assign(empty.style, { spacingRule: 'auto', lineHeight: 3 })
+  cell.blocks = [empty, { ...copy(empty), id: 'second' }]
+  assert.ok(measure().height > 12)
+  cell.blocks = [paragraph('space', ' ')]
+  Object.assign(cell.blocks[0].style, { spacingRule: 'auto', lineHeight: 3 })
+  assert.ok(measure().height > 12)
+  cell.blocks = [empty]
+  row.heightRule = 'auto'
+  assert.ok(measure().height > 12)
+})
+
+test('vertical merge overflow changes the last adjustable row without moving earlier row boundaries', () => {
+  const block = tableBlock('merge-overflow', 3, 1), table = tableForBlock(block)
+  const anchor = table.rows[0].cells[0]
+  anchor.rowSpan = 3
+  table.rows[1].cells = []; table.rows[2].cells = []
+  anchor.blocks = Array.from({ length: 7 }, (_, i) => paragraph(`merged-${i}`, 'A'))
+  for (const row of table.rows) Object.assign(row, { heightRule: 'atLeast', height: 24 })
+  const measure = () => measureDocumentTable(block, 260, new Map(), measurer)
+  assert.deepEqual(measure().rowHeights, [24, 24, 100])
+  table.rows[2].heightRule = 'exact'
+  assert.deepEqual(measure().rowHeights, [24, 100, 24])
+  for (const row of table.rows) row.heightRule = 'exact'
+  assert.deepEqual(measure().rowHeights, [24, 24, 24])
+})
+
+test('traditional row minimum protects only the opening band of a taller splittable row', () => {
+  const block = tableBlock('row-min-band', 1, 1), row = tableForBlock(block).rows[0]
+  Object.assign(row, { heightRule: 'atLeast', height: 50, allowSplit: true })
+  row.cells[0].blocks = Array.from({ length: 10 }, (_, i) => paragraph(`body-${i}`, 'row'))
+  const measure = traditional => measureDocumentTable(block, 260, new Map(), measurer, 0, 120, { paragraphBorderTraditional: traditional })
+  const result = measure(true), band = result.indivisible.find(interval => interval.kind === 'row')
+  assert.equal(band.start, 0)
+  assert.equal(band.end, 50 + result.tables[0].rows[0].resizeInset)
+  assert.ok(band.end < result.height)
+  assert.equal(measure(false).indivisible.some(interval => interval.kind === 'row'), false)
+})
+
+
+test('native percentage projects per host and an explicit frame consumes part of the outer width', () => {
+  const block = tableBlock('percent', 1, 2), table = tableForBlock(block)
+  table.columnWidths = [150, 50]
+  table.style.preferredWidth = { type: 'pct', value: 50 }
+  const measure = width => measureDocumentTable(block, width, new Map(), measurer)
+  assert.deepEqual(measure(400).tables[0].columnWidths, [150, 50])
+  assert.deepEqual(measure(200).tables[0].columnWidths, [75, 25])
+  table.style.cellSpacing = 2
+  const edge = { width: 4, color: '#000000', style: 'solid' }
+  table.style.borders = { left: edge, right: edge }
+  const framed = measure(400)
+  assert.equal(framed.width, 200)
+  assert.deepEqual(framed.tables[0].columnWidths, [147, 49])
+  assert.deepEqual(table.columnWidths, [150, 50])
+})
+
+test('sparse grid assigns remaining merged preference before unconstrained columns', () => {
+  const block = tableBlock('sparse', 1, 4), table = tableForBlock(block)
+  const first = table.rows[0].cells[0]
+  first.colSpan = 2
+  first.style.preferredWidth = { type: 'pct', value: 50 }
+  table.rows[0].cells.splice(1, 1)
+  table.style.nativeGridTwips = [450, null, 0, null]
+  table.rows[0].cells[1].style.preferredWidth = { type: 'dxa', value: 600 }
+  const measure = width => measureDocumentTable(block, width, new Map(), measurer).tables[0].columnWidths
+  assert.deepEqual(measure(260), [30, 100, 40, 90])
+  assert.deepEqual(measure(320), [30, 130, 40, 120])
+})
+
+
+test('native autofit uses percentage tcW against projected grid and gives unused width to automatic columns', () => {
+  const block = tableBlock('fit', 2, 2), table = tableForBlock(block)
+  Object.assign(table.style, { layout: 'auto', preferredWidth: { type: 'pct', value: 80 } })
+  table.rows[0].cells[0].style.preferredWidth = { type: 'pct', value: 25 }
+  table.rows[1].cells[0].style.preferredWidth = { type: 'dxa', value: 900 }
+  const widths = available => measureDocumentTable(block, available, new Map(), measurer).tables[0].columnWidths
+  assert.deepEqual(widths(250), [60, 140])
+  assert.deepEqual(widths(400), [80, 240])
+  table.rows[0].cells[1].style.textDirection = 'tbRl'
+  assert.deepEqual(widths(400), [160, 160])
+  assert.deepEqual(table.columnWidths, [100, 100])
+})
+
+test('native automatic table ignores trailing whitespace and honors unbreakable words when shrinking', () => {
+  const block = tableBlock('trim', 1, 2), table = tableForBlock(block)
+  Object.assign(table.style, { layout: 'auto', preferredWidth: { type: 'auto' } })
+  const [first, last] = table.rows[0].cells
+  first.blocks = [paragraph('trim-a', 'ab   ')]
+  last.blocks = [paragraph('trim-b', 'xy')]
+  const widths = available => measureDocumentTable(block, available, new Map(), measurer).tables[0].columnWidths
+  assert.deepEqual(widths(260), [24, 24])
+  first.blocks[0].style.wordWrap = false
+  last.blocks[0].style.wordWrap = false
+  assert.deepEqual(widths(32), [24, 24])
+  first.blocks[0].style.wordWrap = true
+  last.blocks[0].style.wordWrap = true
+  assert.deepEqual(widths(32), [16, 16])
+})
+
+test('native fit preserves merged grids and rounds all but the final column in twips', () => {
+  const block = tableBlock('round', 1, 3), table = tableForBlock(block)
+  Object.assign(table.style, { layout: 'auto', preferredWidth: { type: 'dxa', value: 3001 } })
+  for (const cell of table.rows[0].cells) cell.style.preferredWidth = { type: 'dxa', value: 300 }
+  const widths = () => measureDocumentTable(block, 260, new Map(), measurer).tables[0].columnWidths
+  assert.deepEqual(widths().map(value => Math.round(value * 15)), [1000, 1000, 1001])
+  table.columnWidths = [100, 50, 50]
+  table.rows[0].cells[0].colSpan = 2
+  table.rows[0].cells.splice(1, 1)
+  assert.deepEqual(widths().map(value => Math.round(value * 60)), [6002, 3001, 3001])
 })

@@ -8,7 +8,7 @@ import { assertDocumentTableContinuationRows } from '../features/document/model/
 import { assertDocumentTablePositioning, copyDocumentTablePositioning } from '../features/document/model/document-table-positioning'
 import {
   assertDocumentTableBorder, assertDocumentTableColor, assertDocumentTableColumnType, assertDocumentTableMargin,
-  DOCUMENT_TABLE_DEFAULT_BORDER, documentTableCellMargin, documentTableColumnWidths, documentTableRowProperties,
+  DOCUMENT_TABLE_DEFAULT_BORDER, documentTableCellMargin, resolveDocumentTableGridWidths, documentTableColumnWidths, documentTableRowProperties,
 } from '../features/document/model/document-table-style'
 import { array, record, text } from './validation'
 import { normalizeParsedDocumentBlockGroup } from './documentAuxiliaryContent'
@@ -18,12 +18,12 @@ const sides = ['top', 'right', 'bottom', 'left'] as const
 const borderSides = ['top', 'right', 'bottom', 'left', 'insideHorizontal', 'insideVertical'] as const
 const twips = (px: number): number => Math.round(px * 15)
 const nativeStyleKeys = new Set([
-  'fill', 'background', 'backgroundColor', 'verticalAlign', 'margin', 'marginTwips', 'borders',
+  'fill', 'background', 'backgroundColor', 'verticalAlign', 'margin', 'marginSides', 'marginTwips', 'borders',
   'align', 'alignment', 'sourceAlignment', 'sourceInheritedAlignment', 'indent', 'indentTwips', 'offsetY', 'floating', 'positioning',
-  'width', 'widthTwips', 'preferredWidth', 'sourceWidth', 'layout', 'cellMargin', 'cellMarginTwips', 'columnWidthsTwips',
+  'width', 'widthTwips', 'nativeGridTwips', 'preferredWidth', 'sourceWidth', 'layout', 'cellMargin', 'cellMarginTwips', 'columnWidthsTwips',
   'gridSpan', 'rowSpan', 'vMergeContinuation', 'textDirection', 'sourceTextDirection', 'noWrap', 'sourceNoWrap',
   'styleId', 'sourceStyleId', 'sourceLook', 'bidiVisual', 'sourceBidiVisual', 'sourceInheritedBidiVisual',
-  'cellSpacingTwips', 'collapsedGridColumns', 'nativeProperties', 'nativeContinuations', 'nativeContinuationContent',
+  'cellSpacing', 'cellSpacingTwips', 'inheritedCellSpacing', 'inheritedRowCellSpacing', 'nativeTableExceptions', 'collapsedGridColumns', 'nativeProperties', 'nativeContinuations', 'nativeContinuationContent',
   'height', 'heightPx', 'heightTwips', 'heightRule', 'allowSplit', 'cantSplit', 'isHeader', 'sourceInheritedHeader',
   'gridBefore', 'gridAfter', 'widthBefore', 'widthAfter', 'sourceRowGeometry',
 ])
@@ -86,19 +86,43 @@ function border(value: unknown): DocumentTableBorder {
   return result
 }
 
-function borders(value: unknown, table: boolean): DocumentTableBorders {
+function borders(value: unknown, table: boolean, sparse = false): DocumentTableBorders {
   const raw = record(value), result: DocumentTableBorders = {}
   for (const side of table ? borderSides : sides) {
     const source = raw[side] ?? raw[side === 'insideHorizontal' ? 'insideH' : side === 'insideVertical' ? 'insideV' : side]
     if (source !== undefined && source !== null) result[side] = border(source)
-    else if (table) result[side] = { width: 0, color: '#000000', style: 'solid' }
+    else if (table && !sparse) result[side] = { width: 0, color: '#000000', style: 'solid' }
   }
   return result
 }
 
-function tableStyle(value: unknown, background: unknown): DocumentTableStyle {
+function spacing(value: unknown): number | undefined {
+  const px = optionalNumber(value, '单元格间距')
+  if (px !== undefined && (px < 0 || px * 15 > 2147483647)) throw new RangeError('文档表格单元格间距越界')
+  return px
+}
+
+function nativeSpacing(native: Record<string, unknown>, style: Record<string, unknown> = {}): number | undefined {
+  if (!('cellSpacingTwips' in native) && style.cellSpacing != null) return spacing(style.cellSpacing)
+  const raw = 'cellSpacingTwips' in native ? native.cellSpacingTwips : style.cellSpacingTwips
+  return raw == null ? undefined : spacing(integer(raw, '原生单元格间距') / 15)
+}
+
+function preferredWidth(value: unknown): DocumentTableStyle['preferredWidth'] {
+  if (value == null) return
+  const width = record(value), type = width.type
+  if (type === 'auto' || type === 'nil') return { type }
+  if ((type !== 'pct' && type !== 'dxa') || typeof width.value !== 'number' || !Number.isFinite(width.value) || width.value < 0) {
+    throw new RangeError('表格原生首选宽度无效')
+  }
+  return { type, value: width.value }
+}
+
+function tableStyle(value: unknown, background: unknown, native: Record<string, unknown> = {}): DocumentTableStyle {
   const raw = record(value)
-  const width = optionalNumber(raw.width, '宽度', true) ?? (optionalNumber(raw.widthTwips, '原生宽度', true) === undefined ? undefined : Number(raw.widthTwips) / 15)
+  const preferred = preferredWidth(raw.preferredWidth)
+  const twipWidth = preferred?.type === 'dxa' ? preferred.value : preferred ? undefined : optionalNumber(raw.widthTwips, '原生宽度')
+  const width = optionalNumber(raw.width, '宽度', true) ?? (twipWidth ? positiveNumber(twipWidth, '原生宽度') / 15 : undefined)
   const indent = optionalNumber(raw.indent, '缩进') ?? (optionalNumber(raw.indentTwips, '原生缩进') ?? 0) / 15
   const floating = record(raw.floating)
   const offsetY = optionalNumber(raw.offsetY, '垂直偏移') ?? (optionalNumber(floating.yTwips, '原生垂直偏移') === undefined ? undefined : Number(floating.yTwips) / 15)
@@ -111,27 +135,49 @@ function tableStyle(value: unknown, background: unknown): DocumentTableStyle {
     cellMargin: margin(raw.cellMargin ?? raw.cellMarginTwips, raw.cellMargin === undefined, { top: 0, right: 7.2, bottom: 0, left: 7.2 }),
     borders: borders(raw.borders, true),
   }
+  if (preferred) result.preferredWidth = preferred
+  const inherited = record(native.styleSpacing)
+  const cellSpacing = nativeSpacing(native, inherited.tableTwips == null ? raw : {})
+  delete result.cellSpacingTwips
+  if (cellSpacing !== undefined) result.cellSpacing = cellSpacing
+  else delete result.cellSpacing
   const fill = raw.fill ?? raw.background ?? background
   if (fill !== undefined && fill !== null) result.fill = nativeColor(fill, '#ffffff')
   return result
 }
 
-function cellStyle(value: unknown): DocumentTableCellStyle {
+function cellStyle(value: unknown, property?: Record<string, unknown>): DocumentTableCellStyle {
   const raw = record(value), result: DocumentTableCellStyle = { ...raw }
+  const preferred = preferredWidth(raw.preferredWidth)
+  if (preferred) result.preferredWidth = preferred
   const fill = raw.fill ?? raw.background ?? raw.backgroundColor
   if (fill !== undefined && fill !== null) result.fill = nativeColor(fill, '#ffffff')
   if (raw.verticalAlign !== undefined && !['top', 'center', 'bottom'].includes(String(raw.verticalAlign))) throw new TypeError('文档单元格垂直对齐无效')
   result.verticalAlign = raw.verticalAlign === 'center' || raw.verticalAlign === 'bottom' ? raw.verticalAlign : 'top'
-  const cellMargin = margin(raw.margin ?? raw.marginTwips, raw.margin === undefined)
-  if (cellMargin) result.margin = cellMargin
+  const native = property?.directMarginTwips ?? raw.marginTwips
+  const physical = property?.directMarginTwips != null || raw.margin === undefined
+  const cellMargin = margin(physical ? native : raw.margin, physical)
+  if (cellMargin && physical) {
+    const specified = sides.filter(side => record(native)[`${side}Twips`] != null)
+    if (specified.length) {
+      result.margin = cellMargin
+      if (specified.length !== sides.length) result.marginSides = specified
+    } else delete result.margin
+  } else if (cellMargin) result.margin = cellMargin
   result.borders = borders(raw.borders, false)
   return result
 }
 
 function validateStyle(style: DocumentTableStyle | DocumentTableCellStyle, table: boolean): void {
+  preferredWidth(style.preferredWidth)
   for (const key of ['fill', 'background'] as const) {
     const value = style[key]
     if (value !== undefined) { if (typeof value !== 'string') throw new TypeError('文档表格背景颜色无效'); assertDocumentTableColor(value) }
+  }
+  if (!table) {
+    const cell = style as DocumentTableCellStyle, direct = cell.marginSides
+    if (direct !== undefined && (!cell.margin || !Array.isArray(direct) || !direct.length || new Set(direct).size !== direct.length
+      || direct.some(side => !sides.includes(side)))) throw new TypeError('文档单元格内边距覆盖方向无效')
   }
   const edge = table ? (style as DocumentTableStyle).cellMargin : (style as DocumentTableCellStyle).margin
   if (edge !== undefined) assertDocumentTableMargin(edge)
@@ -146,6 +192,7 @@ function validateStyle(style: DocumentTableStyle | DocumentTableCellStyle, table
   }
   if (table) {
     const value = style as DocumentTableStyle
+    spacing(value.cellSpacing)
     if (value.align !== undefined && !['left', 'center', 'right'].includes(value.align)) throw new TypeError('文档整表对齐无效')
     if (value.layout !== undefined && !['auto', 'fixed'].includes(value.layout)) throw new TypeError('文档整表布局无效')
     optionalNumber(value.width, '宽度', true); optionalNumber(value.indent, '缩进'); optionalNumber(value.offsetY, '垂直偏移')
@@ -180,22 +227,22 @@ function propertySource(value: unknown, baseline: Record<string, unknown>): Reco
 function tableBaseline(table: DocumentTable, widths: number[]): Record<string, unknown> {
   const style = table.style ?? {}, nativeWidths = widths.map(twips)
   const effectiveBorders = Object.fromEntries(borderSides.map(side => [side, borderBaseline(style.borders?.[side] ?? DOCUMENT_TABLE_DEFAULT_BORDER)]))
-  return { tblW: [nativeWidths.reduce((sum, width) => sum + width, 0), nativeWidths], jc: style.align ?? 'left', tblInd: style.indent ?? 0,
-    tblLayout: style.layout ?? 'fixed', tblCellMar: sides.map(side => documentTableCellMargin(table)[side]), tblBorders: effectiveBorders,
+  return { preferredWidth: style.preferredWidth ?? null, tblW: [nativeWidths.reduce((sum, width) => sum + width, 0), nativeWidths], jc: style.align ?? 'left', tblInd: style.indent ?? 0,
+    tblCellSpacing: style.cellSpacing ?? null, tblLayout: style.layout ?? 'fixed', tblCellMar: sides.map(side => documentTableCellMargin(table)[side]), tblBorders: effectiveBorders,
     shd: style.fill ?? style.background ?? null, tblpPr: style.positioning ?? [style.offsetY ?? null, style.indent ?? 0],
     tblOverlap: style.positioning?.allowOverlap ?? null }
 }
 
 export function normalizePreviousTableProperties(value: unknown, current: DocumentTable): DocumentTableStyle {
-  const raw = record(value), style = retainedStyle(current.style, tableStyle(raw.style, raw.backgroundColor)) as DocumentTableStyle
+  const raw = record(value), style = retainedStyle(current.style, tableStyle(raw.style, raw.backgroundColor, raw)) as DocumentTableStyle
+  if (current.style?.inheritedCellSpacing !== undefined && !('cellSpacingTwips' in raw)) delete style.cellSpacing
   if (raw.positioning != null) {
     assertDocumentTablePositioning(raw.positioning)
     style.positioning = copyDocumentTablePositioning(raw.positioning)
   }
-  // tblPr owns these properties. The current tblGrid and all rows keep their
-  // own geometry, even if the prior table's preferred layout was different.
-  if (current.style?.width !== undefined) style.width = current.style.width
-  else delete style.width
+  // Keep the current grid. A prior tblW belongs to tblPrChange, including
+  // percentage and automatic units that have no absolute CSS width.
+  if (style.preferredWidth == null && !raw.nativeProperties && current.style?.width !== undefined) style.width = current.style.width
   const table = { ...current, style }
   const width = style.width ?? (current.columnWidths?.length ? current.columnWidths.reduce((sum, width) => sum + width, 0) : 600)
   const effectiveWidths = documentTableColumnWidths(table, documentTableGrid(table).columnCount, width)
@@ -214,12 +261,13 @@ export function normalizePreviousTableRowProperties(value: unknown, isHeader: bo
     throw new TypeError('修订的文档表格行高规则无效')
   }
   const allowSplit = style.cantSplit !== true
-  const nativeProperties = propertySource(raw.nativeProperties, { trHeight: [height ?? null, heightRule], cantSplit: allowSplit, tblHeader: isHeader })
-  return { ...(height === undefined ? {} : { height }), heightRule, allowSplit, ...(nativeProperties ? { nativeProperties } : {}) }
+  const cellSpacing = nativeSpacing(raw, style)
+  const nativeProperties = propertySource(raw.nativeProperties, { tblCellSpacing: cellSpacing ?? null, trHeight: [height ?? null, heightRule], cantSplit: allowSplit, tblHeader: isHeader })
+  return { ...(cellSpacing === undefined ? {} : { cellSpacing }), ...(height === undefined ? {} : { height }), heightRule, allowSplit, ...(nativeProperties ? { nativeProperties } : {}) }
 }
 
 export function normalizePreviousTableCellProperties(value: unknown, table: DocumentTable, owner: ReturnType<typeof documentTableGrid>['anchors'][number]): DocumentTableCellStyle {
-  const raw = record(value), style = cellStyle(raw.style)
+  const raw = record(value), style = cellStyle(raw.style, raw)
   const widths = documentTableColumnWidths(table, documentTableGrid(table).columnCount, table.style?.width ?? 600)
   const width = widths.slice(owner.column, owner.column + owner.colSpan).reduce((total, entry) => total + twips(entry), 0)
   const nativeProperties = propertySource(raw.nativeProperties, cellBaseline(table, { ...owner.cell, style }, width))
@@ -238,8 +286,8 @@ function cellBaseline(table: DocumentTable, cell: DocumentCell, nativeWidth: num
     const border = style.borders?.[side]
     return border === undefined ? [] : [[side, borderBaseline(border)]]
   }))
-  return { tcW: nativeWidth, tcBorders: borderValues, shd: style.fill ?? style.background ?? null,
-    tcMar: style.margin ? sides.map(side => documentTableCellMargin(table, cell)[side]) : null, vAlign: style.verticalAlign ?? 'top' }
+  return { preferredWidth: style.preferredWidth ?? null, tcW: nativeWidth, tcBorders: borderValues, shd: style.fill ?? style.background ?? null,
+    tcMar: style.margin ? sides.map(side => style.marginSides && !style.marginSides.includes(side) ? null : documentTableCellMargin(table, cell)[side]) : null, vAlign: style.verticalAlign ?? 'top' }
 }
 
 function authoredTypes(value: unknown, count: number): Record<number, DocumentTableColumnTypeConfig> | undefined {
@@ -322,11 +370,13 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
     return { id: `${tableId}-row-${index}`, cells: [], ...(height === undefined ? {} : { height }),
       heightRule: rawRule ?? (height === undefined ? 'auto' : 'atLeast'), allowSplit: typeof style.allowSplit === 'boolean' ? style.allowSplit : style.cantSplit !== true, style: { ...style } }
   })
-  const table: DocumentTable = { rows, style: tableStyle(details.style, native.backgroundColor), rowStyles: rawRows.map(value => ({ ...record(value) })) }
+  const table: DocumentTable = { rows, style: tableStyle(details.style, native.backgroundColor, native), rowStyles: rawRows.map(value => ({ ...record(value) })) }
   const widths = record(details.style).columnWidthsTwips ?? details.columnWidthsTwips
   if (widths !== undefined && widths !== null) {
     if (!Array.isArray(widths)) throw new TypeError('文档表格原生列宽必须为数组')
-    table.columnWidths = widths.map(value => positiveNumber(value, '原生列宽') / 15)
+    if (widths.some(value => value == null || value === 0)) {
+      table.style!.nativeGridTwips = widths.map(value => value == null ? null : integer(value, '原生列宽'))
+    } else table.columnWidths = widths.map(value => positiveNumber(value, '原生列宽') / 15)
   } else if (details.columnWidths !== undefined) {
     if (!Array.isArray(details.columnWidths)) throw new TypeError('文档表格列宽必须为数组')
     table.columnWidths = details.columnWidths.map(value => positiveNumber(value, '列宽'))
@@ -346,12 +396,18 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
     const property = source.column === undefined ? undefined : nativeCellSources.get(`${source.row}:${source.column}`)
     const blocks = cellBlocks(source.cell, cellId, property, normalizeBlock)
     rows[source.row]!.cells.push({ id: cellId, blocks, rowSpan: source.rowSpan, colSpan: source.colSpan,
-      ...(source.column === undefined ? {} : { columnIndex: source.column }), style: cellStyle(source.details.style) })
+      ...(source.column === undefined ? {} : { columnIndex: source.column }), style: cellStyle(source.details.style, property) })
   }
   let grid = documentTableGrid(table)
   for (const owner of grid.anchors) owner.cell.columnIndex ??= owner.column
   const declaredColumns = declaredColumnCount ?? grid.columnCount
   if (declaredColumns !== grid.columnCount) throw new RangeError('文档表格声明列数与实际网格不一致')
+  const sparse = native.sparseGridTwips ?? table.style?.nativeGridTwips
+  if (Array.isArray(sparse) && sparse.length === grid.columnCount && sparse.some(value => value == null || value === 0)) {
+    table.style!.nativeGridTwips = sparse.map(value => value == null ? null : integer(value, '原生网格列宽'))
+    // Keep a stable positive edit/export baseline. Layout reprojects the sparse grid for each column host.
+    table.columnWidths = resolveDocumentTableGridWidths(grid, table.style?.width ?? 600)
+  } else if (table.style?.nativeGridTwips) throw new RangeError('原生稀疏列宽与网格不一致')
   if (source?.topologyMatches === true) {
     const authoredRows = array(authored.rows)
     if (authoredRows.length !== rowCount) throw new RangeError('文档表格来源的实际行数不一致')
@@ -359,7 +415,7 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
       const saved = record(authoredRows[index]), cells = array(saved.cells)
       if (cells.length !== row.cells.length) throw new RangeError('文档表格来源的锚点数量不一致')
       row.id = id(saved.id, row.id)
-      Object.assign(row, Object.fromEntries(Object.entries(saved).filter(([key]) => !['id', 'cells', 'height', 'heightRule', 'allowSplit', 'style'].includes(key))))
+      Object.assign(row, Object.fromEntries(Object.entries(saved).filter(([key]) => !['id', 'cells', 'height', 'heightRule', 'allowSplit', 'cellSpacing', 'defaultCellSpacing', 'borderDefaults', 'style'].includes(key))))
       row.style = retainedStyle(saved.style, row.style ?? {})
       row.cells.forEach(cell => {
         const saved = cells.map(record).find(saved => integer(saved.columnIndex, '来源列索引') === cell.columnIndex)
@@ -394,20 +450,44 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
     } else table.style = retainedStyle(authored.style, table.style ?? {})
     grid = documentTableGrid(table)
   }
+  // The table signature covers tbl, not the external styles part. Always read
+  // the current cascade, even when the authored geometry still matches.
+  if (native.version === 1 && table.style) {
+    const style = table.style, inherited = record(native.styleSpacing)
+    delete style.inheritedCellSpacing
+    delete style.inheritedRowCellSpacing
+    if (inherited.tableTwips != null) style.inheritedCellSpacing = nativeSpacing({ cellSpacingTwips: inherited.tableTwips })
+    if (inherited.rowTwips != null) style.inheritedRowCellSpacing = nativeSpacing({ cellSpacingTwips: inherited.rowTwips })
+  }
   if (native.positioning != null && table.style?.positioning === undefined) {
     assertDocumentTablePositioning(native.positioning)
     table.style = { ...table.style, positioning: copyDocumentTablePositioning(native.positioning) }
   }
   validateStyle(table.style ?? {}, true)
   for (const row of rows) for (const cell of row.cells) validateStyle(cell.style, false)
-  const nativeWidth = Array.isArray(widths) ? widths.reduce((sum: number, width: unknown) => sum + positiveNumber(width, '原生列宽') / 15, 0) : undefined
+  const nativeWidth = table.columnWidths?.reduce((sum, width) => sum + width, 0)
   const effectiveWidths = documentTableColumnWidths(table, grid.columnCount, table.style?.width ?? (nativeWidth && nativeWidth > 0 ? nativeWidth : 600))
   const tableSource = propertySource(native.nativeProperties, tableBaseline(table, effectiveWidths))
   if (tableSource) table.style = { ...table.style, nativeProperties: tableSource }
   rows.forEach((row, index) => {
     const values = documentTableRowProperties(table, index)
-    const nativeSource = propertySource(record(array(native.rows)[index]).nativeProperties,
-      { trHeight: [values.height ?? null, values.heightRule], cantSplit: values.allowSplit, tblHeader: index < (table.headerRowCount ?? 0) })
+    const actual = record(array(native.rows)[index]), exceptions = record(actual.tableExceptions)
+    const saved = source?.nativeMatches === true ? record(array(authored.rows)[index]) : undefined
+    const direct = saved ? spacing(saved.cellSpacing) : nativeSpacing(actual, record(rawRows[index]))
+    const fallback = saved ? spacing(saved.defaultCellSpacing) : nativeSpacing(exceptions)
+    if (direct !== undefined) row.cellSpacing = direct
+    if (fallback !== undefined) row.defaultCellSpacing = fallback
+    const edges = saved ? saved.borderDefaults : exceptions.borders
+    if (edges != null) row.borderDefaults = borders(edges, true, true)
+    const defaults = Object.fromEntries(borderSides.flatMap(side => {
+      const value = row.borderDefaults?.[side]
+      return value ? [[side, borderBaseline(value)]] : []
+    }))
+    const exceptionSource = propertySource(exceptions.nativeProperties, { tblCellSpacing: fallback ?? null, tblBorders: defaults })
+    if (row.style) delete row.style.nativeTableExceptions
+    if (exceptionSource) row.style = { ...row.style, nativeTableExceptions: exceptionSource }
+    const nativeSource = propertySource(actual.nativeProperties,
+      { tblCellSpacing: direct ?? null, trHeight: [values.height ?? null, values.heightRule], cantSplit: values.allowSplit, tblHeader: index < (table.headerRowCount ?? 0) })
     if (nativeSource) row.style = { ...row.style, nativeProperties: nativeSource }
   })
   for (const owner of grid.anchors) {

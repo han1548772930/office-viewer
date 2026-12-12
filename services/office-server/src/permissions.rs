@@ -347,6 +347,9 @@ pub fn authorize_mutations(
         for path in mutations::permission_paths(change) {
             let target = targets_for_paths(before, after, &[path])?;
             let path = &target.paths[0];
+            if pdf && crate::pdf_model::element_stack_path(path) {
+                authorize(connection, unit, user, Action::Comment, &target)?;
+            }
             if pdf && crate::pdf_model::annotation_path(path) {
                 authorize(connection, unit, user, Action::Comment, &target)?;
                 continue;
@@ -394,7 +397,11 @@ pub fn authorize_mutations(
     }
     if pdf_page_replacement {
         for path in crate::pdf_model::replaced_annotations(before, after) {
+            let stack = crate::pdf_model::element_stack_path(&path);
             let target = targets_for_paths(before, after, &[path])?;
+            if stack {
+                authorize(connection, unit, user, Action::Edit, &target)?;
+            }
             authorize(connection, unit, user, Action::Comment, &target)?;
         }
     }

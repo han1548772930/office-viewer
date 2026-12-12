@@ -19,6 +19,9 @@ pub enum PdfDestination {
         zoom: Option<f64>,
     },
     Fit,
+    FitBounds,
+    FitBoundsWidth { top: Option<f64> },
+    FitBoundsHeight { left: Option<f64> },
     FitWidth {
         top: Option<f64>,
     },
@@ -72,6 +75,13 @@ pub(crate) fn write(
             ]);
         }
         PdfDestination::Fit => output.push(Object::from("Fit")),
+        PdfDestination::FitBounds => output.push(Object::from("FitB")),
+        PdfDestination::FitBoundsWidth { top: y } => {
+            output.extend([Object::from("FitBH"), coordinate(*y, bottom, top - bottom)?])
+        }
+        PdfDestination::FitBoundsHeight { left: x } => {
+            output.extend([Object::from("FitBV"), coordinate(*x, left, right - left)?])
+        }
         PdfDestination::FitWidth { top: y } => {
             output.extend([Object::from("FitH"), coordinate(*y, bottom, top - bottom)?])
         }
@@ -163,7 +173,13 @@ pub(crate) fn read(
                 && (bounds[3] - bounds[1]).is_finite())
             .then_some(PdfDestination::FitRectangle { bounds })
         }
-        // FitB/BH/BV require painted-content bounds, not the crop box.
+        b"FitB" => Some(PdfDestination::FitBounds),
+        b"FitBH" => Some(PdfDestination::FitBoundsWidth {
+            top: coordinate(2, bottom, height)?,
+        }),
+        b"FitBV" => Some(PdfDestination::FitBoundsHeight {
+            left: coordinate(2, left, width)?,
+        }),
         _ => None,
     }
 }
@@ -250,15 +266,20 @@ mod tests {
             );
         }
         for mode in ["FitB", "FitBH", "FitBV"] {
-            assert!(
-                read(
-                    &document,
-                    page,
-                    &[page.into(), Object::from(mode), Object::Real(300.0)]
-                )
-                .is_none(),
-                "painted bounds must not be replaced with the crop box"
-            );
+            for operand in [Object::Real(300.0), Object::Null] {
+                let view = read(&document, page, &[page.into(), Object::from(mode), operand.clone()])
+                    .expect("painted bounds destination");
+                let saved = write(&document, page, &view).expect("write painted bounds destination");
+                let items = saved.as_array().expect("destination array");
+                assert_eq!(items[1].as_name().unwrap(), mode.as_bytes());
+                if mode == "FitB" {
+                    assert_eq!(items.len(), 2);
+                } else if matches!(operand, Object::Null) {
+                    assert!(matches!(items[2], Object::Null));
+                } else {
+                    assert!((items[2].as_float_f64().unwrap() - 300.0).abs() < 1e-6);
+                }
+            }
         }
         let parsed = read(
             &document,

@@ -9,13 +9,14 @@ import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Grid2X2, List, Lock,
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
 import { formatSelectionStatistic, selectSelectionStatistic, visibleSheetMenuEntries } from '../../features/sheet-workbench/sheet-workbench'
 import type { calculateSelectionStatistics, SelectionStatisticType } from '../../features/sheet-workbench/sheet-workbench'
+import { ribbonSwatchTarget } from '../../platform/ribbon/ribbon-command-menu.ts'
 import { WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
 import { SHEET_TAB_UI_COMMANDS, type SheetTabUiCommandId, type SheetTabUiInput, type SheetTabUiRequest } from '../../api/sheet-tab-ui-commands.ts'
 import { useSheetTabActions } from '../../features/sheet-workbench/use-sheet-tab-actions.ts'
 import SheetTabRenameInput from './SheetTabRenameInput.vue'
 import SheetTabContextMenu from './SheetTabContextMenu.vue'
 import SheetTabDeleteDialog from './SheetTabDeleteDialog.vue'
-import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n.ts'
+import { OfficeDirectionKey, OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n.ts'
 import { createSheetTabDragController, type SheetTabDragState } from '../../features/sheet-workbench/sheet-tab-drag-controller.ts'
 import { sheetTabNavigationIndex, snapshotSheetTabContext,
   sameSheetTabContext, sameSheetTabHost, type SheetTabContext } from '../../features/sheet-workbench/sheet-tab-navigation.ts'
@@ -49,6 +50,51 @@ const emit = defineEmits<{
 const tabs = ref<HTMLElement | null>(null)
 const allSheetsOpen = ref(false), allSheetsOwner = shallowRef<SheetTabContext>()
 const crosshairPaletteOpen = ref(false)
+const paletteDirection = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
+const paletteTrigger = shallowRef<{ $el: HTMLButtonElement }>()
+const paletteGroup = shallowRef<HTMLDivElement>()
+const keyboardOpen = ref(false)
+function focusPalette(): void {
+  const group = paletteGroup.value
+  if (!group || !crosshairPaletteOpen.value || !keyboardOpen.value) return
+  const chip = group.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:enabled') ?? group.querySelector<HTMLButtonElement>('button:enabled')
+  if (!chip) return
+  keyboardOpen.value = false
+  chip.focus({ preventScroll: true })
+}
+watch([crosshairPaletteOpen, paletteGroup], ([open]) => {
+  if (!open) keyboardOpen.value = false
+  else void nextTick(focusPalette)
+}, { flush: 'post' })
+function paletteKey(event: KeyboardEvent, trigger = false): void {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.key === 'Escape' && crosshairPaletteOpen.value) {
+    event.stopPropagation(); event.preventDefault()
+    crosshairPaletteOpen.value = false
+    paletteTrigger.value?.$el.focus({ preventScroll: true })
+    return
+  }
+  if (trigger) {
+    if (!['ArrowUp', 'ArrowDown', 'Enter', ' '].includes(event.key)) return
+    event.preventDefault(); event.stopPropagation()
+    keyboardOpen.value = true
+    crosshairPaletteOpen.value = true
+    void nextTick(focusPalette)
+    return
+  }
+  if (!crosshairPaletteOpen.value || !paletteGroup.value || !event.key.startsWith('Arrow')) return
+  const chips = Array.from(paletteGroup.value.querySelectorAll<HTMLButtonElement>('button'))
+  const index = chips.findIndex(chip => event.composedPath().includes(chip))
+  if (index < 0) return
+  event.preventDefault(); event.stopPropagation()
+  const next = ribbonSwatchTarget(index, event.key, 8, paletteDirection.value === 'rtl', chips.map(chip => chip.disabled))
+  chips[next]?.focus({ preventScroll: true })
+}
+function chooseCrosshairColor(token: string): void {
+  if (!crosshairPaletteOpen.value || !props.crosshair || !props.crosshairPalette?.some(item => item.token === token)) return
+  crosshairPaletteOpen.value = false
+  emit('view-command', SHEET_CROSSHAIR_OPERATIONS.setColor, { value: token })
+}
 watch(() => [props.workbookId, props.activeSheetId, props.embeddedTab], () => { crosshairPaletteOpen.value = false })
 const { token } = theme.useToken()
 const palette = useWorkbenchThemeColorTokens()
@@ -327,13 +373,13 @@ onUnmounted(() => { stopped = true; observer?.disconnect(); tabDrag.dispose(); c
             @click="emit('view-command', SHEET_CROSSHAIR_OPERATIONS.toggle)"><Crosshair :size="15" /></Button>
         </Tooltip>
         <Dropdown v-model:open="crosshairPaletteOpen" :trigger="['click']" placement="topRight" :menu="{ items: [] }">
-          <Button type="text" size="small" class="sheet-footer-palette-trigger" aria-label="底栏十字高亮颜色" :aria-expanded="crosshairPaletteOpen"><ChevronDown :size="11" /></Button>
+          <Button type="text" size="small" ref="paletteTrigger" class="sheet-footer-palette-trigger" @keydown="paletteKey($event, true)" aria-label="底栏十字高亮颜色" :aria-expanded="crosshairPaletteOpen"><ChevronDown :size="11" /></Button>
           <template #popupRender>
-            <div class="sheet-footer-palette" role="group" aria-label="十字高亮颜色" :style="footerTheme" :data-ribbon-editor-owner="editorOwner"
-              @keydown.esc.stop.prevent="crosshairPaletteOpen = false">
+            <div ref="paletteGroup" :dir="paletteDirection" class="sheet-footer-palette" role="group" aria-label="十字高亮颜色" :style="footerTheme" :data-ribbon-editor-owner="editorOwner"
+              @keydown.capture="paletteKey($event)">
               <Tooltip v-for="swatch in crosshairPalette" :key="swatch.token" :title="swatch.label">
                 <Button size="small" :aria-label="swatch.label" :aria-pressed="crosshair.token === swatch.token"
-                  @click="crosshairPaletteOpen = false; emit('view-command', SHEET_CROSSHAIR_OPERATIONS.setColor, { value: swatch.token })">
+                  @click="chooseCrosshairColor(swatch.token)">
                   <span class="sheet-footer-swatch" :style="{ background: swatch.color }" />
                 </Button>
               </Tooltip>

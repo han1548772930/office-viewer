@@ -2,7 +2,7 @@ import { documentTableTouchKey } from './document-table-touch-slice'
 import type { DocumentTableViewSelection } from '../model/document-model'
 import type { DocumentTableGrid } from '../model/document-table-grid'
 import { sameDocumentBlockHost } from '../model/document-block-host'
-import type { DocumentLayout, LayoutRect, LayoutTableFragment } from './document-layout-types'
+import type { DocumentLayout, LayoutCell, LayoutRect, LayoutTableFragment } from './document-layout-types'
 import { documentTableFragmentColumns, documentTableFragmentRows, documentTableVisibleRect } from './document-table-interaction'
 
 export interface DocumentTableControlInterval { start: number; end: number }
@@ -40,7 +40,7 @@ export function documentTableControlSlices(fragments: readonly LayoutTableFragme
         const headRows = documentTableFragmentRows(header), bodyRows = documentTableFragmentRows(strip)
         if (headRows.length && bodyRows.length && headRows.at(-1)!.row < bodyRows[0]!.row) {
           const height = body.y + body.height - top.y
-          result[slot] = { ...strip, y: top.y, height, clip: { ...top, height }, rows: [...headRows, ...bodyRows] }
+          result[slot] = { ...strip, gridInsetTop: header.gridInsetTop, y: top.y, height, clip: { ...top, height }, rows: [...headRows, ...bodyRows] }
           continue
         }
       }
@@ -240,7 +240,7 @@ export function documentTableDesktopSelectionSlices(fragments: readonly LayoutTa
 export function documentTableLiveResize(source: LayoutTableFragment, current: LayoutTableFragment,
   axis: 'row' | 'column', index: number, seam?: DocumentTableControlInterval) {
   if (documentTableTouchKey(source) !== documentTableTouchKey(current)
-    || source.columnWidths.length !== current.columnWidths.length
+    || source.gridInsetLeft !== current.gridInsetLeft || source.columnWidths.length !== current.columnWidths.length
     || source.columnWidths.some((width, column) => width !== current.columnWidths[column])) return
   const bounds = documentTableVisibleRect(current)
   if (bounds.width <= 0 || bounds.height <= 0) return
@@ -249,8 +249,26 @@ export function documentTableLiveResize(source: LayoutTableFragment, current: La
   const previousRow = axis === 'row' && source.rows.find(item => item.row === index)
   const row = axis === 'row' && current.rows.find(item => item.row === index)
   if (axis === 'row' && (!previousRow || !row || previousRow.id !== row.id
-    || previousRow.height !== row.height || previousRow.contentHeight !== row.contentHeight)) return
+    || previousRow.height !== row.height || previousRow.contentHeight !== row.contentHeight || previousRow.resizeInset !== row.resizeInset)) return
   const edge = row ? row.y + row.height : documentTableFragmentColumns(current)[index]?.end
   if (edge === undefined || !documentTableResizeGuide(current, axis, edge, segment)) return
   return { edge, segment }
+}
+
+
+/** Controls use the projected cell coordinates. Do not translate by scrollLeft
+ * again or move an action from a hidden column into an adjacent visible one. */
+export function documentTableTypedControlRect(cell: LayoutCell, margin: { top: number; right: number; bottom: number; left: number },
+  type: 'checkbox' | 'dropdown', scale: number, viewport: LayoutRect, fragments: readonly LayoutTableFragment[]): LayoutRect | undefined {
+  if (!Number.isFinite(scale) || scale <= 0 || cell.host || cell.repeatedHeader) return
+  const width = (type === 'checkbox' ? 18 : 26) / scale
+  const height = Math.min(26 / scale, cell.height - margin.top - margin.bottom)
+  if (width > cell.width - margin.left - margin.right || height < 18 / scale) return
+  const rect = { x: cell.x + cell.width - margin.right - width, y: cell.y + margin.top, width, height }
+  const inside = (box: LayoutRect) => box.x <= rect.x && box.y <= rect.y
+    && box.x + box.width >= rect.x + width && box.y + box.height >= rect.y + height
+  if (!inside(viewport) || !inside(documentTableVisibleRect(cell))) return
+  if (!fragments.some(fragment => fragment.tableId === cell.tableId && fragment.page === cell.page
+    && !fragment.repeatedHeader && sameDocumentBlockHost(fragment.host, cell.host) && inside(documentTableVisibleRect(fragment)))) return
+  return rect
 }

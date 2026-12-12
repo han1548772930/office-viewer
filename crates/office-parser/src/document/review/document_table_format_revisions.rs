@@ -110,17 +110,19 @@ pub(super) fn read(
     let after = properties(actual);
     let managed: &[&str] = match tag {
         "tblPr" => &[
+            "w:tblW",
             "w:jc",
             "w:tblInd",
             "w:tblLayout",
+            "w:tblCellSpacing",
             "w:tblCellMar",
             "w:tblBorders",
             "w:shd",
             "w:tblpPr",
             "w:tblOverlap",
         ],
-        "trPr" => &["w:trHeight", "w:cantSplit"],
-        "tcPr" => &["w:tcBorders", "w:shd", "w:tcMar", "w:vAlign"],
+        "trPr" => &["w:trHeight", "w:cantSplit", "w:tblCellSpacing"],
+        "tcPr" => &["w:tcW", "w:tcBorders", "w:shd", "w:tcMar", "w:vAlign"],
         "tblGrid" => &["w:gridCol"],
         _ => return Ok(None),
     };
@@ -141,19 +143,7 @@ pub(super) fn read(
     let properties_scope = scope(raw, namespaces);
     let prior_scope = scope(source, &properties_scope);
     let prior = if tag == "tblGrid" {
-        let widths = |grid: &Node| -> Option<Vec<u32>> {
-            grid.children
-                .iter()
-                .filter(|node| word(node, "gridCol"))
-                .map(|col| {
-                    word_attribute(col, "w")?
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|width| *width > 0 && *width <= i32::MAX as u32)
-                })
-                .collect()
-        };
-        let Some((old, new)) = widths(prior).zip(widths(actual)) else {
+        let Some((old, new)) = super::source_grid_twips(prior).zip(super::source_grid_twips(actual)) else {
             return Ok(None);
         };
         if old.is_empty() || old.len() > 512 || old.len() != new.len() {
@@ -219,7 +209,7 @@ fn previous_properties(
     };
     let previous = parse::parse_table(&table, &context);
     let native = property(Some(prior_source), tag, xml, prior_scope);
-    match tag {
+    let mut result = match tag {
         "tblPr" => json!({ "nativeProperties": native,
             "style": previous.style, "backgroundColor": word_child(prior, "shd").and_then(|node| word_attribute(node, "fill")),
             "positioning": table_positioning::read(prior) }),
@@ -229,5 +219,11 @@ fn previous_properties(
         _ => {
             json!({"nativeProperties":native,"style":previous.rows.first().and_then(|row| row.cells.first()).and_then(|cell| cell.style.as_ref())})
         }
+    };
+    if matches!(tag, "tblPr" | "trPr") {
+        super::table_spacing::read_spacing(&mut result, Some(prior));
+    } else if tag == "tcPr" {
+        super::table_spacing::read_margins(&mut result, Some(prior));
     }
+    result
 }

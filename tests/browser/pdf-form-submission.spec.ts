@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
-function submissionFixture(flags = 12, readOnly = false): Buffer {
+function submissionFixture(flags = 12, readOnly = false, variant?: 'mapped' | 'reset'): Buffer {
   const art = 'BT /F1 12 Tf 30 260 Td (Native AcroForm submission) Tj ET'
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /URI << /Base (https://forms.example.test/) >> >>',
@@ -16,6 +16,15 @@ function submissionFixture(flags = 12, readOnly = false): Buffer {
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
     `<< /S /SubmitForm /F << /Type /Filespec /FS /URL /F (receive?form=application) >> /Fields [6 0 R 7 0 R] /Flags ${flags} >>`,
   ]
+  if (variant) {
+    objects[5] = objects[5]!.replace('/T (Name)', '/T (Name) /TM (customer.name) /DV (Initial)')
+    objects[7] = objects[7]!.replace('/T (Send)', '/T (Send) /TM (Apply)')
+    if (variant === 'reset') {
+      objects[7] = objects[7]!.replace('(Send application)', '(Restore name)')
+      objects[9] = '<< /S /ResetForm /Fields [6 0 R] >>'
+      objects[6] = objects[6]!.replace('/F 2 /Ff 4', '/Ff 4 /DV (Private default)')
+    }
+  }
   let pdf = '%PDF-1.7\n'
   const xref = ['0000000000 65535 f \n']
   for (const [index, body] of objects.entries()) {
@@ -150,3 +159,62 @@ test('whole-PDF SubmitForm posts the native edited file once and respects export
   }, Array.from(bodies[0]!))
   expect(fields).toContainEqual(expect.objectContaining({ name: 'Name', value: { kind: 'text', text: 'Current native value' } }))
 })
+
+
+for (const variant of ['mapped', 'reset'] as const) {
+  test(`native PDF ${variant} action respects field identity, user activation and native saving`, async ({ page }) => {
+    const requests: string[] = []
+    await page.route('https://forms.example.test/**', async route => {
+      requests.push(route.request().url())
+      await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await page.goto('/')
+    await page.locator('.file-picker-host input[type=file]').setInputFiles({
+      name: `${variant}.pdf`, mimeType: 'application/pdf', buffer: submissionFixture(28, false, variant),
+    })
+    const bench = page.locator('.pdf-workbench'), viewport = bench.locator('.pdf-viewport')
+    await expect(viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+    await bench.getByRole('tab', { name: '插入', exact: true }).click()
+    await bench.getByRole('button', { name: '表单工具', exact: true }).click()
+    await bench.getByRole('button', { name: '开始填写', exact: true }).click()
+    const input = viewport.getByRole('textbox', { name: 'Name', exact: true })
+    await input.fill('A & B')
+    if (variant === 'mapped') {
+      const button = viewport.getByRole('button', { name: '向 forms.example.test 提交表单' })
+      await button.press('Enter')
+      await expect(bench.getByText('请在页面上点击原生提交按钮以提供位置。', { exact: false })).toBeVisible()
+      expect(requests).toHaveLength(0)
+      await button.click({ position: { x: 12, y: 8 } })
+      await expect(bench.getByText('表单已提交', { exact: true })).toBeVisible()
+      const query = new URL(requests[0]!).searchParams
+      expect(query.get('customer.name')).toBe('A & B')
+      expect(query.has('Name')).toBe(false)
+      expect(query.has('Private')).toBe(false)
+      expect(Math.abs(Number(query.get('Apply.x')) - 12)).toBeLessThanOrEqual(1)
+      expect(Math.abs(Number(query.get('Apply.y')) - 8)).toBeLessThanOrEqual(1)
+    } else {
+      await viewport.getByRole('button', { name: 'Restore name' }).click()
+      await expect(input).toHaveValue('Initial')
+      expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())).toBe(true)
+      await expect(input).toHaveValue('A & B')
+      expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())).toBe(true)
+      await expect(input).toHaveValue('Initial')
+    }
+    const downloading = page.waitForEvent('download')
+    await viewport.press('ControlOrMeta+s')
+    const path = await (await downloading).path()
+    if (!path) throw new Error('Expected saved AcroForm')
+    const reopened = await evaluateWorkbench(page, async ({ officeAPI }, data) => {
+      const copy = await officeAPI.openPdf(new File([new Uint8Array(data)], 'saved.pdf', { type: 'application/pdf' }), { makeCurrent: false })
+      try { return { fields: copy.getFormFields(), actions: copy.getFormActions() } }
+      finally { officeAPI.closePdf(copy.getId()) }
+    }, Array.from(await readFile(path)))
+    expect(reopened.fields.find(field => field.name === 'Name')).toMatchObject({ mappingName: 'customer.name',
+      value: { kind: 'text', text: variant === 'reset' ? 'Initial' : 'A & B' } })
+    if (variant === 'reset') {
+      expect(reopened.fields.find(field => field.name === 'Private')).toMatchObject({ noExport: true, value: { text: 'keep local' } })
+      expect(reopened.actions).toMatchObject([{ actionType: 'ResetForm', diagnostic: null }])
+    } else expect(reopened.actions).toMatchObject([{ actionType: 'SubmitForm', requiresCoordinates: true }])
+    expect(requests).toHaveLength(variant === 'reset' ? 0 : 1)
+  })
+}

@@ -120,7 +120,7 @@ impl Placement {
     }
 }
 
-fn transformed_box(document: &Document, dict: &Dictionary) -> Result<[f64; 4], PdfError> {
+pub(crate) fn transformed_box(document: &Document, dict: &Dictionary) -> Result<[f64; 4], PdfError> {
     let [l, b, r, t] = page_tree::box_coordinates(document, dict.get(b"BBox")?)?;
     if l >= r || b >= t {
         return Err(PdfError::Invalid("Empty stamp BBox"));

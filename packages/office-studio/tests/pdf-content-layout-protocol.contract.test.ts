@@ -338,3 +338,23 @@ describe('PDF structured replacement Worker boundary', () => {
     expect(h.worker.terminated).toBe(1)
   })
 })
+
+
+describe('PDF painted bounds Worker contract', () => {
+  const request = { type: 'render', source: null, input: { boundsOnly: true, dpi: 144, includeAnnotations: false,
+    page: { width: 400, height: 600, rotation: 0, sourceIndex: null } } } as const
+  it.each([{ box: [], result: null }, { box: [.25, .15, .65, .5], result: [.25, .15, .65, .5] }])(
+    'admits a bounds-only result with no raster transfer %j', async ({ box, result }) => {
+      const h = workerHarness(), pending = runNativePdf(h.create, 'pdf', 1, request, {})
+      h.replyInspection(await h.sent, { paintedBounds: box })
+      expect(await pending).toEqual(result)
+    })
+  it.each([{ paintedBounds: [0, 0, 1, NaN] }, { paintedBounds: [.5, .2, .5, .8] }, { paintedBounds: [-1, 0, 1, 1] },
+    { paintedBounds: [], bytes: new Uint8Array(4) }, { width: 1, height: 1, bytes: new Uint8Array(4) }])(
+    'rejects invalid extents and legacy pixel payloads %j', async reply => {
+      const h = workerHarness(), pending = runNativePdf(h.create, 'pdf', 1, request, {})
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'PDF_INVALID' })
+      h.replyInspection(await h.sent, reply)
+      await rejected
+    })
+})

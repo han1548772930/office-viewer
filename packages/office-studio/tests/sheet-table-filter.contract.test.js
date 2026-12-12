@@ -344,3 +344,64 @@ test('table header triggers follow theme and column identity without changing fi
   const fallback = sheetTableFilterHeaderControls(geometry, viewport, [table], () => false)[0]
   assert.equal(fallback.tableIconColor, '#fff'); assert.equal(fallback.tableHoverColor, '#202124'); assert.equal(fallback.disabled, true)
 })
+
+
+import { sheetTableAnchors, sheetTableCanvasMenu, sheetTableInsertHandle } from '../src/features/sheet-tables/sheet-table-canvas-controls.ts'
+
+test('table title uses a single top gap at row zero and remains attached to the frozen cell at 150 percent', () => {
+  const model = sample({ start: 0 }), sheet = toExcelWorkbookView(model).sheets[0]
+  sheet.freeze = { rows: 1, columns: 3 }
+  const geometry = new SpreadsheetGeometry(sheet, undefined, 0)
+  const viewport = { width: 1500, height: 780, zoom: 1.5, scrollTop: 100, scrollLeft: 70 }
+  const cell = geometry.cellRect(0, 2, viewport, false)
+  const [anchor] = sheetTableAnchors(geometry, viewport, model.tables)
+  assert.equal(cell.y, geometry.headerHeight + 48)
+  assert.equal(anchor.left, cell.x); assert.equal(anchor.top + 42, cell.y); assert.equal(anchor.width, 122)
+  assert.equal(geometry.hitTest(cell.x + 4, anchor.top + 1, viewport), undefined)
+  assert.equal(geometry.hitTest(cell.x + 4, cell.y + 2, viewport).row, 0)
+  assert.equal(new SpreadsheetGeometry(sheet).cellRect(0, 2, viewport, false).y, geometry.headerHeight)
+  assert.deepEqual(sheetTableCanvasMenu.map(item => item.key), ['rename', 'range', 'theme', 'settings', 'delete'])
+})
+
+test('data-row insertion is anchored at the lower edge, skips headers and totals, and clips with scrolling', () => {
+  const model = sample(), geometry = new SpreadsheetGeometry(toExcelWorkbookView(model).sheets[0], undefined, 2)
+  const viewport = { width: 1300, height: 800, zoom: 1, scrollTop: 0, scrollLeft: 0 }
+  const read = row => {
+    const point = geometry.cellRect(row, 4, viewport, false)
+    return sheetTableInsertHandle(geometry, viewport, model.tables, point.x + 5, point.y + 5)
+  }
+  assert.equal(read(2), undefined); assert.equal(read(7), undefined)
+  const last = read(6), start = geometry.cellRect(6, 2, viewport, false)
+  assert.equal(last.index, 7); assert.equal(last.size, 22); assert.equal(last.left + 11, start.x)
+  assert.equal(last.top + 11, start.y + start.height)
+  assert.deepEqual(sheetTableAnchors(geometry, { ...viewport, scrollTop: 500 }, model.tables), [])
+})
+
+
+test('top table spacing credits visible short rows and restores the original origin at the anchor height', () => {
+  const model = sample({ start: 1 }), sheet = toExcelWorkbookView(model).sheets[0]
+  const view = { width: 1200, height: 740, zoom: 1.5, scrollTop: 0, scrollLeft: 0 }
+  for (const height of [12, 26, 27, 28, 40]) {
+    const geometry = new SpreadsheetGeometry({ ...sheet, rowHeights: { 0: height }, freeze: { rows: 2, columns: 0 } }, undefined, 1)
+    const tableTop = geometry.headerHeight + (height < 28 ? 32 : height) * view.zoom
+    const [anchor] = sheetTableAnchors(geometry, view, model.tables)
+    assert.equal(geometry.sheetOriginY, height < 28 ? height - 32 : 0)
+    assert.equal(geometry.cellRect(1, 2, view, false).y, tableTop)
+    assert.equal(anchor.top + 28 * view.zoom, tableTop)
+    assert.equal(geometry.hitTest(anchor.left + 4, tableTop + 2, view).row, 1)
+  }
+})
+
+test('row handle clips the hit box at frozen and scrolling pane edges at fractional zoom', () => {
+  const model = sample(), sheet = toExcelWorkbookView(model).sheets[0]
+  sheet.freeze = { rows: 4, columns: 2 }
+  const geometry = new SpreadsheetGeometry(sheet, undefined, 2)
+  const view = { width: 1300, height: 800, zoom: 1.5, scrollTop: 0, scrollLeft: 6 }
+  const point = geometry.cellRect(3, 3, view, false)
+  const handle = sheetTableInsertHandle(geometry, view, model.tables, point.x + 2, point.y + 2)
+  assert.equal(handle.index, 4); assert.equal(handle.size, 33)
+  assert.equal(handle.clipPath, 'inset(0px 0px 16.5px 6px)')
+  assert.equal(handle.left + 6, geometry.headerWidth + geometry.frozenWidth * view.zoom)
+  const hidden = { ...view, scrollLeft: 45 }
+  assert.equal(sheetTableInsertHandle(geometry, hidden, model.tables, point.x, point.y + 2), undefined)
+})

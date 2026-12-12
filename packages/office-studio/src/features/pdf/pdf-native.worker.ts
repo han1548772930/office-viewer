@@ -66,7 +66,7 @@ function canRetainRenderSource(input: unknown): boolean {
   const page = input.page
   const hasEdits = (value: unknown) => Array.isArray(value) && value.length > 0
   return typeof page.sourceIndex === 'number' && page.contentObjects === undefined && !hasEdits(page.textEdits)
-    && (input.includeAnnotations === false || !hasEdits(page.links) && !hasEdits(page.removeLinkOrdinals)
+    && (input.includeAnnotations === false || !page.elementStack && !hasEdits(page.links) && !hasEdits(page.removeLinkOrdinals)
       && !hasEdits(page.annotations) && !hasEdits(page.removeAnnotationOrdinals) && !hasEdits(page.annotationOrder) && !hasEdits(page.formValues))
 }
 
@@ -279,6 +279,11 @@ scope.onmessage = ({ data }) => {
         throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF signature proof accounting.')
       }
       signatureReports = await verifyNativePdfSignatureRecords(reply.signatures, proof, sourceBytes!.byteLength, globalThis.crypto?.subtle)
+    } else if (data.type === 'render' && isWasmRecord(data.input) && data.input.boundsOnly === true) {
+      if (output !== undefined || boundary.outputCopies || boundary.outputBytes || !Array.isArray(reply.paintedBounds)
+        || ![0, 4].includes(reply.paintedBounds.length)) {
+        throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF painted bounds response.')
+      }
     } else if (data.type === 'write' || data.type === 'render' || data.type === 'merge' || data.type === 'copyPage' || data.type === 'download' || objectImage || transform) {
       const emptyText = data.type === 'download' && isWasmRecord(data.output) && data.output.format === 'txt'
       if (!(output instanceof Uint8Array) || !output.byteLength && !emptyText || output.byteLength > request.budget.maxOutputBytes
@@ -306,7 +311,7 @@ scope.onmessage = ({ data }) => {
     scope.postMessage({ context, pages: reply.pages, information: reply.information, outline: reply.outline, links: reply.links,
       annotations: reply.annotations, fields: reply.fields, formSubmission: reply.formSubmission, contentObjects: reply.contentObjects, search: reply.search,
       spans: reply.spans, records: reply.records, autoFit: reply.autoFit, replacements: reply.replacements, warnings: reply.warnings, bytes: signatures ? undefined : output, signatures: signatureReports,
-      width: reply.width, height: reply.height, format: reply.format, metrics,
+      paintedBounds: reply.paintedBounds, width: reply.width, height: reply.height, format: reply.format, metrics,
       reusable: memory.buffer.byteLength <= Math.min(request.budget.maxWorkingBytes, 256 * 1024 * 1024) }, buffer ? [buffer] : [])
   })().catch(error => {
     clearRetainedSource()

@@ -38,7 +38,20 @@ describe('PDF precise page destinations', () => {
     expect(pdfDestinationView({ kind: 'fit-rectangle', bounds: [.25, .25, .75, .75] }, { ...page, rotation: 90 }, viewport, 20))
       .toEqual({ x: .25, y: .25, zoom: 150 })
   })
-  it.each([null, {}, { kind: 'fit-bounds' }, { kind: 'xyz', left: 0, top: Infinity, zoom: null },
+  it('fits displayed ink, preserves null native axes and centers only the two-axis fit', () => {
+    const box = [.125, .25, .625, .75] as const
+    const full = normalizePdfDestination({ kind: 'fit-bounds' })
+    expect(() => pdfDestinationView(full, page, viewport, 20)).toThrow()
+    expect(pdfDestinationView(full, page, viewport, 20, box)).toEqual({ x: .125, y: .25, zoom: 112.5 })
+    expect(pdfFitSurplus(full, 0, { width: 900, height: 1200 }, viewport, 20, box)).toEqual({ x: 175, y: 0 })
+    expect(pdfDestinationView({ kind: 'fit-bounds-width', top: null }, page, viewport, 20, box))
+      .toEqual({ x: .125, y: null, zoom: 200 })
+    expect(pdfDestinationView({ kind: 'fit-bounds-height', left: .25 }, { ...page, rotation: 270 }, viewport, 20, box))
+      .toEqual({ x: .125, y: .75, zoom: 150 })
+    expect(pdfDestinationView({ kind: 'fit-bounds-width', top: .75 }, { ...page, rotation: 90 }, viewport, 20, box))
+      .toEqual({ x: .75, y: .25, zoom: 150 })
+  })
+  it.each([null, {}, { kind: 'fit-bounds-width' }, { kind: 'fit-bounds-height', left: Infinity }, { kind: 'xyz', left: 0, top: Infinity, zoom: null },
     { kind: 'xyz', left: null, top: null, zoom: -1 }, { kind: 'fit-width', top: '2' },
     { kind: 'fit-rectangle', bounds: [1, 0, 0, 1] }, { kind: 'fit-rectangle', bounds: [-Number.MAX_VALUE, 0, Number.MAX_VALUE, 1] }])
   ('rejects malformed destination data %j', value => { expect(() => normalizePdfDestination(value)).toThrow(/destination/) })
@@ -83,4 +96,17 @@ describe('PDF precise page destinations', () => {
       .toEqual({ kind: 'add', id: 'office-outline-new', parentId: null, index: 0, pageId: page.id, title: 'New', expanded: false })
     expect(() => snapshotPdfOutlineChange({ kind: 'update', id: 'original', title: '' }, [page])).toThrow(/title/)
   })
+})
+
+
+it('keeps local button offsets separate from normalized page coordinates', () => {
+  const hosts = new PdfWorkbenchHosts()
+  const host: PdfWorkbenchHost = { current: () => true, focused: () => true, capture: () => () => true, run: () => true }
+  const point: [number, number] = [16, 4]
+  const params = hosts.forHost({ unitId: 'pdf', widgetPoint: point }, host)
+  point[0] = 7
+  expect(params.widgetPoint).toEqual([16, 4])
+  expect(() => hosts.forHost({ unitId: 'pdf', at: point }, host)).toThrow()
+  expect(() => hosts.forHost({ unitId: 'pdf', widgetPoint: [-1, 3] }, host)).toThrow()
+  expect(() => hosts.forHost({ unitId: 'pdf', widgetPoint: [1, .2] }, host)).toThrow()
 })

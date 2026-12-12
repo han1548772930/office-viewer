@@ -50,11 +50,16 @@ export interface DocumentTableContinuationContent {
   blocks: DocumentBlock[]
   source?: Record<string, unknown>
 }
+/** Native preferred widths use twips for dxa and percentage points for pct. */
+type TablePreferredWidth = { type: 'dxa' | 'pct'; value: number } | { type: 'auto' | 'nil' }
 export interface DocumentTableCellStyle extends Record<string, unknown> {
+  preferredWidth?: TablePreferredWidth
   fill?: string
   background?: string
   verticalAlign?: 'top' | 'center' | 'bottom'
   margin?: DocumentTableCellMargin
+  /** Direct overrides in a sparse tcMar. Missing sides follow the table. */
+  marginSides?: DocumentTableBorderSide[]
   borders?: Partial<Record<DocumentTableBorderSide, DocumentTableBorder>>
   /** This project's dropdown editor stores option identity separately from its visible text. */
   selectedDropdownOptionId?: string
@@ -62,6 +67,9 @@ export interface DocumentTableCellStyle extends Record<string, unknown> {
   nativeContinuationContent?: Record<string, DocumentTableContinuationContent>
 }
 export interface DocumentTableStyle extends Record<string, unknown> {
+  preferredWidth?: TablePreferredWidth
+  /** Sparse source grid. Null columns have no native w:w. */
+  nativeGridTwips?: (number | null)[]
   fill?: string
   background?: string
   align?: 'left' | 'center' | 'right'
@@ -71,6 +79,10 @@ export interface DocumentTableStyle extends Record<string, unknown> {
   width?: number
   layout?: 'auto' | 'fixed'
   cellMargin?: DocumentTableCellMargin
+  cellSpacing?: number
+  /** Resolved from native table styles, independent of direct formatting. */
+  inheritedCellSpacing?: number
+  inheritedRowCellSpacing?: number
   borders?: DocumentTableBorders
 }
 export interface DocumentTablePositioning {
@@ -87,7 +99,11 @@ export interface DocumentTableColumnTypeConfig {
 }
 export interface DocumentCell {
   /** Table-command provenance only. The live blocks remain the sole content authority. */
-  mergeOrigin?: { version: 1; columns: number; rows: string[]; cells: Array<{ id: string; blockIds: string[]; inserted?: true }> }
+  mergeOrigin?: { version: 1; columns: number; rows: string[]; cells: Array<{
+    id: string; blockIds: string[]; inserted?: true
+    selectedDropdownOptionId?: string
+    appearance?: Pick<DocumentTableCellStyle, 'fill' | 'background' | 'verticalAlign' | 'margin' | 'marginSides' | 'borders'>
+  }> }
   id: string
   blocks: DocumentBlock[]
   style: DocumentTableCellStyle
@@ -103,6 +119,10 @@ export interface DocumentTableRow {
   height?: number
   heightRule?: 'auto' | 'atLeast' | 'exact'
   allowSplit?: boolean
+  /** Row-level exceptions override individual table defaults. */
+  borderDefaults?: DocumentTableBorders
+  cellSpacing?: number
+  defaultCellSpacing?: number
   style?: Record<string, unknown>
 }
 export interface DocumentTable {

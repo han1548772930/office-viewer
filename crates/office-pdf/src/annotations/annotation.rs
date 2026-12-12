@@ -190,7 +190,7 @@ pub struct PdfAnnotationFrame {
 
 impl PdfAnnotationFrame {
     fn valid(self, kind: PdfAnnotationKind) -> bool {
-        (kind.is_text_markup() || matches!(kind, PdfAnnotationKind::Ink | PdfAnnotationKind::Stamp))
+        (kind.is_text_markup() || matches!(kind, PdfAnnotationKind::Ink | PdfAnnotationKind::Stamp | PdfAnnotationKind::Text))
             && valid_bounds(self.bounds)
             && self.angle.abs() < 360.0
     }
@@ -235,6 +235,8 @@ impl PdfAnnotationFrame {
 pub struct PdfNativeAnnotation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stamp_transformable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_transformable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paint: Option<PdfAnnotationPaint>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -727,13 +729,15 @@ pub(crate) fn read_annotations(
             let parent_ordinal =
                 ref_id(document, annotation, b"IRT").and_then(|id| refs.get(&id).copied());
             output.push(PdfNativeAnnotation {
+                note_transformable: (kind == PdfAnnotationKind::Text && annotation.has(b"AP")
+                    && !stamp_transform::supports_transform(document, annotation)).then_some(false),
                 stamp_transformable: (kind == PdfAnnotationKind::Stamp
                     && stamp::own_preset(document, annotation).is_none()
                     && !stamp_transform::supports_transform(document, annotation))
                     .then_some(false),
                 paint: PdfAnnotationPaint::read(document, annotation, kind)
                     .or_else(|| PdfAnnotationPaint::native_dash(document, annotation, frame, kind)),
-                frame: PdfAnnotationFrame::read(document, annotation, frame, kind),
+                frame: PdfAnnotationFrame::read(document, annotation, frame, kind).filter(|_| parent_ordinal.is_none()),
                 visible: (flags & HIDDEN != 0).then_some(false),
                 locked: (flags & LOCKED != 0).then_some(true),
                 read_only: (flags & (READ_ONLY | LOCKED_CONTENTS) != 0).then_some(true),
@@ -812,7 +816,7 @@ fn annotation_geometry(
         paint.validate(spec.kind)?;
     }
     if !valid_bounds(spec.bounds)
-        || spec.frame.is_some_and(|placement| !placement.valid(spec.kind))
+        || spec.frame.is_some_and(|placement| spec.parent_id.is_some() || !placement.valid(spec.kind))
         || !spec.color.iter().all(|value| (0.0..=1.0).contains(value))
         || !(0.0..=1.0).contains(&spec.opacity)
         || !(0.0..=MAX_LINE_WIDTH).contains(&spec.line_width)
@@ -1702,14 +1706,47 @@ fn plan_page(
         } else {
             None
         };
-        let appearance = if spec.review_state.is_some() {
-            None
-        } else if spec.kind == PdfAnnotationKind::Stamp {
-            let placement = spec.frame.map(|transform| {
+        let placement = if matches!(spec.kind, PdfAnnotationKind::Stamp | PdfAnnotationKind::Text) {
+            spec.frame.map(|transform| {
                 let [l, t, r, b] = transform.bounds;
                 let basis = point_bounds(frame.user([l, t]), frame.user([r, b]));
                 stamp_transform::Placement::new(transform, frame.rotation(), basis, geometry.rect)
-            }).transpose()?;
+            }).transpose()?
+        } else {
+            None
+        };
+        let appearance = if spec.review_state.is_some() {
+            None
+        } else if spec.kind == PdfAnnotationKind::Text && spec.parent_id.is_none() {
+            let imported = spec.replace_ordinal.is_some() && original.has(b"AP")
+                && !original.has(b"OfficeViewerNoteIcon");
+            let same_style = (scalar(document, &original, b"CA").unwrap_or(1.0).clamp(0.0, 1.0) - spec.opacity).abs() <= 1e-8
+                && color(document, &original, spec.kind).iter().zip(spec.color).all(|(a, b)| (a - b).abs() <= 1e-8);
+            if imported && same_style {
+                let active = spec.frame.is_some_and(|p| p.angle != 0.0 || p.flip_x || p.flip_y);
+                stamp_transform::imported(document, &mut original, placement.filter(|_| active), objects, budget)?;
+                None
+            } else if spec.replace_ordinal.is_some() && !original.has(b"AP") && same_style && placement.is_none() {
+                // Preserve viewer-defined note icons during plain moves and text edits.
+                None
+            } else {
+                original.remove(b"OfficeViewerStampSourceAP");
+                original.set("OfficeViewerNoteIcon", true);
+                let rect = placement.map_or(geometry.rect, |p| {
+                    let [w, h] = p.size();
+                    [0.0, 0.0, w, h]
+                });
+                let icon = NativeGeometry {
+                    rect, line_width: geometry.line_width, quads: Vec::new(), strokes: Vec::new(),
+                };
+                let mut normal = appearance(spec, &icon, frame.user_unit, &mut budget.ap_bytes)?;
+                if let Some(placement) = placement {
+                    normal.dict.set("Matrix", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(Object::Real).to_vec());
+                    placement.preset(&mut normal)?;
+                }
+                Some(normal)
+            }
+        } else if spec.kind == PdfAnnotationKind::Stamp {
             if let Some((preset, date)) = &stamp_update {
                 original.remove(b"OfficeViewerStampSourceAP");
                 let [left, bottom, right, top] = geometry.rect;
@@ -2134,6 +2171,35 @@ mod tests {
         let state = resources.get(b"ExtGState").expect("valid annotation fixture").as_dict().expect("valid annotation fixture").get(b"GS0").expect("valid annotation fixture").as_dict().expect("valid annotation fixture");
         assert_eq!(scalar(&reopened, state, b"CA"), Some(0.75));
         assert_eq!(scalar(&reopened, state, b"ca"), Some(0.5));
+    }
+
+    #[test]
+    fn authored_note_appearance_reopens_with_its_frame_and_thread() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let source = pdf_bytes(&mut document);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let mut note = spec("framed-note", PdfAnnotationKind::Text);
+        let placement = PdfAnnotationFrame {
+            bounds: note.bounds, angle: 180.0, flip_x: true, flip_y: false,
+        };
+        note.frame = Some(placement);
+        let mut reply = spec("framed-reply", PdfAnnotationKind::Text);
+        reply.parent_id = Some(note.id.clone());
+        first.annotations.extend([note, reply]);
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        let bytes = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let reopened = Document::load_mem(&bytes).unwrap();
+        let annotations = read_annotations(&reopened, &pages).unwrap();
+        let root = annotations.iter().find(|entry| entry.id == "framed-note").unwrap();
+        let response = annotations.iter().find(|entry| entry.id == "framed-reply").unwrap();
+        assert_eq!(root.frame, Some(placement));
+        assert_eq!(response.parent_ordinal, Some(root.ordinal));
+        assert!(response.frame.is_none());
+        let native = reopened.get_dictionary(native_ids(&reopened, pages[0])[root.ordinal]).unwrap();
+        let normal = native.get(b"AP").unwrap().as_dict().unwrap().get_deref(b"N", &reopened).unwrap().as_stream().unwrap();
+        let matrix = normal.dict.get(b"Matrix").unwrap().as_array().unwrap();
+        assert!(matrix[0].as_float_f64().unwrap() < 0.0);
+        assert!(matrix[3].as_float_f64().unwrap() > 0.0);
     }
 
     #[test]

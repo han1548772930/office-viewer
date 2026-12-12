@@ -122,6 +122,7 @@ import { cloneModel } from '../domain/serialization'
 import { SHEET_TABLE_FILTER_COMMANDS, requireSheetTable, refreshSheetTableFilter, sheetTableColumnIndex,
   type SheetTableFilterTarget, type SheetTableFilterButtonsInput } from '../features/sheet-tables/sheet-table-filter.ts'
 import type { SheetTableCommandContext } from '../features/sheet-tables/sheet-table-create.ts'
+import { SHEET_TABLE_SELECTION_COLUMN_COMMANDS } from '../features/sheet-tables/sheet-table-context-selection.ts'
 import { SHEET_TABLE_COLUMN_COMMANDS, type SheetTableColumnCommandInput } from '../features/sheet-tables/sheet-table-columns.ts'
 import { SHEET_TABLE_ROW_COMMANDS, type SheetTableRowCommandInput } from '../features/sheet-tables/sheet-table-rows.ts'
 import { SHEET_TABLE_CALCULATED_COLUMN_COMMAND } from '../features/sheet-tables/sheet-table-calculated-columns.ts'
@@ -2588,7 +2589,7 @@ class ChartVisualFacade extends ChartStyleFacade<ChartModel> {
   }
   protected assertCanReadSource(chart: ChartModel): void {
     assertChartReadPermission(this.workbook(), chart, this.api.currentUserId)
-    const sourceSheetId = chart.pivotTableId ? this.workbook().pivotTables?.find(pivot => pivot.id === chart.pivotTableId)?.source.subUnitId : chart.source.sheetId ?? chart.sheetId
+    const sourceSheetId = chart.pivotTableId ? this.workbook().pivotTables?.find(pivot => pivot.id === chart.pivotTableId)?.source.subUnitId : chart.ownedPivot?.source.subUnitId ?? chart.source.sheetId ?? chart.sheetId
     if (sourceSheetId) this.api.assertCanViewWorksheet(this.unitId, sourceSheetId)
   }
   private async preparedComputationContext(chart: ChartModel, options: ChartComputationReadOptions): Promise<ChartStatisticsRequestContext> {
@@ -2942,6 +2943,14 @@ export class FSheetTable {
     const field = typeof column === 'string' ? { columnId: column } : { column }
     this.api.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.setColumn, { ...this.target(context), ...field,
       tableFilter: { filterType: 'condition', filterInfo } })
+    return this
+  }
+  insertSelectedColumns(context: SheetTableCommandContext & Pick<SheetTableColumnCommandInput, 'dismantlePartialMerges'> = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_SELECTION_COLUMN_COMMANDS.insert, { ...this.target(context), dismantlePartialMerges: context.dismantlePartialMerges })
+    return this
+  }
+  removeSelectedColumns(context: SheetTableCommandContext & Pick<SheetTableColumnCommandInput, 'dismantlePartialMerges'> = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_SELECTION_COLUMN_COMMANDS.remove, { ...this.target(context), dismantlePartialMerges: context.dismantlePartialMerges })
     return this
   }
   /** Absolute worksheet index; inserts only through the table's row band and its trailing content. */

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { PdfElementSlot } from '../../features/pdf/pdf-element-stack.ts'
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Dropdown, Empty, Form, FormItem, Pagination, Select, Tooltip, theme } from 'antdv-next'
 import { RotateCw, Layers, Eye, EyeOff, Lock, LockOpen, Check, MessageSquarePlus, Pencil, RotateCcw, Trash2, X } from 'lucide-vue-next'
@@ -9,6 +10,7 @@ import { revealPdfPanelItem, usePdfPanelReveal } from './use-pdf-panel-reveal.ts
 
 const props = defineProps<{ annotations: readonly PdfPanelAnnotation[]; selected?: string; pageId: string; scope: 'current' | 'all'; editable: boolean; resolvable: boolean
   interactionOwner?: unknown; revision?: number; interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
+  elementOrder?: (pageId: string) => readonly PdfElementSlot[]; crossLayers?: boolean
   transformDisabled?: boolean; orderDisabled?: boolean; stateDisabled?: boolean; updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; navigationDisabled?: boolean; scopeDisabled?: boolean }>()
 const emit = defineEmits<{ select: [annotation: PdfPanelAnnotation]; edit: [annotation: PdfPanelAnnotation]; remove: [annotation: PdfPanelAnnotation]; reply: [annotation: PdfPanelAnnotation];
   transform: [annotation: PdfPanelAnnotation, value: string]
@@ -20,11 +22,19 @@ const cannotReach = (item: PdfPanelAnnotation) => item.visible === false || item
 type MenuKind = 'order' | 'transform'
 const layerMenu = shallowRef<{ kind: MenuKind; pageId: string; id: string; revision?: number; owner: unknown }>()
 const layerPositions = computed(() => {
-  const pages = new Map<string, Map<string, number>>()
-  for (const item of props.annotations) {
-    const ids = pages.get(item.pageId) ?? new Map<string, number>()
-    ids.set(item.id, ids.size)
-    pages.set(item.pageId, ids)
+  void props.revision
+  const pages = new Map<string, { ids: Map<string, number>; slots: readonly PdfElementSlot[] }>()
+  const grouped = new Map<string, PdfElementSlot[]>()
+  for (const { pageId, id } of props.annotations) {
+    const list = grouped.get(pageId) ?? []
+    list.push({ layer: 'annotation', id })
+    grouped.set(pageId, list)
+  }
+  for (const [pageId, list] of grouped) {
+    const slots = props.elementOrder?.(pageId) ?? list
+    const ids = new Map<string, number>()
+    slots.forEach((slot, index) => { if (slot.layer === 'annotation') ids.set(slot.id, index) })
+    pages.set(pageId, { ids, slots })
   }
   return pages
 })
@@ -42,14 +52,15 @@ function isLayerMenu(item: PdfPanelAnnotation, kind: MenuKind = 'order') {
   return layerMenu.value?.kind === kind && layerMenu.value.id === item.id && layerMenu.value.pageId === item.pageId
 }
 function layerMenuProps(item: PdfPanelAnnotation, kind: MenuKind = 'order') {
-  const entries = layerPositions.value.get(item.pageId), index = entries?.get(item.id)
-  const atFront = index === undefined || index === (entries?.size ?? 0) - 1
-  const atBack = index === undefined || !index
+  const entries = layerPositions.value.get(item.pageId), index = entries?.ids.get(item.id)
+  const slots = entries?.slots ?? []
+  const blocked = (to: number) => index === undefined || index === to || to < 0 || to >= slots.length || !props.crossLayers
+    && slots.slice(Math.min(index, to), Math.max(index, to) + 1).some(slot => slot.layer === 'content')
   const items = kind === 'transform' ? [
     { key: 'rotate-left', label: '向左旋转 90°', disabled: false }, { key: 'rotate-right', label: '向右旋转 90°', disabled: false },
     { key: 'flip-horizontal', label: '水平翻转', disabled: false }, { key: 'flip-vertical', label: '垂直翻转', disabled: false },
-  ] : [{ key: 'front', label: '置于顶层', disabled: atFront }, { key: 'forward', label: '上移一层', disabled: atFront },
-    { key: 'backward', label: '下移一层', disabled: atBack }, { key: 'back', label: '置于底层', disabled: atBack }]
+  ] : [{ key: 'front', label: '置于顶层', disabled: blocked(slots.length - 1) }, { key: 'forward', label: '上移一层', disabled: blocked((index ?? -1) + 1) },
+    { key: 'backward', label: '下移一层', disabled: blocked((index ?? 0) - 1) }, { key: 'back', label: '置于底层', disabled: blocked(0) }]
   const context = layerMenu.value
   return { items, onClick: ({ key }: { key: string | number }) => {
     if (!context || context !== layerMenu.value || !isLayerMenu(item, kind) || !props.editable
@@ -128,16 +139,16 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
           <div v-if="annotation.content">{{ annotation.content }}</div>
         </div>
         <div v-if="editable" class="pdf-annotation-actions">
-          <Dropdown v-if="annotation.kind !== 'text' && !annotation.parentId" :trigger="['click']"
+          <Dropdown v-if="!annotation.parentId" :trigger="['click']"
             :menu="layerMenuProps(annotation, 'transform')" :open="isLayerMenu(annotation, 'transform')"
             @open-change="open => openLayerMenu(annotation, open, 'transform')">
-            <Button type="text" size="small" aria-label="批注旋转与翻转" :disabled="transformDisabled || annotation.stampTransformable === false || annotation.visible === false || annotation.readOnly || annotation.locked">
+            <Button type="text" size="small" aria-label="批注旋转与翻转" :disabled="transformDisabled || annotation.noteTransformable === false || annotation.stampTransformable === false || annotation.visible === false || annotation.readOnly || annotation.locked">
               <template #icon><RotateCw :size="14" /></template>
             </Button>
           </Dropdown>
           <Dropdown :trigger="['click']" :menu="layerMenuProps(annotation)" :open="isLayerMenu(annotation)"
             @open-change="open => openLayerMenu(annotation, open)">
-            <Button type="text" size="small" aria-label="批注层序" :disabled="orderDisabled || annotation.readOnly || annotation.locked || (layerPositions.get(annotation.pageId)?.size ?? 0) < 2">
+            <Button type="text" size="small" aria-label="批注层序" :disabled="orderDisabled || annotation.readOnly || annotation.locked || (layerPositions.get(annotation.pageId)?.slots.length ?? 0) < 2">
               <template #icon><Layers :size="14" /></template>
             </Button>
           </Dropdown>

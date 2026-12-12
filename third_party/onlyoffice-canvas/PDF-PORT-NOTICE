@@ -27,7 +27,13 @@ The original resource is retired and surviving aliases reject the atomic rewrite
 Current sample paths cover 8-bit DeviceGray/RGB/CMYK with supported lossless
 filters and Gray/RGB JPEG. An 8-bit DeviceGray soft mask is rewritten on its own
 pixel grid; both original color and alpha resources must become unreachable.
-Hard masks, premultiplied Matte, indexed/ICC spaces, reused placements and
+The one-bit stencil and explicit Mask writer follows ISO 32000-1 sections
+8.9.6.2–4, including independent grids, row padding, inverted Decode and colour
+key ranges. It shares the adapted region mapping. The upstream drawMaskedImage
+body is empty at the pinned commit. No new dependency is used.
+For an 8-bit soft mask with Matte, the replacement uses the original matte
+components at zero alpha on matching grids (ISO 32000-1, tables 145-146).
+Indexed/ICC spaces, reused placements and
 unverified alternate content remain explicit unsupported cases. No C++ runtime,
 external SDK or UI behavior is imported. Copyright and license above apply.
 

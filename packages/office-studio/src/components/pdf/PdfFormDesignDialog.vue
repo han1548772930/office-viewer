@@ -11,7 +11,10 @@ const id = useId()
 const labels: Record<PdfFormKind, string> = { text: '文本字段', checkbox: '复选框', radio: '单选组', dropdown: '下拉框', list: '列表框' }
 const kind = computed(() => props.draft?.kind)
 const choice = computed(() => kind.value === 'dropdown' || kind.value === 'list')
-const defaults = () => ({ name: '', label: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
+const rotations = [0, 90, 180, 270].map(value => ({ value, label: `${value}°` }))
+const alignments = ['左对齐', '居中', '右对齐'].map((label, value) => ({ label, value }))
+const defaults = () => ({ widgetRotation: undefined as 0 | 90 | 180 | 270 | undefined,
+  quadding: undefined as 0 | 1 | 2 | undefined, name: '', label: '', mappingName: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
   options: '', choices: [] as string[] })
 const fields = ref(defaults())
@@ -56,7 +59,10 @@ function confirm(): void {
     const values = draft.choices.filter(value => options?.some(item => item.value === value))
     defaultValue = { kind: 'choice', values: design.kind === 'list' && draft.multiSelect ? values : values.slice(0, 1) }
   }
+  if (draft.widgetRotation !== undefined) widgets = widgets.map(widget => ({ ...widget, widgetRotation: draft.widgetRotation }))
   emit('submit', { id: design.id, name, label: draft.label.trim() || name, widgets, kind: design.kind,
+    ...(draft.quadding !== undefined && (design.kind === 'text' || choice.value) ? { quadding: draft.quadding } : {}),
+    ...(draft.mappingName.trim() ? { mappingName: draft.mappingName.trim() } : {}),
     required: draft.required, noExport: draft.noExport, readOnly: draft.readOnly, defaultValue,
     ...(design.kind === 'text' ? { multiline: draft.multiline, comb: draft.comb, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
     ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff } : {}),
@@ -71,7 +77,16 @@ function confirm(): void {
     destroy-on-hidden @cancel="emit('close')">
     <Form v-if="draft" layout="vertical" :model="fields" :disabled="busy" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="字段名" required><Input v-model:value="fields.name" aria-label="字段名" :maxlength="1024" /></FormItem>
+      <FormItem label="导出映射名"><Input v-model:value="fields.mappingName" aria-label="导出映射名" :maxlength="1024" :placeholder="fields.name" /></FormItem>
       <FormItem label="显示名称"><Input v-model:value="fields.label" aria-label="显示名称" :maxlength="1024" /></FormItem>
+      <Space wrap>
+        <FormItem label="控件逆时针旋转" :html-for="`${id}-rotation`">
+          <Select :id="`${id}-rotation`" v-model:value="fields.widgetRotation" :options="rotations" placeholder="随放置页面" allow-clear :virtual="false" />
+        </FormItem>
+        <FormItem v-if="kind === 'text' || choice" label="文本对齐" :html-for="`${id}-alignment`">
+          <Select :id="`${id}-alignment`" v-model:value="fields.quadding" :options="alignments" placeholder="继承表单" allow-clear :virtual="false" />
+        </FormItem>
+      </Space>
       <Space wrap>
         <FormItem><Checkbox v-model:checked="fields.required">必填</Checkbox></FormItem>
         <FormItem><Checkbox v-model:checked="fields.readOnly">只读</Checkbox></FormItem>

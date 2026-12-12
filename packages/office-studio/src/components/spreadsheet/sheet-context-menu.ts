@@ -1,3 +1,4 @@
+import { sheetTableContextSelection } from '../../features/sheet-tables/sheet-table-context-selection.ts'
 import { SHEET_HYPERLINK_OPERATIONS, type SheetHyperlinkRequest } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import type { GridHit, GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { mergeSheetAxisIntervals } from '../../domain/sheet-axis-structure.ts'
@@ -265,30 +266,33 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
       { id: 'remove-sparkline-group', label: '删除整组迷你图', commandId: 'sheet.command.remove-sparkline', disabled: !options.sparkline.canDeleteGroup,
         params: { sheetId: options.sheetId, ranges: options.sparkline.ranges, expectedRevision: options.sparkline.expectedRevision, isSingle: false } },
     ] }] : []
-  const table = options.table, selectedTableRange = options.selectedRanges?.[0]
-  const tableActions: SheetContextMenuItem[] = hit.kind === 'cell' && table && selectedTableRange ? [
-    { id: 'sheet.table.context-insert_menu-id', label: '插入表格', commandId: '', icon: 'InsertDoubleIcon', children: [
-      { id: 'table-row-before', label: '在上方插入表格行', commandId: SHEET_TABLE_ROW_COMMANDS.insertSelection, params: table.target,
-        disabled: !table.canEditRows || selectedTableRange.startRow < table.firstDataRow || selectedTableRange.endRow > table.lastDataRow },
-      { id: 'table-row-after', label: '在下方插入表格行', commandId: SHEET_TABLE_ROW_COMMANDS.insert,
-        params: { ...table.target, index: selectedTableRange.endRow + 1, count: selectedTableRange.endRow - selectedTableRange.startRow + 1 },
-        disabled: !table.canEditRows || selectedTableRange.startRow < table.firstDataRow || selectedTableRange.endRow > table.lastDataRow },
-      { id: 'table-column-left', label: '在左侧插入表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.insert,
-        params: { ...table.target, index: selectedTableRange.startColumn, count: selectedTableRange.endColumn - selectedTableRange.startColumn + 1 }, disabled: !table.canEditColumns },
-      { id: 'table-column-right', label: '在右侧插入表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.insert,
-        params: { ...table.target, index: selectedTableRange.endColumn + 1, count: selectedTableRange.endColumn - selectedTableRange.startColumn + 1 }, disabled: !table.canEditColumns },
-    ] },
-    { id: 'sheet.table.context-remove_menu-id', label: '删除表格', commandId: '', icon: 'ReduceDoubleIcon', children: [
-      { id: 'table-remove-rows', label: '删除表格数据行', commandId: SHEET_TABLE_ROW_COMMANDS.removeSelection, params: table.target,
-        disabled: !table.canEditRows || selectedTableRange.startRow < table.firstDataRow || selectedTableRange.endRow > table.lastDataRow
-          || table.endRow - table.startRow + 1 <= selectedTableRange.endRow - selectedTableRange.startRow + 1 },
-      { id: 'table-remove-columns', label: '删除表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.remove,
-        params: { ...table.target, index: selectedTableRange.startColumn, count: selectedTableRange.endColumn - selectedTableRange.startColumn + 1 },
-        disabled: !table.canEditColumns || table.endCol - table.startCol <= selectedTableRange.endColumn - selectedTableRange.startColumn },
-    ] },
+  const table = options.table, selectedTableRange = table && sheetTableContextSelection(table, options.selectedRanges ?? [])
+  const tableActions: SheetContextMenuItem[] = []
+  if (hit.kind === 'cell' && table && selectedTableRange && selectedTableRange.startRow <= hit.row && hit.row <= selectedTableRange.endRow
+    && selectedTableRange.startColumn <= hit.column && hit.column <= selectedTableRange.endColumn) {
+    const { rows, columns } = selectedTableRange
+    const canTargetRows = rows.index >= table.firstDataRow && selectedTableRange.endRow <= table.lastDataRow
+    const insert: SheetContextMenuItem[] = [], remove: SheetContextMenuItem[] = []
+    if (canTargetRows) {
+      insert.push({ id: 'table-row-before', label: '插入表格行', commandId: SHEET_TABLE_ROW_COMMANDS.insertSelection, params: table.target, disabled: !table.canEditRows })
+      remove.push({ id: 'table-remove-rows', label: '删除表格行', commandId: SHEET_TABLE_ROW_COMMANDS.removeSelection, params: table.target,
+        disabled: !table.canEditRows || table.endRow - table.startRow + 1 <= rows.count })
+    }
+    insert.push({ id: 'table-column-left', label: '插入表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.insert,
+      params: { ...table.target, ...columns }, disabled: !table.canEditColumns })
+    remove.push({ id: 'table-remove-columns', label: '删除表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.remove,
+      params: { ...table.target, ...columns }, disabled: !table.canEditColumns || table.endCol - table.startCol + 1 <= columns.count })
+    if (canTargetRows) insert.push({ id: 'table-row-after', label: '在下方插入表格行', commandId: SHEET_TABLE_ROW_COMMANDS.insert,
+      params: { ...table.target, index: selectedTableRange.endRow + 1, count: rows.count }, disabled: !table.canEditRows, separatorBefore: true })
+    insert.push({ id: 'table-column-right', label: '在右侧插入表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.insert,
+      params: { ...table.target, index: selectedTableRange.endColumn + 1, count: columns.count }, disabled: !table.canEditColumns, separatorBefore: !canTargetRows })
+    tableActions.push(
+      { id: 'sheet.table.context-insert_menu-id', label: '表格插入', commandId: '', icon: 'InsertDoubleIcon', children: insert },
+      { id: 'sheet.table.context-remove_menu-id', label: '表格删除', commandId: '', icon: 'ReduceDoubleIcon', children: remove },
     { id: 'table-append-rows', label: '在表末追加数据行', commandId: SHEET_TABLE_ROW_COMMANDS.append, params: table.target, disabled: !table.canEditRows },
     { id: 'table-calculated-column', label: '表格设置', commandId: OPEN_SHEET_TABLE_SETTINGS_OPERATION, params: table.target, disabled: !table.canEdit },
-  ] : []
+    )
+  }
 
   if (hit.kind === 'row') return [
     ...clipboard,

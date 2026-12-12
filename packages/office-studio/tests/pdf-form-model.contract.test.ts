@@ -65,6 +65,20 @@ describe('native PDF form model', () => {
     expect(() => nativePdfFormDesign({ fields: [{ ...spec, defaultValue: { kind: 'text', text: '𠮷A' } }] }, pages)).toThrow()
   })
 
+  it('keeps explicit zero widget rotation distinct from the placement basis and inherited alignment', () => {
+    const widget = { pageId: 'first', bounds: [.1, .2, .5, .8] as const }
+    const spec = { id: 'address', name: 'Address', kind: 'text' as const, widgets: [widget] }
+    const rotated = pages.map(page => ({ ...page, rotation: 90 as const }))
+    const field = nativePdfFormDesign({ fields: [{ ...spec, widgets: [{ ...widget, widgetRotation: 0 }], quadding: 0 }] }, rotated).fields[0]!
+    expect(field.quadding).toBe(0)
+    expect(field.widgets[0]).toMatchObject({ basisRotation: 90, widgetRotation: 0, bounds: widget.bounds })
+    const inherited = nativePdfFormDesign({ fields: [spec] }, rotated).fields[0]!
+    expect(inherited).not.toHaveProperty('quadding')
+    expect(inherited.widgets[0]).not.toHaveProperty('widgetRotation')
+    expect(() => nativePdfFormDesign({ fields: [{ ...spec, kind: 'checkbox', quadding: 1 }] }, rotated)).toThrow()
+    expect(() => nativePdfFormDesign({ fields: [{ ...spec, widgets: [{ ...widget, widgetRotation: 45 as 90 }] }] }, rotated)).toThrow()
+  })
+
   it('copies design geometry and options and rejects combinations the native writer cannot preserve', () => {
     const bounds: [number, number, number, number] = [.1, .2, .5, .8]
     const options = [{ label: 'One', value: '1' }]

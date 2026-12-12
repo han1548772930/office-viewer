@@ -3038,6 +3038,11 @@ test('PDF form design saves a character-comb field and validates its filled valu
   await dragPageRegion(page, paper, [.25, .55], [.64, .64])
   const dialog = page.getByRole('dialog', { name: '添加文本字段' })
   await dialog.getByRole('textbox', { name: '字段名' }).fill('Postal code')
+  await dialog.getByRole('textbox', { name: '导出映射名' }).fill('address.zip')
+  await dialog.getByRole('combobox', { name: '控件逆时针旋转' }).click()
+  await page.getByRole('option', { name: '180°', exact: true }).click()
+  await dialog.getByRole('combobox', { name: '文本对齐' }).click()
+  await page.getByRole('option', { name: '右对齐', exact: true }).click()
   await dialog.getByRole('checkbox', { name: '按字符分格' }).check()
   await dialog.getByRole('button', { name: '创建字段' }).click()
   await expect(dialog.getByRole('alert')).toContainText('需要设置最大字符数')
@@ -3054,8 +3059,9 @@ test('PDF form design saves a character-comb field and validates its filled valu
   await saveAndReopenPdf(page, viewport)
   await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => {
     const value = officeAPI.getActivePdf()!.getFormFields().find(field => field.name === 'Postal code')
-    return value && { maxLength: value.maxLength, comb: value.comb, value: value.value }
-  })).toEqual({ maxLength: 5, comb: true, value: { kind: 'text', text: '45678' } })
+    return value && { maxLength: value.maxLength, comb: value.comb, value: value.value,
+      widgetRotation: value.widgetRotation, quadding: value.quadding, mappingName: value.mappingName }
+  })).toEqual({ maxLength: 5, comb: true, widgetRotation: 180, quadding: 2, mappingName: 'address.zip', value: { kind: 'text', text: '45678' } })
 })
 
 test('PDF format downloads honor page scope, image dimensions and copy permission', async ({ page }, testInfo) => {
@@ -3550,18 +3556,23 @@ test('PDF redaction retains page range marks and the original document when nati
   await expect(marks.getByRole('button', { name: '移除标记' })).toHaveCount(0)
 })
 
-for (const inForm of [false, true]) for (const softMask of [false, true]) {
-test(`PDF partial ${softMask ? 'soft-masked' : 'opaque'} image redaction ${inForm ? 'inside a transformed Form' : 'on the page'} preserves surrounding samples, history and native reopening`, async ({ page }) => {
+for (const inForm of [false, true]) for (const masking of ['opaque', 'soft', 'explicit', 'colour-key', 'matte'] as const) {
+test(`PDF partial ${masking} image redaction ${inForm ? 'inside a transformed Form' : 'on the page'} preserves surrounding samples, history and native reopening`, async ({ page }) => {
   const image = 'FF0000'.repeat(100) + '>'
   const content = inForm ? '/Frame Do' : 'q 160 0 0 160 20 20 cm /Photo Do Q'
-  const binding = inForm ? `/Frame ${softMask ? 7 : 6} 0 R` : '/Photo 5 0 R'
+  const soft = masking === 'soft' || masking === 'matte', explicit = masking === 'explicit'
+  const side = masking === 'matte' ? 10 : 5
+  const maskData = (explicit ? '00'.repeat(side) : 'FF'.repeat(side * side)) + '>'
+  const maskDictionary = explicit ? '/ImageMask true' : `/ColorSpace /DeviceGray /BitsPerComponent 8${masking === 'matte' ? ' /Matte [1 1 1]' : ''}`
+  const maskEntry = soft ? '/SMask 6 0 R ' : explicit ? '/Mask 6 0 R ' : masking === 'colour-key' ? '/Mask [0 0 255 255 0 0] ' : ''
+  const binding = inForm ? `/Frame ${soft || explicit ? 7 : 6} 0 R` : '/Photo 5 0 R'
   await openSource(page, encodedPdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>',
     `<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << ${binding} >> >> >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    `<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 ${softMask ? '/SMask 6 0 R ' : ''}/Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
-    ...(softMask ? [`<< /Type /XObject /Subtype /Image /Width 5 /Height 5 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 51 >>\nstream\n${'FF'.repeat(25)}>\nendstream`] : []),
+    `<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 ${maskEntry}/Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
+    ...(soft || explicit ? [`<< /Type /XObject /Subtype /Image /Width ${side} /Height ${side} ${maskDictionary} /Filter /ASCIIHexDecode /Length ${maskData.length} >>\nstream\n${maskData}\nendstream`] : []),
     ...(inForm ? ['<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 1 1] /Matrix [160 0 0 160 20 20] /Resources << /XObject << /Photo 5 0 R >> >> /Length 9 >>\nstream\n/Photo Do\nendstream'] : []),
   ]))
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
@@ -4145,4 +4156,91 @@ test('annotation raster preview uses annotate permission and never persists tran
   expect(result).toMatchObject({ changed: true, denied: true, hidden: true, unchanged: true, undone: true, count: 0 })
   expect(result.saved.left).toBeCloseTo(result.before.left)
   expect(result.saved.rotation).toBeCloseTo(result.before.rotation)
+})
+
+
+test('a note can rotate from the panel and a reply stays attached after native reopen', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    target.addAnnotation({ kind: 'text', bounds: [.3, .3, .4, .35], content: 'Parent' }, { id: 'root-note' })
+    target.addAnnotation({ kind: 'text', bounds: [.3, .3, .4, .35], content: 'Child', parentId: 'root-note' }, { id: 'child-note' })
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: pdf.getId(), value: 'open' })
+  })
+  await page.locator('[data-pdf-annotation-id="root-note"]').getByRole('button', { name: '批注旋转与翻转' }).click()
+  await page.getByRole('menuitem', { name: '向右旋转 90°' }).click()
+  await saveAndReopenPdf(page, viewport)
+  const annotations = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getAnnotations())
+  expect(annotations.find(a => a.id === 'root-note')).toMatchObject({ frame: { angle: 90 }, content: 'Parent' })
+  expect(annotations.find(a => a.id === 'child-note')).toMatchObject({ parentId: 'root-note', content: 'Child' })
+})
+
+
+test('annotation panel reorders across page objects, native reopen retains order and hiding leaves content visible', async ({ page }) => {
+  await page.goto('/')
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const target = officeAPI.createPdf({ width: 320, height: 480 }).getPageByIndex(0)!
+    target.insertTextBox({ id: 'stack-text', text: 'Stack order', left: 32, top: 65, width: 130, height: 30 })
+    target.insertAnnotation({ id: 'stack-highlight', annotationType: 'highlight', left: 32, top: 65, width: 180, height: 30,
+      markup: { color: '#ff0000', opacity: .75 } })
+  })
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  await expect(viewport.locator(activePaperSelector)).toHaveAttribute('aria-busy', 'false')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: officeAPI.getActivePdf()!.getId(), value: 'open' })
+  })
+  const order = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getElementOrder().map(slot => slot.layer))
+  expect(await order()).toEqual(['content', 'annotation'])
+  await page.locator('[data-pdf-annotation-id="stack-highlight"]').getByRole('button', { name: '批注层序' }).click()
+  await page.getByRole('menuitem', { name: '下移一层', exact: true }).click()
+  await expect.poll(order).toEqual(['annotation', 'content'])
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())
+  expect(await order()).toEqual(['content', 'annotation'])
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())
+  await saveAndReopenPdf(page, viewport)
+  expect(await order()).toEqual(['annotation', 'content'])
+  const rendered = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const shown = await target.render({ dpi: 72 }), hidden = await target.render({ dpi: 72, includeAnnotations: false })
+    const removed = target.removeAnnotation(target.getAnnotations()[0]!.id)
+    const layers = target.getElementOrder().map(slot => slot.layer)
+    const after = await target.render({ dpi: 72 })
+    return { removed, layers, different: shown.pixels.some((v, i) => v !== hidden.pixels[i]),
+      textVisible: hidden.pixels.some(v => v < 128), same: after.pixels.every((v, i) => v === hidden.pixels[i]), undone: pdf.undo() }
+  })
+  expect(rendered).toEqual({ removed: true, layers: ['content'], different: true, textVisible: true, same: true, undone: true })
+  expect(await order()).toEqual(['annotation', 'content'])
+})
+
+
+test('PDF painted destinations measure visible content independently of annotation appearance and retain the native link', async ({ page }) => {
+  await page.goto('/')
+  const measured = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 600 }), target = pdf.getPageByIndex(0)!
+    const empty = await target.getPaintedBounds()
+    target.insertTextBox({ text: 'Fit to ink', left: 100, top: 180, width: 130, height: 50 })
+    const before = await target.getPaintedBounds()
+    target.insertAnnotation({ annotationType: 'highlight', left: 10, top: 20, width: 100, height: 30 })
+    const id = pdf.getPages()[0]!.id
+    pdf.addLink(id, { x: .04, y: .04, width: .1, height: .08 }, { kind: 'page', pageId: id, destination: { kind: 'fit-bounds' } })
+    return { empty, before, after: await target.getPaintedBounds() }
+  })
+  expect(measured.empty).toBeNull()
+  expect(measured.before).toEqual(measured.after)
+  expect(measured.before![0]).toBeGreaterThan(.2)
+  expect(measured.before![1]).toBeGreaterThan(.25)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport')
+  await saveAndReopenPdf(page, viewport)
+  const paper = viewport.locator(activePaperSelector)
+  const initial = (await paper.boundingBox())!.width
+  const destination = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, id = pdf.getPages()[0]!.id
+    const target = pdf.getLinks(id)[0]!.target
+    if (target.kind !== 'page') throw new Error('Expected local link')
+    studio.executeCommandSync('pdf.ui.go-to-page', { unitId: pdf.getId(), pageId: id, destination: target.destination })
+    return target.destination
+  })
+  expect(destination).toEqual({ kind: 'fit-bounds' })
+  await expect.poll(async () => (await paper.boundingBox())!.width).toBeGreaterThan(initial)
 })

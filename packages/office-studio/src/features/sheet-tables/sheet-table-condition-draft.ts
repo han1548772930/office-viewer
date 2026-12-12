@@ -86,3 +86,25 @@ export function tableNumberInput(text: string): { invalid: boolean; value?: stri
   const number = Number(text)
   return Number.isFinite(number) ? { invalid: false, value: String(number) } : { invalid: true }
 }
+
+
+/** The header menu exposes a subset of the conditions supported by the table model. */
+export const tableHeaderComparisons = {
+  string: ['equal', 'notEqual', 'contains', 'notContains', 'startsWith', 'endsWith'],
+  number: ['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween', 'above', 'below'],
+  date: ['equal', 'notEqual', 'after', 'afterOrEqual', 'before', 'beforeOrEqual', 'between', 'notBetween', 'today', 'yesterday', 'tomorrow',
+    'thisWeek', 'lastWeek', 'nextWeek', 'thisMonth', 'lastMonth', 'nextMonth', 'thisYear', 'lastYear', 'nextYear', 'quarter', 'month'],
+} as const
+
+export function tableHeaderConditionPath(draft: SheetTableConditionDraft): [string, string] | undefined {
+  const compare = tableConditionComparison(draft.compare)
+  if (draft.type !== 'logic' && tableHeaderComparisons[draft.type].some(item => item === compare)) return [draft.type, compare]
+}
+
+export function selectTableHeaderCondition(path: unknown, now = new Date()): SheetTableConditionDraft | undefined {
+  if (!Array.isArray(path) || path.length !== 2) return
+  const [type, compare] = path
+  if (type !== 'string' && type !== 'number' && type !== 'date') return
+  if (!tableHeaderComparisons[type].some(item => item === compare)) return
+  return changeTableConditionComparison({ ...sheetTableConditionDraft(), type, compare: '' }, compare, now)
+}

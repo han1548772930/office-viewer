@@ -52,6 +52,8 @@ export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parent
   readonly readOnly?: boolean
   /** False for a foreign stamp without a usable appearance. Never persisted in edits. */
   readonly stampTransformable?: false
+  /** False for a note with an unsupported embedded appearance. */
+  readonly noteTransformable?: false
   readonly id: string
   readonly parentId?: string
   readonly reviewState?: PdfAnnotationInput['reviewState']
@@ -158,7 +160,7 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     || paint.color !== undefined && !tuple(paint.color, 3) || typeof paint.inheritOpacity !== 'boolean')) {
     throw new TypeError('Invalid PDF annotation stroke.')
   }
-  if (frame !== undefined && (!frame || kind === 'text' || !tuple(frame.bounds, 4)
+  if (frame !== undefined && (!frame || input.parentId !== undefined || !tuple(frame.bounds, 4)
     || frame.bounds[0] >= frame.bounds[2] || frame.bounds[1] >= frame.bounds[3] || !Number.isFinite(frame.angle)
     || Math.abs(frame.angle) >= 360 || typeof frame.flipX !== 'boolean' || typeof frame.flipY !== 'boolean')) {
     throw new TypeError('Invalid PDF annotation frame.')
@@ -230,8 +232,8 @@ export function annotationCost(annotation: PdfAnnotation): { points: number; tex
   }
 }
 
-function validateStampEnvelope(page: PdfPage, item: PdfAuthoredAnnotation): void {
-  if (item.kind !== 'stamp' || !item.frame) return
+function validateIconEnvelope(page: PdfPage, item: PdfAuthoredAnnotation): void {
+  if (item.kind !== 'stamp' && item.kind !== 'text' || !item.frame) return
   const [width, height] = item.rotation % 180 ? [page.height, page.width] : [page.width, page.height]
   const [l, t, r, b] = item.frame.bounds, radians = item.frame.angle * Math.PI / 180
   const cos = Math.abs(Math.cos(radians)), sin = Math.abs(Math.sin(radians))
@@ -239,7 +241,7 @@ function validateStampEnvelope(page: PdfPage, item: PdfAuthoredAnnotation): void
   const dy = (b - t) * cos + (r - l) * sin * width / height
   const expected = [l + r - dx, t + b - dy, l + r + dx, t + b + dy]
   if (expected.some((value, index) => !Number.isFinite(value) || Math.abs(value / 2 - item.bounds[index]!) > 1e-7)) {
-    throw new RangeError('Inconsistent PDF stamp frame and bounds.')
+    throw new RangeError('Inconsistent PDF annotation frame and bounds.')
   }
 }
 
@@ -254,7 +256,7 @@ export function validateAnnotationEdits(pages: readonly PdfPage[]): void {
     }
     if (count > MAX_PAGE_ANNOTATION_EDITS || edits > MAX_PDF_ANNOTATION_EDITS) throw new RangeError('PDF annotation edit limit exceeded.')
     for (const annotation of page.annotations ?? []) {
-      validateStampEnvelope(page, annotation)
+      validateIconEnvelope(page, annotation)
       const cost = annotationCost(annotation)
       points += cost.points
       text += cost.text
@@ -282,7 +284,8 @@ export function visibleAnnotations(page: PdfPage, native: readonly NativePdfAnno
     } else {
       const original = annotations.get(annotation.id)
       const current = rotateAnnotation(annotation, page.rotation)
-      annotations.set(annotation.id, original?.stampTransformable === false && original.stampName === current.stampName
+      annotations.set(annotation.id, original?.noteTransformable === false ? { ...current, noteTransformable: false }
+        : original?.stampTransformable === false && original.stampName === current.stampName
         ? { ...current, stampTransformable: false } : current)
     }
   }

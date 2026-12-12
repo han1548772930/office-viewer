@@ -46,5 +46,5 @@ export function usePdfHandTool(enabled: () => boolean, page: () => object | unde
 
   watch([enabled, page, () => owner?.()], reset, { flush: 'sync' })
   onScopeDispose(reset)
-  return { grabbing, down, move, end, leave }
+  return { grabbing, down, move, end, leave, reset }
 }

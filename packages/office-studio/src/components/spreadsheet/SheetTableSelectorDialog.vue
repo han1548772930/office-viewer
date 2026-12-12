@@ -5,10 +5,12 @@ import { sheetSingleRangeLocales } from '../../i18n/sheets/locales/single-range.
 import { Grid2X2 } from 'lucide-vue-next'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme.ts'
+import { sheetTableControlHost } from './use-sheet-table-workbench.ts'
 import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 
 const props = defineProps<{ open: boolean; locale: string; auxiliary: boolean; draft: string; validation: string; error: string; canSubmit: boolean; picking: boolean; submit(range: string): boolean }>()
 const emit = defineEmits<{ cancel: []; closed: []; 'update:draft': [value: string]; 'begin-pick': []; 'stop-pick': []; auxiliary: [] }>()
+const host = inject(sheetTableControlHost, undefined)
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const style = useRibbonTheme(), composing = ref(false)
 const { renderDialog, startDrag, resetDrag } = useSheetDialogDrag(() => props.open && props.canSubmit && !composing.value)
@@ -27,7 +29,7 @@ function endComposition(): void { composing.value = false; beginPick() }
     :keyboard="!composing && !auxiliary" :style="style" :mask="false" :scroll-lock="false"
     :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }"
     :focusable="{ trap: false, focusTriggerAfterClose: false }" :modal-render="renderDialog" @cancel="cancel">
-    <template #title><span class="sheet-table-selector-title" @pointerdown="startDrag">{{ t('sheet.table.create', '创建表格') }}</span></template>
+    <template #title><span class="sheet-table-selector-title" @pointerdown="startDrag">{{ host?.resizing() ? t('sheet.table.selectRange', '选择表格范围') : t('sheet.table.create', '创建表格') }}</span></template>
     <Form layout="vertical" class="sheet-table-selector" @submit.prevent="confirm">
       <FormItem :label="t('sheet.table.range', '表格范围')" name="range">
         <Input :value="draft" :auto-focus="true" :disabled="!canSubmit || auxiliary" :aria-label="t('sheet.table.range', '表格范围')"

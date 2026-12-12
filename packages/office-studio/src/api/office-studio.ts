@@ -241,6 +241,7 @@ import { SHEET_TABLE_COMMANDS } from '../features/sheet-tables/sheet-table-creat
 import { registerSheetTableFilterCommands } from './sheet-table-filter-commands.ts'
 import { SHEET_TABLE_FILTER_COMMANDS, refreshSheetTableFilter } from '../features/sheet-tables/sheet-table-filter.ts'
 import { registerSheetTableColumnCommands } from './sheet-table-column-commands.ts'
+import { SHEET_TABLE_SELECTION_COLUMN_COMMANDS } from '../features/sheet-tables/sheet-table-context-selection.ts'
 import { SHEET_TABLE_COLUMN_COMMANDS } from '../features/sheet-tables/sheet-table-columns.ts'
 import { registerSheetTableRowCommands } from './sheet-table-row-commands.ts'
 import { registerSheetTableConfigCommands } from './sheet-table-config-commands.ts'
@@ -423,6 +424,8 @@ export interface OfficeStudioOptions {
     readonly thumbnailWorkerURL?: string | URL | Worker
     /** Use the mobile page drawer and touch selection instead of the desktop rail. */
     readonly mobilePagePanel?: boolean
+    /** Opt into mobile PDF canvas gestures independently of the page drawer. */
+    readonly mobileNavigation?: boolean
   }
   pdfImageResolver?: PdfImageResolver
   pdfOcrFactory?: PdfOcrServiceFactory
@@ -522,6 +525,10 @@ export class OfficeStudio {
   private readonly instanceThumbnailWorker?: string | Worker
   get pdfThumbnailWorkerURL(): string | Worker | undefined {
     return this.authority === this ? this.instanceThumbnailWorker : this.authority.pdfThumbnailWorkerURL
+  }
+  private readonly instanceMobileNavigation: boolean
+  get pdfMobileNavigation(): boolean {
+    return this.authority === this ? this.instanceMobileNavigation : this.authority.pdfMobileNavigation
   }
   private readonly instanceMobilePagePanel: boolean
   get pdfMobilePagePanel(): boolean {
@@ -635,6 +642,9 @@ export class OfficeStudio {
     const mobilePagePanel = options.pdfEditor?.mobilePagePanel
     if (mobilePagePanel !== undefined && typeof mobilePagePanel !== 'boolean') throw new TypeError('Invalid PDF page panel configuration.')
     this.instanceMobilePagePanel = mobilePagePanel ?? false
+    const mobileNavigation = options.pdfEditor?.mobileNavigation
+    if (mobileNavigation !== undefined && typeof mobileNavigation !== 'boolean') throw new TypeError('Invalid PDF mobile navigation configuration.')
+    this.instanceMobileNavigation = mobileNavigation ?? false
     const thumbnailWorker = options.pdfEditor?.thumbnailWorkerURL
     if (typeof thumbnailWorker === 'string' || thumbnailWorker instanceof URL) {
       if (!String(thumbnailWorker).trim()) throw new TypeError('Invalid PDF thumbnail worker URL.')
@@ -5459,6 +5469,7 @@ export class OfficeStudio {
     const tableCommand = xmlImportCommand || textImportCommand || solverCommand || goalSeekCommand || styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
+      || Object.values(SHEET_TABLE_SELECTION_COLUMN_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND
       || Object.values(SHEET_TABLE_THEME_COMMANDS).some(id => id === commandId)
       || commandId === SHEET_TABLE_CONVERT_COMMAND
@@ -5479,7 +5490,8 @@ export class OfficeStudio {
     const source = this.getWorkbookModel(unitId), revision = this.getWorkbookRevision(unitId), userId = this.currentUserId
     const outputPermissionGeneration = printCommand && source ? this.getWorkbookOutputPermissionGeneration(unitId) : undefined
     const protectionPermissionGeneration = protectionCommand && source ? this.getWorkbookProtectionPermissionGeneration(unitId) : undefined
-    const tableSelectionCommand = commandId === SHEET_TABLE_ROW_COMMANDS.insertSelection || commandId === SHEET_TABLE_ROW_COMMANDS.removeSelection
+    const tableSelectionCommand = Object.values(SHEET_TABLE_SELECTION_COLUMN_COMMANDS).some(id => id === commandId)
+      || commandId === SHEET_TABLE_ROW_COMMANDS.insertSelection || commandId === SHEET_TABLE_ROW_COMMANDS.removeSelection
       || commandId === SHEET_TABLE_CONVERT_COMMAND
       || commandId === SHEET_TABLE_DESIGN_COMMAND
     const tableSelectionInput = (tableSelectionCommand || inputCommand) && params && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : undefined

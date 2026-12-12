@@ -6,6 +6,8 @@ import { bindWorkbookCommandGuard, workbookCommandParamsSignature } from '../../
 import type { SheetRangeThemeStyle, SheetTableModel, WorkbookModel } from '../../domain/model.ts'
 import { SHEET_TABLE_CONFIG_COMMAND, DELETE_SHEET_TABLE_COMMAND, type SheetTableConfigInput, type SheetTableConfigPublication } from '../../features/sheet-tables/sheet-table-config.ts'
 import { SHEET_TABLE_THEME_COMMANDS } from '../../features/sheet-tables/sheet-table-theme.ts'
+import { sheetTableDataRows } from '../../features/sheet-tables/sheet-table-filter.ts'
+import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 import SheetTableThemeFields from './SheetTableThemeFields.vue'
 import SheetTableDesignFields from './SheetTableDesignFields.vue'
 import SheetTableRowDialog from './SheetTableRowDialog.vue'
@@ -17,12 +19,19 @@ import { resolveVisibleSheetSelection } from '../../features/sheet-workbench/she
 
 type Mode = 'rename' | 'range' | 'theme' | 'settings' | 'delete'
 const props = defineProps<{ studio: OfficeStudio; unitId: string; sheetId: string; table: SheetTableModel; revision: number; column: number;
-  hostOpen: boolean; disabled: boolean; blocked: boolean; assertCurrent(revision?: number): void }>()
-const emit = defineEmits<{ changed: [publication: SheetTableConfigPublication]; completed: []; error: [message: string] }>()
+  standaloneAction?: Mode; hostOpen: boolean; disabled: boolean; blocked: boolean; assertCurrent(revision?: number): void }>()
+const emit = defineEmits<{ changed: [publication: SheetTableConfigPublication]; completed: []; calculated: [table: SheetTableModel, revision: number]; closed: []; error: [message: string] }>()
 const mode = ref<Mode>(), error = ref(''), composing = ref(false), name = ref(''), address = ref(''), theme = ref('')
 const themeDefinition = ref<SheetRangeThemeStyle>(), removeTheme = ref(false)
 const showHeader = ref(true), showFilter = ref(true), columnButtons = ref<Record<string, boolean>>({})
 const editCalculated = ref(false), columnId = ref(''), formula = ref(''), array = ref(false), input = ref<InputRef>()
+const savingFormula = ref(false), formulaResult = ref<boolean>()
+const savedColumn = computed(() => props.table.columns.find(column => column.id === columnId.value))
+const dataCount = computed(() => {
+  const rows = sheetTableDataRows(props.table)
+  return Math.max(0, rows.endRow - rows.startRow + 1)
+})
+watch([columnId, formula, array], () => { formulaResult.value = undefined }, { flush: 'sync' })
 const design = ref<SheetTableDesignChanges>({})
 const { pending: designPending, execute: executeDesign, confirm: confirmDesign, cancel: cancelDesign } = useSheetTableDesignConfirmation(message => { error.value = message })
 const owner = shallowRef<{ model: WorkbookModel; studio: OfficeStudio; unitId: string; sheetId: string; tableId: string; revision: number; history: number;
@@ -30,7 +39,9 @@ const owner = shallowRef<{ model: WorkbookModel; studio: OfficeStudio; unitId: s
 let generation = 0, stopped = false
 const titles: Record<Mode, string> = { rename: '重命名表格', range: '调整表格范围', theme: '表格样式', settings: '表格设置', delete: '删除表格定义' }
 const title = computed(() => mode.value ? titles[mode.value] : '')
-const controlsDisabled = computed(() => !props.hostOpen || props.disabled || props.blocked || composing.value || !!designPending.value)
+const controlsDisabled = computed(() => !props.hostOpen || props.disabled || props.blocked || composing.value || savingFormula.value || !!designPending.value)
+const { startDrag, renderDialog, resetDrag } = useSheetDialogDrag(() => !!mode.value && !controlsDisabled.value)
+let initialSettings = '', initialDesign = ''
 const workbook = computed(() => {
   props.revision
   return props.studio.getWorkbookModel(props.unitId)
@@ -44,7 +55,8 @@ watch([() => props.studio, () => props.unitId, () => props.sheetId, () => props.
   if (captured && props.hostOpen && captured.studio === props.studio && captured.unitId === props.unitId && captured.sheetId === props.sheetId
     && captured.tableId === props.table.id && captured.revision === props.revision && captured.model === props.studio.getWorkbookModel(props.unitId)
     && captured.history === props.studio.editor.history.captureSavepoint(props.unitId).generation) return
-  generation++; mode.value = undefined; owner.value = undefined; composing.value = false; cancelDesign()
+  generation++; composing.value = false
+  if (captured) close()
 })
 watch(() => props.studio, (studio, _previous, cleanup) => {
   const subscription = studio.events.addEvent('FormulaCalculationResultApplied', event => {
@@ -82,12 +94,15 @@ function open(value: Mode): void {
     columnId.value = props.table.columns[props.column - props.table.range.startCol]?.id ?? props.table.columns[0]?.id ?? ''
     const column = props.table.columns.find(column => column.id === columnId.value)
     formula.value = column?.formula ?? ''; array.value = column?.formulaIsArray === true; editCalculated.value = false
+    resetDrag(); formulaResult.value = undefined
+    initialDesign = workbookCommandParamsSignature(design.value)
     mode.value = value; error.value = ''
+    if (value === 'settings') initialSettings = workbookCommandParamsSignature(designInputData())
     const captured = owner.value
     void nextTick(() => { if (!stopped && owner.value === captured && mode.value === value && (value === 'rename' || value === 'range')) input.value?.focus() })
   } catch (failure) { emit('error', failure instanceof Error ? failure.message : String(failure)) }
 }
-function close(): void { if (!composing.value) { cancelDesign(); mode.value = undefined; owner.value = undefined; error.value = '' } }
+function close(): void { if (!composing.value) { cancelDesign(); mode.value = undefined; owner.value = undefined; error.value = ''; if (props.standaloneAction) emit('closed') } }
 function designInputData() {
   const filterButtons = sheetTableFilterButtonChanges(props.table, showFilter.value, columnButtons.value)
   return { ...design.value, settings: {
@@ -102,9 +117,14 @@ function enter(event: KeyboardEvent): void {
   event.preventDefault()
   if (!event.repeat) submit()
 }
-function submit(): void {
+function submit(formulaAction?: 'apply' | 'stop'): void {
   const captured = owner.value, action = mode.value
   if (!captured || !action || controlsDisabled.value) return
+  const field = columnId.value, draft = formula.value, asArray = array.value
+  if (formulaAction) {
+    if (action !== 'settings' || !props.standaloneAction || !field || (formulaAction === 'stop' ? !savedColumn.value?.formula : !draft.trim())) return
+    savingFormula.value = true; formulaResult.value = undefined; error.value = ''
+  }
   try {
     const designSignature = action === 'settings' ? workbookCommandParamsSignature(designInputData()) : undefined
     const { studio, unitId, sheetId, tableId, revision, history, userId } = captured
@@ -113,12 +133,30 @@ function submit(): void {
       && studio.getWorkbookModel(unitId)?.activeSheetId === sheetId && studio.editor.history.captureSavepoint(unitId).generation === history
     const current = () => {
       if (!sameHost() || props.disabled || props.blocked || composing.value || studio.getWorkbookModel(unitId) !== captured.model || studio.getWorkbookRevision(unitId) !== revision
+        || formulaAction && (field !== columnId.value || draft !== formula.value || asArray !== array.value)
         || action === 'settings' && workbookCommandParamsSignature(designInputData()) !== designSignature
         || workbookCommandParamsSignature(studio.getSelectionState(unitId, sheetId)) !== workbookCommandParamsSignature(captured.selection)) throw new Error('表格、选区或内容版本已更改，请重新打开设置。')
       props.assertCurrent(revision)
     }
     current()
     const target = { unitId, sheetId, tableId, expectedRevision: revision, expectedHistoryGeneration: history, expectedUserId: userId, host: 'workbench' as const }
+    if (formulaAction) {
+      const calculatedColumn = { columnId: field, formula: formulaAction === 'stop' ? '' : draft, formulaIsArray: asArray }
+      const changed = studio.executeCommandSync(SHEET_TABLE_CONFIG_COMMAND, bindWorkbookCommandGuard({ ...target, calculatedColumn }, current))
+      if (!changed) { formulaResult.value = false; return }
+      if (!sameHost() || studio.getWorkbookRevision(unitId) !== revision + 1) { close(); return }
+      const model = studio.getWorkbookModel(unitId)
+      const table = model?.tables?.find(item => item.id === tableId && item.sheetId === sheetId)
+      const stored = table?.columns.find(column => column.id === field)
+      if (!model || !table || !stored) { close(); return }
+      // Only this command can advance the settings draft to the next workbook revision.
+      captured.model = model; captured.revision = revision + 1
+      captured.selection = studio.getSelectionState(unitId, sheetId)
+      formula.value = stored.formula ?? ''; array.value = stored.formulaIsArray === true
+      formulaResult.value = true
+      emit('calculated', table, captured.revision)
+      return
+    }
     const config: Partial<SheetTableConfigInput> = {}
     if (action === 'rename') {
       const next = name.value.trim()
@@ -158,40 +196,72 @@ function submit(): void {
         ...(action === 'delete' ? { removed: true as const } : {}) })
       closeCaptured()
     }
-    if (action === 'settings') { executeDesign(studio, { ...designInputData(), ...target }, current, complete); return }
+    if (action === 'settings') {
+      if (designSignature === initialSettings) { close(); return }
+      const { settings } = designInputData()
+      if (props.standaloneAction && settings.filterButtons && !settings.options && !settings.calculatedColumn
+        && initialDesign === workbookCommandParamsSignature(design.value)) {
+        config.filterButtons = settings.filterButtons
+      } else {
+        executeDesign(studio, { ...designInputData(), ...target }, current, complete)
+        return
+      }
+    }
     const themeCommand = action === 'theme' && (removeTheme.value || themeDefinition.value)
     const changed = studio.executeCommandSync(action === 'delete' ? DELETE_SHEET_TABLE_COMMAND
       : themeCommand ? removeTheme.value ? SHEET_TABLE_THEME_COMMANDS.remove : SHEET_TABLE_THEME_COMMANDS.add : SHEET_TABLE_CONFIG_COMMAND,
       bindWorkbookCommandGuard({ ...(themeCommand ? removeTheme.value ? { themeName: theme.value } : { themeStyleJson: themeDefinition.value } : config), ...target }, current))
     complete(changed === true)
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
+  finally { if (formulaAction) savingFormula.value = false }
 }
+watch(() => props.standaloneAction, action => { if (action) open(action) }, { immediate: true })
 </script>
 <template>
-  <div class="table-config-actions"><Button :disabled="controlsDisabled" @click="open('rename')">重命名表格</Button><Button :disabled="controlsDisabled" @click="open('range')">调整表格范围</Button><Button :disabled="controlsDisabled" @click="open('theme')">表格样式</Button><Button :disabled="controlsDisabled" @click="open('settings')">表格设置</Button><Button danger :disabled="controlsDisabled" @click="open('delete')">删除表格定义</Button></div>
-  <Modal :open="!!mode" :title="title" :footer="null" :width="520" :keyboard="!composing && !designPending" @cancel="close">
+  <div v-if="!standaloneAction" class="table-config-actions"><Button :disabled="controlsDisabled" @click="open('rename')">重命名表格</Button><Button :disabled="controlsDisabled" @click="open('range')">调整表格范围</Button><Button :disabled="controlsDisabled" @click="open('theme')">表格样式</Button><Button :disabled="controlsDisabled" @click="open('settings')">表格设置</Button><Button danger :disabled="controlsDisabled" @click="open('delete')">删除表格定义</Button></div>
+  <Modal :open="!!mode" :footer="null" :width="mode === 'rename' ? 360 : mode === 'settings' ? 400 : 520"
+    :modal-render="renderDialog" :keyboard="!composing && !designPending" @cancel="close">
+    <template #title><span class="table-config-title" @pointerdown="startDrag">{{ title }}</span></template>
     <Form layout="vertical" :disabled="disabled || blocked || !!designPending" @submit.prevent @keydown.capture="enter" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem v-if="mode === 'rename'" label="表格名称"><Input ref="input" v-model:value="name" :maxlength="255" aria-label="表格名称" placeholder="输入表格名称" /></FormItem>
       <FormItem v-if="mode === 'range'" label="新表格范围"><Input ref="input" v-model:value="address" aria-label="新表格范围" placeholder="A1:D20" /></FormItem>
       <SheetTableThemeFields v-if="mode === 'theme' && workbook" :workbook="workbook" :theme="theme" :definition="themeDefinition" :remove="removeTheme" :disabled="controlsDisabled"
         @change="theme = $event.theme; themeDefinition = $event.definition; removeTheme = $event.remove" @error="error = $event" />
       <template v-if="mode === 'settings'">
-        <FormItem :label="null"><Checkbox v-model:checked="showHeader">显示表格标题行</Checkbox></FormItem>
-        <SheetTableDesignFields v-model="design" :table="table" :active-column-id="columnId" :disabled="disabled || blocked || !!designPending" />
-        <FormItem :label="null"><Checkbox v-model:checked="showFilter">显示表格筛选按钮</Checkbox></FormItem>
+        <FormItem :label="null"><Checkbox v-model:checked="showFilter">{{ standaloneAction ? '显示筛选按钮' : '显示表格筛选按钮' }}</Checkbox></FormItem>
         <p>隐藏按钮会保留已有筛选条件。</p>
-        <FormItem label="各字段筛选按钮"><div class="table-column-buttons"><Checkbox v-for="column in table.columns" :key="column.id" v-model:checked="columnButtons[column.id]" :disabled="disabled || blocked || !!designPending || !showFilter">{{ column.name }}</Checkbox></div></FormItem>
+        <FormItem :label="standaloneAction ? '各列筛选按钮' : '各字段筛选按钮'"><div class="table-column-buttons"><Checkbox v-for="column in table.columns" :key="column.id" v-model:checked="columnButtons[column.id]" :disabled="disabled || blocked || !!designPending || !showFilter">{{ column.name }}</Checkbox></div></FormItem>
+        <div v-if="standaloneAction" class="table-calculated" role="group" aria-label="计算列">
+          <FormItem label="计算列" name="table-calculated-column">
+            <Select v-model:value="columnId" :options="columns" aria-label="计算列" :disabled="controlsDisabled" />
+          </FormItem>
+          <FormItem label="公式"><Input v-model:value="formula" :maxlength="32768" aria-label="计算列公式" /></FormItem>
+          <Checkbox v-model:checked="array" :disabled="controlsDisabled">每行使用单格数组公式</Checkbox>
+          <p>应用后立即覆盖此列的 {{ dataCount }} 个数据单元格，不包含表头和汇总行。停止自动填充会保留现有单元格。操作可撤销。</p>
+          <div class="table-config-actions">
+            <Button :disabled="controlsDisabled || !columnId || !formula.trim()" @click="submit('apply')">应用到整列</Button>
+            <Button :disabled="controlsDisabled || !savedColumn?.formula" @click="submit('stop')">停止自动填充</Button>
+          </div>
+          <p v-if="formulaResult === true" role="status">列设置已应用</p>
+          <p v-else-if="formulaResult === false" role="alert">保存失败，表格可能已发生变化。请重新打开设置后重试。</p>
+        </div>
+        <template v-else>
         <FormItem :label="null"><Checkbox v-model:checked="editCalculated">同时更新此字段计算列</Checkbox></FormItem>
         <template v-if="editCalculated"><FormItem label="配置计算列字段" name="table-calculated-column"><Select v-model:value="columnId" :options="columns" aria-label="配置计算列字段" /></FormItem><FormItem label="计算列公式"><Input.TextArea v-model:value="formula" :rows="2" :maxlength="32768" aria-label="配置计算列公式" /></FormItem><FormItem :label="null"><Checkbox v-model:checked="array">每行使用单格数组公式</Checkbox></FormItem><p>空公式会停止未来自动填充，保留现有单元格。</p></template>
+        </template>
+        <FormItem :label="null"><Checkbox v-model:checked="showHeader">显示表格标题行</Checkbox></FormItem>
+        <SheetTableDesignFields v-model="design" :table="table" :active-column-id="columnId" :disabled="disabled || blocked || !!designPending" />
       </template>
       <p v-if="mode === 'delete'">删除表格定义会保留单元格，移除表格筛选和样式；表格公式引用将失效。可通过一次撤销恢复。</p>
       <Alert v-if="error || resizeDraft?.error" type="error" :title="error || resizeDraft?.error" show-icon role="alert" />
-      <div class="table-config-actions table-config-footer"><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :danger="mode === 'delete'" :disabled="controlsDisabled || !!resizeDraft?.error" @click="submit">{{ mode === 'delete' ? '确认删除表格' : '应用表格配置' }}</Button></div>
+      <div class="table-config-actions table-config-footer"><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :danger="mode === 'delete'" :disabled="controlsDisabled || !!resizeDraft?.error" @click="submit()">{{ mode === 'delete' ? '确认删除表格' : standaloneAction ? '确认' : '应用表格配置' }}</Button></div>
     </Form>
   </Modal>
   <SheetTableRowDialog :open="!!designPending" title="拆分合并并更新表格设计" :count="designPending?.ranges.length ?? 0" :blocked="disabled || blocked || composing" @confirm="confirmDesign" @cancel="cancelDesign" />
 </template>
 <style scoped>
+.table-calculated { margin-bottom: 16px; }
+.table-config-title { display: block; margin-right: 28px; cursor: move; touch-action: none; user-select: none; }
 .table-config-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .table-config-footer { justify-content: flex-end; margin-top: 16px; }
 .table-column-buttons { display: grid; gap: 8px; max-height: 256px; overflow: auto; }

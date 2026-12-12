@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { createBrowserPdfFormSubmissionService } from '../src/features/pdf/pdf-browser-form-submission.ts'
-import { displayedPdfFormActions, normalizeNativePdfFormSubmission, preparePdfFormSubmission,
+import { displayedPdfFormActions, nativePdfResetTargets, normalizeNativePdfFormSubmission, preparePdfFormSubmission,
   type NativePdfFormAction, type NativePdfSubmissionField, type PdfFormSubmissionRequest } from '../src/features/pdf/pdf-form-submission.ts'
 import type { PdfFormValue } from '../src/features/pdf/pdf-form-model.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -136,4 +136,69 @@ test('browser SubmitForm sends each explicit URL, XFDF and FDF request once with
   expect(fdf).toContain('/V /#59#65#73')
   expect(fdf).toContain('/V <FEFF5f2000264e09>')
   expect(fdf.endsWith('%%EOF\n')).toBe(true)
+})
+
+
+test('mapping names change the serialized form key without changing selectors, permissions or diagnostics', async () => {
+  const fields = [field('name', { kind: 'text', text: 'Alice' }, { mappingName: 'customer.姓名' })]
+  const calls: string[] = []
+  const service = createBrowserPdfFormSubmissionService(async (url, init) => {
+    calls.push(init?.body ? String(init.body) : String(url))
+    return new Response(null, { status: 204 })
+  })
+  for (const flags of [14, 32]) {
+    const data = normalizeNativePdfFormSubmission({ fields, actions: [{ ...action, flags,
+      selectors: [{ kind: 'name', value: 'contact.name' }] }] }, 1)
+    expect(preparePdfFormSubmission(data, [page], 'submit', { allowField: () => false })).toMatchObject({
+      ok: false, issue: { fields: [{ fieldId: 'name', name: 'contact.name' }] },
+    })
+    const result = preparePdfFormSubmission(data, [page], 'submit')
+    if (!result.ok) throw new Error(result.issue.message)
+    expect(result.request.fields).toMatchObject([{ fieldId: 'name', name: 'contact.name', mappingName: 'customer.姓名' }])
+    await service.submit(result.request)
+  }
+  expect(new URL(calls[0]!).searchParams.get('customer.姓名')).toBe('Alice')
+  expect(calls[1]).toContain('<field name="customer"><field name="姓名"><value>Alice</value>')
+  expect(() => normalizeNativePdfFormSubmission({ fields: [{ ...fields[0], mappingName: '长'.repeat(342) }], actions: [action] }, 1)).toThrow()
+})
+
+
+test('native reset targets honor field groups, exclusion, NoExport and page removal without submitting', () => {
+  const fields = [field('local', { kind: 'text', text: 'local' }, { noExport: true }),
+    field('other', { kind: 'text', text: 'outside' }, { ancestorIds: [], name: 'outside' }),
+    field('deleted', { kind: 'text', text: 'old' }, { sourceIndices: [1] })]
+  const data = (params: Partial<NativePdfFormAction>) => normalizeNativePdfFormSubmission({ fields,
+    actions: [{ ...action, actionType: 'ResetForm', flags: 0, target: null, ...params }] }, 2)
+  const select = (params: Partial<NativePdfFormAction>) => nativePdfResetTargets(data(params), [page], 'submit')
+  expect(select({})).toEqual(['local'])
+  expect(select({ flags: 1 })).toEqual(['other'])
+  expect(select({ flags: 1, selectors: null })).toEqual(['local', 'other'])
+  expect(select({ selectors: [] })).toEqual([])
+  expect(select({ selectors: [{ kind: 'name', value: 'contact' }] })).toEqual(['local'])
+  expect(select({ event: 'pageOpen' })).toBeNull()
+  expect(select({ flags: 2 })).toBeNull()
+  expect(select({ diagnostic: 'actionChain' })).toBeNull()
+  expect(preparePdfFormSubmission(data({}), [page], 'submit')).toMatchObject({ ok: false, issue: { code: 'unsupportedAction' } })
+})
+
+
+test('SubmitCoordinates uses the native button key, including suppressed prefix, and needs an explicit widget point', async () => {
+  const sent: URLSearchParams[] = []
+  const service = createBrowserPdfFormSubmissionService(async (url, init) => {
+    sent.push(init?.body instanceof URLSearchParams ? init.body : new URL(String(url)).searchParams)
+    return new Response(null, { status: 204 })
+  })
+  for (const [coordinateName, flags] of [['Apply', 20], ['', 28]] as const) {
+    const data = normalizeNativePdfFormSubmission({ actions: [{ ...action, flags, coordinateName }], fields: [] }, 1)
+    expect(displayedPdfFormActions(data, [page])[0]?.requiresCoordinates).toBe(true)
+    expect(preparePdfFormSubmission(data, [page], 'submit')).toMatchObject({ issue: { code: 'missingCoordinates' } })
+    expect(preparePdfFormSubmission(data, [page], 'submit', { widgetPoint: [NaN, 1] }).ok).toBe(false)
+    const prepared = preparePdfFormSubmission(data, [page], 'submit', { widgetPoint: [0, 12] })
+    if (!prepared.ok) throw new Error(prepared.issue.message)
+    await service.submit(prepared.request)
+  }
+  expect(sent[0]!.get('Apply.x')).toBe('0')
+  expect(sent[0]!.get('Apply.y')).toBe('12')
+  expect(sent[1]!.get('x')).toBe('0')
+  expect(sent[1]!.get('y')).toBe('12')
 })

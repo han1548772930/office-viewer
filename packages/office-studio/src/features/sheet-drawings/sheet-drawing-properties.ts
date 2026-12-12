@@ -1,5 +1,5 @@
 import type { WorkbookModel } from '../../domain/model.ts'
-import type { SheetDrawingProperties, SheetDrawingRef } from '../../domain/sheet-drawings.ts'
+import type { SheetDrawingProperties, SheetDrawingRef, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
 import { assertSheetShapeJson } from '../sheet-shapes/sheet-shape-model.ts'
 import { drawingGraph, drawingRefKey } from '../drawing-groups/index.ts'
 import type { SheetDrawingScene, SheetDrawingSceneInput } from '../drawing-groups/index.ts'
@@ -37,13 +37,17 @@ export function patchSheetDrawingProperties(workbook: WorkbookModel, sheetId: st
     if (changed && ref.kind === 'group') workbook.sheets.find(sheet => sheet.id === sheetId)!.drawingState!.revision++
   }
 }
-export interface SheetDrawingObjectEntry extends SheetDrawingProperties { ref: SheetDrawingRef; depth: number; available: boolean; label: string }
+export interface SheetDrawingObjectEntry extends SheetDrawingProperties { shapeType?: 'connector' | 'smartArt' | 'text' | 'shape'; ref: SheetDrawingRef; depth: number; available: boolean; label: string }
+export function sheetLayerShapeType(shape: SheetDrawingShapeDTO): NonNullable<SheetDrawingObjectEntry['shapeType']> {
+  const data = shape.shapeData
+  return data?.smartArt ? 'smartArt' : data?.connector ? 'connector' : data?.isTextBox ? 'text' : 'shape'
+}
 export function sheetDrawingObjectEntries(workbook: WorkbookModel, sheetId: string, scene: SheetDrawingScene): SheetDrawingObjectEntry[] {
   const result: SheetDrawingObjectEntry[] = [], groups = new Map(scene.state.groups.map(group => [group.id, group])), labels = { shape: '形状', image: '图片', chart: '图表', slicer: '切片器', timeline: '时间线', group: '组合' }
   const visit = (ref: SheetDrawingRef, depth: number) => {
     const author = readSheetDrawingAuthor(workbook, sheetId, ref); if (!author) return
     const object = scene.objects.find(object => object.ref.kind === ref.kind && object.ref.id === ref.id)
-    result.push({ ref: { ...ref }, depth, label: labels[ref.kind], available: object?.available !== false, ...Object.fromEntries(['name', 'description', 'visible', 'selectable'].filter(key => Object.hasOwn(author, key)).map(key => [key, author[key as keyof SheetDrawingProperties]])) })
+    result.push({ ref: { ...ref }, depth, ...(ref.kind === 'shape' ? { shapeType: sheetLayerShapeType(author as SheetDrawingShapeDTO) } : {}), label: labels[ref.kind], available: object?.available !== false, ...Object.fromEntries(['name', 'description', 'visible', 'selectable'].filter(key => Object.hasOwn(author, key)).map(key => [key, author[key as keyof SheetDrawingProperties]])) })
     if (ref.kind === 'group') for (const child of [...groups.get(ref.id)!.members].reverse()) visit(child, depth + 1)
   }
   for (const ref of [...scene.state.rootOrder].reverse()) visit(ref, 0)

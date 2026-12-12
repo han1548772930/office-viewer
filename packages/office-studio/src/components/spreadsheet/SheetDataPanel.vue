@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Radio, RadioGroup, Segmented, Select, Switch, Tree, theme, type TreeEmits } from 'antdv-next'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { ArrowDownAZ, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, Trash2 } from 'lucide-vue-next'
 import { FOffice } from '../../api/facade'
 import type { OfficeStudio } from '../../api/office-studio'
 import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
@@ -21,6 +22,7 @@ import { isTableRecordFilter, selectDisplayedTableRecords, tableRecordCounts, ta
 import { tableItemSearch, tableManualFilterFromDraft, usesManualTableItems } from '../../features/sheet-tables/sheet-table-manual-filter-draft.ts'
 import { hiddenLegacyTableRecords, usesLegacyTableItems, legacyTableFilterFromDraft } from '../../features/sheet-tables/sheet-table-legacy-filter-draft.ts'
 import SheetTableConditionFields from './SheetTableConditionFields.vue'
+import SheetTableFilterItems from './SheetTableFilterItems.vue'
 import SheetTableFilterColors from './SheetTableFilterColors.vue'
 import { tableColorFilterFromDraft } from '../../features/sheet-tables/sheet-table-color-filter-draft.ts'
 import { useSheetTableFilterAnchor } from './use-sheet-table-filter-anchor.ts'
@@ -43,9 +45,6 @@ const emit = defineEmits<{ 'update:open': [open: boolean]; changed: [structure?:
 const formId = useId()
 const { token } = theme.useToken()
 const mode = ref<'filter' | 'sort'>('filter')
-const { marker: filterAnchorMarker, anchored: tableAnchored, style: tablePopupStyle } = useSheetTableFilterAnchor(() => ({
-  enabled: props.open && mode.value === 'filter', unitId: props.workbookId, sheetId: props.sheetId, tableId: props.tableId, column: props.initialColumn,
-}))
 const address = ref(''), error = ref(''), status = ref(''), busy = ref(false)
 const range = ref<CellRange>(), fields = ref<DataPanelField[]>([]), values = ref<DataPanelValue[]>([])
 const revision = ref(0), columns = ref<Record<number, SheetFilterCriteria>>({}), column = ref(0)
@@ -115,6 +114,14 @@ function changeSortColor(key: PanelSortKey, color: unknown): void {
 const filterOptions = computed(() => [{ label: '按值选择', value: 'values' }, { label: '按条件筛选', value: 'condition' },
   { label: '自定义复合条件', value: 'compound' }, { label: '按颜色筛选', value: 'color' },
   ...(props.tableId || kind.value === 'tableCondition' ? [{ label: '表格日期、动态与逻辑条件', value: 'tableCondition' }] : [])])
+const tableFilterTabs = [{ label: '按值', value: 'values' }, { label: '按颜色', value: 'color' }, { label: '按条件', value: 'tableCondition' }]
+const tableFilterTab = computed(() => kind.value === 'values' || kind.value === 'color' ? kind.value : 'tableCondition')
+const conditionKind = ref<'condition' | 'compound' | 'tableCondition'>('tableCondition')
+function switchTableFilterTab(value: unknown): void {
+  if (controlsDisabled.value || value === tableFilterTab.value) return
+  if (value === 'values' || value === 'color') kind.value = value
+  else if (value === 'tableCondition') kind.value = conditionKind.value
+}
 const recordFilter = computed(() => {
   const original = columns.value[column.value]
   return table.value && isTableRecordFilter(original) ? original : undefined
@@ -174,6 +181,21 @@ function assertPanelCurrent(expectedRevision?: number): void {
   if (!props.open || !props.editable || composing.value) throw new Error('当前编辑器无法修改排序或筛选，请结束输入后重新打开。')
   props.assertCurrent?.(expectedRevision)
 }
+const { marker: filterAnchorMarker, anchored: tableAnchored, hidden: tableAnchorHidden, style: tablePopupStyle } = useSheetTableFilterAnchor(() => ({
+  enabled: props.open && mode.value === 'filter', unitId: props.workbookId, sheetId: props.sheetId, tableId: props.tableId, column: props.initialColumn,
+}), close, () => composing.value || busy.value || !!columnConfirmation.value)
+watch(tableAnchorHidden, (hidden, wasHidden) => {
+  if (hidden) {
+    composing.value = false
+    columnConfirmation.value = undefined
+    controller?.abort()
+    return
+  }
+  if (wasHidden && props.open && tableAnchored.value && props.editable && mode.value === 'filter') {
+    column.value = props.initialColumn ?? column.value
+    loadFields()
+  }
+}, { flush: 'post' })
 function close(): void {
   if (composing.value) return
   generation++; controller?.abort(); controller = undefined; busy.value = false; columnConfirmation.value = undefined
@@ -221,6 +243,7 @@ function loadColumn(): void {
   fillColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'fill', dataRows.value)
   textColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'text', dataRows.value)
   const criterion = columns.value[column.value]
+  conditionKind.value = criterion?.kind === 'condition' || criterion?.kind === 'compound' ? criterion.kind : 'tableCondition'
   kind.value = criterion?.kind ?? 'values'
   tableCondition.value = sheetTableConditionDraft(criterion?.kind === 'tableCondition' ? criterion.filterInfo : undefined)
   selectedKeys.value = readDataPanelSelectedValueKeys(sheet.value, range.value, column.value, values.value, criterion, workbook, dataRows.value)
@@ -270,6 +293,8 @@ function loadFields(): void {
 }
 watch(column, loadColumn)
 watch(kind, (next, previous) => {
+  if (tableAnchored.value && previous === 'values' && next !== 'values') search.value = ''
+  if (next === 'compound' || next === 'condition' || next === 'tableCondition') conditionKind.value = next
   if (tableItems.value || next !== 'values' || previous === 'values' || !sheet.value || !range.value) return
   const criterion = columns.value[column.value]
   if (criterion && criterion.kind !== 'values' && sheetFilterColumnHiddenRows(sheet.value, range.value, column.value, criterion,
@@ -435,7 +460,7 @@ function confirmTableColumn(): void {
   try { publishTableColumn(confirmation.action, { ...confirmation.input, dismantlePartialMerges: true }) }
   catch (failure) { columnConfirmation.value = undefined; error.value = failure instanceof Error ? failure.message : String(failure) }
 }
-function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove'): void {
+function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove', closeAfter = false): void {
   if (controlsDisabled.value) return
   try {
     let next = { ...columns.value }
@@ -459,11 +484,26 @@ function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove'): v
       else if (table.value) criterion = tableColorFilterFromDraft(fillColors.value, textColors.value, selectedFillColors.value, selectedTextColors.value)
       else if (selectedFillColors.value.length) criterion = { kind: 'color', cellFillColors: [...selectedFillColors.value] }
       else if (selectedTextColors.value.length) criterion = { kind: 'color', cellTextColors: [...selectedTextColors.value] }
+      if (table.value && kind.value === 'values') {
+        const original = columns.value[column.value]
+        const unchanged = original === criterion || (original?.kind === 'values' && original.comparison === 'tableText'
+          && original.selectionMode !== 'exclude' && criterion?.kind === 'values' && criterion.comparison === 'tableText'
+          && original.selectedItems.length === criterion.selectedItems.length
+          && original.selectedItems.every((item, index) => criterion.selectedItems[index] === item))
+        if (unchanged) {
+          requireRange()
+          if (closeAfter) close()
+          else status.value = '筛选条件未更改。'
+          return
+        }
+      }
       if (criterion) next[column.value] = criterion
       else delete next[column.value]
     } else if (action === 'clear-column') delete next[column.value]
     else next = {}
-    if (!configure(next, action === 'remove')) return
+    const version = generation
+    if (!configure(next, action === 'remove') || version !== generation) return
+    if (closeAfter) { close(); return }
     status.value = action === 'remove' ? (props.tableId ? '已移除表格筛选并隐藏筛选按钮。' : '已移除筛选区域。') : `筛选已应用，隐藏 ${hiddenCount.value} 行；手动隐藏的行保持不变。`
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
 }
@@ -538,11 +578,11 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
 </script>
 
 <template>
-  <Modal :open="open" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing" @cancel="close">
-    <Form layout="vertical" class="sheet-data-panel" :class="{ 'sheet-data-panel-anchored': tableAnchored }" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
+  <Modal :open="open && !tableAnchorHidden" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange || tableAnchored ? 400 : 700" :mask="!tableAnchored" :style="tablePopupStyle" :keyboard="!composing" @cancel="close">
+    <Form v-if="!tableAnchorHidden" layout="vertical" class="sheet-data-panel" :class="{ 'sheet-data-panel-anchored': tableAnchored }" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
       :disabled="formDisabled" :aria-busy="busy" @submit.prevent @compositionstart="composing = true" @compositionend="composing = false">
       <span v-if="tableAnchored" ref="filterAnchorMarker" hidden />
-      <p v-if="error" class="data-error" role="alert">{{ error }}</p><p v-if="status" role="status">{{ status }}</p>
+      <p v-if="error" class="data-error" role="alert">{{ error }}</p><p v-if="status" :class="{ 'table-filter-status': tableAnchored }" role="status">{{ status }}</p>
       <template v-if="choosingRange">
         <p>请选择保留当前选区，或扩展到相邻的连续数据区域。</p>
         <FormItem label="排序区域选择" name="sortRangeChoice">
@@ -554,6 +594,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
         <div class="data-actions"><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :disabled="controlsDisabled" @click="confirmSortRange">确认区域</Button></div>
       </template>
       <template v-else>
+      <template v-if="!tableAnchored || !fields.length">
       <Segmented v-model:value="mode" :options="[{ label: '筛选设置', value: 'filter' }, { label: '排序设置', value: 'sort' }]" :disabled="controlsDisabled" aria-label="筛选或排序设置" />
       <p v-if="table">只处理此表格的数据行，标题行和汇总行保持原位。</p>
       <FormItem label="数据区域" class="data-source-range"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table || mode === 'sort'" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
@@ -564,20 +605,38 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
       <SheetTableConvertFields v-if="tableId" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table-id="tableId" :table="table" :revision="revision"
         :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @converted="close" @error="message => { error = message }" />
       </div>
+      </template>
       <template v-if="fields.length && mode === 'filter'">
-        <FormItem label="筛选字段" name="filter-field"><Select v-model:value="column" aria-label="筛选字段" :options="fieldOptions" :disabled="controlsDisabled" /></FormItem>
-        <div v-if="table && editable" class="data-actions"><Button :disabled="controlsDisabled" @click="runTableColumn('left')">在左侧插入表格列</Button><Button :disabled="controlsDisabled" @click="runTableColumn('right')">在右侧插入表格列</Button><Button danger :disabled="controlsDisabled || table.columns.length <= 1" @click="runTableColumn('remove')">删除此表格列</Button></div>
+        <FormItem v-if="!tableAnchored" label="筛选字段" name="filter-field"><Select v-model:value="column" aria-label="筛选字段" :options="fieldOptions" :disabled="controlsDisabled" /></FormItem>
+        <div v-if="table && editable" :class="tableAnchored ? 'table-column-actions' : 'data-actions'" role="group" aria-label="表格列操作">
+          <Button :type="tableAnchored ? 'text' : 'default'" :disabled="controlsDisabled" @click="runTableColumn('left')">
+            <ArrowLeftToLine v-if="tableAnchored" :size="20" aria-hidden="true" />{{ tableAnchored ? '向左插入 1 个表格列' : '在左侧插入表格列' }}
+          </Button>
+          <Button :type="tableAnchored ? 'text' : 'default'" :disabled="controlsDisabled" @click="runTableColumn('right')">
+            <ArrowRightToLine v-if="tableAnchored" :size="20" aria-hidden="true" />{{ tableAnchored ? '向右插入 1 个表格列' : '在右侧插入表格列' }}
+          </Button>
+          <Button :type="tableAnchored ? 'text' : 'default'" :danger="!tableAnchored" :disabled="controlsDisabled || table.columns.length <= 1" @click="runTableColumn('remove')">
+            <Trash2 v-if="tableAnchored" :size="20" aria-hidden="true" />{{ tableAnchored ? '删除表格列' : '删除此表格列' }}
+          </Button>
+        </div>
         <div v-if="table && editable" class="table-quick-sort" role="group" aria-label="按当前筛选字段排序">
-          <Button :disabled="controlsDisabled" @click="applySort('ascending')">升序</Button>
-          <Button :disabled="controlsDisabled" @click="applySort('descending')">降序</Button>
+          <Button :disabled="controlsDisabled" @click="applySort('ascending')"><ArrowDownAZ v-if="tableAnchored" :size="16" aria-hidden="true" />升序</Button>
+          <Button :disabled="controlsDisabled" @click="applySort('descending')"><ArrowUpAZ v-if="tableAnchored" :size="16" aria-hidden="true" />降序</Button>
           <Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button>
         </div>
+        <Segmented v-if="tableAnchored" block :value="tableFilterTab" :options="tableFilterTabs" :disabled="controlsDisabled" aria-label="表格筛选方式" @update:value="switchTableFilterTab" />
+        <template v-else>
         <div v-if="table" class="table-row-block">
         <SheetTableRowFields :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :column="column" :primary="sourcePrimary"
           :revision="revision" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableRowChange" @error="message => { error = message }" />
         </div>
         <FormItem label="筛选方式" name="filter-kind"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
-        <template v-if="kind === 'values'">
+        </template>
+        <div class="table-filter-body">
+        <SheetTableFilterItems v-if="tableAnchored && tableItems && kind === 'values'" :key="column"
+          :items="matched" :selected="checkedKeys" :search="search" :counts="recordCounts" :selection="displayedSelection" :disabled="controlsDisabled"
+          @search="updateValueSearch" @select="selectMatched" @toggle="toggle" />
+        <template v-else-if="kind === 'values'">
           <FormItem label="搜索筛选值"><Input :value="search" aria-label="搜索筛选值" placeholder="搜索字段值" @update:value="updateValueSearch" /></FormItem>
           <div class="data-actions"><Button size="small" :disabled="controlsDisabled" @click="selectMatched(true)">全选</Button><Button size="small" :disabled="controlsDisabled" @click="selectMatched(false)">全不选</Button>
             <span v-if="tableItems" aria-live="polite">{{ recordCounts.selected }} / {{ recordCounts.total }} 行</span>
@@ -621,7 +680,7 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
           <SheetFilterConditionFields v-model:draft="secondCondition" :index="2" :disabled="formDisabled" :blocked="composing" />
           <p>文本条件中，? 匹配一个字符，* 匹配任意数量的字符。</p>
         </template>
-        <SheetTableConditionFields v-else-if="kind === 'tableCondition'" v-model:draft="tableCondition" :disabled="formDisabled" :blocked="composing" />
+        <SheetTableConditionFields v-else-if="kind === 'tableCondition'" v-model:draft="tableCondition" :compact="tableAnchored" :disabled="formDisabled" :blocked="composing" />
         <SheetTableFilterColors v-else-if="table" :fills="fillColors" :texts="textColors" :selected-fills="selectedFillColors"
           :selected-texts="selectedTextColors" :disabled="controlsDisabled" @toggle="toggleColor" />
         <template v-else>
@@ -636,7 +695,36 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
             </Checkbox><span v-if="!textColors.length">没有可选颜色</span></div>
           </FormItem>
         </template>
-        <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled || (!!table && !columns[column])" @click="runFilter('clear-column')">清除此列条件</Button><Button v-if="tableAnchored" :disabled="composing" @click="close">取消</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button v-if="table" :disabled="controlsDisabled" @click="reapplyTableFilter">重新应用筛选</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">{{ table ? '移除表格筛选' : '移除筛选区域' }}</Button></div>
+        </div>
+        <div v-if="tableAnchored" class="data-actions table-confirm-actions">
+          <Button :disabled="controlsDisabled || !columns[column]" @click="runFilter('clear-column', true)">清除筛选</Button>
+          <Button :disabled="composing" @click="close">取消</Button>
+          <Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply', true)">确认</Button>
+        </div>
+        <template v-if="tableAnchored">
+          <div v-if="tableItems && kind === 'values'" class="data-actions">
+            <Button size="small" :disabled="controlsDisabled" @click="selectMatched(true)">全选</Button>
+            <Button size="small" :disabled="controlsDisabled" @click="selectMatched(false)">全不选</Button>
+            <span aria-live="polite">{{ recordCounts.selected }} / {{ recordCounts.total }} 行</span>
+          </div>
+        <FormItem label="筛选字段" name="filter-field"><Select v-model:value="column" aria-label="筛选字段" :options="fieldOptions" :disabled="controlsDisabled" /></FormItem>
+        <FormItem label="筛选方式" name="filter-kind"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
+      <Segmented v-model:value="mode" :options="[{ label: '筛选设置', value: 'filter' }, { label: '排序设置', value: 'sort' }]" :disabled="controlsDisabled" aria-label="筛选或排序设置" />
+      <p v-if="table">只处理此表格的数据行，标题行和汇总行保持原位。</p>
+      <FormItem label="数据区域" class="data-source-range"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table || mode === 'sort'" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
+      <Button class="data-reload" :disabled="controlsDisabled" @click="loadFields">读取字段</Button>
+      <div v-if="table" class="table-settings-block">
+      <SheetTableConfigFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :revision="revision" :column="column"
+        :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @completed="close" @error="message => { error = message }" />
+      <SheetTableConvertFields v-if="tableId" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table-id="tableId" :table="table" :revision="revision"
+        :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @converted="close" @error="message => { error = message }" />
+      </div>
+        <div v-if="table" class="table-row-block">
+        <SheetTableRowFields :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :column="column" :primary="sourcePrimary"
+          :revision="revision" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableRowChange" @error="message => { error = message }" />
+        </div>
+        </template>
+        <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled || (!!table && !columns[column])" @click="runFilter('clear-column')">清除此列条件</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button v-if="table" :disabled="controlsDisabled" @click="reapplyTableFilter">重新应用筛选</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">{{ table ? '移除表格筛选' : '移除筛选区域' }}</Button></div>
       </template>
       <template v-if="range && sortRangeReady && mode === 'sort'">
         <FormItem v-if="!table" label="排序方向" :html-for="`${formId}-sort-orientation`"><Select :id="`${formId}-sort-orientation`" :value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" @update:value="changeSortOrientation" /></FormItem>
@@ -666,17 +754,26 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
 
 <style scoped>
 .sheet-data-panel { display: grid; gap: 12px; min-width: 0; padding-top: 8px; }
-.table-settings-block, .table-row-block { display: contents; }
+.table-settings-block, .table-row-block, .table-filter-body { display: contents; }
+.table-column-actions { display: grid; border-bottom: 1px solid var(--data-border); padding-block-end: 8px; }
+.table-column-actions > :deep(.ant-btn) { height: 40px; justify-content: flex-start; gap: 12px; padding-inline: 16px; }
+.table-column-actions > :deep(.ant-btn:enabled svg) { color: v-bind('token.colorPrimary'); }
+.sheet-data-panel-anchored .table-filter-body { display: grid; align-content: start; gap: 8px; min-width: 0; height: 240px; overflow: auto; margin-block: 4px 8px; }
+.sheet-data-panel-anchored .table-filter-body > :deep(.table-filter-colors) { height: 240px; }
+.sheet-data-panel-anchored .table-quick-sort { gap: 0; margin-bottom: 4px; }
+.sheet-data-panel-anchored .table-quick-sort > :deep(.ant-btn:first-child) { border-start-end-radius: 0; border-end-end-radius: 0; }
+.sheet-data-panel-anchored .table-quick-sort > :deep(.ant-btn:nth-child(2)) { border-start-start-radius: 0; border-end-start-radius: 0; margin-inline-start: -1px; }
 .sheet-data-panel-anchored { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.sheet-data-panel-anchored .data-source-range, .sheet-data-panel-anchored .data-reload { order: 1; }
+.table-filter-status, .sheet-data-panel-anchored .data-source-range, .sheet-data-panel-anchored .data-reload { order: 1; }
 .sheet-data-panel-anchored .table-settings-block, .sheet-data-panel-anchored .table-row-block { display: grid; gap: 8px; min-width: 0; order: 1; }
 .sheet-data-panel-anchored > :deep(.ant-form-item.ant-form-item) { grid-template-columns: minmax(0, 1fr); }
 .sheet-data-panel :deep(.ant-form-item) { min-width: 0; margin-bottom: 0; }
-.sheet-data-panel > :deep(.ant-form-item) { display: grid; grid-template-columns: 115px minmax(0, 1fr); align-items: center; column-gap: 10px; }
-.sheet-data-panel > :deep(.ant-form-item .ant-form-item-row) { display: contents; }
-.sheet-data-panel > :deep(.ant-form-item .ant-form-item-label) { padding: 0; text-align: start; }
-.sheet-data-panel > :deep(.ant-form-item .ant-form-item-control) { min-width: 0; }
+:is(.sheet-data-panel, .sheet-data-panel:not(.sheet-data-panel-anchored) > .table-filter-body) > :deep(.ant-form-item) { display: grid; grid-template-columns: 115px minmax(0, 1fr); align-items: center; column-gap: 10px; }
+:is(.sheet-data-panel, .sheet-data-panel:not(.sheet-data-panel-anchored) > .table-filter-body) > :deep(.ant-form-item .ant-form-item-row) { display: contents; }
+:is(.sheet-data-panel, .sheet-data-panel:not(.sheet-data-panel-anchored) > .table-filter-body) > :deep(.ant-form-item .ant-form-item-label) { padding: 0; text-align: start; }
+:is(.sheet-data-panel, .sheet-data-panel:not(.sheet-data-panel-anchored) > .table-filter-body) > :deep(.ant-form-item .ant-form-item-control) { min-width: 0; }
 .data-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.table-confirm-actions > :first-child { margin-inline-end: auto; }
 .table-quick-sort { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .data-values { display: grid; gap: 6px; max-height: 220px; padding: 10px; overflow: auto; border: 1px solid var(--data-border); border-radius: 4px; }
 .data-values.table-items { max-height: 180px; }
@@ -689,5 +786,11 @@ async function applySort(quickDirection?: 'ascending' | 'descending'): Promise<v
 .data-sort-item :deep(.ant-form-item-label) { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
 .data-error { margin: 0; color: var(--data-error); }
 .sheet-data-panel p { margin: 0; font-size: 12px; line-height: 1.6; }
-@media (max-width: 600px) { .sheet-data-panel > :deep(.ant-form-item) { grid-template-columns: 1fr; } .data-sort-key { grid-template-columns: 1fr 100px; } }
+@media (max-width: 600px) { :is(.sheet-data-panel, .sheet-data-panel:not(.sheet-data-panel-anchored) > .table-filter-body) > :deep(.ant-form-item) { grid-template-columns: 1fr; } .data-sort-key { grid-template-columns: 1fr 100px; } }
+</style>
+
+<style>
+.ant-modal:has(.sheet-data-panel-anchored) .ant-modal-content { padding: 16px; border-radius: 10px; }
+.ant-modal-wrap.sheet-table-filter-pass-through { pointer-events: none; }
+.ant-modal-wrap.sheet-table-filter-pass-through .ant-modal { pointer-events: auto; }
 </style>

@@ -23,6 +23,8 @@ export interface PdfFormField {
   readonly bounds: PdfAnnotationBounds
   readonly kind: PdfFormKind
   readonly name: string
+  /** Native /TM, independent of the qualified field name and display label. */
+  readonly mappingName?: string
   readonly label: string
   readonly value: PdfFormValue
   readonly defaultValue: PdfFormValue | null
@@ -53,14 +55,20 @@ export interface PdfFormValueSpec {
 }
 
 export interface PdfFormDesignWidget {
+  /** Native /MK/R in counterclockwise degrees. Omit to preserve the placement basis. */
+  readonly widgetRotation?: PdfPage['rotation']
   readonly pageId: string
   readonly bounds: PdfAnnotationBounds
   readonly onValue?: string
 }
 
 export interface PdfFormDesignField {
+  /** Native /Q for variable text. Omit to inherit the AcroForm alignment. */
+  readonly quadding?: 0 | 1 | 2
   readonly id: string
   readonly name: string
+  /** Native /TM, independent of the qualified field name and display label. */
+  readonly mappingName?: string
   readonly label?: string
   readonly kind: PdfFormKind
   readonly required?: boolean
@@ -84,7 +92,7 @@ export interface PdfFormDesignChange {
 
 export interface NativePdfFormDesign extends Omit<PdfFormDesignChange, 'fields'> {
   readonly fields: readonly (Omit<PdfFormDesignField, 'widgets' | 'label'> & { label: string; widgets: readonly {
-    pageIndex: number; bounds: PdfAnnotationBounds; basisRotation: PdfPage['rotation']; onValue?: string
+    pageIndex: number; bounds: PdfAnnotationBounds; basisRotation: PdfPage['rotation']; widgetRotation?: PdfPage['rotation']; onValue?: string
   }[] })[]
 }
 
@@ -132,6 +140,10 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       throw new TypeError('Invalid PDF form field options.')
     }
     charge(field.id); charge(field.name); charge(label)
+    if (field.mappingName !== undefined) {
+      if (!designName(field.mappingName, 1024)) throw new TypeError('Invalid PDF form mapping name.')
+      charge(field.mappingName)
+    }
     const choiceValues = new Set<string>(), onValues = new Set<string>()
     const choices = Array.from(options, option => {
       if (!option || !validText(option.value, MAX_VALUE_BYTES) || hasControl(option.value)
@@ -150,6 +162,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       const page = pageMap.get(widget?.pageId)
       const bounds = widget?.bounds
       if (!page || !Array.isArray(bounds) || bounds.length !== 4
+        || widget.widgetRotation !== undefined && ![0, 90, 180, 270].includes(widget.widgetRotation)
         || !Array.from(bounds).every(value => Number.isFinite(value) && value >= 0 && value <= 1)
         || bounds[0] >= bounds[2] || bounds[1] >= bounds[3] || widget.onValue !== undefined && !validPdfFieldId(widget.onValue)) {
         throw new TypeError('Invalid PDF form field widget placement.')
@@ -162,6 +175,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
         onValues.add(state); charge(state)
       } else if (widget.onValue !== undefined) throw new TypeError('Only PDF buttons have export states.')
       return { pageIndex: page.index, bounds: [bounds[0], bounds[1], bounds[2], bounds[3]] as const, basisRotation: page.rotation,
+        ...(widget.widgetRotation === undefined ? {} : { widgetRotation: widget.widgetRotation }),
         ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }) }
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
@@ -172,6 +186,9 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     }
     if (maxLength !== undefined && (kind !== 'text' || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
       throw new TypeError('Invalid PDF text field character limit.')
+    }
+    if (field.quadding !== undefined && (kind === 'checkbox' || kind === 'radio' || ![0, 1, 2].includes(field.quadding))) {
+      throw new TypeError('Invalid PDF form field text alignment.')
     }
     if (multiline && kind !== 'text' || editable && kind !== 'dropdown' || multiSelect && kind !== 'list'
       || noToggleToOff && kind !== 'radio' || choices.length && kind !== 'dropdown' && kind !== 'list') {
@@ -189,7 +206,8 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     if (comb && (kind !== 'text' || multiline || maxLength === undefined)) {
       throw new TypeError('PDF comb fields require single-line text and a character limit.')
     }
-    return { id, name, label, kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options: choices,
+    return { id, name, label, ...(field.mappingName === undefined ? {} : { mappingName: field.mappingName }), kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options: choices,
+      ...(field.quadding === undefined ? {} : { quadding: field.quadding }),
       widgets: placements, ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
       ...(defaultValue === undefined ? {} : { defaultValue }) }
   })

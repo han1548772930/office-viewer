@@ -217,14 +217,15 @@ export function usePdfFormFill(options: {
     return true
   }
 
-  function reset(clear: boolean): boolean {
+  function reset(clear: boolean, actionId?: string): boolean {
     if (publishing || !canFill() || composing.value || !editableFields.value.length) return false
     const epoch = focusEpoch, originalDraft = draft.value
     const context = capture(selectedId.value), command = clear ? PDF_COMMANDS.clearFormFields : PDF_COMMANDS.resetFormFields
     if (context.studio.getCommandDisabledReasons(command, context.pdf.getId()).length) return false
     publishing = true
     try {
-      const changed = clear ? context.pdf.clearFormFields() : context.pdf.resetFormFields()
+      const changed = clear ? context.pdf.clearFormFields()
+        : actionId === undefined ? context.pdf.resetFormFields() : context.pdf.resetFormByAction(actionId)
       if (changed && epoch === focusEpoch && draft.value === originalDraft && sameSession(context)) {
         const field = fields.value.find(item => item.id === selectedId.value)
         if (field) load(field, !field.readOnly)

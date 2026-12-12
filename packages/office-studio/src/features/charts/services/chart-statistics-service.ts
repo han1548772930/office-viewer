@@ -394,9 +394,16 @@ export class ChartStatisticsService {
       const seed = chart, pivotReport = Boolean(seed.ownedPivot || seed.pivotTableId)
       // Field edits and shared Slicer preparation already changed the candidate
       // report. The source-aware visual pass must keep that report and its source.
-      const patch = pivotReport ? { ...entry.authoring.patch, source: seed.source,
-        pivotTableId: seed.pivotTableId, ownedPivot: seed.ownedPivot } : entry.authoring.patch ?? {}
-      chart = updateChartDefinition(workbook, entry.authoring.previous, patch, records)
+      const previous = entry.authoring.previous
+      const baseline = pivotReport ? { ...previous, source: seed.source,
+        pivotTableId: seed.pivotTableId, ownedPivot: seed.ownedPivot } : previous
+      const patch = { ...entry.authoring.patch }
+      if (pivotReport) {
+        delete patch.source
+        delete patch.pivotTableId
+        delete patch.ownedPivot
+      }
+      chart = updateChartDefinition(workbook, baseline, patch, records)
       if (pivotReport) chart.revision = seed.revision
       this.assertEntryCurrent(entry)
       assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace)

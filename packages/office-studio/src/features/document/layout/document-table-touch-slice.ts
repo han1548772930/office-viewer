@@ -36,7 +36,7 @@ export function documentTableTouchSlice(fragments: readonly LayoutTableFragment[
     }
   }
   if (!rows.length) return
-  return { ...last, rows, y: top.y, height: bottom - top.y, clip: { ...top, height: bottom - top.y } }
+  return { ...last, gridInsetTop: first.gridInsetTop, rows, y: top.y, height: bottom - top.y, clip: { ...top, height: bottom - top.y } }
 }
 
 

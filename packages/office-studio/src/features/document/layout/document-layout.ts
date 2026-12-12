@@ -1,3 +1,4 @@
+import { logicalTableLine, verticalTableCaret } from './document-table-vertical'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentPoint } from '../model/document-model'
 import { createRun, sameTarget, targetKey } from '../model/document-model'
@@ -77,7 +78,7 @@ export function documentPhysicalLineNavigation(layout: DocumentLayout, point: Do
   const fragments = documentPhysicalLineFragments(layout, line)
   if (direction === 'home' || direction === 'end') {
     const edge = direction === 'home' ? fragments[0]! : fragments.at(-1)!
-    const stops = documentVisualCaretStops(edge), right = (direction === 'home') === (edge.direction === 'rtl')
+    const stops = documentVisualCaretStops(logicalTableLine(edge)), right = (direction === 'home') === (edge.direction === 'rtl')
     return documentVisualPoint(edge, right ? stops.at(-1)! : stops[0]!)
   }
   const indices = fragments.map(fragment => layout.lines.indexOf(fragment)), step = direction === 'up' ? -1 : 1
@@ -155,6 +156,12 @@ export function hitTestDocumentStory(lines: readonly LayoutStoryLine[], x: numbe
 export function caretRect(layout: DocumentLayout, point: DocumentPoint): LayoutRect | undefined {
   const line = lineForPoint(layout, point)
   if (!line) return undefined
+  if (line.verticalBaseline != null) {
+    const logical = logicalTableLine(line), advance = documentVisualCaretForPoint(logical, point).x - logical.x
+    const caret = verticalTableCaret(line, advance)
+    const clipped = line.clip ? intersectTableRect(caret, line.clip) : caret
+    return clipped.width > 0 && clipped.height > 0 ? clipped : undefined
+  }
   const rawX = documentVisualCaretForPoint(line, point).x
   const image = line.pictureInputAnchorImageId ? layout.images.find(image => image.blockId === line.pictureInputAnchorImageId
     && image.page === line.page && image.tableCellId === line.tableCellId && !!image.repeatedHeader === !!line.repeatedHeader) : undefined
@@ -203,10 +210,10 @@ export function hitTestDocument(layout: DocumentLayout, x: number, y: number): D
     if (rank > priority) { priority = rank; best = Number.POSITIVE_INFINITY; nearest = undefined }
     const dy = y < visible.y ? visible.y - y : y > visible.y + visible.height ? y - visible.y - visible.height : 0
     const dx = x < visible.x ? visible.x - x : x > visible.x + visible.width ? x - visible.x - visible.width : 0
-    const score = dy * 8 + dx
+    const score = line.verticalBaseline != null ? dx * 8 + dy : dy * 8 + dx
     if (score < best) { best = score; nearest = line }
   }
-  return nearest ? hitTestDocumentLine(nearest, x) : undefined
+  return nearest ? hitTestDocumentLine(nearest, x, y) : undefined
 }
 
 function documentLineContainsColumnX(layout: DocumentLayout, line: LayoutLine, x: number): boolean {
@@ -222,7 +229,12 @@ function documentLineContainsColumnX(layout: DocumentLayout, line: LayoutLine, x
 }
 
 /** Resolve a known visual line without re-entering page/cell hit routing. */
-export function hitTestDocumentLine(line: LayoutLine, x: number): DocumentPoint {
+export function hitTestDocumentLine(line: LayoutLine, x: number, y?: number): DocumentPoint {
+  if (line.verticalBaseline != null) {
+    const logical = logicalTableLine(line), axis = y ?? line.y
+    const position = line.clip ? Math.max(line.clip.y, Math.min(axis, line.clip.y + line.clip.height)) : axis
+    return documentVisualPoint(logical, documentVisualHit(logical, logical.x + (position - line.y)))
+  }
   const visibleX = line.clip ? Math.max(line.clip.x, Math.min(x, line.clip.x + line.clip.width)) : x
   return documentVisualPoint(line, documentVisualHit(line, visibleX))
 }

@@ -88,7 +88,12 @@ import { layoutSheetCellRichText } from '../../features/sheet-workbench/sheet-ce
 import { measureSpreadsheetText } from '../../rendering/spreadsheet/text-metrics.ts'
 import { ArrowDownAZ, ArrowUpAZ, ChevronDown, ChevronsLeftRight, ChevronsUpDown, ClipboardPaste, Filter, ListFilter, Minus, Plus } from 'lucide-vue-next'
 import { sheetHiddenHeaderControls, type SheetHiddenHeaderControl } from '../../rendering/spreadsheet/header-hidden.ts'
+import { OPEN_SHEET_TABLE_SETTINGS_OPERATION } from '../../features/sheet-tables/sheet-table-config.ts'
+import SheetTableCanvasControls from './SheetTableCanvasControls.vue'
+import { useSheetSelectAll } from './use-sheet-select-all.ts'
 import { registerSheetTableFilterAnchor } from './use-sheet-table-filter-anchor.ts'
+import { sheetTableHeaderAnchor } from '../../features/sheet-tables/sheet-table-filter-placement.ts'
+import { sheetTableHeaderFilterVisible } from '../../features/sheet-tables/sheet-table-filter.ts'
 import { sheetFilterHeaderControls, sheetTableFilterHeaderControls, type SheetFilterHeaderControl } from '../../features/sheet-sort-filter/sheet-filter-header.ts'
 import { sheetFilterPermissionRanges } from '../../features/sheet-sort-filter/sheet-filter-column.ts'
 import { sheetPivotTableCanvasControls, SHEET_PIVOT_TABLE_BUTTON_SIZE, SHEET_PIVOT_TABLE_FILTER_DELAY_MS, type SheetPivotTableCanvasControl,
@@ -267,7 +272,15 @@ const chartPage = computed<ReturnType<typeof chartSheetPageLayout> | undefined>(
     && next.paddingX === previous.paddingX && next.paddingY === previous.paddingY && next.width === previous.width && next.height === previous.height
     ? previous : next
 })
-const geometry = computed(() => new SpreadsheetGeometry(props.sheet, chartPage.value))
+const canvasTableControls = ref<InstanceType<typeof SheetTableCanvasControls>>()
+const canvasTables = computed(() => {
+  const user = props.currentUserId ?? ''
+  if (props.readOnly || chartPage.value || !canViewWorksheetProtection(props.sheet, user) || !canEditWorksheetProtection(props.sheet, user)) return []
+  return (props.filterTables ?? []).filter(table => table.sheetId === props.sheet.id && canViewProtectedRanges(props.sheet, [table.range], user)
+    && canEditProtectedRanges(props.sheet, [table.range], user))
+})
+const geometry = computed(() => new SpreadsheetGeometry(props.sheet, chartPage.value, canvasTables.value.length
+  ? canvasTables.value.reduce((first, table) => Math.min(first, table.range.startRow), Infinity) : undefined))
 const sparklineWorkbookContext = computed<SparklineWorkbookContext>(() => props.sparklineWorkbookContext ?? {
   sheets: props.sparklineSheets ?? [props.sheet], metadata: props.sparklineMetadata,
   tables: props.filterTables ?? props.sheet.tables,
@@ -310,11 +323,10 @@ const filterHeaderControls = computed(() => [...worksheetFilterHeaderControls.va
 registerSheetTableFilterAnchor(target => {
   const element = root.value
   if (!element || target.unitId !== props.workbookId || target.sheetId !== props.sheet.id) return
-  if (!tableFilterHeaderControls.value.some(control => control.tableId === target.tableId && control.row === target.row && control.column === target.column)) return
-  const cell = geometry.value.cellRect(target.row, target.column, viewport.value, false)
-  const bounds = element.getBoundingClientRect()
-  return { right: bounds.left + cell.x + cell.width, top: bounds.top + cell.y, bottom: bounds.top + cell.y + cell.height }
-})
+  const table = props.filterTables?.find(item => item.id === target.tableId && item.sheetId === target.sheetId)
+  if (!table || table.range.startRow !== target.row || !sheetTableHeaderFilterVisible(table, target.column)) return
+  return sheetTableHeaderAnchor(geometry.value, viewport.value, target.row, target.column, element.getBoundingClientRect())
+}, () => root.value ?? undefined)
 const pivotDirection = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
 const pivotTableControls = computed(() => sheetPivotTableCanvasControls(geometry.value, viewport.value, props.pivotTables ?? [], {
   direction: pivotDirection.value,
@@ -1445,6 +1457,16 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
         ...range, rangeType: hit.kind === 'row' ? 1 as const : 2 as const })) }, owner: outlineOwner() } : undefined,
   }
 }
+function openTableSettings(params: unknown): boolean {
+  return !disposed && active && !props.readOnly && !!canvasTableControls.value?.openSettings(params)
+}
+function runCanvasContextCommand(commandId: string, params?: unknown) {
+  if (commandId === OPEN_SHEET_TABLE_SETTINGS_OPERATION && canvasTableControls.value) {
+    openTableSettings(params)
+    return
+  }
+  emit('context-command', commandId, params)
+}
 function featureSearchContext(): RibbonGroup[] {
   if (!active || disposed) return []
   const position = parseAddress(props.selectedKey)
@@ -2471,6 +2493,10 @@ function onPointerMove(event: PointerEvent) {
     if (root.value) root.value.style.cursor = 'crosshair'
     return
   }
+  if (canvasTableControls.value) {
+    if (gesturePointerId !== undefined || event.buttons || !root.value) canvasTableControls.value.leave()
+    else { const p = point(event); canvasTableControls.value.hover(p.x, p.y) }
+  }
   if (gesturePointerId !== undefined) clearValidationHover()
   const axisDrag = resizeDrag.value ?? freezeDrag.value
   if (axisDrag) {
@@ -3075,9 +3101,17 @@ function scrollSlicerWheel(event: WheelEvent, id: string): void {
   }
 }
 function clampOffset(value: number, max: number): number { return Math.min(max, Math.max(0, Math.round(value))) }
+const selectAllCells = useSheetSelectAll()
 function onKeydown(event: KeyboardEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!active || disposed || composing.value || !sheetDrawingKeyboardAllowed(event, { host: root.value })) return
+  if (!event.defaultPrevented && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a'
+    && !event.isComposing && event.keyCode !== 229 && event.target === root.value && !props.editingKey && !props.formulaReferencePick
+    && !props.formatPainter && !props.selectedDrawingRefs?.length && !imageSelectionIds.value.length && !props.selectedSlicerId && !chartPage.value
+    && !props.chartGestureActive?.() && gesturePointerId === undefined && !smartArtCanvas.composing.value
+    && selectAllCells?.({ expandToGapFirst: true, loop: true })) {
+    event.preventDefault(); event.stopPropagation(); return
+  }
   if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) dismissHyperlinkPopup()
   if ((event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) && !event.ctrlKey && !event.metaKey && !event.altKey
     && event.target === root.value && root.value && !props.editingKey && !props.formatPainter && !props.imageInteractionBlocked
@@ -3349,7 +3383,7 @@ defineSlots<{ hyperlink?(props: { anchor: ReturnType<typeof sheetHyperlinkAnchor
 async function prepareScreenshot(range?: CellRange): Promise<void> {
   await Promise.all([sparklineSamples.ensurePrepared(range), conditionalStatistics.ensurePrepared(), conditionalExpressions.ensurePrepared(range)])
 }
-defineExpose({ captureLinkSelection, focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
+defineExpose({ openTableSettings, captureLinkSelection, focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
   getViewport: () => { syncScrollViewport(); return { ...viewport.value } },
   restoreScrollPosition,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
@@ -3574,7 +3608,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     @focusin.capture="onEditorSelectionCapture" @focusout="onShapeHandleFocusOut" @select.capture="onEditorSelectionCapture" @scroll.capture="onEditorScrollCapture"
     @pointerdown.capture="onEditorPointerDownCapture" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
     @pointercancel="onPointerUp" @lostpointercapture="onPointerUp" @dblclick="onDoubleClick" @contextmenu="onContextMenu"
-    @pointerleave="onCanvasPointerLeave"
+    @pointerleave="onCanvasPointerLeave(); canvasTableControls?.leave()"
     @copy="event => onClipboard(event, 'copy')" @cut="event => onClipboard(event, 'cut')"
     @paste.capture="onEditorPasteCapture" @paste="event => onClipboard(event, 'paste')" @wheel="onWheel">
     <div ref="scroller" class="canvas-scroll" @scroll="onScroll"><div :style="fullSize" /></div>
@@ -3704,6 +3738,10 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
         </span>
       </Button>
     </Tooltip>
+    <SheetTableCanvasControls v-if="workbookId && canvasTables.length" ref="canvasTableControls" :geometry="geometry" :viewport="viewport"
+      :unit-id="workbookId" :sheet-id="sheet.id" :tables="canvasTables" :revision="workbookRevision" :history="workbookHistoryGeneration"
+      :user-id="currentUserId ?? ''" :blocked="!!filterHeaderBlocked || !!editingKey || composing || !!formatPainter || !!formulaReferencePick || !!freehandTool && freehandTool !== 'select'"
+      @command="(id, params) => emit('context-command', id, params)" />
     <Tooltip v-for="control in filterHeaderControls" :key="`filter-${control.key}`" :title="control.active ? '筛选条件已应用' : '筛选'">
       <Button class="sheet-filter-header" type="default" size="small" :data-filter-column="control.column" :data-filter-table="control.tableId"
         :class="{ 'sheet-table-header-trigger': !!control.tableId }"
@@ -3762,7 +3800,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
       :x="contextMenuPosition.x"
       :y="contextMenuPosition.y"
       @restore-focus="focus"
-      @command="(commandId, params) => emit('context-command', commandId, params)"
+      @command="runCanvasContextCommand"
     />
   </div>
 </template>

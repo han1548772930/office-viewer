@@ -1238,7 +1238,7 @@ impl<'regions> PageRewrite<'regions> {
             self.retained_objects.insert(name.to_vec());
             return Ok(false);
         }
-        let fully_covered = !image.has(b"SMask")
+        let fully_covered = !image.has(b"SMask") && !image.has(b"Mask")
             && self.area_regions.regions.iter().any(|region| {
                 let [left, bottom, right, top] = region.bbox;
                 candidate.x >= left
@@ -1246,12 +1246,6 @@ impl<'regions> PageRewrite<'regions> {
                     && candidate.right() <= right
                     && candidate.top() <= top
             });
-        if [b"Mask".as_slice(), b"ImageMask"]
-            .iter()
-            .any(|key| image.has(key))
-        {
-            return Err(PdfError::Invalid("PDF redaction intersects an image"));
-        }
         let (id, _) = referenced_object(document, reference)?;
         if self.rewritten_objects.contains_key(name)
             || !fully_covered && self.removed_objects.contains_key(name)
@@ -1914,6 +1908,46 @@ mod tests {
         assert!(sanitize::sanitize_pdf(&bytes, selected, WORKING_BYTES, OUTPUT_BYTES).is_err());
     }
 
+    #[test]
+    fn layer_cleanup_keeps_explicit_visible_order_and_rejects_cross_boundary_state() {
+        use crate::security::sanitize::{self, PdfSanitizeOptions};
+        let selected = PdfSanitizeOptions { hidden_layers: true, ..Default::default() };
+        let mut input = fixture(b"/OC /Hidden BDC q 1 0 0 1 20 0 cm 2 2 4 4 re f Q EMC");
+        let doc = &mut input.document;
+        let [a, b, hidden] = ["A", "B", "Hidden"].map(|name| {
+            doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal(name) })
+        });
+        doc.catalog_mut().unwrap().set("OCProperties", dictionary! {
+            "OCGs" => vec![Object::Reference(a), Object::Reference(b), Object::Reference(hidden)],
+            "D" => dictionary! {
+                "OFF" => vec![Object::Reference(hidden)],
+                "Order" => vec![Object::Reference(b), Object::Reference(hidden), Object::Reference(a)],
+            },
+        });
+        doc.get_dictionary_mut(input.first).unwrap().set("Resources", dictionary! {
+            "Properties" => dictionary! { "Hidden" => hidden },
+        });
+        let output = sanitize::sanitize_pdf(&serialize(doc), selected, WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let clean = Document::load_mem(&output).unwrap();
+        let settings = clean.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap()
+            .get(b"D").unwrap().as_dict().unwrap();
+        assert_eq!(settings.get(b"Order").unwrap().as_array().unwrap(),
+            &vec![Object::Reference(b), Object::Reference(a)]);
+        for body in [
+            "/OC /Hidden BDC 1 0 0 1 20 0 cm EMC 0 0 1 1 re f",
+            "0 0 m /OC /Hidden BDC 1 1 l S EMC",
+            "/OC /Hidden BDC q 0 0 m Q EMC 1 1 l S",
+            "/OC /Hidden BDC q 0 0 1 1 re W Q EMC n",
+            "/OC /Unknown BDC q Q EMC",
+            "/OC /Hidden BDC q Q EMC /OC <</Type /OCMD>> BDC EMC",
+        ] {
+            let stream = doc.add_object(Stream::new(Dictionary::new(), body.as_bytes().to_vec()));
+            doc.get_dictionary_mut(input.first).unwrap().set("Contents", stream);
+            let bytes = serialize(doc);
+            assert!(sanitize::sanitize_pdf(&bytes, selected, WORKING_BYTES, OUTPUT_BYTES).is_err(), "{body}");
+        }
+    }
+
     fn rotated_region() -> PdfRedactionPage {
         // On the rotated CropBox this is x=101..192 and y=159..188 in PDF user space.
         PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.58, 0.17, 0.12, 0.30)])
@@ -2391,6 +2425,38 @@ mod tests {
             ),
             "a surviving alias must reject the entire rewrite"
         );
+    }
+
+    #[test]
+    fn explicit_mask_keeps_its_own_grid_and_rejects_a_surviving_alias() {
+        let mut input = fixture(b"q 100 0 0 100 100 100 cm /Im0 Do Q");
+        let mask = input.document.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 5, "Height" => 5, "ImageMask" => true,
+        }, vec![0; 5]));
+        let image = input.document.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 10, "Height" => 10,
+            "BitsPerComponent" => 8, "ColorSpace" => "DeviceRGB", "Mask" => mask,
+        }, vec![128; 300]));
+        input.document.get_dictionary_mut(input.first).unwrap().set("Resources",
+            dictionary! { "XObject" => dictionary! { "Im0" => image } });
+        let source = serialize(&mut input.document);
+        let output = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let saved = Document::load_mem(&output).unwrap();
+        assert!(!saved.objects.contains_key(&mask) && !saved.objects.contains_key(&image));
+        let replacement = saved.get_dictionary(input.first).unwrap()
+            .get_deref(b"Resources", &saved).unwrap().as_dict().unwrap()
+            .get_deref(b"XObject", &saved).unwrap().as_dict().unwrap()
+            .get_deref(b"Im0", &saved).unwrap().as_stream().unwrap();
+        assert!(!replacement.dict.has(b"SMask"));
+        let stencil = replacement.dict.get_deref(b"Mask", &saved).unwrap().as_stream().unwrap();
+        assert_eq!(stencil.get_plain_content_with_limit(8).unwrap(), vec![248, 248, 248, 0, 0]);
+        let colors = replacement.get_plain_content_with_limit(300).unwrap();
+        assert!(colors[30..150].iter().all(|&sample| sample == 0));
+        assert!(colors[150..].iter().all(|&sample| sample == 128));
+        input.document.get_dictionary_mut(input.second).unwrap().set("PrivateStencil", mask);
+        let shared = serialize(&mut input.document);
+        assert!(matches!(redact_pdf(&shared, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES),
+            Err(PdfError::Invalid("PDF redaction content is referenced elsewhere"))));
     }
 
     #[test]

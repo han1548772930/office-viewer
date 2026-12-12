@@ -14,18 +14,23 @@ function nearestText(lines: readonly LayoutLine[], bounds: LayoutRect, { x, y }:
     if (line.repeatedHeader || line.embedded || line.pictureInputAnchorImageId) continue
     const area = intersectTableRect(documentTableVisibleContent(line), bounds)
     if (area.width <= 0 || area.height <= 0) continue
-    const band = y >= area.y && y <= area.y + area.height
+    const rotated = line.verticalBaseline != null
+    const cross = rotated ? x : y, inline = rotated ? y : x
+    const low = rotated ? area.x : area.y, high = low + (rotated ? area.width : area.height)
+    const start = rotated ? area.y : area.x, end = start + (rotated ? area.height : area.width)
+    const band = cross >= low && cross <= high
     let exact = false, dx = Infinity
     for (const glyph of line.glyphs) {
-      if (!glyph.text || glyph.note?.role === 'bodyLabel' || glyph.end <= glyph.offset || glyph.x + glyph.width < area.x || glyph.x > area.x + area.width) continue
-      if (band && x >= area.x && x <= area.x + area.width && x >= glyph.x && x <= glyph.x + glyph.width) exact = true
-      dx = Math.min(dx, Math.abs(x - (glyph.x + glyph.width)))
+      const from = rotated ? glyph.y : glyph.x, to = from + (rotated ? glyph.height : glyph.width)
+      if (!glyph.text || glyph.note?.role === 'bodyLabel' || glyph.end <= glyph.offset || to < start || from > end) continue
+      if (band && inline >= start && inline <= end && inline >= from && inline <= to) exact = true
+      dx = Math.min(dx, Math.abs(inline - to))
     }
     if (dx === Infinity) {
       if (line.start !== line.end) continue
-      dx = Math.abs(x - line.x)
+      dx = Math.abs(inline - (rotated ? line.y : line.x))
     }
-    const priority = exact ? 2 : band ? 1 : 0, dy = band ? 0 : Math.abs(y - (line.y + line.height))
+    const priority = exact ? 2 : band ? 1 : 0, dy = band ? 0 : Math.abs(cross - (rotated ? line.x : line.y + line.height))
     if (priority > rank || priority === rank && (dy < vertical || dy === vertical && dx < horizontal)) {
       nearest = line
       rank = priority
@@ -37,8 +42,8 @@ function nearestText(lines: readonly LayoutLine[], bounds: LayoutRect, { x, y }:
   return nearest
 }
 
-function resolveVisibleCaret(layout: DocumentLayout, line: LayoutLine, bounds: LayoutRect, x: number) {
-  const caret = hitTestDocumentLine(line, x), resolved = lineForPoint(layout, caret)
+function resolveVisibleCaret(layout: DocumentLayout, line: LayoutLine, bounds: LayoutRect, x: number, y: number) {
+  const caret = hitTestDocumentLine(line, x, y), resolved = lineForPoint(layout, caret)
   if (!resolved || resolved.repeatedHeader || resolved.tableCellId !== line.tableCellId || resolved.page !== line.page
     || resolved.column !== line.column || resolved.sectionId !== line.sectionId || resolved.sectionFragment !== line.sectionFragment
     || !sameDocumentBlockHost(resolved.host, line.host)) return
@@ -61,11 +66,11 @@ export function documentTableTouchCaret(layout: DocumentLayout, hit: DocumentTab
   if (!cell.repeatedHeader && !fragment.repeatedHeader) {
     const local = nearestText(lines.filter(line => line.column === fragment.column && line.sectionFragment === fragment.sectionFragment
       && line.sectionId === fragment.sectionId && line.tableCellId === cell.cellId), bounds, point)
-    if (local) return resolveVisibleCaret(layout, local, bounds, x)
+    if (local) return resolveVisibleCaret(layout, local, bounds, x, y)
   }
   if (!mobile) return
   // Non-strict skeleton lookup retains the surrounding segment cache after
   // skipping repeated rows. Restrict it to the current physical page and host.
   const parent = nearestText(lines.filter(line => line.tableCellId === undefined), page, point)
-  if (parent) return resolveVisibleCaret(layout, parent, page, x)
+  if (parent) return resolveVisibleCaret(layout, parent, page, x, y)
 }

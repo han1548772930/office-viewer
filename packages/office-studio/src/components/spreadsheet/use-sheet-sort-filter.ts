@@ -1,3 +1,4 @@
+import { provideSheetSelectAll } from './use-sheet-select-all.ts'
 import { provideSheetTableFilterAnchor } from './use-sheet-table-filter-anchor.ts'
 import { computed, nextTick, onBeforeUnmount, shallowRef, watch, type Ref } from 'vue'
 import { FOffice } from '../../api/facade.ts'
@@ -62,7 +63,8 @@ export interface SheetQuickSortRangeRequest {
 
 /** Owns UI requests and cancellation only; all content uses the registered Studio commands. */
 export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOptions) {
-  const tableAnchor = provideSheetTableFilterAnchor()
+  provideSheetSelectAll(options)
+  const anchorHost = provideSheetTableFilterAnchor(), tableAnchor = anchorHost.target
   const pending = shallowRef<SheetSortFilterOwner>()
   const quickSortRequest = shallowRef<SheetQuickSortRangeRequest>()
   let quickSortOwner: SheetSortFilterOwner | undefined
@@ -174,7 +176,7 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
     pending.value = undefined
     tableAnchor.value = undefined
     options.tableId.value = undefined
-    if (owner) void nextTick(() => { if (!options.open.value && current(owner)) options.focus() })
+    if (owner && !anchorHost.dismissing) void nextTick(() => { if (!options.open.value && current(owner)) options.focus() })
   }, { flush: 'sync' })
   watch(() => options.state().studio, (studio, _previous, onCleanup) => {
     if (!studio) return
@@ -210,7 +212,16 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       const table = tableId && state.unitId ? state.studio?.getWorkbookModel(state.unitId)?.tables?.find(table => table.id === tableId && table.sheetId === state.sheetId)
         : column === undefined ? activeTable.value : undefined
       if (tableId && !table) return false
-      if (table && (column !== undefined && !sheetTableHeaderFilterVisible(table, column) || options.open.value || options.busy.value)) return false
+      if (table && (column !== undefined && !sheetTableHeaderFilterVisible(table, column) || options.busy.value)) return false
+      if (table && options.open.value) {
+        const opened = tableAnchor.value
+        if (!opened || !pending.value || !current(pending.value, true) || !tableId || mode !== 'filter' || column === undefined) return false
+        if (opened.unitId === state.unitId && opened.sheetId === state.sheetId && opened.tableId === tableId
+          && opened.row === table.range.startRow && opened.column === column) {
+          options.open.value = false
+          return true
+        }
+      }
       if (!table && column !== undefined && (mode !== 'filter' || !filter || !Number.isSafeInteger(column)
         || column < filter.range.startCol || column > filter.range.endCol || options.open.value || options.busy.value)) return false
       const range = table?.range ?? (column === undefined ? existingRange : filter?.range)

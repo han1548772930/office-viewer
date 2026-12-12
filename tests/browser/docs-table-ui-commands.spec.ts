@@ -877,3 +877,42 @@ for (const mode of ['classic', 'grid'] as const) test(`dropdown column type appl
   await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.undo())
   expect(table((await snapshot(page)).model).columnTypes).toEqual(table(before.model).columnTypes)
 })
+
+
+for (const mode of ['classic', 'grid'] as const) test(`checkbox value, focus and undo use the active painted cell in ${mode}`, async ({ page }) => {
+  await seed(page, mode)
+  await ribbon(page).locator('[data-ribbon-item="doc-table-column-type"]:visible').getByRole('button').first().click()
+  await page.getByText('复选框', { exact: true }).last().click()
+  const before = await snapshot(page)
+  const checkbox = page.getByRole('checkbox', { name: '第 2 行复选框', exact: true })
+  await expect(checkbox).toBeVisible()
+  await checkbox.click()
+  await expect.poll(async () => table((await snapshot(page)).model).rows[1]!.cells[0]!.blocks[0]!.runs[0]!.text).toBe('true')
+  await expect(input(page)).toBeFocused()
+  expect((await snapshot(page)).undo).toBe(before.undo + 1)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.undo())
+  expect(table((await snapshot(page)).model).rows).toEqual(table(before.model).rows)
+})
+
+
+test('table properties persist explicit zero spacing, clearing and undo as separate edits', async ({ page }) => {
+  await seed(page, 'grid')
+  const original = await snapshot(page)
+  const setSpacing = async (value: string) => {
+    expect(await evaluateWorkbench(page, ({ officeAPI }, id) => officeAPI.getActiveDocument()!.executeTableUiCommand(id, { kind: 'table' }), PROPERTIES)).toBe(true)
+    const modal = page.getByRole('dialog')
+    const field = modal.getByLabel('单元格间距（px）')
+    await field.fill(value)
+    await field.blur()
+    await modal.getByRole('button', { name: '应用' }).click()
+    await expect(modal).toBeHidden()
+  }
+  await setSpacing('0')
+  expect(table((await snapshot(page)).model).style?.cellSpacing).toBe(0)
+  await setSpacing('')
+  const cleared = await snapshot(page)
+  expect(table(cleared.model).style?.cellSpacing).toBeUndefined()
+  expect(cleared.undo).toBe(original.undo + 2)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.undo())
+  expect(table((await snapshot(page)).model).style?.cellSpacing).toBe(0)
+})

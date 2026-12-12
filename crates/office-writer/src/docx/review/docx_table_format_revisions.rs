@@ -8,10 +8,12 @@ use serde_json::{Value, json};
 use super::{ExportError, source_xml};
 
 const TABLE_FIELDS: &[&str] = &[
+    "preferredWidth",
     "align",
     "indent",
     "layout",
     "cellMargin",
+    "cellSpacing",
     "borders",
     "fill",
     "background",
@@ -19,16 +21,18 @@ const TABLE_FIELDS: &[&str] = &[
     "offsetY",
     "nativeProperties",
 ];
-const ROW_FIELDS: &[&str] = &["height", "heightRule", "allowSplit", "nativeProperties"];
+const ROW_FIELDS: &[&str] = &["height", "heightRule", "allowSplit", "cellSpacing", "nativeProperties"];
 const CELL_FIELDS: &[&str] = &[
+    "preferredWidth",
     "fill",
     "background",
     "verticalAlign",
     "margin",
+    "marginSides",
     "borders",
     "nativeProperties",
 ];
-const GRID_FIELDS: &[&str] = &["columnWidths", "width"];
+const GRID_FIELDS: &[&str] = &["columnWidths", "width", "preferredWidth", "nativeGridTwips"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,7 +168,7 @@ impl Revision {
     }
 
     pub(super) fn previous_grid(&self) -> Value {
-        json!({"columnWidths": self.before["columnWidths"], "style": {"width": self.before["width"]}})
+        json!({"columnWidths": self.before["columnWidths"], "style": {"width": self.before["width"], "preferredWidth": self.before["preferredWidth"], "nativeGridTwips": self.before["nativeGridTwips"]}})
     }
 
     fn replace_properties(&self, style: &Value, fields: &[&str]) -> Value {

@@ -36,6 +36,8 @@ pub struct PdfNativeFormAction {
     pub rotation: i32,
     pub bounds: [f64; 4],
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinate_name: Option<String>,
     pub action_type: String,
     pub event: &'static str,
     pub target: Option<String>,
@@ -73,6 +75,8 @@ pub enum PdfFormActionProblem {
 pub struct PdfNativeSubmissionField {
     pub field_id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapping_name: Option<String>,
     pub label: String,
     pub ancestor_ids: Vec<String>,
     pub source_indices: Vec<usize>,
@@ -177,13 +181,15 @@ fn describe_action(
         .ok()
         .filter(|name| name.len() <= 128)
         .map_or_else(|| "Unknown".into(), form::name_bytes);
-    if action.action_type != "SubmitForm" {
+    if !matches!(action.action_type.as_str(), "SubmitForm" | "ResetForm") {
         action.diagnostic = Some(PdfFormActionProblem::UnsupportedAction);
         return;
     }
-    action.target = target(document, source);
-    if action.target.is_none() {
-        action.diagnostic = Some(PdfFormActionProblem::InvalidTarget);
+    if action.action_type == "SubmitForm" {
+        action.target = target(document, source);
+        if action.target.is_none() {
+            action.diagnostic = Some(PdfFormActionProblem::InvalidTarget);
+        }
     }
     if source.has(b"Flags") {
         match source
@@ -331,6 +337,7 @@ fn inspect_actions(
                     rotation,
                     bounds,
                     label: label.clone(),
+                    coordinate_name: None,
                     action_type: String::new(),
                     event,
                     target: None,
@@ -340,6 +347,15 @@ fn inspect_actions(
                     diagnostic: None,
                 };
                 describe_action(document, tree, source, &mut action);
+                if action.action_type == "SubmitForm" && action.flags & 0x14 == 0x14 {
+                    let mapping = document.get_dictionary(owner)?.get_deref(b"TM", document).ok()
+                        .map(|value| form::text(value, MAX_NAME_BYTES)).transpose()?;
+                    action.coordinate_name = match mapping.as_deref() {
+                        Some(" ") => Some(String::new()),
+                        None | Some("") => Some(tree.full_name(document, owner)?).filter(|name| !name.is_empty()),
+                        _ => mapping,
+                    };
+                }
                 if action.diagnostic.is_none() {
                     if !matches!(event, "activate" | "mouseDown" | "mouseUp") {
                         action.diagnostic = Some(PdfFormActionProblem::PassiveTrigger);
@@ -361,6 +377,7 @@ fn inspect_actions(
                     128 + action.id.len()
                         + label.len()
                         + action.action_type.len()
+                        + action.coordinate_name.as_ref().map_or(0, String::len)
                         + selector_cost
                         + action.target.as_ref().map_or(0, String::len)
                         + action.base_url.as_ref().map_or(0, String::len),
@@ -466,7 +483,7 @@ pub(super) fn inspect(
     let (actions, mut memberships) = inspect_actions(document, pages, tree, &mut budget)?;
     if !actions
         .iter()
-        .any(|action| action.action_type == "SubmitForm" && action.diagnostic.is_none())
+        .any(|action| matches!(action.action_type.as_str(), "SubmitForm" | "ResetForm") && action.diagnostic.is_none())
     {
         return Ok(PdfNativeFormSubmission {
             actions,
@@ -518,6 +535,7 @@ pub(super) fn inspect(
         form::charge(
             &mut budget,
             128 + field.name.len()
+                + field.mapping_name.as_ref().map_or(0, String::len)
                 + field.label.len()
                 + field.value.text_bytes()
                 + source_indices.len() * 8
@@ -528,6 +546,7 @@ pub(super) fn inspect(
         fields.push(PdfNativeSubmissionField {
             field_id: form::field_name(id),
             name: field.name.clone(),
+            mapping_name: field.mapping_name.clone(),
             label: field.label.clone(),
             ancestor_ids,
             source_indices,

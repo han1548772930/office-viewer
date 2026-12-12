@@ -18,6 +18,7 @@ const MAX_PAGE_BYTES: usize = 512 * 1024;
 struct Layers {
     hidden: BTreeSet<ObjectId>,
     visible: Vec<ObjectId>,
+    order: Option<Vec<Object>>,
 }
 
 impl Layers {
@@ -74,7 +75,25 @@ impl Layers {
                 hidden.insert(id);
             }
         }
-        Ok(Self { hidden, visible })
+        let order = if config.has(b"Order") {
+            let mut order = Vec::new();
+            let mut seen = BTreeSet::new();
+            for value in config.get_deref(b"Order", document)?.as_array()? {
+                // A nested group can be attached to a removed parent. Do not
+                // silently move its children into another heading.
+                let id = value.as_reference().map_err(|_| PdfError::Invalid("Nested PDF layer order"))?;
+                if !seen.insert(id) {
+                    return Err(PdfError::Invalid("Duplicate PDF layer order entry"));
+                }
+                if *states.get(&id).ok_or(PdfError::Invalid("Unknown PDF layer order entry"))? {
+                    order.push(Object::Reference(id));
+                }
+            }
+            Some(order)
+        } else {
+            None
+        };
+        Ok(Self { hidden, visible, order })
     }
 
     fn install(&self, document: &mut Document) -> Result<(), PdfError> {
@@ -82,9 +101,11 @@ impl Layers {
         catalog.remove(b"OCProperties");
         if !self.visible.is_empty() {
             let groups = self.visible.iter().copied().map(Object::Reference).collect::<Vec<_>>();
-            catalog.set("OCProperties", dictionary! {
-                "OCGs" => groups.clone(), "D" => dictionary! { "BaseState" => "ON", "Order" => groups },
-            });
+            let mut settings = dictionary! { "BaseState" => "ON" };
+            if let Some(order) = &self.order {
+                settings.set("Order", order.clone());
+            }
+            catalog.set("OCProperties", dictionary! { "OCGs" => groups, "D" => settings });
         }
         Ok(())
     }
@@ -124,13 +145,21 @@ fn rewrite_page(
     };
     let resources = document.dereference(source)?.1.as_dict()?;
     let mut names = BTreeSet::new();
+    let mut known = BTreeSet::new();
     let mut hidden_objects = BTreeSet::new();
     if resources.has(b"Properties") {
         for (name, value) in resources.get_deref(b"Properties", document)?.as_dict()?.iter() {
-            if let Ok(reference) = value.as_reference() {
+            if let Ok(reference) = value.as_reference()
+                && (layers.hidden.contains(&reference) || layers.visible.contains(&reference))
+            {
+                known.insert(name.clone());
                 if layers.hidden.contains(&reference) {
                     names.insert(name.clone());
                 }
+            } else if let Ok(dict) = document.dereference(value)?.1.as_dict()
+                && (dict.has_type(b"OCG") || dict.has_type(b"OCMD") || dict.has(b"OCGs") || dict.has(b"VE"))
+            {
+                return Err(PdfError::Invalid("Unknown PDF optional-content property"));
             }
         }
     }
@@ -141,6 +170,8 @@ fn rewrite_page(
                 let group = stream.dict.get(b"OC")?.as_reference()?;
                 if layers.hidden.contains(&group) {
                     hidden_objects.insert(name.clone());
+                } else if !layers.visible.contains(&group) {
+                    return Err(PdfError::Invalid("Unknown PDF artwork layer"));
                 }
             }
         }
@@ -173,22 +204,46 @@ fn rewrite_page(
     let mut hidden_depth = 0usize;
     let mut graphics_depth = 0usize;
     let mut in_text = false;
+    let mut path_open = false;
+    let mut pending_clip = false;
     for operation in content.operations {
         let mut omit = hidden;
-        match operation.operator.as_str() {
+        let operator = operation.operator.as_str();
+        // Optional-content delimiters do not save the graphics state. Removing
+        // an unscoped matrix, font or clip can change subsequent visible marks.
+        // The current path is not part of the q/Q stack either.
+        if hidden && graphics_depth == hidden_depth
+            && !matches!(operator, "q" | "Do" | "BMC" | "BDC" | "EMC" | "MP" | "m" | "l" | "c"
+                | "v" | "y" | "h" | "re" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n")
+        {
+            return Err(PdfError::Invalid("Unisolated PDF layer state"));
+        }
+        match operator {
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => path_open = true,
+            "W" | "W*" => pending_clip = true,
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => {
+                path_open = false;
+                pending_clip = false;
+            }
             "BDC" | "BMC" => {
                 if stack.len() >= MAX_DEPTH {
                     return Err(PdfError::Limit);
                 }
                 stack.push((hidden, graphics_depth, in_text));
-                if let [Object::Name(tag), property] = operation.operands.as_slice()
-                    && tag == b"OC"
-                {
-                    hidden |= names.contains(property.as_name()?);
+                match (operator, operation.operands.as_slice()) {
+                    ("BDC", [Object::Name(tag), property]) if tag == b"OC" => {
+                        let name = property.as_name()?;
+                        if !known.contains(name) {
+                            return Err(PdfError::Invalid("Undefined PDF layer property"));
+                        }
+                        hidden |= names.contains(name);
+                    }
+                    ("BDC", [Object::Name(_), _]) | ("BMC", [Object::Name(_)]) => (),
+                    _ => return Err(PdfError::Invalid("Invalid PDF layer section")),
                 }
                 if hidden && !omit {
-                    if in_text {
-                        return Err(PdfError::Invalid("PDF layer section splits a text object"));
+                    if in_text || path_open || pending_clip {
+                        return Err(PdfError::Invalid("PDF layer splits a text object or path"));
                     }
                     hidden_depth = graphics_depth;
                 }
@@ -197,14 +252,15 @@ fn rewrite_page(
             "EMC" => {
                 let (outer, depth, text) = stack.pop()
                     .ok_or(PdfError::Invalid("Unbalanced PDF layer section"))?;
-                if hidden != outer && (depth != graphics_depth || text != in_text) {
+                if hidden != outer && (depth != graphics_depth || text != in_text || path_open || pending_clip) {
                     return Err(PdfError::Invalid("PDF layer crosses graphics or text state"));
                 }
                 hidden = outer;
             }
+            "q" if graphics_depth >= MAX_DEPTH => return Err(PdfError::Limit),
             "q" => graphics_depth += 1,
             "Q" => {
-                if hidden && graphics_depth <= hidden_depth {
+                if hidden && (graphics_depth <= hidden_depth || pending_clip) {
                     return Err(PdfError::Invalid("PDF layer restores an outer graphics state"));
                 }
                 graphics_depth = graphics_depth.checked_sub(1)
@@ -313,6 +369,24 @@ pub(super) fn remove(
         return Ok(());
     }
     let layers = Layers::read(document, catalog.get_deref(b"OCProperties", document)?.as_dict()?)?;
+    for (&id, value) in &document.objects {
+        let dictionary = match value {
+            Object::Dictionary(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        if dictionary.has_type(b"OCMD")
+            || dictionary.has_type(b"OCG") && !layers.hidden.contains(&id) && !layers.visible.contains(&id)
+        {
+            return Err(PdfError::Invalid("Unsupported PDF layer membership"));
+        }
+        if dictionary.has(b"OC") && (dictionary.has_type(b"Annot") || matches!(value, Object::Stream(_))) {
+            let group = dictionary.get(b"OC")?.as_reference()?;
+            if !layers.hidden.contains(&group) && !layers.visible.contains(&group) {
+                return Err(PdfError::Invalid("Unregistered PDF layer"));
+            }
+        }
+    }
     if layers.hidden.is_empty() {
         return Ok(());
     }

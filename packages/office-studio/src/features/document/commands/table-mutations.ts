@@ -16,10 +16,11 @@ import {
 import {
   assertDocumentTableBorder, assertDocumentTableColor, assertDocumentTableColumnType, assertDocumentTableMargin, DOCUMENT_TABLE_BORDER_PRESETS,
   DOCUMENT_TABLE_BORDER_SIDES, DOCUMENT_TABLE_DEFAULT_BORDER, documentTableCheckboxChecked,
-  documentTableCellBorder, documentTableCellBorders, documentTableCellFill, documentTableCellMargin, documentTableColumnWidths, documentTableRowProperties,
+  documentTableCellBorder, documentTableCellBorders, documentTableCellFill, documentTableCellMargin, documentTableColumnWidths, documentTableHorizontalOffset, documentTableRowProperties,
   applyDocumentTableRowPropertiesPatch, assertDocumentTableRowPropertiesPatch,
   assertDocumentTableBorderPatch, assertDocumentTableMarginPatch, documentTableBorderWithPatch,
 } from '../model/document-table-style'
+import { documentTableProjectedColumns } from '../layout/document-table-spacing'
 import { documentBlockReferenceWidth } from '../services/document-content-geometry'
 import { assertDocumentTablePositioning, copyDocumentTablePositioning, moveDocumentTablePositioning } from '../model/document-table-positioning'
 import { planDocumentTableFieldAnchors, reconcileDocumentTableAnchors } from '../services/document-table-anchors'
@@ -31,7 +32,7 @@ import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/doc
 import { reconcileDocumentNotesAfterStructure } from '../notes/document-notes'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks, type DocumentPermissionContext } from '../permissions/document-permissions'
 import type { DocumentTableCommand, DocumentTableStylePatch } from './table-command-types'
-import { createDocumentTableViewSelection, documentTableSelectionAfterDeletion, rebaseDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
+import { createDocumentTableViewSelection, documentTableSelectedBlockIds, documentTableSelectionAfterDeletion, rebaseDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
 import { applyDocumentPasteDestinationStyle, type DocumentPasteDestinationStyle } from '../services/document-clipboard'
 import { takeDocumentPasteBookmarks, publishDocumentPasteBookmarks } from '../services/document-bookmark-paste'
@@ -39,7 +40,8 @@ import { validateDocumentRunPatch } from '../model/document-run-range'
 import { documentTableCellBlocks, documentTableCellContentContainers, documentTableContinuationEntries, rebindDocumentTableContinuations } from '../model/document-table-continuations'
 import { documentTableTextOriginCells } from '../model/document-table-text-origin'
 import type { DocumentContentControlBindingOriginTextEdit } from '../services/content-control-bindings'
-import { documentTableExtendMerge, documentTableMergeOrigin, documentTableMergeSlotRemoved, documentTableSplitContents } from '../model/document-table-merge-origin'
+import { documentTableFormatSlots, documentTableAppearanceSlots, documentTableSlotAppearance, restoreDocumentTableAppearance,
+  documentTableExtendMerge, documentTableMergeOrigin, documentTableMergeSlotRemoved, documentTableSplitContents } from '../model/document-table-merge-origin'
 import { deleteDocumentTableColumns as deleteColumns, deleteDocumentTableRows, rebuildDocumentTableRows } from '../model/document-table-row-structure'
 import { reconcileDocumentContentControlTableRows } from '../model/content-control-table-rows'
 import { reconcileDocumentContentControlBlockEdits } from '../model/content-control-block-edits'
@@ -117,6 +119,7 @@ function tableMutationCells(grid: DocumentTableGrid, range: DocumentTableCellRan
     const split = documentTableMergeState(grid, range).splitRange
     return documentTableCellsInRange(grid, split ?? range)
   }
+  if (command.id === 'doc.command.table-set-cell-text') return [tableCellTextEdit(grid, command).owner]
   if (command.id === 'doc.command.table-set-range-text') {
     return tableRangeTextEdits(grid, range, command).map(edit => edit.owner)
   }
@@ -127,16 +130,27 @@ function tableMutationCells(grid: DocumentTableGrid, range: DocumentTableCellRan
 export function documentTablePermissionTargets(model: DocumentModel, grid: DocumentTableGrid, target: DocumentTableMutationTarget, command: DocumentTableCommand) {
   const owners = selectedCellsOnly(command) ? tableMutationCells(grid, target.range, command) : grid.anchors
   const affected = new Set(owners)
+  if (selectedCellsOnly(command) && ['doc.command.table-set-background', 'doc.command.table-set-cell-margin',
+    'doc.command.table-set-vertical-align'].includes(command.id)) {
+    const slots = documentTableFormatSlots(grid, owners, target.range, true)
+    affected.clear()
+    for (const owner of slots.cells) affected.add(owner)
+  }
   if (['doc.command.table-set-border', 'doc.command.table-set-border-color', 'doc.command.table-set-border-width', 'doc.command.table-set-border-style'].includes(command.id)) {
-    const range = target.range
-    for (const owner of owners) for (const side of DOCUMENT_TABLE_BORDER_SIDES) {
+    const range = target.range, slots = documentTableFormatSlots(grid, owners, range, true)
+    affected.clear()
+    for (const owner of slots.cells) affected.add(owner)
+    for (const owner of slots.cells) for (const side of DOCUMENT_TABLE_BORDER_SIDES) {
       if (!borderSideInRange(owner, side, range)) continue
       if (command.id === 'doc.command.table-set-border' && !command.replacePreset && !borderPresetApplies(owner, side, range, command.preset)) continue
-      for (const neighbour of sharedBorderNeighbours(grid, owner, side)) affected.add(neighbour)
+      for (const neighbour of sharedBorderNeighbours(slots, owner, side)) affected.add(neighbour)
     }
   }
   const offsetTarget = command.id === 'doc.command.table-move' && command.targetOffset !== undefined ? documentPointAtClampedBodyOffset(model, command.targetOffset) : undefined
-  const ids = [target.blockId, ...[...affected].flatMap(owner => allBlocks(documentTableCellBlocks(owner.cell)).map(block => block.id)),
+  const contentIds = command.id === 'doc.command.table-set-text-align'
+    ? documentTableSelectedBlockIds(grid, target.range)
+    : new Set([...affected].flatMap(owner => allBlocks(documentTableCellBlocks(owner.cell)).map(block => block.id)))
+  const ids = [target.blockId, ...contentIds,
     ...(offsetTarget ? [offsetTarget.cellBlockId ?? offsetTarget.blockId] : []),
     ...('targetBlockId' in command && command.targetBlockId ? [command.targetBlockId] : [])]
   return ids.flatMap(id => permissionTargetsForBlock(model, id))
@@ -190,7 +204,11 @@ function insertColumns(table: DocumentTable, grid: DocumentTableGrid, at: number
     const total = table.columnWidths.reduce((sum, width) => sum + width, 0)
     const inserted = modern ? (table.columnWidths[at - 1] ?? 100) : table.columnWidths[templateColumn]!
     const scale = modern ? 1 : total / (total + inserted * amount)
-    if (modern && table.style?.width !== undefined) table.style.width = total + inserted * amount
+    if (table.style) delete table.style.nativeGridTwips
+    if (modern && table.style?.width !== undefined) {
+      table.style.width = total + inserted * amount
+      delete table.style.preferredWidth
+    }
     const widths = table.columnWidths.map(width => width * scale)
     widths.splice(at, 0, ...Array.from({ length: amount }, () => inserted * scale))
     table.columnWidths = widths
@@ -227,6 +245,8 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
   const ids = new Set(selected.map(owner => owner.cell.id)), cells = placements(grid).filter(owner => !ids.has(owner.cell.id))
   for (const owner of selected) {
     const contents = documentTableSplitContents(grid, owner), parts = owner.cell.mergeOrigin?.cells
+    const appearances = documentTableAppearanceSlots(grid, owner)
+    const template = { ...owner.cell, style: cloneModel(owner.cell.style) }
     delete owner.cell.mergeOrigin
     const borders = documentTableCellBorders(grid, owner)
     const continuations = new Map(documentTableContinuationEntries(owner.cell).map(entry => [entry.offset, entry.content]))
@@ -234,7 +254,7 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
     delete owner.cell.style.nativeContinuationContent
     delete owner.cell.style.nativeContinuations
     for (let row = owner.row; row < owner.row + owner.rowSpan; row++) for (let column = owner.column; column < owner.column + owner.colSpan; column++) {
-      const cell = row === owner.row && column === owner.column ? owner.cell : blankCell(owner.cell, column)
+      const cell = row === owner.row && column === owner.column ? owner.cell : blankCell(template, column)
       const part = (row - owner.row) * owner.colSpan + column - owner.column
       const original = contents?.[part]
       if (original) {
@@ -247,7 +267,16 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
         const properties = native?.[row - owner.row]
         if (properties && typeof properties === 'object') cell.style.nativeProperties = properties
       }
-      cell.style = { ...cell.style, borders: {
+      if (parts) {
+        const selected = original && parts[part]?.selectedDropdownOptionId, config = table.columnTypes?.[column]
+        if (selected !== undefined && config?.type === 'dropdown'
+          && config.dropdownOptions?.some(option => option.id === selected && option.label === cellText(cell))) {
+          cell.style.selectedDropdownOptionId = selected
+        } else delete cell.style.selectedDropdownOptionId
+      }
+      const appearance = appearances?.[part]?.appearance
+      if (appearance) restoreDocumentTableAppearance(cell, appearance)
+      else cell.style = { ...cell.style, borders: {
         top: row === owner.row ? borders.top : { ...DOCUMENT_TABLE_DEFAULT_BORDER },
         bottom: row === owner.row + owner.rowSpan - 1 ? borders.bottom : { ...DOCUMENT_TABLE_DEFAULT_BORDER },
         left: column === owner.column ? borders.left : { ...DOCUMENT_TABLE_DEFAULT_BORDER },
@@ -281,6 +310,7 @@ function moveAxis(table: DocumentTable, grid: DocumentTableGrid, axis: 'row' | '
     if (table.titleRow && order[0] !== 0) table.titleRow = false
     rebuild(table, cells, order.map(oldIndex => table.rows[oldIndex]!))
   } else {
+    if (table.style?.nativeGridTwips) table.style.nativeGridTwips = order.map(oldIndex => table.style!.nativeGridTwips![oldIndex] ?? null)
     if (table.columnWidths?.length) table.columnWidths = order.map(oldIndex => table.columnWidths![oldIndex]!)
     if (table.columnTypes) table.columnTypes = Object.fromEntries(Object.entries(table.columnTypes).map(([oldIndex, config]) => [mapped.get(Number(oldIndex))!, config]))
     rebuild(table, cells)
@@ -288,7 +318,25 @@ function moveAxis(table: DocumentTable, grid: DocumentTableGrid, axis: 'row' | '
   return mapped
 }
 
-function sharedBorderNeighbours(grid: DocumentTableGrid, owner: DocumentTableGridCell, side: DocumentTableBorderSide): Set<DocumentTableGridCell> {
+function editCellAppearance(grid: DocumentTableGrid, owner: DocumentTableGridCell, range: DocumentTableCellRange,
+  edit: (style: DocumentCell['style']) => void): void {
+  const parts = documentTableAppearanceSlots(grid, owner)
+  if (!parts) { edit(owner.cell.style); return }
+  parts.forEach((part, index) => {
+    const row = owner.row + Math.floor(index / owner.colSpan), column = owner.column + index % owner.colSpan
+    if (row < range.startRow || row > range.endRow || column < range.startColumn || column > range.endColumn) return
+    edit(part.appearance!)
+    if (index === 0) edit(owner.cell.style)
+  })
+}
+
+function setCellBackground(style: Pick<DocumentCell['style'], 'fill' | 'background'>, color: string | null): void {
+  delete style.background
+  if (color === null) delete style.fill
+  else style.fill = color
+}
+
+function sharedBorderNeighbours(grid: Pick<DocumentTableGrid, 'cellAt'>, owner: DocumentTableGridCell, side: DocumentTableBorderSide): Set<DocumentTableGridCell> {
   const horizontal = side === 'top' || side === 'bottom'
   const fixed = side === 'top' ? owner.row - 1 : side === 'bottom' ? owner.row + owner.rowSpan : side === 'left' ? owner.column - 1 : owner.column + owner.colSpan
   const adjacent = new Set<DocumentTableGridCell>()
@@ -299,7 +347,7 @@ function sharedBorderNeighbours(grid: DocumentTableGrid, owner: DocumentTableGri
   return adjacent
 }
 
-function setSharedBorder(grid: DocumentTableGrid, owner: DocumentTableGridCell, side: DocumentTableBorderSide, border: DocumentTableBorder): void {
+function setSharedBorder(grid: Pick<DocumentTableGrid, 'cellAt'>, owner: DocumentTableGridCell, side: DocumentTableBorderSide, border: DocumentTableBorder): void {
   owner.cell.style.borders = { ...owner.cell.style.borders, [side]: { ...border } }
   const opposite: DocumentTableBorderSide = side === 'top' ? 'bottom' : side === 'bottom' ? 'top' : side === 'left' ? 'right' : 'left'
   for (const neighbour of sharedBorderNeighbours(grid, owner, side)) neighbour.cell.style.borders = { ...neighbour.cell.style.borders, [opposite]: { ...border } }
@@ -328,7 +376,8 @@ function setBorders(grid: DocumentTableGrid, range: DocumentTableCellRange, comm
     if (command.border !== undefined) throw new TypeError('表格边框完整值与局部更改不能同时提供')
     assertDocumentTableBorderPatch(command.borderPatch)
   }
-  const changes = documentTableCellsInRange(grid, range).flatMap(owner => DOCUMENT_TABLE_BORDER_SIDES.flatMap(side => {
+  const slots = documentTableFormatSlots(grid, documentTableCellsInRange(grid, range), range)
+  const changes = slots.cells.flatMap(owner => DOCUMENT_TABLE_BORDER_SIDES.flatMap(side => {
     if (!borderSideInRange(owner, side, range)) return []
     const applies = borderPresetApplies(owner, side, range, command.preset)
     if (!applies && !command.replacePreset) return []
@@ -338,18 +387,21 @@ function setBorders(grid: DocumentTableGrid, range: DocumentTableCellRange, comm
     assertDocumentTableBorder(border)
     return [{ owner, side, border }]
   }))
-  for (const { owner, side, border } of changes) setSharedBorder(grid, owner, side, border)
+  for (const { owner, side, border } of changes) setSharedBorder(slots, owner, side, border)
+  slots.publish()
 }
 
 function patchBorders(grid: DocumentTableGrid, range: DocumentTableCellRange, patch: Partial<DocumentTableBorder>): void {
   assertDocumentTableBorderPatch(patch)
-  const changes = documentTableCellsInRange(grid, range).flatMap(owner => DOCUMENT_TABLE_BORDER_SIDES
+  const slots = documentTableFormatSlots(grid, documentTableCellsInRange(grid, range), range)
+  const changes = slots.cells.flatMap(owner => DOCUMENT_TABLE_BORDER_SIDES
     .filter(side => borderSideInRange(owner, side, range)).map(side => {
     const border = documentTableBorderWithPatch(documentTableCellBorder(grid, owner, side), patch)
     assertDocumentTableBorder(border)
     return { owner, side, border }
   }))
-  for (const { owner, side, border } of changes) setSharedBorder(grid, owner, side, border)
+  for (const { owner, side, border } of changes) setSharedBorder(slots, owner, side, border)
+  slots.publish()
 }
 
 export function assertDocumentTableStylePatch(patch: DocumentTableStylePatch): void {
@@ -362,6 +414,7 @@ export function assertDocumentTableStylePatch(patch: DocumentTableStylePatch): v
   if (patch.width !== undefined) dimension(patch.width)
   if (patch.columnWidths !== undefined && (!Array.isArray(patch.columnWidths) || patch.columnWidths.length < 1 || patch.columnWidths.length > 512
     || patch.columnWidths.some(width => !Number.isFinite(width) || width <= 0))) throw new RangeError('表格列宽必须包含有效的正 CSS px')
+  if (patch.cellSpacing != null && (!Number.isFinite(patch.cellSpacing) || patch.cellSpacing < 0)) throw new RangeError('表格单元格间距必须是非负有限 CSS px')
   if (patch.cellMargin !== undefined && patch.cellMargin !== null) assertDocumentTableMargin(patch.cellMargin)
   if (patch.border !== undefined) {
     if (!patch.border || typeof patch.border !== 'object' || Array.isArray(patch.border)) throw new TypeError('表格边框参数无效')
@@ -383,14 +436,13 @@ export function applyDocumentTableStylePatch(table: DocumentTable, grid: Documen
   assertDocumentTableStylePatch(patch)
   if (patch.columnWidths && patch.columnWidths.length !== grid.columnCount) throw new RangeError('表格测量列宽与逻辑列数不一致')
   table.style ??= {}
+  if (patch.cellSpacing === null) delete table.style.cellSpacing
+  else if (patch.cellSpacing !== undefined) table.style.cellSpacing = patch.cellSpacing
   if (patch.backgroundColor !== undefined) {
     if (patch.backgroundColor === null) { delete table.style.fill; delete table.style.background }
     else table.style.fill = patch.backgroundColor
-    for (const owner of grid.anchors) {
-      delete owner.cell.style.background
-      if (patch.backgroundColor === null) delete owner.cell.style.fill
-      else owner.cell.style.fill = patch.backgroundColor
-    }
+    const color = patch.backgroundColor, whole = documentTableWholeRange(grid)
+    for (const owner of grid.anchors) editCellAppearance(grid, owner, whole, style => setCellBackground(style, color))
   }
   if (patch.border) {
     const border = { ...DOCUMENT_TABLE_DEFAULT_BORDER, ...patch.border.border,
@@ -400,8 +452,13 @@ export function applyDocumentTableStylePatch(table: DocumentTable, grid: Documen
     setBorders(grid, documentTableWholeRange(grid), { id: 'doc.command.table-set-border', preset: patch.border.preset ?? 'all',
       ...(patch.border.patch ? { borderPatch: patch.border.patch } : { border }) })
   }
+  if (patch.columnWidths || patch.width !== undefined) {
+    const base = patch.columnWidths ?? documentTableProjectedColumns(grid, referenceWidth)
+    delete table.style.preferredWidth
+    delete table.style.nativeGridTwips
+    table.columnWidths = [...base]
+  }
   if (patch.columnWidths) {
-    table.columnWidths = [...patch.columnWidths]
     table.style.width = patch.columnWidths.reduce((sum, width) => sum + width, 0)
   }
   if (patch.width !== undefined) {
@@ -470,6 +527,32 @@ interface TableTextEdit {
   owner: DocumentTableGridCell
   text: string
   slot?: TableTextSlot
+}
+
+/** A direct cell command addresses the same logical slot as a one-value paste.
+ * Native compact cells have no partition and retain the existing owner semantics. */
+function tableCellTextEdit(grid: DocumentTableGrid,
+  command: Extract<DocumentTableCommand, { id: 'doc.command.table-set-cell-text' }>): TableTextEdit {
+  const { row, column, text } = command, owner = grid.cellAt(row, column)
+  if (!owner || typeof text !== 'string') throw new RangeError('表格单元格或文本无效')
+  if (!owner.cell.mergeOrigin) return { owner, text }
+  const parts = documentTableSplitContents(grid, owner)
+  if (!parts) throw new RangeError('合并格的正文边界已改变，请先拆分再编辑单格')
+  const index = (row - owner.row) * owner.colSpan + column - owner.column
+  const start = parts.slice(0, index).reduce((total, part) => total + part.blocks.length, 0)
+  return { owner: { ...owner, cell: { ...owner.cell, blocks: parts[index]!.blocks } },
+    text, slot: { owner, index, start } }
+}
+
+function setEditedOption(edit: TableTextEdit, optionId?: string): void {
+  if (edit.slot) {
+    const { owner, index } = edit.slot, part = owner.cell.mergeOrigin!.cells[index]!
+    if (optionId === undefined) delete part.selectedDropdownOptionId
+    else part.selectedDropdownOptionId = optionId
+    if (index !== 0) return
+  }
+  if (optionId === undefined) delete edit.owner.cell.style.selectedDropdownOptionId
+  else edit.owner.cell.style.selectedDropdownOptionId = optionId
 }
 
 /** Only split an intact local origin. The physical owner stays in the live model
@@ -552,10 +635,8 @@ export function documentTableTextInputEdits(model: DocumentModel,
   const block = findDocumentBlock(model, target.blockId), table = block && tableForBlock(block)
   if (!table) throw new RangeError('表格输入的实际目标不存在。')
   const grid = documentTableGrid(table), paragraphs = documentTextFieldParagraphs(model), origins = documentTableTextOriginCells(model, paragraphs)
-  const owner = command.id === 'doc.command.table-set-cell-text' ? grid.cellAt(command.row, command.column) : undefined
   const edits: TableTextEdit[] = command.id === 'doc.command.table-set-cell-text'
-    ? owner ? [{ owner, text: command.text }] : [] : tableRangeTextEdits(grid, target.range, command)
-  if (command.id === 'doc.command.table-set-cell-text' && !owner) throw new RangeError('表格输入的实际单元格不存在。')
+    ? [tableCellTextEdit(grid, command)] : tableRangeTextEdits(grid, target.range, command)
   const planned = edits.map(edit => {
     if (typeof edit.text !== 'string') throw new TypeError('表格输入的实际值必须是文本。')
     const origin = origins.find(origin => origin.tableId === target.blockId && origin.cell === (edit.slot?.owner.cell ?? edit.owner.cell))
@@ -587,6 +668,7 @@ function setCellText(model: DocumentModel, blockId: string, grid: DocumentTableG
   const ids = new Set(allBlocks(documentTableCellBlocks(owner.cell)).map(block => block.id)), inputs = source.filter(paragraph => ids.has(paragraph.block.id))
   const first = inputs[0], last = inputs.at(-1)
   if (!marks && isTableCellTextNoop(owner.cell, inputs, normalized)) {
+    if (edit?.slot && last) return collapsedSelection({ ...documentTableCellTarget(blockId, edit.slot.owner, last.block.id), offset: last.text.length })
     return documentTableSelectionForCell(model, blockId, row, column, normalized.length)
   }
   const template = first?.block ?? createParagraph(), parts = normalized.split('\n'), outputs: DocumentBlock[] = parts.map((_line, lineIndex) => ({
@@ -681,8 +763,8 @@ function insertTitleRow(table: DocumentTable, grid: DocumentTableGrid, text: str
   title.blocks = [paragraph]
   const origin = title.mergeOrigin
   if (origin) {
-    origin.cells = origin.cells.map((part, index) => index === 0 ? { id: part.id, blockIds: [paragraph.id] }
-      : { id: part.id, blockIds: [], inserted: true })
+    origin.cells = origin.cells.map((part, index) => index === 0 ? { ...part, blockIds: [paragraph.id] }
+      : { ...part, blockIds: [], inserted: true })
   }
 }
 
@@ -806,7 +888,7 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
         const tail = createParagraph(), controls: DocumentModel = { ...model, contentControls: getDetachedControls(model) }
         transformContentControlsForBlockEdit(controls, destinationId!, destination.offset, destination.offset, 0, { blockId: tail.id, firstBreakOffset: destination.offset, lastParagraphOffset: destination.offset })
       }
-      for (const value of [command.deltaX, command.deltaY]) if (value !== undefined && !Number.isFinite(value)) throw new RangeError('表格移动距离必须是有限 CSS px')
+      for (const value of [command.deltaX, command.deltaY, command.inlineOffsetX]) if (value !== undefined && !Number.isFinite(value)) throw new RangeError('表格移动距离必须是有限 CSS px')
       if (command.pagePosition !== undefined && (!command.pagePosition || !Number.isFinite(command.pagePosition.x)
         || !Number.isFinite(command.pagePosition.y))) throw new RangeError('表格移动的分页位置无效')
       if (table.style?.positioning && (command.deltaX || command.deltaY)) {
@@ -850,10 +932,9 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
       else if (command.margin !== null) assertDocumentTableMargin(command.margin)
       break
     case 'doc.command.table-set-cell-text': {
-      const owner = grid.cellAt(command.row, command.column)
-      if (!owner || typeof command.text !== 'string') throw new RangeError('表格单元格或文本无效')
+      const edit = tableCellTextEdit(grid, command), owner = edit.owner
       if (command.optionId !== undefined) {
-        const config = table.columnTypes?.[owner.column], option = config?.dropdownOptions?.find(option => option.id === command.optionId)
+        const config = table.columnTypes?.[edit.slot ? command.column : owner.column], option = config?.dropdownOptions?.find(option => option.id === command.optionId)
         if (config?.type !== 'dropdown' || !option || option.label !== command.text) throw new RangeError('表格下拉选项与当前列类型不一致')
       }
       assertCellTextEditable(model, owner, command.text)
@@ -950,6 +1031,7 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       if (range.startColumn === 0 && range.endColumn === grid.columnCount - 1) next = deleteTable(model, block)
       else {
         const { startColumn, endColumn } = range, amount = endColumn - startColumn + 1
+        if (table.style) delete table.style.nativeGridTwips
         deleteColumns(table, grid, startColumn, endColumn)
         next = documentTableSelectionForCell(model, block.id, range.startRow, Math.min(startColumn, grid.columnCount - amount - 1))
       }
@@ -980,9 +1062,21 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       if (table.style?.positioning && (command.deltaX || command.deltaY)) {
         table.style.positioning = moveDocumentTablePositioning(table.style.positioning,
           command.deltaX ?? 0, command.deltaY ?? 0, command.pagePosition)
-      } else for (const [parameter, property] of [['deltaX', 'indent'], ['deltaY', 'offsetY']] as const) {
-        const delta = command[parameter]
-        if (delta) table.style = { ...table.style, [property]: (table.style?.[property] ?? 0) + delta }
+      } else {
+        if (command.deltaX) {
+          const aligned = table.style?.align === 'center' || table.style?.align === 'right'
+          let origin = table.style?.indent ?? 0
+          if (aligned) {
+            if (command.inlineOffsetX !== undefined) origin = command.inlineOffsetX
+            else {
+              const available = documentTableReferenceWidth(model, block.id)
+              const width = documentTableColumnWidths(table, grid.columnCount, available).reduce((sum, value) => sum + value, 0)
+              origin = documentTableHorizontalOffset(table, width, available, !documentUsesModernFlavor(model))
+            }
+          }
+          table.style = { ...table.style, ...(aligned ? { align: 'left' as const } : {}), indent: origin + command.deltaX }
+        }
+        if (command.deltaY) table.style = { ...table.style, offsetY: (table.style?.offsetY ?? 0) + command.deltaY }
       }
       structural = true; break
     }
@@ -992,9 +1086,13 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       break
     }
     case 'doc.command.table-resize-column': {
-      const widths = command.widths ? [...command.widths] : documentTableColumnWidths(table, grid.columnCount, documentTableReferenceWidth(model, block.id))
+      const widths = command.widths ? [...command.widths] : documentTableProjectedColumns(grid, documentTableReferenceWidth(model, block.id))
       const start = command.column === undefined ? range.startColumn : index(command.column, grid.columnCount, '尺寸列'), end = command.column === undefined ? range.endColumn : start
       for (let column = start; column <= end; column++) widths[column] = dimension(command.width)
+      if (table.style) {
+        delete table.style.preferredWidth
+        delete table.style.nativeGridTwips
+      }
       table.columnWidths = widths; table.style = { ...table.style, width: widths.reduce((sum, width) => sum + width, 0), layout: 'fixed' }; break
     }
     case 'doc.command.table-distribute-rows': {
@@ -1005,10 +1103,11 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       break
     }
     case 'doc.command.table-distribute-columns': {
-      const widths = documentTableColumnWidths(table, grid.columnCount, documentTableReferenceWidth(model, block.id))
+      const widths = documentTableProjectedColumns(grid, documentTableReferenceWidth(model, block.id))
       const selectedWidths = widths.slice(range.startColumn, range.endColumn + 1)
       const width = Math.max(1, selectedWidths.reduce((sum, value) => sum + value, 0) / selectedWidths.length)
       if (selectedWidths.some(value => value !== width)) {
+        if (table.style) delete table.style.nativeGridTwips
         widths.fill(width, range.startColumn, range.endColumn + 1)
         table.columnWidths = widths
       }
@@ -1017,8 +1116,9 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
     case 'doc.command.table-set-background': {
       assertDocumentTableColor(command.color)
       const owners = command.scope === 'table' ? grid.anchors : selected()
-      if (command.scope === 'table') { table.style ??= {}; if (command.color === null) delete table.style.fill; else table.style.fill = command.color }
-      for (const owner of owners) { if (command.color === null) { delete owner.cell.style.fill; delete owner.cell.style.background } else owner.cell.style.fill = command.color }
+      const area = command.scope === 'table' ? documentTableWholeRange(grid) : range
+      if (command.scope === 'table') setCellBackground(table.style ??= {}, command.color)
+      for (const owner of owners) editCellAppearance(grid, owner, area, style => setCellBackground(style, command.color))
       break
     }
     case 'doc.command.table-set-border': setBorders(grid, range, command); break
@@ -1027,12 +1127,15 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
     case 'doc.command.table-set-border-style': if (!['solid', 'dot', 'dash'].includes(command.style)) throw new TypeError('表格边框样式无效'); patchBorders(grid, range, { style: command.style }); break
     case 'doc.command.table-set-vertical-align': {
       if (!['top', 'center', 'bottom'].includes(command.value)) throw new TypeError('表格单元格垂直对齐无效')
-      for (const owner of selected()) owner.cell.style.verticalAlign = command.value
+      for (const owner of selected()) editCellAppearance(grid, owner, range, style => { style.verticalAlign = command.value })
       break
     }
     case 'doc.command.table-set-text-align': {
       if (!['left', 'center', 'right', 'justify'].includes(command.value)) throw new TypeError('表格文字对齐无效')
-      for (const owner of selected()) for (const paragraph of allBlocks(documentTableCellBlocks(owner.cell)).filter(isDocumentTextBlock)) paragraph.style.align = command.value
+      const ids = documentTableSelectedBlockIds(grid, range)
+      for (const owner of selected()) for (const paragraph of allBlocks(documentTableCellBlocks(owner.cell))) {
+        if (ids.has(paragraph.id) && isDocumentTextBlock(paragraph)) paragraph.style.align = command.value
+      }
       break
     }
     case 'doc.command.table-set-align': {
@@ -1045,27 +1148,42 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
         assertDocumentTableMarginPatch(command.marginPatch)
         const patch = Object.fromEntries(Object.entries(command.marginPatch).filter(([, value]) => value !== undefined))
         if (command.scope === 'table') { table.style ??= {}; table.style.cellMargin = { ...documentTableCellMargin(table), ...patch } }
-        else for (const owner of selected()) owner.cell.style.margin = { ...documentTableCellMargin(table, owner.cell), ...patch }
+        else for (const owner of selected()) editCellAppearance(grid, owner, range, style => {
+          if (!style.margin || style.marginSides) {
+            const direct = DOCUMENT_TABLE_BORDER_SIDES.filter(side => style.marginSides?.includes(side) || side in patch)
+            if (direct.length === DOCUMENT_TABLE_BORDER_SIDES.length) delete style.marginSides
+            else style.marginSides = direct
+          }
+          style.margin = { ...documentTableCellMargin(table, { ...owner.cell, style }), ...patch }
+        })
       } else {
         if (command.margin === undefined) throw new TypeError('表格边距值缺失')
         if (command.margin !== null) assertDocumentTableMargin(command.margin)
         if (command.scope === 'table') { table.style ??= {}; if (command.margin === null) delete table.style.cellMargin; else table.style.cellMargin = { ...command.margin } }
-        else for (const owner of selected()) { if (command.margin === null) delete owner.cell.style.margin; else owner.cell.style.margin = { ...command.margin } }
+        else {
+          const margin = command.margin
+          for (const owner of selected()) editCellAppearance(grid, owner, range, style => {
+            delete style.marginSides
+            if (margin === null) delete style.margin
+            else style.margin = { ...margin }
+          })
+        }
       }
       break
     }
-    case 'doc.command.table-set-cell-text':
+    case 'doc.command.table-set-cell-text': {
+      const edit = tableCellTextEdit(grid, command)
       transformedFieldIds = new Set(documentTextFieldRanges(model).map(range => range.field.id))
-      next = setCellText(model, block.id, grid, command.row, command.column, command.text)
-      if (command.optionId === undefined) delete grid.cellAt(command.row, command.column)!.cell.style.selectedDropdownOptionId
-      else grid.cellAt(command.row, command.column)!.cell.style.selectedDropdownOptionId = command.optionId
+      next = setCellText(model, block.id, grid, command.row, command.column, command.text, undefined, edit)
+      setEditedOption(edit, command.optionId)
       structural = true; break
+    }
     case 'doc.command.table-set-range-text': {
       const edits = tableRangeTextEdits(grid, range, command)
       transformedFieldIds = new Set(documentTextFieldRanges(model).map(range => range.field.id))
       for (const edit of [...edits].reverse()) {
         const result = setCellText(model, block.id, grid, edit.owner.row, edit.owner.column, edit.text, command.marks, edit)
-        delete edit.owner.cell.style.selectedDropdownOptionId
+        setEditedOption(edit)
         if (edit.owner === edits[0]?.owner && command.mode === 'replace') next = result
       }
       structural = true; break
@@ -1083,7 +1201,21 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       assertDocumentTableColumnType(command.config)
       const config = cloneModel(command.config)
       const labels = new Map(config.type === 'dropdown' ? config.dropdownOptions?.map(option => [option.id, option.label] as const) : [])
+      let occupied: Set<string> | undefined
       for (const owner of grid.anchors) {
+        if (column < owner.column || column >= owner.column + owner.colSpan) continue
+        const origin = owner.cell.mergeOrigin
+        if (origin) {
+          const parts = documentTableSplitContents(grid, owner, occupied ??= new Set(grid.anchors.map(item => item.cell.id)))
+          for (let index = column - owner.column; index < origin.cells.length; index += owner.colSpan) {
+            const part = origin.cells[index]!, selected = part.selectedDropdownOptionId, content = parts?.[index]
+            if (selected !== undefined && (!content || labels.get(selected) !== cellText({ ...owner.cell, blocks: content.blocks }))) {
+              delete part.selectedDropdownOptionId
+            }
+          }
+          if (owner.column === column && origin.cells[0]?.selectedDropdownOptionId === undefined) delete owner.cell.style.selectedDropdownOptionId
+          continue
+        }
         if (owner.column !== column) continue
         const selected = owner.cell.style.selectedDropdownOptionId
         if (selected !== undefined && labels.get(selected) !== cellText(owner.cell)) delete owner.cell.style.selectedDropdownOptionId
@@ -1097,6 +1229,25 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
   if (findDocumentBlock(model, block.id)) documentTableGrid(table)
   if (JSON.stringify(model) !== contentBefore) for (const ancestor of [...originalAncestors, ...(documentBlockAncestry(model, block.id) ?? [])]) delete ancestor.metadata.html
   return { selection: { anchor: clampPoint(model, next.anchor), focus: clampPoint(model, next.focus) }, structural, transformedFieldIds, mapColumn }
+}
+
+/** Grid edits supersede the original tcW of changed intervals. Retain an
+ * untouched cell's unit even when its absolute column index moves. */
+function reconcileNativeCellWidths(before: DocumentTableGrid, after: DocumentTableGrid): void {
+  const previous = before.table.columnWidths, current = after.table.columnWidths
+  if (!current || !after.anchors.some(owner => !!owner.cell.style.preferredWidth)) return
+  const original = new Map(before.anchors.map(owner => [owner.cell.id, owner]))
+  const twips = (widths: number[], owner: DocumentTableGridCell) => {
+    let total = 0
+    for (let index = owner.column; index < owner.column + owner.colSpan; index++) total += Math.round(widths[index]! * 15)
+    return total
+  }
+  for (const owner of after.anchors) {
+    if (!owner.cell.style.preferredWidth) continue
+    const old = original.get(owner.cell.id), width = twips(current, owner)
+    if (previous && old && old.colSpan === owner.colSpan && twips(previous, old) === width) continue
+    owner.cell.style.preferredWidth = { type: 'dxa', value: width }
+  }
 }
 
 /** Every mutation, anchor plan and permission check completes before the caller publishes the model. */
@@ -1118,11 +1269,35 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
   }
   reconcileDocumentEmbeddedEdits(before, model)
   const afterBlock = findDocumentBlock(model, target.blockId), afterGrid = afterBlock && tableForBlock(afterBlock) && documentTableGrid(tableForBlock(afterBlock)!)
+  if (afterGrid && ['doc.command.table-insert-column', 'doc.command.table-delete-columns', 'doc.command.table-resize-column',
+    'doc.command.table-distribute-columns', 'doc.command.table-merge-cells', 'doc.command.table-unmerge-cells',
+    'doc.command.table-set-style'].includes(command.id)) reconcileNativeCellWidths(sourceGrid, afterGrid)
   const afterTargets = afterGrid ? documentTablePermissionTargets(model, afterGrid, { blockId: target.blockId,
     range: selectedCellsOnly(command) ? target.range : documentTableWholeRange(afterGrid) }, command) : []
   const previousCells = new Map(sourceGrid.anchors.map(owner => [owner.cell.id, owner.cell]))
-  const changedCellTargets = afterGrid?.anchors.flatMap(owner => JSON.stringify(previousCells.get(owner.cell.id)?.style) !== JSON.stringify(owner.cell.style)
-    ? allBlocks(documentTableCellBlocks(owner.cell)).flatMap(block => [...permissionTargetsForBlock(before, block.id), ...permissionTargetsForBlock(model, block.id)]) : []) ?? []
+  const changedCellTargets = afterGrid?.anchors.flatMap(owner => {
+    const previous = previousCells.get(owner.cell.id)
+    const styleChanged = JSON.stringify(previous?.style) !== JSON.stringify(owner.cell.style)
+    if (command.id === 'doc.command.table-set-cell-text' || command.id === 'doc.command.table-set-range-text') {
+      // Text writes also update the selected option ID. Check the edited slots
+      // via afterTargets and the actual paragraphs via permissionTargetsForChangedBlocks.
+      if (owner.cell.mergeOrigin && previous?.mergeOrigin) return []
+    }
+    const parts = selectedCellsOnly(command) && owner.cell.mergeOrigin && previous?.mergeOrigin
+      && documentTableAppearanceSlots(afterGrid, owner)
+    if (parts && previous?.mergeOrigin) {
+      const original = previous.mergeOrigin.cells
+      const changed = parts.flatMap((part, index) =>
+        JSON.stringify(part.appearance) !== JSON.stringify(original[index]?.appearance) ? [index] : [])
+      if (changed.length) {
+        const contents = documentTableSplitContents(afterGrid, owner)
+        if (contents) return changed.flatMap(index => allBlocks(contents[index]!.blocks)).flatMap(block =>
+          [...permissionTargetsForBlock(before, block.id), ...permissionTargetsForBlock(model, block.id)])
+      }
+    }
+    return styleChanged ? allBlocks(documentTableCellBlocks(owner.cell)).flatMap(block =>
+      [...permissionTargetsForBlock(before, block.id), ...permissionTargetsForBlock(model, block.id)]) : []
+  }) ?? []
   assertDocumentPermission(before.permissionRules ?? [], context, 'edit', [...permissionTargetsForChangedBlocks(before, model), ...afterTargets, ...changedCellTargets])
   const view = selection.tableSelection
   if (view && afterGrid && view.tableId === target.blockId
@@ -1167,7 +1342,9 @@ function assertCellContentReplaceEditable(model: DocumentModel, owner: DocumentT
 }
 
 function pasteCellStyle(grid: DocumentTableGrid, owner: DocumentTableGridCell): DocumentCell['style'] {
-  return { ...cloneModel(owner.cell.style), fill: documentTableCellFill(grid.table, owner.cell),
+  const style = cloneModel(owner.cell.style)
+  delete style.marginSides
+  return { ...style, fill: documentTableCellFill(grid.table, owner.cell),
     margin: documentTableCellMargin(grid.table, owner.cell), borders: documentTableCellBorders(grid, owner) }
 }
 
@@ -1239,10 +1416,19 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
       owner.cell.style = pasteCellStyle(incomingGrid!, owner)
       if (mode === 'destination') {
         const right = destinationGrid.cellAt(row, column + owner.colSpan - 1)!, bottom = destinationGrid.cellAt(row + owner.rowSpan - 1, column)!
+        delete owner.cell.style.marginSides
         owner.cell.style = { ...owner.cell.style, fill: documentTableCellFill(destinationTable, previous.cell),
           margin: documentTableCellMargin(destinationTable, previous.cell), verticalAlign: previous.cell.style.verticalAlign ?? 'top',
           borders: { top: documentTableCellBorder(destinationGrid, previous, 'top'), left: documentTableCellBorder(destinationGrid, previous, 'left'),
             right: documentTableCellBorder(destinationGrid, right, 'right'), bottom: documentTableCellBorder(destinationGrid, bottom, 'bottom') } }
+        const slots = documentTableAppearanceSlots(incomingGrid!, owner)
+        slots?.forEach((part, index) => {
+          const targetRow = row + Math.floor(index / owner.colSpan), targetColumn = column + index % owner.colSpan
+          const target = destinationGrid.cellAt(targetRow, targetColumn)!
+          const targetIndex = (targetRow - target.row) * target.colSpan + targetColumn - target.column
+          const original = documentTableAppearanceSlots(destinationGrid, target)?.[targetIndex]?.appearance
+          part.appearance = documentTableSlotAppearance(original ?? target.cell.style)
+        })
         const destinationStyle = pasteDestinationStyle(previous.cell)
         for (const content of documentTableCellContentContainers(owner.cell)) applyDocumentPasteDestinationStyle(content, destinationStyle)
       }
@@ -1262,10 +1448,16 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
   }
   const afterGrid = documentTableGrid(destinationTable)
   if (incomingGrid) {
-    const borders = documentTableCellsInRange(afterGrid, range).flatMap(owner => DOCUMENT_TABLE_BORDER_SIDES.map(side => ({
-      owner, side, border: documentTableCellBorder(afterGrid, owner, side),
-    })))
-    for (const { owner, side, border } of borders) setSharedBorder(afterGrid, owner, side, border)
+    const slots = documentTableFormatSlots(afterGrid, documentTableCellsInRange(afterGrid, range), range)
+    const borders = slots.cells.flatMap(owner => DOCUMENT_TABLE_BORDER_SIDES.flatMap(side => {
+      const neighbours = [...sharedBorderNeighbours(slots, owner, side)]
+      // Internal pasted edges belong to the source cells, including the hidden ones.
+      if (!neighbours.some(other => other.row < range.startRow || other.column < range.startColumn
+        || other.row >= range.endRow + 1 || other.column >= range.endColumn + 1)) return []
+      return [{ owner, side, border: documentTableCellBorder(afterGrid, owner, side) }]
+    }))
+    for (const { owner, side, border } of borders) setSharedBorder(slots, owner, side, border)
+    slots.publish()
   }
   if (!textTargets(model).length) afterGrid.cellAt(range.startRow, range.startColumn)!.cell.blocks.push(createParagraph())
   const next = createDocumentTableViewSelection(model, view.tableId, range, singleCell ? 'cell' : 'range', undefined, selection)

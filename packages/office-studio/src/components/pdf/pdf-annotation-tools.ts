@@ -89,7 +89,7 @@ export function hitPdfAnnotation(annotations: readonly PdfAnnotation[], point: P
     if (point[0] < left - tolerance / width || point[0] > right + tolerance / width || point[1] < top - tolerance / height || point[1] > bottom + tolerance / height) continue
     if (annotation.kind === 'ink') {
       if (annotation.strokes.some(stroke => stroke.some((b, i) => i > 0 && pointOnStroke(point, stroke[i - 1]!, b, width, height, tolerance)))) return annotation
-    } else if (annotation.kind === 'stamp' && annotation.frame) {
+    } else if ((annotation.kind === 'stamp' || annotation.kind === 'text') && annotation.frame) {
       const outline = pdfAnnotationOutline(annotation.frame, width, height)
       if (insideOutline([point[0] * width, point[1] * height], outline)) return annotation
     } else if (annotation.kind === 'text' || annotation.kind === 'stamp') return annotation

@@ -209,3 +209,30 @@ test('deleting the last table column and edits affecting protected cross-sheet d
   try { const before = cloneModel(locked.model()); assert.throws(() => locked.table.insertColumnsAt(3), /保护/); assert.deepEqual(locked.model(), before) }
   finally { locked.studio.dispose() }
 })
+
+
+test('selection column commands resolve the containing table and restore the selection together with its columns', () => {
+  const state = host(), { unitId, sheetId } = target
+  const select = (startColumn, endColumn) => state.studio.setSelection(unitId, sheetId,
+    { unitId, sheetId, startRow: 3, endRow: 4, startColumn, endColumn, rangeType: 0 })
+  try {
+    select(3, 4)
+    const before = cloneModel(state.model().tables), selection = state.studio.getSelectionState(unitId, sheetId), depth = state.history()
+    assert.equal(state.studio.executeCommandSync(api.SHEET_TABLE_SELECTION_COLUMN_COMMANDS.insert, { unitId, subUnitId: sheetId }), true)
+    assert.equal(state.model().tables[0].range.endCol, 6)
+    assert.equal(state.model().tables[0].columns[3].id, 'sales')
+    assert.equal(state.history().undo, depth.undo + 1)
+    state.book.undo()
+    assert.deepEqual(state.studio.getSelectionState(unitId, sheetId), selection)
+    assert.deepEqual(state.model().tables, before)
+    state.table.removeSelectedColumns()
+    assert.deepEqual(state.model().tables[0].columns.map(item => item.id), ['region'])
+    state.book.undo()
+    select(1, 2)
+    assert.equal(state.studio.executeCommandSync(api.SHEET_TABLE_SELECTION_COLUMN_COMMANDS.remove, target), false)
+    select(3, 3)
+    assert.throws(() => state.studio.executeCommandSync(api.SHEET_TABLE_SELECTION_COLUMN_COMMANDS.insert, { ...target, count: 2 }))
+    state.table.insertSelectedColumns()
+    assert.equal(state.model().tables[0].range.endCol, 5)
+  } finally { state.studio.dispose() }
+})

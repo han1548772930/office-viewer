@@ -22,8 +22,8 @@ test.afterEach(async ({ page }) => {
 })
 const action = (method, ...args) => page.evaluate(({ method, args }) => window.sparklineFixture[method](...args), { method, args })
 const state = () => action('state'), form = () => page.getByTestId('sparkline-panel')
-const selectLabels = { '迷你图类型': '类型', '迷你图主题': '主题', '迷你图线宽': '线宽', '迷你图下限方式': '下限', '迷你图上限方式': '上限',
-  '迷你图空单元格处理': '空单元格', '迷你图非数字单元格处理': '非数字单元格', '迷你图编辑范围': '编辑范围', '当前迷你图单元格': '当前迷你图', '迷你图数据操作': '数据操作' }
+const selectLabels = { '迷你图主题': '主题', '迷你图线宽': '折线粗细',
+  '迷你图空单元格处理': '显示空单元格为', '迷你图非数字单元格处理': '显示非数字单元格为', '迷你图编辑范围': '编辑范围', '当前迷你图单元格': '当前迷你图', '迷你图数据操作': '数据操作' }
 const select = label => form().getByRole('combobox', { name: selectLabels[label] ?? label, exact: true })
 const value = (snapshot, address, sheetId = 'data') => {
   const match = /^([A-Z]+)(\d+)$/.exec(address); let column = 0
@@ -32,6 +32,11 @@ const value = (snapshot, address, sheetId = 'data') => {
 }
 async function waitHistory(expected) { await page.waitForFunction(expected => window.sparklineFixture.history().undo === expected, expected) }
 async function option(label, text) {
+  if (label === '迷你图类型') return form().locator('.sparkline-type').getByText(text, { exact: true }).click()
+  if (label === '迷你图下限方式' || label === '迷你图上限方式') {
+    const key = label === '迷你图下限方式' ? 'extremumMin' : 'extremumMax'
+    return form().locator(`[data-bound="${key}"]`).getByRole('radio', { name: text, exact: true }).check()
+  }
   await chooseAntSelect(page, select(label), text)
 }
 async function number(label, value) { const input = form().getByRole('spinbutton', { name: label, exact: true }); await input.fill(String(value)); await input.press('Tab') }
@@ -42,7 +47,7 @@ async function fields(source, target) {
 async function open(ranges = ['G1']) { await action('openPanel', ranges); await expect(form()).toBeVisible() }
 async function apply() { await form().getByRole('button', { name: /^应\s*用$/ }).click() }
 async function advanced() { await form().getByRole('tab', { name: '高级设置', exact: true }).click() }
-const typeNames = { line: '折线图', column: '柱形图', winloss: '胜负图', pie: '饼图' }
+const typeNames = { line: '折线', column: '柱状', winloss: '盈亏', pie: '饼图' }
 
 for (const variant of ['classic', 'grid']) for (const type of Object.keys(typeNames)) {
   test(`${variant} Ribbon inserts real ${type} sparklines from multiple source areas and changes actual Canvas pixels`, async () => {
@@ -164,9 +169,9 @@ test('Canvas context can delete a writable item while disabling deletion of its 
 
 test('basic Ant settings apply presets, six markers, line width and gradient to the entire selected group', async () => {
   await open(['G2']); const before = await state(), south = value(before, 'G4')
-  await option('迷你图主题', '清新'); await option('迷你图线宽', '4 px')
+  await option('迷你图主题', '清新'); await option('迷你图线宽', '4px')
   await form().getByRole('checkbox', { name: '迷你图渐变', exact: true }).check()
-  for (const name of ['高值点', '首值点', '低值点', '末值点', '负值点', '所有标记']) await form().getByRole('checkbox', { name: `迷你图${name}`, exact: true }).check()
+  for (const name of ['高点', '首点', '低点', '尾点', '负点', '标记']) await form().getByRole('checkbox', { name: `迷你图${name}`, exact: true }).check()
   assert.deepEqual((await state()).model, before.model); await apply(); await waitHistory(1)
   const saved = await state()
   for (const address of ['G1', 'G2']) {
@@ -184,9 +189,9 @@ test('advanced Ant controls keep minimum/maximum, blank/text policies, zero axis
   await form().getByRole('checkbox', { name: '迷你图显示零轴', exact: true }).check()
   await expect(form().locator('.ant-color-picker-trigger[aria-label="迷你图轴颜色"]')).toBeVisible()
   await form().getByRole('checkbox', { name: '迷你图从右到左', exact: true }).check()
-  await option('迷你图下限方式', '整组统一计算'); await option('迷你图上限方式', '自定义'); await number('迷你图自定义上限', 120)
+  await option('迷你图下限方式', '取迷你图组中的最小值'); await option('迷你图上限方式', '自定义值'); await number('迷你图自定义上限', 120)
   await form().getByRole('checkbox', { name: '迷你图包含隐藏单元格', exact: true }).check()
-  await option('迷你图空单元格处理', '按零值绘制'); await option('迷你图非数字单元格处理', '连接相邻数据点')
+  await option('迷你图空单元格处理', '零值'); await option('迷你图非数字单元格处理', '用直线连接数据点')
   await apply(); await waitHistory(1)
   const saved = await state(), current = value(saved, 'G2')
   assert.equal(current.extremumMin.type, 'group'); assert.deepEqual(current.extremumMax, { type: 'custom', value: 120 })
@@ -194,10 +199,10 @@ test('advanced Ant controls keep minimum/maximum, blank/text policies, zero axis
   assert.equal(current.emptyCells, 'zero'); assert.equal(current.nonNumericCells, 'connect'); assert.deepEqual(value(saved, 'G4'), value(before, 'G4'))
 })
 
-test('custom extrema retain their values while hidden and reject an empty custom number before publication', async () => {
-  await open(); await advanced(); await option('迷你图下限方式', '自定义'); await number('迷你图自定义下限', -12)
-  await option('迷你图下限方式', '每个迷你图单独计算'); await expect(form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true })).toHaveCount(0)
-  await option('迷你图下限方式', '自定义'); await expect(form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true })).toHaveValue('-12')
+test('custom extrema retain their values while disabled and reject an empty custom number before publication', async () => {
+  await open(); await advanced(); await option('迷你图下限方式', '自定义值'); await number('迷你图自定义下限', -12)
+  await option('迷你图下限方式', '取每个迷你图的最小值'); await expect(form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true })).toBeDisabled()
+  await option('迷你图下限方式', '自定义值'); await expect(form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true })).toHaveValue('-12')
   await form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true }).fill(''); await page.keyboard.press('Tab')
   await expect(form().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled(); assert.equal((await state()).history.undo, 0)
   await number('迷你图自定义下限', -15); await apply(); await waitHistory(1)
@@ -208,7 +213,7 @@ test('Pie hides irrelevant styling and disables its advanced tab while retaining
   await open(); await option('迷你图类型', '饼图')
   await expect(form().getByRole('tab', { name: '高级设置', exact: true })).toHaveAttribute('aria-disabled', 'true')
   await expect(select('迷你图主题')).toHaveCount(0)
-  await expect(form().getByRole('checkbox', { name: '迷你图高值点', exact: true })).toHaveCount(0)
+  await expect(form().getByRole('checkbox', { name: '迷你图高点', exact: true })).toHaveCount(0)
   await expect(form().getByRole('button', { name: '删除当前迷你图', exact: true })).toBeDisabled()
   await apply(); await waitHistory(1); await open()
   await expect(form().getByRole('button', { name: '删除当前迷你图', exact: true })).toBeEnabled()
@@ -237,7 +242,7 @@ for (const [scope, label] of [['item', '删除当前迷你图'], ['group', '删�
 
 test('item source relocation and group settings publish together in one native history transaction', async () => {
   await open(['G2']); const before = await state()
-  await option('迷你图数据操作', '修改当前迷你图的数据与位置'); await fields("'Data, O''Neil'!B2:E2", 'I3'); await option('迷你图线宽', '3 px')
+  await option('迷你图数据操作', '修改当前迷你图的数据与位置'); await fields("'Data, O''Neil'!B2:E2", 'I3'); await option('迷你图线宽', '3px')
   await apply(); await waitHistory(1)
   const saved = await state(); assert.equal(value(saved, 'G2'), null); assert.equal(value(saved, 'G1').lineWidth, 3)
   assert.equal(value(saved, 'I3').groupId, 'north'); assert.equal(value(saved, 'I3').sourceRange, "'Data, O''Neil'!B2:E2")
@@ -249,7 +254,7 @@ test('item source relocation and group settings publish together in one native h
 
 test('group source replacement changes member count while retaining one group ID and clearing old locations', async () => {
   await open(); await option('迷你图数据操作', '修改整组迷你图的数据与位置')
-  await fields('B1:E1; B3:E3; B4:E4', 'I1; I3; I5'); await option('迷你图线宽', '4 px'); await apply(); await waitHistory(1)
+  await fields('B1:E1; B3:E3; B4:E4', 'I1; I3; I5'); await option('迷你图线宽', '4px'); await apply(); await waitHistory(1)
   const saved = await state(); assert.equal(value(saved, 'G1'), null); assert.equal(value(saved, 'G2'), null)
   assert.ok(['I1', 'I3', 'I5'].every(address => value(saved, address).groupId === 'north' && value(saved, address).lineWidth === 4))
   assert.equal(saved.groups.find(group => group.groupId === 'north').members.length, 3)
@@ -258,7 +263,7 @@ test('group source replacement changes member count while retaining one group ID
 
 test('conflicting data placement keeps the Ant draft open and cannot partially update settings or history', async () => {
   await open(); const before = await state(); await option('迷你图数据操作', '修改当前迷你图的数据与位置')
-  await fields('B1:E1', 'G4'); await option('迷你图线宽', '4 px'); await apply()
+  await fields('B1:E1', 'G4'); await option('迷你图线宽', '4px'); await apply()
   await expect(form().getByText('迷你图新放置区域与其他现有迷你图冲突。', { exact: true })).toBeVisible()
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, 0); await expect(form()).toBeVisible()
 })
@@ -328,7 +333,7 @@ test('an obsolete Modal afterClose callback cannot close a replacement panel or 
 test('a protected unselected member disables full-group edits and real management actions', async () => {
   await action('mount', { protectedMember: true }); await open(['G1'])
   await expect(form().getByText('当前用户没有修改目标区域或整组迷你图的权限。', { exact: true })).toBeVisible()
-  await expect(select('迷你图类型')).toBeDisabled()
+  await expect(form().locator('.sparkline-type input:disabled')).toHaveCount(4)
   await expect(form().getByRole('button', { name: '删除整组迷你图', exact: true })).toBeDisabled(); assert.equal((await state()).history.undo, 0)
 })
 
@@ -404,4 +409,34 @@ test('explicit sparkline group and primary only update the requested group in a 
   expect(value(after, 'G4').type).toBe('winloss')
   expect(value(after, 'G5').type).toBe('winloss')
   await action('undo'); expect((await state()).model).toEqual(before.model)
+})
+
+
+test('type strip preserves point drafts and the two axis groups never manufacture limits', async () => {
+  await open()
+  const before = await state()
+  await expect(form().locator('.sparkline-type .ant-segmented-item')).toHaveText(Object.values(typeNames))
+  const marker = form().getByRole('checkbox', { name: '迷你图标记', exact: true })
+  await marker.check()
+  await option('迷你图类型', typeNames.column)
+  await expect(marker).toBeDisabled()
+  await option('迷你图类型', typeNames.line)
+  await expect(marker).toBeChecked()
+  const boxes = await form().locator('.sparkline-point-field').evaluateAll(items => items.map(item => item.getBoundingClientRect().top))
+  expect(boxes).toHaveLength(6)
+  expect(boxes[0]).toBe(boxes[1]); expect(boxes[2]).toBeGreaterThan(boxes[0])
+  await advanced()
+  const upper = form().getByRole('spinbutton', { name: '迷你图自定义上限' })
+  await expect(upper).toBeDisabled()
+  await option('迷你图上限方式', '自定义值')
+  await expect(upper).toHaveValue('')
+  await expect(form().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+  await number('迷你图自定义上限', 2.5)
+  await option('迷你图下限方式', '自定义值')
+  await expect(form().getByRole('spinbutton', { name: '迷你图自定义下限' })).toHaveValue('')
+  await number('迷你图自定义下限', 3)
+  await expect(form().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+  await option('迷你图下限方式', '取迷你图组中的最小值')
+  await expect(upper).toHaveValue('2.5')
+  assert.deepEqual((await state()).model, before.model)
 })

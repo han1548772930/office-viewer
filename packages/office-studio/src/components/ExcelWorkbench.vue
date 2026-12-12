@@ -3620,7 +3620,8 @@ function copyHoveredHyperlink(hit: SheetHyperlinkHit, request: SheetHyperlinkReq
 function executeSheetContextCommand(commandId: string, params?: unknown): void {
   if (commandId === SHEET_CELL_NOTE_COMMANDS.open || commandId === SHEET_CELL_THREAD_COMMANDS.open) { showCellComment(commandId, params); return }
   if (SHEET_TABLE_STRUCTURE_UI_COMMANDS.includes(commandId)) { tableRowActions.run(commandId, params); return }
-  if (commandId === 'sheet.operation.open-table-calculated-column' || commandId === OPEN_SHEET_TABLE_SETTINGS_OPERATION) {
+  if (commandId === OPEN_SHEET_TABLE_SETTINGS_OPERATION) { spreadsheetCanvas.value?.openTableSettings(params); return }
+  if (commandId === 'sheet.operation.open-table-calculated-column') {
     if (typeof params === 'object' && params !== null && 'tableId' in params && typeof params.tableId === 'string'
       && 'unitId' in params && params.unitId === workbook.value.id && 'sheetId' in params && params.sheetId === activeSheetId.value
       && props.studio && 'expectedRevision' in params && params.expectedRevision === props.studio.getWorkbookRevision(workbook.value.id!)
@@ -6501,6 +6502,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
   const newRangeProtectionRequested = commandId === 'sheet.operation.open-range-protection'
     && typeof params === 'object' && params !== null && 'mode' in params && params.mode === 'add'
   if (newRangeProtectionRequested && !canCreateRangeProtection.value) return
+  if (commandId === OPEN_SHEET_TABLE_SETTINGS_OPERATION) { spreadsheetCanvas.value?.openTableSettings(params); return }
   if (commandId === SHEET_TABLE_COMMANDS.openSelector && !canCreateTable.value) return
   if ((commandId === OPEN_SHEET_RANGE_THEME_OPERATION || commandId === SHEET_RANGE_THEME_COMMANDS.set
     || commandId === SHEET_RANGE_THEME_COMMANDS.remove) && !canStartRangeTheme.value) return

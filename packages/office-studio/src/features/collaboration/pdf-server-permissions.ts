@@ -48,11 +48,23 @@ export function assertOfficePdfPolicyChange(policy: OfficeServerPolicy, userId: 
     const underPages = root?.kind === 'key' && root.value === 'pages'
     const annotation = underPages && (page?.kind === 'id' || page?.kind === 'index') && collection?.kind === 'key'
       && annotationCollections.some(name => name === collection.value)
+    if (underPages && collection?.kind === 'key' && collection.value === 'elementStack') {
+      assertSyncPolicyPath(policy, userId, 'comment', current, candidate, path)
+    }
     assertSyncPolicyPath(policy, userId, annotation ? 'comment' : 'edit', current, candidate, path)
     if (underPages && path.length < 3) changedPageOwner = true
   }
   if (!changedPageOwner) return
 
+  const originalPages = new Map(before.pages.map(page => [page.id, page]))
+  for (const page of after.pages) {
+    if (originalPages.get(page.id)?.elementStack === page.elementStack) continue
+    const stackPath: SyncPath = [
+      { kind: 'key', value: 'pages' }, { kind: 'id', value: page.id }, { kind: 'key', value: 'elementStack' },
+    ]
+    assertSyncPolicyPath(policy, userId, 'edit', current, candidate, stackPath)
+    assertSyncPolicyPath(policy, userId, 'comment', current, candidate, stackPath)
+  }
   const nextPages = new Map(after.pages.map(page => [page.id, page]))
   for (const page of before.pages) {
     const nextPage = nextPages.get(page.id)

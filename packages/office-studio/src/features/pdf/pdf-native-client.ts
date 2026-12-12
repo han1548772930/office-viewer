@@ -24,7 +24,7 @@ import type { NativePdfOcrPage } from './pdf-ocr-model.ts'
 import { isPdfNativeSignatureReports, type PdfNativeSignatureReport } from './pdf-signature-verification.ts'
 export type { PdfNativeSignatureReport } from './pdf-signature-verification.ts'
 
-export type PdfGeometry = Pick<PdfPage, 'width' | 'height' | 'rotation'>
+export type PdfGeometry = Pick<PdfPage, 'width' | 'height' | 'rotation' | 'elementStack'>
 type PdfRenderPage = Pick<PdfPage, 'sourceIndex' | 'width' | 'height' | 'rotation'>
 export interface NativePdfWritePage extends PdfRenderPage {
   blankFrameSourceIndex?: number
@@ -34,6 +34,7 @@ export interface NativePdfWritePage extends PdfRenderPage {
   annotations?: readonly NativePdfAnnotationEdit[]
   removeAnnotationOrdinals?: readonly number[]
   annotationOrder?: readonly string[]
+  readonly elementStack?: string
   textEdits?: readonly PdfTextEdit[]
   textEditsBeforeObjects?: number
   formValues?: readonly PdfFormValueSpec[]
@@ -127,6 +128,7 @@ export interface PdfTextSpan {
   readonly rectangle: PdfSearchRectangle
   readonly glyphs: readonly PdfTextGlyph[]
 }
+export type PdfPaintedBounds = readonly [number, number, number, number]
 export interface PdfRenderedPage { width: number; height: number; pixels: Uint8Array<ArrayBuffer> }
 /** Original UTF-16 scalar and its visible geometry in normalized author coordinates. */
 export interface PdfContentTextGlyphLayout {
@@ -234,7 +236,7 @@ export type NativePdfRequest = (
   | { type: 'download'; source: Blob | null; plan: readonly NativePdfWritePage[]; output: NativePdfDownload }
   | { type: 'merge'; source: Blob | null; plan: readonly NativePdfWritePage[]; additions: readonly Blob[]; index: number }
   | { type: 'copyPage'; source: Blob | null; plan: readonly NativePdfWritePage[]; index: number }
-  | { type: 'render'; source: Blob | null; input: { page: NativePdfWritePage; dpi: number; includeAnnotations: boolean } }
+  | { type: 'render'; source: Blob | null; input: { page: NativePdfWritePage; dpi: number; includeAnnotations: boolean; boundsOnly?: boolean } }
   | { type: 'search'; source: Blob | null; input: {
     query: string; matchCase: boolean; wholeWord: boolean; pages: readonly { sourceIndex: number; rotation: PdfPage['rotation'] }[]
     plan?: readonly NativePdfWritePage[]
@@ -302,6 +304,7 @@ function retainNativeWorker(factory: () => Worker, worker: Worker, unitId: strin
 function pageGeometry(value: unknown): value is PdfGeometry {
   return isWasmRecord(value) && typeof value.width === 'number' && Number.isFinite(value.width) && value.width > 0
     && typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0
+    && (value.elementStack === undefined || typeof value.elementStack === 'string' && /^[AC]{2,1536}$/.test(value.elementStack) && value.elementStack.includes('AC'))
     && [0, 90, 180, 270].some(rotation => rotation === value.rotation)
 }
 
@@ -401,6 +404,7 @@ function nativeAnnotations(value: unknown, pageCount: number): value is NativePd
         || !Number.isSafeInteger(annotation.parentOrdinal) || annotation.parentOrdinal < 0 || annotation.parentOrdinal === annotation.ordinal)
       || typeof annotation.content !== 'string' || typeof annotation.author !== 'string'
       || annotation.readOnly !== undefined && typeof annotation.readOnly !== 'boolean'
+      || annotation.noteTransformable !== undefined && (annotation.kind !== 'text' || annotation.noteTransformable !== false)
       || annotation.stampTransformable !== undefined && (annotation.kind !== 'stamp' || annotation.stampTransformable !== false)
       || annotation.resolved !== undefined && typeof annotation.resolved !== 'boolean'
       || !Array.isArray(annotation.color) || !Array.isArray(annotation.quads) || !Array.isArray(annotation.strokes)
@@ -451,6 +455,7 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
         typeof point === 'number' && point >= 0 && point <= 1)
       || !(field.bounds[0] < field.bounds[2] && field.bounds[1] < field.bounds[3])
       || !charge(field.name, 1024) || !charge(field.label, 1024)
+      || field.mappingName !== undefined && !charge(field.mappingName, 1024)
       || !['readOnly', 'required', 'multiline', 'password', 'editable', 'multiSelect', 'noToggleToOff'].every(key => typeof field[key] === 'boolean')
       || field.comb !== undefined && typeof field.comb !== 'boolean'
       || field.noExport !== undefined && typeof field.noExport !== 'boolean'
@@ -579,8 +584,16 @@ export function runNativePdf(
 ): Promise<NativePdfMergeResult>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
-  request: Extract<NativePdfRequest, { type: 'render' }>, options: NativePdfTaskOptions,
+  request: Extract<NativePdfRequest, { type: 'render' }> & { input: { boundsOnly: true } }, options: NativePdfTaskOptions,
+): Promise<PdfPaintedBounds | null>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'render' }> & { input: { boundsOnly?: false } }, options: NativePdfTaskOptions,
 ): Promise<PdfRenderedPage>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'render' }>, options: NativePdfTaskOptions,
+): Promise<PdfRenderedPage | PdfPaintedBounds | null>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
   request: Extract<NativePdfRequest, { type: 'search' }>, options: NativePdfTaskOptions,
@@ -605,7 +618,7 @@ export async function runNativePdf(
   finally { release() }
 }
 
-type NativePdfResult = PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
+type NativePdfResult = PdfPaintedBounds | null | PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
   | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[] | readonly PdfNativeSignatureReport[] | readonly PdfContentRecordLayout[] | NativePdfContentAutoFitLayout
 
 function requestNativePdf(
@@ -874,6 +887,14 @@ function requestNativePdf(
             throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text replacement counts.')
           }
           result = response as PdfNativeTextReplacement[]
+        } else if (request.type === 'render' && request.input.boundsOnly) {
+          const box = data.paintedBounds
+          if (data.bytes !== undefined || !Array.isArray(box) || box.length !== 0 && (box.length !== 4
+            || !Array.from(box).every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1)
+            || box[0] >= box[2] || box[1] >= box[3])) {
+            throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF painted bounds.')
+          }
+          result = box.length ? Object.freeze([box[0], box[1], box[2], box[3]] as const) : null
         } else {
           const bytes = data.bytes
           if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer)

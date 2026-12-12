@@ -48,6 +48,9 @@ export function createTextMeasurer(hostDocument: Document = document, requireCon
 }
 
 export type RawGlyph = Omit<LayoutGlyph, 'x' | 'y' | 'height'> & { bidiOverride?: true }
+export const documentGlyphJoinsWord = (token: RawGlyph) => !token.note && (documentWordJoiningCharacter(token.text)
+    || /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text))
+
 export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; tabDirection?: 'ltr' | 'rtl'; leadingAdvance?: number; bidiBaseLevel?: number; embedded?: true }
 export interface TextWrappingOptions {
   softWrap?: boolean; tabSize?: number; maximumImageHeight?: number
@@ -402,8 +405,6 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       .sort((a, b) => (a.right ?? availableWidth()) - (b.right ?? availableWidth()))
     return stops.find(stop => Math.min(stop.right ?? availableWidth(), availableWidth()) > position) ?? stops.at(-1)
   }
-  const joinsWord = (token: RawGlyph) => !token.note && (documentWordJoiningCharacter(token.text)
-    || /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text))
   for (let index = 0; index < tokens.length;) {
     const token = tokens[index]!
     if (token.note?.markerId && token.offset === textUnits) { glyphs.push(token); lineWidth += token.width; index++; continue }
@@ -449,7 +450,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       continue
     }
     let end = index + 1
-    while (end < tokens.length && (tokens[end - 1]!.note?.role === 'bodyLabel' && !['\t', '\n', '\u2028'].includes(tokens[end]!.text) || !wordWrap && joinsWord(tokens[end - 1]!) && joinsWord(tokens[end]!)
+    while (end < tokens.length && (tokens[end - 1]!.note?.role === 'bodyLabel' && !['\t', '\n', '\u2028'].includes(tokens[end]!.text) || !wordWrap && documentGlyphJoinsWord(tokens[end - 1]!) && documentGlyphJoinsWord(tokens[end]!)
       || documentLineBreakForbidden(tokens[end - 1]!.text, tokens[end]!.text))) end++
     const word = tokens.slice(index, end)
     const wordWidth = word.reduce((sum, glyph) => sum + glyph.width, 0)

@@ -154,7 +154,8 @@ export function documentTableColumnOffsets(fragment: LayoutTableFragment, region
   if (!bounds || !chain.length || fitOnly && bounds.right - bounds.left > chain[chain.length - 1]!.width) return
   const changes: Array<{ tableId: string; value: number }> = []
   const x = fragment.x - chain.reduce((sum, region) => sum + region.scrollLeft, 0)
-  let left = x + bounds.left, right = x + bounds.right
+  const gridX = x + (fragment.gridInsetLeft ?? 0)
+  let left = gridX + bounds.left, right = gridX + bounds.right
   for (let index = chain.length - 1; index >= 0; index--) {
     const region = chain[index]!
     const origin = region.tableId === fragment.tableId ? x : region.x + region.leading - region.scrollLeft

@@ -1,6 +1,6 @@
 ﻿import { test, expect } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
-import { bootStatisticalWorkbench, openStatisticalSettings, selectChartSettingsTab } from './helpers/chart-statistical-settings'
+import { bootStatisticalWorkbench } from './helpers/chart-statistical-settings'
 
 test('Sheets chart source picker previews another sheet and applies only once through the original chart', async ({ page }) => {
   await bootStatisticalWorkbench(page)
@@ -18,8 +18,17 @@ test('Sheets chart source picker previews another sheet and applies only once th
     return { active: model.activeSheetId, revision: studio.getWorkbookRevision(model.id),
       source: model.charts?.find(chart => chart.title === 'Source preview')?.source }
   })
-  const editor = await openStatisticalSettings(page, 'Source preview')
-  await selectChartSettingsTab(editor, '数据')
+  await page.getByRole('button', { name: 'Source preview', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /^编辑图表(?:\s+F2)?$/ }).click()
+  const editor = page.getByRole('dialog', { name: '编辑图表', exact: true })
+  const tabs = editor.getByRole('tablist').first().getByRole('tab')
+  await expect(tabs).toHaveText(['类型与数据', '自定义样式'])
+  await expect(tabs.first()).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(async () => Math.round((await editor.boundingBox())?.width ?? 0)).toBe(340)
+  await expect(page.locator('.sheet-chart-editor .ant-drawer-mask')).toHaveCount(0)
+  await tabs.last().click()
+  await expect(editor.locator('[data-chart-route-tab="style"]')).toBeVisible()
+  await tabs.first().click()
   const picker = page.getByRole('dialog', { name: '选择一个数据范围' }), before = await state()
   for (const accept of [false, true]) {
     await editor.getByRole('button', { name: '选择数据范围' }).click()
@@ -28,6 +37,7 @@ test('Sheets chart source picker previews another sheet and applies only once th
     expect(await state()).toEqual(before)
     await picker.getByRole('button', { name: accept ? '确认' : '取消', exact: true }).click()
     await expect(editor.getByRole('textbox', { name: '图表数据区域' })).toHaveValue(accept ? 'D2:E4' : 'A1:B3')
+    await expect(tabs.first()).toHaveAttribute('aria-selected', 'true')
     expect(await state()).toEqual(before)
   }
   await editor.getByRole('button', { name: '应用', exact: true }).click()

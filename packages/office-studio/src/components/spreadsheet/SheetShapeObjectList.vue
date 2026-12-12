@@ -4,8 +4,8 @@ import { Alert, Button, Drawer, Empty, Form, FormItem, Input, Space, Tooltip, th
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Lock, Unlock } from 'lucide-vue-next'
 import type { SheetDrawingRef, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
 import type { SheetShapePatch } from '../../features/sheet-shapes/sheet-shape-authoring.ts'
-import type { SheetDrawingObjectEntry, SheetDrawingPropertiesPatch } from '../../features/sheet-drawings/sheet-drawing-properties.ts'
-import { layerKey, sheetLayerPanel, type SheetLayerFilter, type SheetLayerSection } from '../../features/sheet-drawings/sheet-layer-panel.ts'
+import { sheetLayerShapeType, type SheetDrawingObjectEntry, type SheetDrawingPropertiesPatch } from '../../features/sheet-drawings/sheet-drawing-properties.ts'
+import { layerKey, sheetLayerPanel, sheetLayerTextPatch, type SheetLayerFilter, type SheetLayerSection } from '../../features/sheet-drawings/sheet-layer-panel.ts'
 import { sheetLayerLocales } from '../../i18n/sheets/locales/layers.ts'
 
 const props = defineProps<{ open: boolean; captureEdit?: () => () => boolean; locale?: string; shapes?: readonly SheetDrawingShapeDTO[]; objects?: readonly SheetDrawingObjectEntry[];
@@ -18,12 +18,13 @@ const emit = defineEmits<{
 }>()
 const { token } = theme.useToken()
 const labels = computed(() => sheetLayerLocales[props.locale ?? 'zh-CN'] ?? sheetLayerLocales['en-US']!)
-const query = ref(''), filter = ref<SheetLayerFilter>('all'), focused = ref<string>()
+const query = ref(''), filter = ref<SheetLayerFilter>('all')
 const collapsed = ref(new Set<SheetLayerSection>())
 const entries = computed<readonly SheetDrawingObjectEntry[]>(() => props.objects ?? [...props.shapes ?? []].reverse().map(shape =>
-  ({ ...shape, ref: { kind: 'shape' as const, id: shape.id }, depth: 0, available: true, label: '形状' })))
-const panel = computed(() => sheetLayerPanel(entries.value, props.selected, query.value, filter.value, focused.value))
+  ({ ...shape, shapeType: sheetLayerShapeType(shape), ref: { kind: 'shape' as const, id: shape.id }, depth: 0, available: true, label: '形状' })))
+const panel = computed(() => sheetLayerPanel(entries.value, props.selected, query.value, filter.value, undefined, props.locale))
 const current = computed(() => panel.value.current)
+const currentName = computed(() => current.value && panel.value.names.get(layerKey(current.value.ref)) || '')
 const modes = computed(() => [ ['all', labels.value.filterAll], ['hidden', labels.value.filterHidden], ['locked', labels.value.filterLocked] ] as const)
 function toggle(id: SheetLayerSection) {
   if (collapsed.value.has(id)) collapsed.value.delete(id)
@@ -31,19 +32,19 @@ function toggle(id: SheetLayerSection) {
 }
 function select(entry: SheetDrawingObjectEntry, event: MouseEvent) {
   if (!entry.available || !props.open) return
-  focused.value = layerKey(entry.ref)
   emit('select', entry.ref, event.ctrlKey || event.metaKey)
 }
-watch(() => props.selected.map(layerKey), selected => {
-  if (focused.value && !selected.includes(focused.value)) focused.value = undefined
-})
 watch(() => props.open, open => {
-  if (!open) { query.value = ''; focused.value = undefined; filter.value = 'all'; collapsed.value.clear() }
+  if (!open) { query.value = ''; filter.value = 'all'; collapsed.value.clear() }
 })
 function patch(entry: SheetDrawingObjectEntry, value: SheetDrawingPropertiesPatch) {
   if (props.disabled || !props.open || !entry.available) return
   if (props.objects) emit('object-patch', entry.ref, value)
-  else if (entry.ref.kind === 'shape') emit('patch', entry.ref.id, value as SheetShapePatch)
+  else if (entry.ref.kind === 'shape') {
+    if (value.name === null) emit('patch', entry.ref.id, { clear: ['name'] })
+    else if (value.description === null) emit('patch', entry.ref.id, { clear: ['description'] })
+    else emit('patch', entry.ref.id, value as SheetShapePatch)
+  }
 }
 function batch(field: 'visible' | 'selectable', value: boolean) {
   if (!props.open || props.disabled || !props.objects) return
@@ -57,6 +58,13 @@ function arrange(direction: 'forward' | 'backward') {
   else emit('arrange', entry.ref.id, direction)
 }
 const editOwners = new WeakMap<EventTarget, () => boolean>()
+const composing = new WeakSet<EventTarget>()
+const resets = ref({ name: 0, description: 0 })
+function composition(event: CompositionEvent) {
+  if (!event.target) return
+  if (event.type === 'compositionstart') composing.add(event.target)
+  else composing.delete(event.target)
+}
 function focus(event: FocusEvent) {
   if (event.target && props.captureEdit) editOwners.set(event.target, props.captureEdit())
 }
@@ -65,12 +73,16 @@ function commit(event: FocusEvent, field: 'name' | 'description') {
   if (!input || !entry || input.dataset.layerOwner !== layerKey(entry.ref) || input.dataset.original !== (entry[field] ?? '')) return
   const valid = editOwners.get(input)
   editOwners.delete(input)
-  if (props.captureEdit && !valid?.()) { input.value = entry[field] ?? ''; return }
-  const value = input.value.trim()
-  if (value !== (entry[field] ?? '')) patch(entry, { [field]: value })
+  if (composing.delete(input) || props.disabled || !props.open || !entry.available || props.captureEdit && !valid?.()) {
+    resets.value[field]++
+    return
+  }
+  const change = sheetLayerTextPatch(entry, field, input.value, currentName.value)
+  if (change) patch(entry, change)
+  if (input.value !== (field === 'name' ? currentName.value : entry.description ?? '')) resets.value[field]++
 }
 function enter(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
+  if (event.isComposing || event.keyCode === 229 || event.target && composing.has(event.target)) return
   event.preventDefault(); (event.target as HTMLElement)?.blur()
 }
 </script>
@@ -99,7 +111,7 @@ function enter(event: KeyboardEvent) {
           <template v-if="!panel.showHeaders || !collapsed.has(section.id)">
             <div v-for="entry in section.rows" :key="layerKey(entry.ref)" class="layer-row" :style="{ paddingInlineStart: `${entry.depth * 14}px` }">
               <Button class="layer-label" :type="panel.keys.has(layerKey(entry.ref)) ? 'primary' : 'text'" :aria-pressed="panel.keys.has(layerKey(entry.ref))"
-                :disabled="!entry.available" @click="event => select(entry, event)">{{ entry.name || `${entry.label} · ${entry.ref.id}` }}</Button>
+                :disabled="!entry.available" @click="event => select(entry, event)">{{ panel.names.get(layerKey(entry.ref)) }}</Button>
               <Tooltip :title="entry.selectable === false ? labels.unlockHint : labels.lockHint">
                 <Button type="text" :aria-label="entry.selectable === false ? labels.unlock : labels.lock" :disabled="disabled || !entry.available" @click="patch(entry, { selectable: entry.selectable === false })">
                   <component :is="entry.selectable === false ? Lock : Unlock" :size="16" />
@@ -114,14 +126,14 @@ function enter(event: KeyboardEvent) {
           </template>
         </section>
       </div>
-      <section v-if="current" :key="layerKey(current.ref)" class="layer-details" :style="{ borderColor: token.colorBorderSecondary }">
+      <section v-if="current" :key="layerKey(current.ref)" class="layer-details" @compositionstart="composition" @compositionend="composition" :style="{ borderColor: token.colorBorderSecondary }">
         <strong>{{ labels.details }}</strong>
         <FormItem :label="labels.name">
-          <Input :key="current.name" :default-value="current.name ?? ''" :aria-label="labels.nameInput" :data-layer-owner="layerKey(current.ref)" :data-original="current.name ?? ''"
+          <Input :key="`${resets.name}:${currentName}`" :default-value="currentName" :aria-label="labels.nameInput" :data-layer-owner="layerKey(current.ref)" :data-original="current.name ?? ''"
             :disabled="disabled || !current.available" @focus="focus" @blur="event => commit(event, 'name')" @keydown.enter="enter" />
         </FormItem>
         <FormItem :label="labels.description">
-          <Input.TextArea :key="current.description" :default-value="current.description ?? ''" :rows="3" :aria-label="labels.description" :placeholder="labels.descriptionPlaceholder"
+          <Input.TextArea :key="`${resets.description}:${current.description ?? ''}`" :default-value="current.description ?? ''" :rows="3" :aria-label="labels.description" :placeholder="labels.descriptionPlaceholder"
             :data-layer-owner="layerKey(current.ref)" :data-original="current.description ?? ''" :disabled="disabled || !current.available" @focus="focus" @blur="event => commit(event, 'description')" />
         </FormItem>
       </section>

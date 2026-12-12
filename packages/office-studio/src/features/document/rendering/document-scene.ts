@@ -1,3 +1,4 @@
+import { logicalTableLine } from '../layout/document-table-vertical'
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect, RenderScene } from '../../../rendering/contracts'
 import { intersectRect, parseColor } from '../../../rendering/geometry'
@@ -7,8 +8,9 @@ import { documentTextColor, findDocumentBlock, orderedSelection, sameTarget, sel
 import { caretRect, documentStoryCaretRect, type DocumentLayout, type LayoutStoryLine } from '../layout/document-layout'
 import { codeBlockData, tokenizeCode, type CodeToken, type CodeTokenKind, type DocumentCodeBlockData } from '../code-blocks/code-blocks.ts'
 import { documentTocHighlightLayout } from '../toc/document-toc-layout'
+import { appendDocumentTableFrame, documentTableSpacedFrames } from './document-table-scene'
 import { documentTablePageBounds } from '../layout/document-table-interaction'
-import { appendDocumentTableCell } from './document-table-scene'
+import { appendDocumentTableCell, documentTableExposedEdges } from './document-table-scene'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableViewRange } from '../model/document-table-selection'
 import { documentTableDesktopSelectionSlices } from '../layout/document-table-controls'
@@ -116,6 +118,13 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (page) page.push(fragment)
     else auxiliaryByPage.set(fragment.page, [fragment])
   }
+  const bodyFrames = new Map<number, NonNullable<DocumentLayout['tableFragments']>>()
+  for (const fragment of layout.tableFragments ?? []) {
+    if (!visiblePages.has(fragment.page) || !fragment.rows[0]?.spacingFrame) continue
+    const entries = bodyFrames.get(fragment.page)
+    if (entries) entries.push(fragment)
+    else bodyFrames.set(fragment.page, [fragment])
+  }
   const visibleLines = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.lines ?? []),
     ...(auxiliaryByPage.get(page) ?? []).flatMap(content => content.lines)])
   const chartsByPage = new Map<number, ReturnType<typeof documentLayoutCharts>>()
@@ -188,7 +197,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const primary = parseColor(primaryColor).slice(0, 3).map(value => Math.round(value * 255)).join(', ')
   const selectionModel = editor?.selectionModel ?? model, selectionLayout = editor?.selectionLayout ?? layout
   const tableView = story ? undefined : editor?.selection.tableSelection
-  // Univer v1.6.0 Documents._drawBorder snaps traditional table ink in the viewport, not its layout.
+  // Univer v1.6.3 Documents._drawBorder snaps traditional table ink in the viewport, not its layout.
   const snapTableBorders = editor !== undefined && documentUsesTraditionalPagination(model)
   const tableBlock = tableView && findDocumentBlock(selectionModel, tableView.tableId), table = tableBlock && tableForBlock(tableBlock)
   let structuralView: typeof tableView
@@ -239,16 +248,33 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const content = { cells: [...(body?.cells ?? []), ...auxiliary.flatMap(content => content.cells)], images: [...(body?.images ?? []), ...auxiliary.flatMap(content => content.images)],
       dividers: [...(body?.dividers ?? []), ...auxiliary.flatMap(content => content.dividers)], columnSeparators: body?.columnSeparators ?? [],
       containers: [...(body?.containers ?? []), ...auxiliary.flatMap(content => content.containers ?? [])] }
-    const backgrounds = [...content.cells.map(cell => ({ kind: 'cell' as const, item: cell, layer: (cell.depth ?? 0) * 2 })),
+    const frames = [...documentTableSpacedFrames(bodyFrames.get(pageIndex) ?? []),
+      ...auxiliary.flatMap(value => documentTableSpacedFrames(value.tableFragments))]
+    const backgrounds = [...frames.map(frame => ({ kind: 'frame' as const, item: frame, layer: frame.fragment.depth * 2 })),
+      ...content.cells.map(cell => ({ kind: 'cell' as const, item: cell, layer: (cell.depth ?? 0) * 2 })),
       ...content.containers.map(container => ({ kind: 'container' as const, item: container, layer: container.tableDepth === undefined ? -1 : container.tableDepth * 2 - 1 }))]
       .sort((a, b) => a.layer - b.layer || b.item.width * b.item.height - a.item.width * a.item.height)
+    const exposed = documentTableExposedEdges(content.cells.filter(cell => visible(cell)))
+    const edges: DrawCommand[] = []
+    let layer: number | undefined
+    const flushEdges = () => {
+      for (const edge of edges) commands.push(edge)
+      edges.length = 0
+    }
     for (const background of backgrounds) {
       if (!visible(background.item)) continue
-      if (background.kind === 'cell') appendDocumentTableCell(commands, background.item, rect(background.item), rect(documentTablePageBounds(layout.pages[pageIndex]!, background.item)), scale,
-        background.item.clip ? rect(background.item.clip) : undefined, snapTableBorders)
+      if (layer !== background.layer) { flushEdges(); layer = background.layer }
+      if (background.kind === 'frame') {
+        const { fragment } = background.item
+        const bounds = rect(documentTablePageBounds(layout.pages[pageIndex]!, fragment))
+        appendDocumentTableFrame(edges, background.item, rect(background.item), rect(fragment),
+          fragment.clip ? intersectRect(bounds, rect(fragment.clip)) : bounds, scale, snapTableBorders)
+      } else if (background.kind === 'cell') appendDocumentTableCell(commands, background.item, rect(background.item), rect(documentTablePageBounds(layout.pages[pageIndex]!, background.item)), scale,
+        background.item.clip ? rect(background.item.clip) : undefined, snapTableBorders, exposed.get(background.item), edges)
       else appendDocumentContainerDecoration(commands, background.item, rect(background.item), background.item.clip
         ? intersectRect(rect(documentTablePageBounds(layout.pages[pageIndex]!, background.item)), rect(background.item.clip)) : rect(layout.pages[pageIndex]!), scale)
     }
+    flushEdges()
     for (const divider of content.dividers) {
       if (!visible(divider) || divider.height <= 0 || divider.width <= 0) continue
       const vertical = divider.vertical === true, width = (vertical ? divider.width : divider.height) * scale
@@ -324,8 +350,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   for (const marks of spellingByTarget.values()) marks.sort((a, b) => a.start - b.start)
   const visibleCode = new Map<string, { data: DocumentCodeBlockData; tokens: CodeToken[] } | undefined>()
-  for (const line of visibleLines) {
-    if (!visibleTextLine(line) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
+  for (const physical of visibleLines) {
+    const line = logicalTableLine(physical)
+    if (!visibleTextLine(physical) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
     const clip = line.clip ? intersectRect(rect(documentTablePageBounds(layout.pages[line.page]!, line)), rect(line.clip)) : rect(layout.pages[line.page]!)
     if (clip.width <= 0 || clip.height <= 0) continue
     if (editor?.revisionMarkers && documentRevisionOnLine(editor.revisionMarkers, line.target.cellBlockId ?? line.target.blockId, line.start, line.end)) {
@@ -333,6 +360,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'line', x1: markX, x2: markX, y1: y(line.y) + 1, y2: y(line.y + line.height) - 1,
         color: errorColor, width: Math.max(1.5, 2 * scale), clip })
     }
+    const commandStart = commands.length
     const lineTargetIndex = targetOrder?.get(targetKey(line.target))
     const hasSelection = lineTargetIndex !== undefined && first !== undefined && last !== undefined && first <= lineTargetIndex && lineTargetIndex <= last
     const lineMatchKey = searchTargetKey(line.target, line.host)
@@ -411,6 +439,10 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     appendDocumentSpellingWaves(decorationCommands, spellingPieces, clip, scale, errorColor)
     painter.flush(); commands.push(...textCommands, ...decorationCommands)
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
+    if (physical.verticalBaseline != null) {
+      const matrix = { a: 0, b: 1, c: -1, d: 0, e: x(physical.x + physical.width) + y(physical.y), f: y(physical.y) - x(physical.x) }
+      for (let index = commandStart; index < commands.length; index++) commands[index]!.matrix = matrix
+    }
   }
   const foregroundImages: LayoutImage[] = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.images ?? []),
     ...(auxiliaryByPage.get(page) ?? []).flatMap(content => content.images)])

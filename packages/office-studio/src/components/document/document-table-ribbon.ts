@@ -1,3 +1,4 @@
+import { documentTableFormatSlots } from '../../features/document/model/document-table-merge-origin'
 import type { Component } from 'vue'
 import {
   AlignCenter, AlignLeft, AlignRight, ArrowDownWideNarrow, ArrowUpWideNarrow, Columns3, Grid2X2, ListFilter,
@@ -42,7 +43,7 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
   if (!selected) return undefined
   const tableId = selected.blockId, block = findDocumentBlock(context.model, tableId)!, source = tableForBlock(block)!, grid = documentTableGrid(source)
   const range: DocumentTableCellRange = { startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn }
-  const target = { tableId, range }, owners = documentTableCellsInRange(grid, range)
+  const target = { tableId, range }, owners = documentTableFormatSlots(grid, documentTableCellsInRange(grid, range), range).cells
   const uniform = <T>(values: readonly T[]) => values.every(value => value === values[0]) ? values[0] : undefined
   const fills = owners.map(owner => documentTableCellFill(source, owner.cell))
   const borders = owners.flatMap(owner => (['top', 'right', 'bottom', 'left'] as const).map(side => documentTableCellBorder(grid, owner, side)))

@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { Button, DatePicker, FormItem, Input, InputNumber, Select, theme } from 'antdv-next'
+import { Button, Cascader, DatePicker, FormItem, Input, InputNumber, Select, theme } from 'antdv-next'
 import { computed } from 'vue'
 import { isSheetTableRankComparison, TABLE_CONDITION_LIMITS, TABLE_DATE_COMPARISONS, TABLE_NUMBER_COMPARISONS, TABLE_STRING_COMPARISONS } from '../../features/sheet-tables/sheet-table-condition.ts'
 import SheetTableConditionNumber from './SheetTableConditionNumber.vue'
-import { changeTableConditionComparison, tableConditionComparison, sheetTableConditionDraft, tableConditionDraftIsRelative, type SheetTableConditionDraft } from '../../features/sheet-tables/sheet-table-condition-draft.ts'
+import { selectTableHeaderCondition, tableHeaderComparisons, tableHeaderConditionPath, changeTableConditionComparison, tableConditionComparison, sheetTableConditionDraft, tableConditionDraftIsRelative, type SheetTableConditionDraft } from '../../features/sheet-tables/sheet-table-condition-draft.ts'
 
-const props = withDefaults(defineProps<{ draft: SheetTableConditionDraft; depth?: number; path?: string; disabled?: boolean; blocked?: boolean }>(),
+const props = withDefaults(defineProps<{ draft: SheetTableConditionDraft; compact?: boolean; depth?: number; path?: string; disabled?: boolean; blocked?: boolean }>(),
   { depth: 0, path: '1', disabled: false, blocked: false })
 const emit = defineEmits<{ 'update:draft': [draft: SheetTableConditionDraft] }>()
 const { token } = theme.useToken()
@@ -25,6 +25,18 @@ const labels: Record<string, string> = {
   thisMonth: '本月', lastMonth: '上月', nextMonth: '下月', thisQuarter: '本季度', lastQuarter: '上季度', nextQuarter: '下季度',
   thisYear: '本年', lastYear: '去年', nextYear: '明年', yearToDate: '年初至参考时刻', and: '并且（AND）', or: '或者（OR）',
 }
+const headerLabels: Record<string, string> = { ...labels, startsWith: '开始于', endsWith: '结束于', greaterThanOrEqual: '大于等于',
+  lessThanOrEqual: '小于等于', afterOrEqual: '晚于等于', beforeOrEqual: '早于等于', thisYear: '今年', quarter: '按季度', month: '按月份' }
+const headerOptions = (['string', 'number', 'date'] as const).map(type => ({
+  value: type, label: { string: '文本', number: '数字', date: '日期' }[type],
+  children: tableHeaderComparisons[type].map(value => ({ value, label: headerLabels[value] })),
+}))
+const headerPath = computed(() => tableHeaderConditionPath(props.draft))
+function selectHeader(value: unknown): void {
+  if (unavailable.value) return
+  const next = selectTableHeaderCondition(value)
+  if (next) patch(next)
+}
 const comparison = computed(() => tableConditionComparison(props.draft.compare))
 const periodOptions = computed(() => {
   const quarter = comparison.value === 'quarter'
@@ -40,6 +52,13 @@ const comparisons = computed(() => {
 })
 const types = computed(() => [{ label: '文本', value: 'string' }, { label: '数字', value: 'number' }, { label: '日期', value: 'date' },
   ...(props.depth < TABLE_CONDITION_LIMITS.depth ? [{ label: '逻辑组合', value: 'logic' }] : [])])
+const calendarInterval = computed(() => props.compact && props.draft.type === 'date' && props.draft.dateInput === 'calendar' && interval.value)
+const calendarRange = computed<[string, string] | null>(() => props.draft.first && props.draft.second ? [props.draft.first, props.draft.second] : null)
+function changeCalendarRange(value: unknown): void {
+  if (unavailable.value || !calendarInterval.value) return
+  if (value == null) patch({ first: '', second: '' })
+  else if (Array.isArray(value) && value.length === 2 && value.every(item => typeof item === 'string')) patch({ first: value[0], second: value[1] })
+}
 function patch(patch: Partial<SheetTableConditionDraft>): void { if (!props.disabled) emit('update:draft', { ...props.draft, ...patch }) }
 function changeType(value: unknown): void {
   if (unavailable.value) return
@@ -63,9 +82,17 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
 </script>
 
 <template>
-  <div class="table-condition" :style="{ '--condition-border': token.colorBorderSecondary }">
+  <div class="table-condition" :class="{ 'table-condition-compact': compact }" :style="{ '--condition-border': token.colorBorderSecondary }">
+    <FormItem v-if="compact" :name="['table-condition', path, 'menu']">
+      <Cascader :options="headerOptions" :value="headerPath ?? []" :allow-clear="false" :disabled="unavailable"
+        :aria-label="`表格条件 ${path} 选择条件`" placeholder="高级条件" @change="selectHeader">
+        <template #displayRender>{{ headerOptions.find(item => item.value === draft.type)?.label }} - {{ headerLabels[comparison] }}</template>
+      </Cascader>
+    </FormItem>
+    <div class="condition-advanced">
     <FormItem :label="`表格条件 ${path} 类型`" :name="['table-condition', path, 'type']"><Select :value="draft.type" :aria-label="`表格条件 ${path} 类型`" :options="types" :disabled="unavailable" @change="changeType" /></FormItem>
     <FormItem :label="`表格条件 ${path} 比较`" :name="['table-condition', path, 'compare']"><Select :value="comparison" :aria-label="`表格条件 ${path} 比较`" :options="comparisons" :disabled="unavailable" @change="changeComparison" /></FormItem>
+    </div>
     <FormItem v-if="draft.type === 'date' && (comparison === 'quarter' || comparison === 'month')" :label="comparison === 'quarter' ? '季度' : '月份'" :name="['table-condition', path, 'period']">
       <Select :aria-label="`表格条件 ${path} ${comparison === 'quarter' ? '季度' : '月份'}`" :options="periodOptions" :value="draft.compare" :disabled="unavailable" @change="changePeriod" />
     </FormItem>
@@ -77,20 +104,26 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
       <Button :disabled="unavailable || draft.children.length >= TABLE_CONDITION_LIMITS.children" @click="patch({ children: [...draft.children, sheetTableConditionDraft()] })">添加子条件</Button>
     </template>
     <template v-else-if="!noOperand">
-      <FormItem v-if="draft.type === 'date'" :label="`表格条件 ${path} 日期输入方式`" :name="['table-condition', path, 'date-input']"><Select :value="draft.dateInput" :aria-label="`表格条件 ${path} 日期输入方式`" :disabled="unavailable"
+      <FormItem v-if="draft.type === 'date'" class="condition-date-input" :label="`表格条件 ${path} 日期输入方式`" :name="['table-condition', path, 'date-input']"><Select :value="draft.dateInput" :aria-label="`表格条件 ${path} 日期输入方式`" :disabled="unavailable"
         :options="[{ label: '日历选择', value: 'calendar' }, { label: 'ISO日期时间（含1900兼容日）', value: 'iso' }]" @change="value => (value === 'calendar' || value === 'iso') && patch({ dateInput: value })" /></FormItem>
+      <FormItem v-if="calendarInterval" label="日期区间">
+        <DatePicker.RangePicker :value="calendarRange" value-format="YYYY-MM-DD" :disabled="disabled"
+          :aria-label="`表格条件 ${path} 日期区间`" @change="changeCalendarRange" />
+      </FormItem>
+      <div v-else class="condition-operands" :class="{ 'number-pair': compact && draft.type === 'number' && interval }">
       <FormItem :label="interval ? '起始值' : rank ? (draft.compare.endsWith('Percent') ? '百分比' : '项数 N') : '比较值'">
         <DatePicker v-if="draft.type === 'date' && draft.dateInput === 'calendar'" :value="draft.first || undefined" value-format="YYYY-MM-DD" :aria-label="`表格条件 ${path} 日期`" :disabled="disabled" @change="value => text('first', value)" />
         <SheetTableConditionNumber v-else-if="draft.type === 'number' && !rank" :key="`${path}-${draft.compare}-first`" :value="draft.first"
           :label="`表格条件 ${path} 数值`" :disabled="disabled" @change="value => text('first', value)" />
         <InputNumber v-else-if="draft.type === 'number'" string-mode :value="draft.first || null" :aria-label="`表格条件 ${path} 数值`" :disabled="disabled" @change="value => text('first', value)" />
-        <Input v-else :value="draft.first" :aria-label="`表格条件 ${path} 比较值`" :disabled="disabled" @update:value="value => text('first', value)" />
+        <Input v-else placeholder="请输入" :value="draft.first" :aria-label="`表格条件 ${path} 比较值`" :disabled="disabled" @update:value="value => text('first', value)" />
       </FormItem>
       <FormItem v-if="interval" label="结束值">
         <DatePicker v-if="draft.type === 'date' && draft.dateInput === 'calendar'" :value="draft.second || undefined" value-format="YYYY-MM-DD" :aria-label="`表格条件 ${path} 结束日期`" :disabled="disabled" @change="value => text('second', value)" />
         <SheetTableConditionNumber v-else-if="draft.type === 'number'" :key="`${path}-${draft.compare}-second`" :value="draft.second" :label="`表格条件 ${path} 结束数值`" :disabled="disabled" @change="value => text('second', value)" />
         <Input v-else :value="draft.second" :aria-label="`表格条件 ${path} 结束值`" :disabled="disabled" @update:value="value => text('second', value)" />
       </FormItem>
+      </div>
     </template>
     <template v-if="relative">
       <FormItem :label="`表格条件 ${path} 参考时间`" :name="['table-condition', path, 'anchor']"><Select :value="draft.anchor" :aria-label="`表格条件 ${path} 参考时间`" :disabled="unavailable" :options="[{ label: '每次应用时的当前时间', value: 'current' }, { label: '固定参考时间', value: 'fixed' }]"
@@ -105,6 +138,12 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
 
 <style scoped>
 .table-condition { display: grid; gap: 10px; min-width: 0; }
+.condition-advanced, .condition-operands { display: contents; }
+.table-condition-compact { gap: 12px; }
+.table-condition-compact > .condition-advanced { display: grid; order: 2; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; }
+.table-condition-compact > .condition-date-input { order: 1; }
+.table-condition-compact > .condition-operands.number-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.table-condition-compact :deep(.ant-cascader) { width: 100%; }
 .table-condition-child { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--condition-border); border-radius: 4px; }
 .table-condition :deep(.ant-picker), .table-condition :deep(.ant-input-number) { width: 100%; }
 .table-condition p { margin: 0; font-size: 12px; }

@@ -34,8 +34,9 @@ impl RewrittenXObject {
         let stream = match self {
             Self::Image(mut image) => {
                 if let Some((_, mask)) = image.mask {
+                    let key = if mask.dict.has(b"ImageMask") { "Mask" } else { "SMask" };
                     let mask = document.try_add_object(mask)?;
-                    image.image.dict.set("SMask", mask);
+                    image.image.dict.set(key, mask);
                 }
                 image.image
             }

@@ -139,6 +139,8 @@ pub struct PdfNativeFormField {
     pub bounds: [f64; 4],
     pub kind: PdfFormWidgetKind,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapping_name: Option<String>,
     pub label: String,
     pub value: PdfFormValue,
     pub default_value: Option<PdfFormValue>,
@@ -533,6 +535,7 @@ pub(super) struct FieldData {
     pub(super) flags: i64,
     design_id: Option<String>,
     pub(super) name: String,
+    pub(super) mapping_name: Option<String>,
     pub(super) label: String,
     pub(super) value: PdfFormValue,
     default_value: Option<PdfFormValue>,
@@ -568,6 +571,9 @@ impl FieldData {
             return Ok(None);
         };
         let name = tree.full_name(document, owner)?;
+        // /TM belongs to this terminal field. A parent's mapping name is not inherited.
+        let mapping_name = document.get_dictionary(owner)?.get_deref(b"TM", document).ok()
+            .map(|value| text(value, MAX_NAME_BYTES)).transpose()?.filter(|value| !value.is_empty());
         let label = tree
             .inherited(document, owner, b"TU")
             .map(|value| text(value, MAX_NAME_BYTES))
@@ -609,6 +615,7 @@ impl FieldData {
             flags,
             design_id: form_design::design_id(document, document.get_dictionary(owner)?),
             name,
+            mapping_name,
             label,
             value: current,
             default_value,
@@ -619,6 +626,7 @@ impl FieldData {
 
     fn bytes(&self) -> usize {
         self.name.len()
+            + self.mapping_name.as_ref().map_or(0, String::len)
             + self.label.len()
             + self.design_id.as_ref().map_or(0, String::len)
             + self.value.text_bytes()
@@ -764,6 +772,7 @@ pub(crate) fn inspect_forms(
                 bounds,
                 kind: field.kind,
                 name: field.name.clone(),
+                mapping_name: field.mapping_name.clone(),
                 label: field.label.clone(),
                 value: field.value.clone(),
                 default_value: field.default_value.clone(),
@@ -2428,6 +2437,23 @@ mod tests {
             entries.push(Object::Reference(widget));
             dictionary.set(key.to_vec(), entries);
         }
+        let reset = doc.add_object(dictionary! {
+            "S" => "ResetForm", "Fields" => vec![Object::Reference(text_owner)], "Flags" => 1,
+        });
+        doc.get_dictionary_mut(widget).unwrap().set("A", reset);
+        let (_, reset_data) = super::inspect_forms(&doc, &pages).expect("read native reset without a URL");
+        assert_eq!(reset_data.actions[0].action_type, "ResetForm");
+        assert!(reset_data.actions[0].diagnostic.is_none());
+        assert!(reset_data.actions[0].target.is_none());
+        assert_eq!(reset_data.actions[0].flags, 1);
+        assert!(!reset_data.fields.is_empty());
+        doc.get_dictionary_mut(widget).unwrap().set("A", action);
+        doc.get_dictionary_mut(action).unwrap().set("Flags", 20);
+        doc.get_dictionary_mut(widget).unwrap().set("TM", lopdf::text_string(" "));
+        let (_, coordinates) = super::inspect_forms(&doc, &pages).expect("read coordinate button");
+        assert_eq!(coordinates.actions[0].coordinate_name.as_deref(), Some(""));
+        doc.get_dictionary_mut(widget).unwrap().remove(b"TM");
+        doc.get_dictionary_mut(action).unwrap().set("Flags", 4);
         let (fields, before) =
             super::inspect_forms(&doc, &pages).expect("read explicit native submit action");
         assert_eq!(before.actions.len(), 1);

@@ -223,6 +223,7 @@ impl Store {
             return Err(ApiError::conflict("The unit identity already exists."));
         }
         let timestamp = now_ms();
+        crate::sheet_pivot_chart_contract::transition(&serde_json::Value::Null, &request.model)?;
         crate::pdf_model::validate_bindings(&transaction, &unit, &request.model)?;
         let model = serde_json::to_string(&request.model)?;
         transaction.execute("INSERT INTO units(unit_id,owner_id,kind,revision,model,created_at,updated_at) VALUES(?,?,?,0,?,?,?)",params![unit,user,request.model["kind"].as_str().unwrap_or_default(),model,timestamp,timestamp])?;
@@ -484,6 +485,7 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut original);
         mutations::validate(&original, unit, self.config().max_json_bytes)?;
+        crate::sheet_pivot_chart_contract::transition(&original_base, &original)?;
         crate::pdf_model::validate_bindings(connection, unit, &original)?;
         let managing_signatures =
             crate::signature_permissions::transition(&original_base, &original)?;
@@ -563,6 +565,7 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut next);
         mutations::validate(&next, unit, self.config().max_json_bytes)?;
+        crate::sheet_pivot_chart_contract::transition(&latest.model, &next)?;
         crate::pdf_model::validate_bindings(connection, unit, &next)?;
         let managing_signatures = crate::signature_permissions::transition(&latest.model, &next)?;
         let changing_document_protection =

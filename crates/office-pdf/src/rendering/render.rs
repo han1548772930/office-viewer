@@ -17,6 +17,26 @@ pub struct PdfRaster {
 }
 
 impl PdfRaster {
+    /// Bounds of painted pixel cells, in displayed top-left coordinates. A
+    /// transparent raster distinguishes opaque white paint from untouched paper.
+    pub(crate) fn painted_bounds(&self) -> Option<[f64; 4]> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        if width == 0 || height == 0 { return None; }
+        let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+        for (i, pixel) in self.pixels.chunks_exact(4).enumerate() {
+            if pixel[3] == 0 { continue; }
+            let (x, y) = (i % width, i / width);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+        (left < right && top < bottom).then(|| [
+            left as f64 / width as f64, top as f64 / height as f64,
+            right as f64 / width as f64, bottom as f64 / height as f64,
+        ])
+    }
+
     fn rotated(mut self, degrees: i32) -> Result<Self, PdfError> {
         let width = self.width as usize;
         let height = self.height as usize;
@@ -113,6 +133,18 @@ pub fn render_pdf_page(
 }
 
 pub(crate) fn render_pdf_page_with_images(
+    source: Option<Vec<u8>>,
+    page: &PdfPageSpec,
+    dpi: u32,
+    include_annotations: bool,
+    images: PdfImageInputs<'_>,
+    working_bytes: usize,
+    output_bytes: usize,
+) -> Result<PdfRaster, PdfError> {
+    render_pdf_page_with_images_mode(source, page, dpi, include_annotations, images, working_bytes, output_bytes, false)
+}
+
+pub(crate) fn render_pdf_page_with_images_mode(
     mut source: Option<Vec<u8>>,
     page: &PdfPageSpec,
     dpi: u32,
@@ -120,6 +152,7 @@ pub(crate) fn render_pdf_page_with_images(
     images: PdfImageInputs<'_>,
     working_bytes: usize,
     output_bytes: usize,
+    bounds_only: bool,
 ) -> Result<PdfRaster, PdfError> {
     if ![0, 90, 180, 270].contains(&page.rotation) {
         return Err(PdfError::Invalid("Invalid PDF page rotation"));
@@ -128,12 +161,13 @@ pub(crate) fn render_pdf_page_with_images(
     if needs_page_appearance(page, include_annotations) {
         // Render the same appearance streams the writer will publish.
         // A temporary single-page native document also handles new blank pages.
-        let updated = page_tree::write_pdf_with_images(
+        let updated = page_tree::write_pdf_for_output(
             source.as_deref(),
             std::slice::from_ref(page),
             images,
             working_bytes,
             working_bytes / 6,
+            include_annotations,
         )?;
         source = Some(updated);
         source_index = Some(0);
@@ -145,7 +179,7 @@ pub(crate) fn render_pdf_page_with_images(
     let Some(index) = source_index else {
         let max_pixels = pixel_budget(available, output_bytes)?;
         let (width, height) = raster_extent(page.width, page.height, dpi, max_pixels)?;
-        let pixels = filled(width as usize * height as usize * 4, 255)?;
+        let pixels = filled(width as usize * height as usize * 4, if bounds_only { 0 } else { 255 })?;
         return PdfRaster {
             width,
             height,
@@ -155,7 +189,7 @@ pub(crate) fn render_pdf_page_with_images(
     };
     let source = source.ok_or(PdfError::Invalid("PDF page requires a source document"))?;
     let document = PdfDocument::from_bytes(source).map_err(PdfError::Render)?;
-    render_pdf_page_from_document(
+    render_pdf_page_from_document_mode(
         &document,
         index,
         page,
@@ -163,6 +197,7 @@ pub(crate) fn render_pdf_page_with_images(
         include_annotations,
         available,
         output_bytes,
+        bounds_only,
     )
 }
 
@@ -170,7 +205,7 @@ pub(crate) fn needs_page_appearance(page: &PdfPageSpec, include_annotations: boo
     !page.text_edits.is_empty()
         || page.content_objects.is_some()
         || include_annotations
-            && (!page.links.is_empty()
+            && (page.element_stack.is_some() || !page.links.is_empty()
                 || !page.remove_link_ordinals.is_empty()
                 || !page.annotations.is_empty()
                 || !page.remove_annotation_ordinals.is_empty()
@@ -196,6 +231,19 @@ pub(crate) fn render_pdf_page_from_document(
     include_annotations: bool,
     available_working_bytes: usize,
     output_bytes: usize,
+) -> Result<PdfRaster, PdfError> {
+    render_pdf_page_from_document_mode(document, source_index, page, dpi, include_annotations, available_working_bytes, output_bytes, false)
+}
+
+pub(crate) fn render_pdf_page_from_document_mode(
+    document: &PdfDocument,
+    source_index: usize,
+    page: &PdfPageSpec,
+    dpi: u32,
+    include_annotations: bool,
+    available_working_bytes: usize,
+    output_bytes: usize,
+    bounds_only: bool,
 ) -> Result<PdfRaster, PdfError> {
     if ![0, 90, 180, 270].contains(&page.rotation) {
         return Err(PdfError::Invalid("Invalid PDF page rotation"));
@@ -226,7 +274,8 @@ pub(crate) fn render_pdf_page_from_document(
     };
     let mut options = RenderOptions::with_dpi(dpi).as_raw();
     options.max_output_pixels = max_pixels as u64;
-    options.render_annotations = include_annotations;
+    options.render_annotations = include_annotations && !bounds_only;
+    if bounds_only { options.background = None; }
     let image = rendering::render_page_fit(document, source_index, fit_width, fit_height, &options)
         .map_err(PdfError::Render)?;
     let pixels = (image.width as usize).saturating_mul(image.height as usize);
@@ -290,5 +339,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2, 4, 6, 1, 3, 5]
         );
+    }
+}
+
+#[cfg(test)]
+mod painted_bounds_tests {
+    use super::PdfRaster;
+
+    #[test]
+    fn alpha_bounds_include_white_and_partial_coverage_after_rotation() {
+        let mut image = PdfRaster { width: 4, height: 2, pixels: vec![0; 32] };
+        assert_eq!(image.painted_bounds(), None);
+        image.pixels[4..8].fill(255);
+        image.pixels[11] = 1;
+        assert_eq!(image.painted_bounds(), Some([0.25, 0.0, 0.75, 0.5]));
+        let turned = image.rotated(90).expect("quarter turn");
+        assert_eq!(turned.painted_bounds(), Some([0.5, 0.25, 1.0, 0.75]));
     }
 }

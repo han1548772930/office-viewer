@@ -141,8 +141,9 @@ function selectionRange(range: SheetSelectionRange, axis: OutlineAxis): OutlineR
   return { axis, start: axis === 'row' ? range.startRow : range.startCol, end: axis === 'row' ? range.endRow : range.endCol }
 }
 export function outlineSelectionLabel(range: OutlineRange, operation: 'group' | 'remove' = 'group'): string {
-  const verb = operation === 'group' ? '组合' : '取消分组'
-  return range.axis === 'row' ? `${verb}第 ${range.start + 1}–${range.end + 1} 行` : `${verb} ${columnLabel(range.start)}–${columnLabel(range.end)} 列`
+  const prefix = operation === 'remove' ? '取消' : ''
+  return range.axis === 'row' ? `${prefix}将多行（${range.start + 1} - ${range.end + 1}）分组`
+    : `${prefix}将多列（${columnLabel(range.start)} - ${columnLabel(range.end)}）分组`
 }
 function columnLabel(index: number): string {
   let current = index + 1, result = ''

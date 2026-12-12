@@ -1307,3 +1307,151 @@ fn archived_row_reopens_a_closed_field_and_nested_table_in_body_and_header() {
         );
     }
 }
+
+#[test]
+fn table_spacing_preserves_zero_and_separates_row_exceptions_from_direct_values() {
+    let mut document = model();
+    let table = &mut document["blocks"][0]["metadata"]["table"];
+    table["style"]["cellSpacing"] = json!(2.4);
+    table["rows"][0]["cellSpacing"] = json!(0);
+    table["rows"][0]["defaultCellSpacing"] = json!(5);
+    table["rows"][0]["borderDefaults"] = json!({
+        "insideHorizontal":{"width":2,"style":"dash","color":"#123456"}
+    });
+    let bytes = export(&document);
+    let parsed = reopen(&bytes);
+    let native = &tables(&parsed)[0]["details"]["nativeTableProperties"];
+    assert_eq!(native["cellSpacingTwips"], 36, "table spacing uses twips");
+    let row = &native["rows"][0];
+    assert_eq!(row["cellSpacingTwips"], 0, "explicit zero must override defaults");
+    let defaults = &row["tableExceptions"];
+    assert_eq!(defaults["cellSpacingTwips"], 75, "row default must survive");
+    assert_eq!(defaults["borders"]["insideH"]["sizeEighthPt"], 12, "border units");
+    assert!(defaults["borders"]["left"].is_null(), "no synthetic border");
+    assert!(native["rows"][1]["tableExceptions"].is_null(), "covered row stays independent");
+}
+
+#[test]
+fn table_spacing_percent_keeps_source_and_clearing_removes_only_the_spacing() {
+    let mut document = model();
+    let style = &mut document["blocks"][0]["metadata"]["table"]["style"];
+    style["nativeProperties"] = json!({
+        "version":1,"namespaces":{"w":"http://schemas.openxmlformats.org/wordprocessingml/2006/main"},
+        "propertiesXml":concat!(r#"<w:tblPr><w:tblCellSpacing w:w="1250" w:type="pct"/>"#,
+                                 r#"<w:tblCaption w:val="remain"/></w:tblPr>"#),
+        "baseline":{"tblCellSpacing":0}
+    });
+    style["cellSpacing"] = json!(0.0);
+    let bytes = export(&document);
+    let parsed = reopen(&bytes);
+    let native = &tables(&parsed)[0]["details"]["nativeTableProperties"];
+    assert_eq!(native["cellSpacingTwips"], 0, "percent spacing resolves to zero");
+    assert!(part(&bytes, "word/document.xml").contains(r#"w:type="pct""#), "keep units");
+    document["blocks"][0]["metadata"]["table"]["style"]["cellSpacing"] = Value::Null;
+    let xml = part(&export(&document), "word/document.xml");
+    assert!(!xml.contains("tblCellSpacing"), "cleared spacing must be absent");
+    assert!(xml.contains("remain"), "unrelated caption must survive");
+}
+
+#[test]
+fn sparse_cell_padding_writes_only_direct_edges_and_reopens_explicit_zero() {
+    let mut document = model();
+    let table = &mut document["blocks"][0]["metadata"]["table"];
+    table["style"]["cellMargin"] = json!({"top":8,"right":7,"bottom":5,"left":6});
+    let style = &mut table["rows"][0]["cells"][0]["style"];
+    style["margin"] = json!({"top":99,"right":0,"bottom":99,"left":2.4});
+    style["marginSides"] = json!(["right","left"]);
+    let bytes = export(&document);
+    let parsed = reopen(&bytes);
+    let native = &tables(&parsed)[0]["details"]["nativeTableProperties"];
+    let source = &native["rows"][0]["cells"][0];
+    assert_eq!(
+        source["directMarginTwips"],
+        json!({"rightTwips":0,"leftTwips":36}),
+        "inherited sides stay absent and explicit zero survives"
+    );
+}
+
+#[test]
+fn sparse_cell_padding_rejects_unknown_or_duplicated_edges() {
+    for sides in [json!(["start"]), json!(["left","left"]), json!([])] {
+        let mut document = model();
+        let style = &mut document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][0]["style"];
+        style["margin"] = json!({"top":1,"right":2,"bottom":3,"left":4});
+        style["marginSides"] = sides;
+        assert!(
+            office_writer::export_docx_bytes(&document.to_string()).is_err(),
+            "an invalid side mask must not silently turn into a full tcMar"
+        );
+    }
+}
+
+#[test]
+fn percentage_width_and_unspecified_grid_are_independent_of_pixel_baseline() {
+    let mut document = model();
+    let style = &mut document["blocks"][0]["metadata"]["table"]["style"];
+    style["preferredWidth"] = json!({"type":"pct", "value": 37.5});
+    style["nativeGridTwips"] = json!([null]);
+    let bytes = export(&document);
+    let xml = part(&bytes, "word/document.xml");
+    assert!(xml.contains("w:w=\"1875\""));
+    assert!(xml.contains("w:type=\"pct\""));
+    assert!(xml.contains("<w:gridCol/>"));
+    let parsed = reopen(&bytes);
+    let details = &tables(&parsed)[0]["details"];
+    assert_eq!(details["nativeTableProperties"]["sparseGridTwips"], json!([null]));
+    assert_eq!(details["style"]["preferredWidth"]["value"], 37.5);
+    for invalid in [json!([]), json!([-1]), json!([1.25]), json!([null, 5])] {
+        document["blocks"][0]["metadata"]["table"]["style"]["nativeGridTwips"] = invalid;
+        assert!(office_writer::export_docx_bytes(&document.to_string()).is_err());
+    }
+}
+
+#[test]
+fn prior_native_grid_retains_missing_and_zero_without_replacing_live_grid() {
+    let table = host_table("revision-table");
+    let state = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],"tableFormats":[
+        {"id":"grid-sparse","kind":"formatting","scope":"grid","tableId":"revision-table",
+         "author":"Grid author","before":{"columnWidths":[50,100],"nativeGridTwips":[null,0]}}
+    ]});
+    let document = json!({"kind":"document","name":"Grid revision","blocks":[table],
+        "metadata":{"documentRevisions":state}});
+    let bytes = export(&document);
+    let parsed = reopen(&bytes);
+    let proof = &tables(&parsed)[0]["details"]["nativeTableProperties"];
+    assert_eq!(proof["gridFormatRevision"]["prior"]["columnWidthsTwips"], json!([null,0]));
+    assert!(proof.get("sparseGridTwips").is_none());
+}
+
+#[test]
+fn table_property_change_owns_percentage_width_independently_from_grid_change() {
+    let mut document = model();
+    document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],"tableFormats":[
+        {"id":"tbl-pr","kind":"formatting","scope":"table","tableId":"stable-table","author":"Table author",
+         "before":{"preferredWidth":{"type":"pct","value":72.5}}},
+        {"id":"tbl-grid","kind":"formatting","scope":"grid","tableId":"stable-table","author":"Grid author",
+         "before":{"columnWidths":[80]}}
+    ]});
+    let bytes = export(&document);
+    let parsed = reopen(&bytes);
+    let proof = &tables(&parsed)[0]["details"]["nativeTableProperties"];
+    assert_eq!(proof["formatRevision"]["prior"]["style"]["preferredWidth"], json!({"type":"pct","value":72.5}));
+    assert_eq!(proof["gridFormatRevision"]["prior"]["columnWidthsTwips"], json!([1200]));
+}
+
+#[test]
+fn native_cell_width_revision_preserves_original_unit_and_current_dxa() {
+    let mut table = host_table("revision-table");
+    table["metadata"]["table"]["rows"][0]["cells"][1]["style"]["preferredWidth"] = json!({"type":"dxa","value":1200});
+    let state = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],"tableFormats":[
+        {"id":"cell-width","kind":"formatting","scope":"cell","tableId":"revision-table","rowId":"revision-table-row-0",
+         "cellId":"revision-table-cell-0-1","author":"Cell author","before":{"preferredWidth":{"type":"pct","value":33.5}}}
+    ]});
+    let document = json!({"kind":"document","name":"Cell width revision","blocks":[table],
+        "metadata":{"documentRevisions":state}});
+    let bytes = export(&document);
+    let parsed = reopen(&bytes);
+    let details = &tables(&parsed)[0]["details"];
+    let prior = &details["nativeTableProperties"]["rows"][0]["cells"][1]["formatRevision"]["prior"];
+    assert_eq!(prior["style"]["preferredWidth"], json!({"type":"pct","value":33.5}));
+}

@@ -1,0 +1,28 @@
+import type { LayoutLine, LayoutRect } from './document-layout-types'
+
+/** Store physical rectangles so paging, clipping, scrolling and repeated
+ * headers need only their usual translations. The baseline stays relative. */
+export function verticalTableLine(source: LayoutLine, right: number, top: number, clip: LayoutRect): LayoutLine {
+  const physical = (box: LayoutRect) => ({ x: right - box.y - box.height, y: top + box.x, width: box.height, height: box.width })
+  const bounds = physical(source)
+  const verticalBaseline = source.baseline - source.y
+  return { ...source, ...bounds, height: Math.max(1, bounds.height), verticalBaseline, baseline: bounds.y + verticalBaseline,
+    clip: { ...clip }, glyphs: source.glyphs.map(glyph => ({ ...glyph, ...physical(glyph) })) }
+}
+
+/** Reconstruct horizontal metrics at the translated top-left corner. The
+ * physical clip is retained for the Canvas driver in scene coordinates. */
+export function logicalTableLine(line: LayoutLine): LayoutLine {
+  if (line.verticalBaseline == null) return line
+  const { verticalBaseline, ...source } = line
+  return { ...source, width: line.height, height: line.width, baseline: line.y + verticalBaseline,
+    glyphs: line.glyphs.map(glyph => ({ ...glyph, x: line.x + (glyph.y - line.y),
+      y: line.y + (line.x + line.width - glyph.x - glyph.width), width: glyph.height, height: glyph.width })) }
+}
+
+export function verticalTableCaret(line: LayoutLine, advance: number): LayoutRect {
+  const clip = line.clip ?? line, thickness = Math.min(1.3, Math.max(0, clip.height))
+  const inset = Math.min(2, Math.max(0, line.width - 1) / 2)
+  return { x: line.x + inset, y: Math.max(clip.y, Math.min(line.y + advance, clip.y + clip.height - thickness)),
+    width: Math.max(0, line.width - 2 * inset), height: thickness }
+}

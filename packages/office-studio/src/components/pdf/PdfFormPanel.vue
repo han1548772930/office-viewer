@@ -22,7 +22,13 @@ const choices = computed(() => props.fields.map(field => ({ value: field.id, dis
     </Form>
     <dl v-if="selected" class="pdf-field-details">
       <dt>名称</dt><dd>{{ selected.name || '—' }}</dd>
+      <dt>导出映射名</dt><dd>{{ selected.mappingName || '—' }}</dd>
+      <dt>禁止导出</dt><dd>{{ selected.noExport ? '是' : '否' }}</dd>
       <dt>类型</dt><dd>{{ kindLabels[selected.kind] }}</dd>
+      <dt>控件逆时针旋转</dt><dd>{{ selected.widgetRotation ?? 0 }}°</dd>
+      <template v-if="selected.kind !== 'checkbox' && selected.kind !== 'radio'">
+        <dt>文本对齐</dt><dd>{{ ['左对齐', '居中', '右对齐'][selected.quadding ?? 0] }}</dd>
+      </template>
       <dt>必填</dt><dd>{{ selected.required ? '是' : '否' }}</dd>
       <dt>只读</dt><dd>{{ selected.readOnly ? '是' : '否' }}</dd>
       <template v-if="selected.kind === 'text'">

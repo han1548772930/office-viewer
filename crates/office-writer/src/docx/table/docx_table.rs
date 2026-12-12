@@ -434,6 +434,9 @@ fn data(table: &Value, table_id: &str, grid: &Grid<'_>) -> Value {
         if let Some(style) = properties.get_mut("style").and_then(Value::as_object_mut) {
             for key in [
                 "nativeProperties",
+                "nativeTableExceptions",
+                "inheritedCellSpacing",
+                "inheritedRowCellSpacing",
                 "nativeContinuations",
                 "nativeContinuationContent",
             ] {
@@ -503,13 +506,29 @@ pub(super) fn revision_source_data(table: &Value, id: &str) -> Result<Value, Exp
     Ok(data(table, id, &grid(table)?))
 }
 
-fn grid_properties(widths: &[i64]) -> String {
-    let columns = widths
-        .iter()
-        .map(|width| format!("<w:gridCol w:w=\"{width}\"/>"))
-        .collect::<String>();
+fn grid_properties(table: &Value, widths: &[i64]) -> Result<String, ExportError> {
+    let sparse = get(get(table, "style"), "nativeGridTwips");
+    let source = if sparse.is_null() {
+        None
+    } else {
+        Some(sparse.as_array().filter(|values| values.len() == widths.len())
+            .ok_or_else(|| ExportError::invalid("DOCX sparse grid does not match column count"))?)
+    };
+    let mut columns = String::new();
+    for (index, width) in widths.iter().enumerate() {
+        let width = match source.map(|values| &values[index]) {
+            Some(Value::Null) => {
+                columns.push_str("<w:gridCol/>");
+                continue;
+            }
+            Some(value) => value.as_i64().filter(|v| (0..=i32::MAX as i64).contains(v))
+                .ok_or_else(|| ExportError::invalid("DOCX sparse grid width is invalid"))?,
+            None => *width,
+        };
+        columns.push_str(&format!("<w:gridCol w:w=\"{width}\"/>"));
+    }
     let namespace = super::source_xml::WORD_NAMESPACE;
-    format!("<w:tblGrid xmlns:w=\"{namespace}\">{columns}</w:tblGrid>")
+    Ok(format!("<w:tblGrid xmlns:w=\"{namespace}\">{columns}</w:tblGrid>"))
 }
 
 pub(super) fn write(
@@ -592,16 +611,18 @@ pub(super) fn write(
     context.tables.depth += 1;
     let result = (|| {
         let properties = styles::table(context, table, width, &widths, &id)?;
-        let mut grid_xml = grid_properties(&widths);
+        let mut grid_xml = grid_properties(table, &widths)?;
         if let Some((numeric, revision)) = context.revisions.table_formats.take_grid(&id) {
-            let previous = self::widths(&revision.previous_grid(), grid.column_count, available)?;
+            let before = revision.previous_grid();
+            let previous = self::widths(&before, grid.column_count, available)?;
             grid_xml =
-                revision.properties(numeric, &grid_xml, &grid_properties(&previous), "tblGrid")?;
+                revision.properties(numeric, &grid_xml, &grid_properties(&before, &previous)?, "tblGrid")?;
         }
         let mut row_contents = Vec::with_capacity(grid.rows.len());
         for (row_index, cells) in grid.rows.iter().enumerate() {
             let mut contents = String::new();
             contents.push_str("<w:tr>");
+            contents.push_str(&styles::row_exceptions(context, &rows[row_index])?);
             let row_id = get(&rows[row_index], "id")
                 .as_str()
                 .map(str::to_owned)

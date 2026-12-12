@@ -4,6 +4,7 @@ import { Alert, Dropdown, Spin, theme } from 'antdv-next'
 import type { MenuItemType } from 'antdv-next'
 import type { FPdf, PdfContentObject, PdfContentObjectInput, PdfFormField, PdfPageLink, PdfRectangle } from '../../api/pdf-facade.ts'
 import { pdfLinkAt, type PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
+import { pdfAnnotationAboveContent } from '../../features/pdf/pdf-element-stack.ts'
 import { pdfAnnotationOutline } from '../../features/pdf/pdf-annotation-transform.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -151,6 +152,7 @@ const objectCursor = computed(() => {
     if (handle) return pdfResizeCursor(handle, selected.angle)
   }
   const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
+  if (props.page.elementStack && !props.paintingFormat && !props.placementSpec && annotationAt(point)) return 'pointer'
   if (!object && props.linkMovable && pdfLinkAt(props.links, point)) return 'move'
   return object ? (props.paintingFormat ? 'copy' : props.transformLocked ? 'pointer' : 'move') : 'default'
 })
@@ -244,7 +246,7 @@ function currentInteraction(owner: unknown, revision: number, pageId: string): b
 }
 const annotationPlacement = computed(() => {
   const item = props.selectedAnnotation
-  if (!props.annotationTransformable || !item || item.stampTransformable === false || item.kind === 'text' || item.parentId
+  if (!props.annotationTransformable || !item || item.stampTransformable === false || item.noteTransformable === false || item.parentId
     || item.visible === false || item.readOnly || item.locked || props.objectTool || props.filling) return
   return pagePointer.annotationPreview.value ?? { bounds: stampPreview.value ?? item.frame?.bounds ?? item.bounds, angle: item.frame?.angle ?? 0 }
 })
@@ -256,7 +258,7 @@ function selectedAnnotationHit(point: PdfPagePoint, pointerType: string) {
   const controls = annotationControls.value, item = props.selectedAnnotation
   if (!item || !controls) return
   const handle = objectControlAt(controls, point, pointerType)
-  if (handle || item.kind !== 'stamp' && hitPdfAnnotation(props.annotations ?? [], [point.x, point.y], props.page, props.width, props.height)?.id === item.id) {
+  if (handle || item.kind !== 'stamp' && annotationAt(point)?.id === item.id) {
     return { item, handle }
   }
 }
@@ -338,9 +340,18 @@ function fieldAt(point: PdfPagePoint): PdfFormField | undefined {
   }
 }
 
+function annotationAt(point: PdfPagePoint) {
+  const annotations = props.annotations ?? [], objects = props.objects ?? []
+  const note = hitPdfAnnotation(annotations, [point.x, point.y], props.page, props.width, props.height)
+  if (!note || !props.page.elementStack) return note
+  const object = hitContentObject(objects, point, props.width, props.height, props.page.rotation)
+  if (!object) return note
+  return pdfAnnotationAboveContent(props.page.elementStack, objects, annotations, object, note) ? note : undefined
+}
+
 function stampAt(point: PdfPagePoint): PdfAnnotation | undefined {
   if (!props.stampMovable || !props.annotations?.length) return
-  const annotation = hitPdfAnnotation(props.annotations, [point.x, point.y], props.page, props.width, props.height)
+  const annotation = annotationAt(point)
   if (annotation?.kind === 'stamp') return annotation
 }
 
@@ -359,6 +370,16 @@ function onPointerDown(event: PointerEvent, element: HTMLElement): void {
     return
   }
   if (props.placementSpec && event.pointerType === 'touch') return
+  if (props.page.elementStack && props.objectTool === 'select-object' && !props.placementSpec) {
+    const controls = objectControls.value
+    const handle = !props.transformLocked && controls && objectControlAt(controls, point, event.pointerType)
+    const annotation = !handle && annotationAt(point)
+    if (annotation) {
+      event.preventDefault()
+      pickAnnotation(annotation.id, false)
+      return
+    }
+  }
   if (props.objectTool && objectPointer.start(event, element, point)) return
   if (props.filling) {
     event.preventDefault()
@@ -394,6 +415,31 @@ function cancelPointer(pointerId?: number): void {
   objectPointer.cancel(pointerId)
 }
 
+function cancelTouchInteraction(): void {
+  pageActivation.cancel()
+  releasePageActivation?.()
+  cancelPointer()
+  clearHover()
+  menuGeneration++
+  pageMenu.value = undefined
+}
+function touchEditAt(event: PointerEvent): boolean {
+  const element = host.value?.parentElement
+  if (!element || !(event.target instanceof element.ownerDocument.defaultView!.Node) || !element.contains(event.target)) return false
+  const point = pointAt(event, element)
+  if (!point) return false
+  if (props.objectTool === 'select-object') {
+    const controls = objectControls.value
+    return !!(controls && objectControlAt(controls, point, 'touch')
+      || props.page.elementStack && annotationAt(point)
+      || hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
+      || props.linkMovable && pdfLinkAt(props.links ?? [], point))
+  }
+  return !!(props.objectTool && !props.placementSpec || props.markingText || props.annotationTool || props.drawingRegion
+    || props.filling && fieldAt(point) || selectedAnnotationHit(point, 'touch') || stampAt(point))
+}
+defineExpose({ cancelTouchInteraction, touchEditAt })
+
 function lostPointerCapture(event: PointerEvent): void { objectPointer.lost(event); pagePointer.cancel(event.pointerId) }
 
 function pickAnnotation(id: string, openPanel: boolean): boolean {
@@ -409,7 +455,7 @@ function onPageClick(event: MouseEvent): void {
   const element = pdfPointerElement(event.currentTarget)
   if (props.annotations?.length && element) {
     const at = pointAt(event, element)
-    const annotation = at && hitPdfAnnotation(props.annotations, [at.x, at.y], props.page, props.width, props.height)
+    const annotation = at && annotationAt(at)
     if (annotation) pickAnnotation(annotation.id, true)
   }
 }
@@ -426,6 +472,11 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
   if (!current() || props.backgroundPage) return
   if (props.drawingRegion || props.selectionRegion || props.annotationTool || props.filling) return
   if (point && props.objectTool === 'select-object') {
+    const annotation = props.page.elementStack && props.editableAnnotations && annotationAt(point)
+    if (annotation) {
+      event.preventDefault(); event.stopPropagation(); pageMenu.value = { current, point, annotation }
+      return
+    }
     const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
     const link = !object && props.editableLinks ? pdfLinkAt(props.links, point) : undefined
     if (object || link || props.pasteObject || contextMenu.value.items.length) {
@@ -436,7 +487,7 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
   if (props.objectTool) return
   const link = props.editableLinks && point ? pdfLinkAt(props.links, point) : undefined
   const copy = point && props.textSelection?.some(rectangle => contains(rectangle, point))
-  const annotation = point && props.editableAnnotations && props.annotations && hitPdfAnnotation(props.annotations, [point.x, point.y], props.page, props.width, props.height)
+  const annotation = point && props.editableAnnotations && props.annotations && annotationAt(point)
   if (!point || (!link && !copy && !annotation && !props.pasteObject && !contextMenu.value.items.length)) return
   event.preventDefault()
   event.stopPropagation()
@@ -448,6 +499,7 @@ function editTextObject(event: MouseEvent): void {
   if (!event.isTrusted || props.backgroundPage || props.objectTool !== 'select-object' || !element
     || !currentInteraction(props.interactionOwner ?? props.pdf, props.revision, props.page.id)) return
   const point = pointAt(event, element)
+  if (point && props.page.elementStack && annotationAt(point)) return
   const object = point && hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
   if (object?.kind === 'text' || object?.chart || object?.body) { event.preventDefault(); emit('editObject', object.id, point) }
 }

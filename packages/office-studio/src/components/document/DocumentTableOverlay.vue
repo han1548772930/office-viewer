@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { documentTableFormatSlots, documentTableSplitContents } from '../../features/document/model/document-table-merge-origin'
 import { documentTableCheckboxChecked } from '../../features/document/model/document-table-style'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Checkbox, ConfigProvider, Popover, Select, Tooltip, theme } from 'antdv-next'
@@ -18,7 +19,7 @@ import { resolveDocumentPermission, permissionTargetsForBlock, permissionTargets
 import { documentTableDropBands, documentTableParagraphDrop } from '../../features/document/layout/document-table-drop'
 import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
 import type { DocumentLayout, LayoutRect, LayoutTableFragment } from '../../features/document/layout/document-layout-types'
-import { documentTableHeaderDrop, documentTableRangeDrop, documentTableDropChangesOrder, documentTableLiveResize, documentTableResizeGuide, type DocumentTableControlInterval, documentTableRowHeaderInsert, documentTableControlSlices, documentTableControlOcclusions, documentTableResizeSegments } from '../../features/document/layout/document-table-controls'
+import { documentTableTypedControlRect, documentTableHeaderDrop, documentTableRangeDrop, documentTableDropChangesOrder, documentTableLiveResize, documentTableResizeGuide, type DocumentTableControlInterval, documentTableRowHeaderInsert, documentTableControlSlices, documentTableControlOcclusions, documentTableResizeSegments } from '../../features/document/layout/document-table-controls'
 import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableAxisSelection, documentTableCanvasPopupAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview } from '../../features/document/layout/document-table-interaction'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
@@ -247,7 +248,7 @@ function prepareGesture(kind: MutationGesture['kind'], fragment: LayoutTableFrag
       || kind === 'column-move' && existing.kind === 'column' && index >= existing.range.startColumn && index <= existing.range.endColumn)
   const range = keepSelection ? { ...existing!.range } : selectedAxis.tableSelection?.range ?? documentTableWholeRange(grid)
   const row = fragment.rows.find(row => row.row === index)
-  const size = kind === 'row-size' ? row && (row.contentHeight ?? row.height) : kind === 'column-size' ? fragment.columnWidths[index!] : undefined
+  const size = kind === 'row-size' ? row && Math.max(1, (row.contentHeight ?? row.height) - (row.resizeInset ?? 0)) : kind === 'column-size' ? fragment.columnWidths[index!] : undefined
   const target = { tableId: fragment.tableId, range }
   const probe: DocumentTableCommand = kind === 'row-size' ? { id: 'doc.command.table-resize-row', ...target, row: index, height: size! }
     : kind === 'column-size' ? { id: 'doc.command.table-resize-column', ...target, column: index, width: size!, widths: [...fragment.columnWidths] }
@@ -585,29 +586,45 @@ function toggleChecklist(control: typeof checklistControls.value[number]) {
   emit('selection', control.selection)
   if (source === props.model) commit({ id: 'doc.command.toggle-checklist-item', blockId: block.id })
 }
-const typedControls = computed(() => !props.storyActive && source.value && tableId.value ? props.layout.cells.filter(cell => cell.tableId === tableId.value && cell.cellId && visible(documentTableVisibleRect(cell))).flatMap(cell => {
-  const table = source.value!, grid = documentTableGrid(table), owner = grid.cellAt(cell.row!, cell.columnIndex!)
-  if (!owner || owner.cell.id !== cell.cellId) return []
-  const config = table.columnTypes?.[owner.column]
-  const blocks = documentTableCellBlocks(owner.cell)
-  if (!config || config.type !== 'checkbox' && config.type !== 'dropdown' || blocks.length !== 1 || blocks.some(block => ['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type))) return []
-  if (owner.row < Math.max(table.headerRowCount ?? 0, table.titleRow ? 1 : 0)) return []
-  const margin = documentTableCellMargin(table, owner.cell), text = blocks.map(block => runText(block.runs)).join('\n')
-  // A small editor action sits beside Canvas text; the domain value still renders on Canvas.
-  const actionWidth = (config.type === 'checkbox' ? 18 : 26) / scale.value
-  const rectangle = { x: cell.x + cell.width - margin.right - actionWidth, y: cell.y + margin.top, width: actionWidth, height: Math.min(26 / scale.value, Math.max(0, cell.height - margin.top - margin.bottom)) }
-  const clipped = documentTableVisibleRect({ ...rectangle, ...(cell.clip ? { clip: cell.clip } : {}) })
-  if (clipped.width < Math.min(24, rectangle.width) || clipped.height < Math.min(18 / scale.value, rectangle.height) || rectangle.height <= 0) return []
-  const range = { startRow: owner.row, endRow: owner.row + owner.rowSpan - 1, startColumn: owner.column, endColumn: owner.column + owner.colSpan - 1 }
-  const options = config.dropdownOptions ?? [], option = options.find(option => option.id === owner.cell.style.selectedDropdownOptionId && option.label === text)
-    ?? (options.filter(option => option.label === text).length === 1 ? options.find(option => option.label === text) : undefined)
-  const choiceOptions = options.map(option => ({ value: option.id, label: option.label, style: option.color ? { color: option.color } : undefined,
-    disabled: !state({ id: 'doc.command.table-set-cell-text', tableId: tableId.value!, range, row: owner.row, column: owner.column, text: option.label, optionId: option.id }).available }))
-  return [{ key: `${cell.cellId}:${cell.page}:${cell.y}`, cell, rectangle, text, config, range, option, choiceOptions,
-    checked: documentTableCheckboxChecked(text), command: { id: 'doc.command.table-set-cell-text', tableId: tableId.value!, range, row: owner.row, column: owner.column, text } as DocumentTableCommand }]
-}) : [])
+const typedControls = computed(() => {
+  const grid = tableGrid.value, table = source.value, id = tableId.value, zoom = scale.value
+  if (!grid || !table || !id || !tableEditable.value || zoom <= 0) return []
+  const viewport = { x: -offset.value.x / zoom, y: -offset.value.y / zoom,
+    width: props.viewport.width / zoom, height: props.viewport.height / zoom }
+  let occupied: Set<string> | undefined
+  return props.layout.cells.flatMap(cell => {
+    if (cell.tableId !== id || !cell.cellId || cell.row === undefined || cell.columnIndex === undefined) return []
+    const owner = grid.cellAt(cell.row, cell.columnIndex)
+    if (!owner || owner.cell.id !== cell.cellId || owner.row !== cell.row || owner.column !== cell.columnIndex) return []
+    const config = table.columnTypes?.[owner.column]
+    if (!config || config.type !== 'checkbox' && config.type !== 'dropdown') return []
+    if (owner.row < Math.max(table.headerRowCount ?? 0, table.titleRow ? 1 : 0)) return []
+    const rectangle = documentTableTypedControlRect(cell, cell.contentMargin ?? documentTableCellMargin(table, owner.cell), config.type,
+      zoom, viewport, fragments.value)
+    if (!rectangle) return []
+    const blocks = owner.cell.mergeOrigin
+      ? documentTableSplitContents(grid, owner, occupied ??= new Set(grid.anchors.map(item => item.cell.id)))?.[0]?.blocks
+      : documentTableCellBlocks(owner.cell)
+    const block = blocks?.[0]
+    if (!block || blocks?.length !== 1 || ['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type)) return []
+    if (!resolveDocumentPermission(props.model.permissionRules ?? [], context.value, 'view', permissionTargetsForBlock(props.model, block.id)).allowed) return []
+    const text = runText(block.runs)
+    const range = { startRow: owner.row, endRow: owner.row + owner.rowSpan - 1, startColumn: owner.column, endColumn: owner.column + owner.colSpan - 1 }
+    const options = config.dropdownOptions ?? [], option = options.find(option => option.id === owner.cell.style.selectedDropdownOptionId && option.label === text)
+      ?? (options.filter(option => option.label === text).length === 1 ? options.find(option => option.label === text) : undefined)
+    const choiceOptions = options.map(option => ({ value: option.id, label: option.label, style: option.color ? { color: option.color } : undefined,
+      disabled: !state({ id: 'doc.command.table-set-cell-text', tableId: tableId.value!, range, row: owner.row, column: owner.column, text: option.label, optionId: option.id }).available }))
+    return [{ key: `typed:${id}:${cell.cellId}:${cell.page}:${cell.x}:${cell.y}`, cell, rectangle, text, config, range, option, choiceOptions,
+      checked: documentTableCheckboxChecked(text), command: { id: 'doc.command.table-set-cell-text', tableId: tableId.value!, range, row: owner.row, column: owner.column, text } as DocumentTableCommand }]
+  })
+})
+watch(typedControls, controls => {
+  const key = popup.value
+  if (key?.startsWith('typed:') && !controls.some(control => control.key === key && control.config.type === 'dropdown'
+    && control.choiceOptions.some(option => !option.disabled))) popup.value = undefined
+})
 function typedValue(control: typeof typedControls.value[number], value: unknown) {
-  if (props.disabled) return
+  if (props.disabled || !typedControls.value.includes(control)) return
   const option = control.config.type === 'dropdown' && typeof value === 'string' ? control.config.dropdownOptions?.find(option => option.id === value) : undefined
   if (control.config.type === 'dropdown' && !option) return
   if (control.config.type === 'checkbox' && typeof value !== 'boolean') return
@@ -687,7 +704,11 @@ const deleteHeaders = computed(() => {
 })
 watch(deleteHeaders, headers => emit('delete-preview', headers))
 watch(quickDeleteEnabled, enabled => { if (!enabled) deleteHovered.value = false })
-const selectedOwner = computed(() => source.value && selectedRange.value ? documentTableGrid(source.value).cellAt(selectedRange.value.startRow, selectedRange.value.startColumn) : undefined)
+const selectedOwner = computed(() => {
+  const grid = tableGrid.value, range = selectedRange.value
+  if (!grid || !range) return
+  return documentTableFormatSlots(grid, [], range).cellAt(range.startRow, range.startColumn)
+})
 const border = computed(() => {
   const grid = tableGrid.value, owner = selectedOwner.value
   if (!grid || !owner) return undefined
@@ -695,7 +716,7 @@ const border = computed(() => {
   return documentTableCellBorder(grid, owner, side)
 })
 const background = computed(() => source.value && selectedOwner.value ? documentTableCellFill(source.value, selectedOwner.value.cell) : undefined)
-const vertical = computed(() => source.value && selectedRange.value ? documentTableGrid(source.value).cellAt(selectedRange.value.startRow, selectedRange.value.startColumn)?.cell.style.verticalAlign ?? 'top' : 'top')
+const vertical = computed(() => selectedOwner.value?.cell.style.verticalAlign ?? 'top')
 const borderPanelAvailable = computed(() => {
   if (mobile.value || !floatingAllowed.value || !target.value) return false
   const style = border.value ?? DOCUMENT_TABLE_DEFAULT_BORDER

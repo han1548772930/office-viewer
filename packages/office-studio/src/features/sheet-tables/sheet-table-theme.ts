@@ -61,16 +61,28 @@ export function createSheetTableCustomTheme(workbook: Pick<WorkbookModel, 'range
     headerColumnStyle: { border: { left: border() } }, lastColumnStyle: { border: { right: border() } }, lastRowStyle: { border: { bottom: border() } } }
 }
 
+/** Fixed ColorKit brightness for opaque RGB. Keep the workbook's white backing for translucent fills. */
+export function sheetTableThemeTextColor(fill: string): '#000000' | '#ffffff' {
+  let red: number, green: number, blue: number, opacity = 1
+  if (/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(fill)) {
+    let hex = fill.slice(1)
+    if (hex.length <= 4) hex = [...hex].map(value => value + value).join('')
+    red = parseInt(hex.slice(0, 2), 16); green = parseInt(hex.slice(2, 4), 16); blue = parseInt(hex.slice(4, 6), 16)
+    if (hex.length === 8) opacity = parseInt(hex.slice(6), 16) / 255
+  } else {
+    const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i.exec(fill)
+    if (!rgb) return '#000000'
+    red = Number(rgb[1]); green = Number(rgb[2]); blue = Number(rgb[3]); opacity = Number(rgb[4] ?? 1)
+  }
+  const brightness = (red * 299 + green * 587 + blue * 114) / 1000
+  return brightness * opacity + 255 * (1 - opacity) < 128 ? '#ffffff' : '#000000'
+}
+
 /** ColorPicker supplies hex; replace only fill/text color while preserving authored borders and extensions. */
 export function setSheetTableThemeColor(theme: SheetRangeThemeStyle, section: SheetTableThemeColorSection, color: string): SheetRangeThemeStyle {
   if (!SHEET_TABLE_THEME_COLOR_SECTIONS.includes(section) || typeof color !== 'string' || !/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) throw new TypeError('表格主题颜色无效。')
-  let hex = color.slice(1)
-  if (hex.length <= 4) hex = [...hex].map(value => value + value).join('')
-  const alpha = hex.length === 8 ? parseInt(hex.slice(6), 16) / 255 : 1
-  const channels = [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16) / 255 * alpha + 1 - alpha)
-    .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
-  const luminance = channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722, result = cloneModel(theme)
-  result[section] = { ...result[section], fill: color, font: { ...result[section]?.font, color: luminance > 0.179 ? '#000000' : '#ffffff' } }
+  const result = cloneModel(theme)
+  result[section] = { ...result[section], fill: color, font: { ...result[section]?.font, color: sheetTableThemeTextColor(color) } }
   const source = result[section]!.metadata?.sourceStyle
   if (source && typeof source === 'object' && !Array.isArray(source)) { delete (source as Record<string, unknown>).bg; delete (source as Record<string, unknown>).cl }
   return result

@@ -50,7 +50,7 @@ export { SHEET_SLICER_INSERT_DIALOG, bindSheetSlicerUiHost, type SheetSlicerUiHo
   type SheetSlicerInsertTarget, type SheetSlicerResolvedTarget, type SheetSlicerInsertSelection } from './api/sheet-slicer-ui-commands.ts'
 export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
   type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
-export { FPdf, FPdfPage, PDF_COMMANDS, type FPdfPageElement } from './api/pdf-facade.ts'
+export { FPdf, FPdfPage, PDF_COMMANDS, type PdfSubmitFormOptions, type PdfElementLayer, type PdfElementSlot, type FPdfPageElement } from './api/pdf-facade.ts'
 export type { PdfContentLayoutOptions, PdfContentAutoFitOptions, PdfContentAutoFitLayout, PdfImageInsertOptions,
   PdfImageInsertCommandParams } from './api/pdf-facade.ts'
 export { PDF_IMAGE_MAX_PAGE_RATIO, type PdfImageCropPoints, type PdfImagePlacement } from './features/pdf/pdf-image-insertion.ts'
@@ -596,6 +596,7 @@ export { TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTy
 export { normalizeSheetTableCreateOptions, applySheetTableCreationOptions, assertSheetTableCreateBudget, SHEET_TABLE_CREATE_MATERIALIZATION_BYTES, type SheetTableCreateOptions } from './features/sheet-tables/sheet-table-creation-options.ts'
 export { workbookTableThemeExportContext, type WorkbookTableThemeExportContext } from './features/sheet-tables/sheet-table-export-context.ts'
 export { registerSheetTableColumnCommands } from './api/sheet-table-column-commands.ts'
+export { SHEET_TABLE_SELECTION_COLUMN_COMMANDS } from './features/sheet-tables/sheet-table-context-selection.ts'
 export { SHEET_TABLE_COLUMN_COMMANDS, SheetTableColumnMergeConfirmationError } from './features/sheet-tables/sheet-table-columns.ts'
 export type { SheetTableColumnCommandInput, SheetTableColumnPublication } from './features/sheet-tables/sheet-table-columns.ts'
 export { registerSheetTableRowCommands } from './api/sheet-table-row-commands.ts'
@@ -1001,3 +1002,5 @@ export type { DocumentReviewState, DocumentRevisionDecision, DocumentRevisionDec
 export type { DocumentMailMergeData, DocumentMailMergeValue } from './features/document/services/document-mail-merge-data'
 export type { DocumentMailMergeRecordOptions, DocumentMailMergeOutput, DocumentMailMergeGenerateOptions } from './features/document/services/document-mail-merge'
 export type { DocumentMailMergeImportOptions } from './features/document/services/document-mail-merge-import'
+
+export type { PdfPaintedBounds } from './features/pdf/pdf-native-client.ts'

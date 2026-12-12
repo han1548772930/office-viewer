@@ -1,5 +1,6 @@
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
+import { documentTableOuterGap } from './document-table-spacing'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import { assertDocumentTablePositioning } from '../model/document-table-positioning'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -16,17 +17,59 @@ const EPSILON = 1e-6
 
 /** Map one measured source strip to a physical page/column, retaining cell owners. */
 function appendSlice(measurement: DocumentTableMeasurement, start: number, end: number, flow: DocumentSectionFlow,
-  result: DocumentLayout, left: number, repeatedHeader: boolean, sourceContinuation?: DocumentTableContinuation, positionedTop?: number): void {
-  const top = positionedTop ?? flow.cursor, dx = left, dy = top - start
+  result: DocumentLayout, left: number, repeatedHeader: boolean, sourceContinuation?: DocumentTableContinuation, positionedTop?: number, followsRepeatedHeader = false,
+  before = 0, after = 0): void {
+  const top = (positionedTop ?? flow.cursor) + before, dx = left, dy = top - start
   const band: LayoutRect = { x: left, y: top, width: measurement.width, height: end - start }
   // Carry source ownership across worker serialization and page presentation.
   // A floating table can overlap unrelated body content at identical points.
   const location = { ...flow.location, page: flow.page.index, tableRootId: measurement.tables[0]?.tableId }
+  const continuationRows = new Map<string, DocumentTableMeasurement['tables'][number]['rows']>()
   for (const cell of measurement.cells) {
     const from = Math.max(start, cell.y), to = Math.min(end, cell.y + cell.height)
     if (to <= from + EPSILON) continue
     const rectangle = { ...cell, x: left + cell.x, y: top + from - start, height: to - from, ...location,
       continuedBefore: cell.continuedBefore || from > cell.y + EPSILON, continuedAfter: to < cell.y + cell.height - EPSILON, repeatedHeader }
+    const atFrameTop = flow.paginationEnabled && !followsRepeatedHeader && !repeatedHeader && Math.abs(from - start) <= EPSILON
+    if (cell.pageFrameBorders) {
+      const atFrameBottom = flow.paginationEnabled && !repeatedHeader && Math.abs(to - end) <= EPSILON
+      const first = atFrameTop && !rectangle.continuedBefore && cell.pageFrameBorders.top
+      const last = atFrameBottom && !rectangle.continuedAfter && cell.pageFrameBorders.bottom
+      if ((first || last) && rectangle.borders) rectangle.borders = { ...rectangle.borders,
+        ...(first ? { top: first } : {}), ...(last ? { bottom: last } : {}) }
+      delete rectangle.pageFrameBorders
+    }
+    if (cell.mergePageTops && cell.tableId) {
+      if (rectangle.continuedBefore && !repeatedHeader && Math.abs(from - start) <= EPSILON) {
+        let rows = continuationRows.get(cell.tableId)
+        if (!rows) {
+          const source = measurement.tables.find(table => table.tableId === cell.tableId)
+          rows = source?.rows.filter(row => row.y + row.height > start + EPSILON && row.y < end - EPSILON) ?? []
+          continuationRows.set(cell.tableId, rows)
+        }
+        const first = rows[0], edge = first && cell.mergePageTops[first.row - (cell.row ?? 0) - 1]
+        if (edge && first && edge.row === first.row) {
+          // A repeated header changes the visual seam but not the first body
+          // row that supplies a continued merge's top and neighbour borders.
+          rectangle.continuationTop = flow.paginationEnabled ? edge.frame ?? edge.border : edge.border
+          // Covered source cells follow the split-merge path before the
+          // independent spacing path in the fixed renderer.
+          delete rectangle.spacingInsets
+          rectangle.continuationSides = []
+          for (const row of rows) {
+            if (row.y >= to - EPSILON) break
+            const part = cell.mergePageTops[row.row - (cell.row ?? 0) - 1]
+            if (part && part.row === row.row) rectangle.continuationSides.push({
+              start: Math.max(0, row.y - from), end: Math.min(to, row.y + row.height) - from, right: part.right,
+            })
+          }
+          if (!rectangle.continuedAfter && rectangle.borders && cell.borders) {
+            rectangle.borders = { ...rectangle.borders, bottom: cell.borders.bottom }
+          }
+        }
+      }
+      delete rectangle.mergePageTops
+    }
     if (cell.clip) rectangle.clip = intersectTableRect(translateTableRect(cell.clip, dx, dy), band)
     result.cells.push(rectangle)
   }
@@ -65,13 +108,17 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
   for (const source of measurement.tables) {
     const from = Math.max(start, source.y), to = Math.min(end, source.y + source.height)
     if (to <= from + EPSILON) continue
-    const x = left + source.x, y = top + from - start
+    const insetTop = source === measurement.tables[0] ? before : Math.min(source.gridInsetTop ?? 0, from - start)
+    const insetBottom = source === measurement.tables[0] ? after : Math.min(source.gridInsetBottom ?? 0, end - to)
+    const x = left + source.x, y = top + from - start - insetTop
     const continuedBefore = source.continuedBefore || from > source.y + EPSILON
     result.tableFragments.push({ tableId: source.tableId, depth: source.depth, x, y,
       ...(source.tableWindowPath ? { tableWindowPath: source.tableWindowPath, tableInnerClip: source.tableInnerClip } : {}),
+      ...(source.gridInsetLeft ? { gridInsetLeft: source.gridInsetLeft } : {}),
       ...(source.explicitTableWidth ? { explicitTableWidth: true } : {}),
       ...(source.nestedViewportWidth ? { nestedViewportWidth: source.nestedViewportWidth } : {}),
-      width: source.width, height: to - from, ...location, sourceStart: from - source.y, sourceEnd: to - source.y,
+      ...(insetTop ? { gridInsetTop: insetTop } : {}), ...(insetBottom ? { gridInsetBottom: insetBottom } : {}),
+      width: source.width, height: to - from + insetTop + insetBottom, ...location, sourceStart: from - source.y, sourceEnd: to - source.y,
       columnWidths: [...source.columnWidths], rows: source.rows.map(row => ({ ...row, y: top + row.y - start })), repeatedHeader,
       ...(source.depth === 0 && !repeatedHeader && !continuedBefore && !sourceContinuation
         ? { textAnchorOffset: { x: x - flow.column.x, y: y - flow.cursor } } : {}),
@@ -79,7 +126,22 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
       ...(source.clip ? { clip: intersectTableRect(translateTableRect(source.clip, dx, dy), band) } : {}),
       continuedBefore, continuedAfter: to < source.y + source.height - EPSILON })
   }
-  if (positionedTop === undefined) flow.consume(end - start)
+  if (positionedTop === undefined) flow.consume(end - start + before + after)
+}
+
+/** Locate the owning physical row on either side of a source boundary.
+ * Layout gaps added above a crossing line are already in rowStarts. */
+function rowAtCut(measurement: DocumentTableMeasurement, offset: number, after: boolean) {
+  const rows = measurement.rowBoxes
+  if (!rows) return
+  let lo = 0, hi = rows.length
+  const point = offset + (after ? EPSILON : -EPSILON)
+  while (lo < hi) {
+    const middle = (lo + hi) >>> 1
+    if (measurement.rowStarts[middle + 1]! <= point) lo = middle + 1
+    else hi = middle
+  }
+  return rows[Math.min(lo, rows.length - 1)]
 }
 
 function atomicRoom(measurement: DocumentTableMeasurement, start: number): number {
@@ -182,13 +244,18 @@ function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string
       && interval.end > start + EPSILON && interval.end - start <= fullRoom + EPSILON)
     const required = unsplit.reduce((height, interval) => Math.max(height, interval.end - start), atomic)
     const requiredFirst = Math.min(required, fullRoom)
+    const traditional = flow.paginationEnabled
+    const openingGap = documentTableOuterGap(rowAtCut(measurement, start, true), 'top', traditional, start > EPSILON || !!activeContinuation)
+    const headerGap = documentTableOuterGap(measurement.rowBoxes?.[0], 'top', traditional, false)
+    const bottomGap = (at: number) => documentTableOuterGap(rowAtCut(measurement, at, false), 'bottom', traditional, at < measurement.height - EPSILON)
+    const remainingHeight = measurement.height - start + openingGap + bottomGap(measurement.height)
     const origin = position && documentFloatingTableOrigin(position, flow.page, flow.column, flow.cursor,
-      measurement.width, measurement.height - start, !!continuation || !!publishedFrame || start > EPSILON)
+      measurement.width, remainingHeight, !!continuation || !!publishedFrame || start > EPSILON)
     let top = origin?.y ?? flow.cursor
     if (origin && position) {
       if (flow.atFullColumnStart) top = Math.min(top, boundary - requiredFirst)
       top = documentFloatingTableTop({ x: origin.x, y: top, width: measurement.width,
-        height: Math.min(measurement.height - start, Math.max(requiredFirst, boundary - top)) }, position, flow.tableWrapObstacles())
+        height: Math.min(remainingHeight, Math.max(requiredFirst, boundary - top)) }, position, flow.tableWrapObstacles())
     }
     let room = boundary - top
     if (room <= EPSILON) { flow.nextColumn(); continued = true; continue }
@@ -209,14 +276,38 @@ function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string
     // Oversized headers or large objects keep their full source content. Skip
     // the derived repeat when it would leave no space for the next object.
     const repeat = continued && publishedFrame !== frameKey() && start >= header - EPSILON && header > EPSILON
-      && header + required <= fullRoom + EPSILON && header < room - EPSILON
-    let end = tableCut(measurement, start, Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0), flow.atFullColumnStart)
+      && headerGap + header + required + bottomGap(start + required) <= fullRoom + EPSILON
+      && headerGap + header + atomic < room + EPSILON
+    const before = repeat ? headerGap : openingGap, prefix = before + (repeat ? header : 0)
+    // Reserve the closing edge of the last fitting row. Re-evaluate if the
+    // boundary crosses into a row with a thicker edge. Never insert a line
+    // gap until the physical frame allowance has been accounted for.
+    let limit = Math.max(0, Math.min(room - prefix, switchAt - start))
+    let reserved = 0
+    while (limit > EPSILON) {
+      reserved = bottomGap(start + limit)
+      const adjusted = room - prefix - reserved
+      if (adjusted >= limit - EPSILON) break
+      limit = Math.max(0, adjusted)
+    }
+    const availableFull = Math.max(0, fullRoom - prefix - reserved)
+    let end = tableCut(measurement, start, limit, availableFull, flow.atFullColumnStart)
+    // A keep may pull the cut back to a row whose closing rule is thicker
+    // than the predicted one. Only shrink the source span on a retry.
+    while (end > start + EPSILON && prefix + end - start + bottomGap(end) > room + EPSILON) {
+      limit = Math.max(0, room - prefix - bottomGap(end))
+      end = tableCut(measurement, start, limit, availableFull, flow.atFullColumnStart)
+    }
     // A kept paragraph in one cell can begin inside a peer cell's first line.
     // If even a fresh column cannot place that prefix, relax the paragraph
     // preference before invoking the exceptional oversized-object path.
     const atUsableStart = flow.atFullColumnStart && (!position || room >= requiredFirst - EPSILON)
-    if (end <= start + EPSILON && atUsableStart) end = tableCut(measurement, start,
-      Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0), true, true)
+    if (end <= start + EPSILON && atUsableStart) end = tableCut(measurement, start, limit, availableFull, true, true)
+    if (end <= start + EPSILON && atUsableStart && limit <= EPSILON) {
+      // An oversized authored frame cannot consume a page on its own.
+      const first = measurement.rowStarts.find(value => value > start + EPSILON) ?? measurement.height
+      end = tableCut(measurement, start, first - start, first - start, true, true)
+    }
     if (end <= start + EPSILON) {
       if (!atUsableStart) { flow.nextColumn(); continued = true; continue }
       // A single glyph line larger than the physical page cannot be broken
@@ -232,17 +323,18 @@ function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string
         if (!documentTableSoftKeep(interval) && interval.end > start + EPSILON) end = Math.max(end, interval.end)
       }
       const previousFrame = frameKey()
-      if (!position) flow.ensureRoom(end - start + (repeat ? header : 0))
+      if (!position) flow.ensureRoom(end - start + prefix + bottomGap(end))
       if (frameKey() !== previousFrame) { continued = true; continue }
     }
-    const left = origin?.x ?? flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width)
+    const after = bottomGap(end)
+    const left = origin?.x ?? flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width, flow.paginationEnabled)
     // A header is published only after the body cut is known to make progress.
-    if (repeat) appendSlice(measurement, 0, header, flow, result, left, true, undefined, position ? top : undefined)
+    if (repeat) appendSlice(measurement, 0, header, flow, result, left, true, undefined, position ? top : undefined, false, before)
     const sourceContinuation = start > EPSILON || activeContinuation
       ? documentTableSourceContinuation(block, measurement, start, activeContinuation) : undefined
-    appendSlice(measurement, start, end, flow, result, left, false, sourceContinuation, position ? top + (repeat ? header : 0) : undefined)
+    appendSlice(measurement, start, end, flow, result, left, false, sourceContinuation, position ? top + (repeat ? prefix : 0) : undefined, !!repeat, repeat ? 0 : before, after)
     if (position) {
-      const height = end - start + (repeat ? header : 0)
+      const height = end - start + prefix + after
       const obstacle = documentFloatingTableObstacle({ x: left, y: top, width: measurement.width, height }, position)
       flow.recordPositionedTable(obstacle, block.id, top + height, placements === undefined)
       placements?.push({ ...flow.location, page: flow.page.index, tableId: block.id, obstacle, bottom: top + height })

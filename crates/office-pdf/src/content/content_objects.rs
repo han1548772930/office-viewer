@@ -2133,6 +2133,9 @@ fn build_layer(
     Ok((layer_id, metadata))
 }
 
+mod element_stack;
+pub(crate) use element_stack::{compose_element_stack, element_stack, valid_element_stack, validate_saved_stack};
+
 struct PageLayerWrite {
     page: ObjectId,
     resources: Dictionary,
@@ -2154,6 +2157,7 @@ fn stage_page(
     document: &Document,
     page_id: ObjectId,
     previous: Option<OwnedLayer<'_>>,
+    interleaved: bool,
     specs: &[PdfContentObjectSpec],
     native: &[NativeTarget],
     source_ids: Option<&[String]>,
@@ -2201,7 +2205,7 @@ fn stage_page(
                 .skip(1)
                 .any(|candidate| native_ids.contains(candidate.id.as_str()))
     });
-    if has_native_specs && (retained_order != requested_order || authored_before_native) {
+    if has_native_specs && (interleaved || retained_order != requested_order || authored_before_native) {
         promoted.extend(requested_order.iter().copied());
     }
     let author_specs: Vec<_> = specs
@@ -2390,6 +2394,7 @@ pub(crate) fn write_content_objects_with_images(
                 document,
                 page,
                 previous,
+                plan.element_stack.is_some(),
                 specs,
                 &native,
                 plan.source_content_object_ids.as_deref(),
@@ -3195,6 +3200,61 @@ mod tests {
                 assert_eq!(base.matrix, reversed.matrix);
             }
         }
+    }
+
+    #[test]
+    fn interleaved_notes_persist_without_baking_ink_into_content() {
+        use crate::annotations::annotation::{self, PdfAnnotationKind, PdfAnnotationSpec};
+        let mut page = PdfPageSpec::new(None, 400.0, 600.0, 0);
+        page.content_objects = Some(vec![spec("box", PdfContentObjectKind::Rectangle)]);
+        page.annotations.push(PdfAnnotationSpec {
+            id: "memo".into(), kind: PdfAnnotationKind::Text, bounds: [0.1, 0.1, 0.2, 0.2],
+            color: [1.0, 0.7, 0.0], opacity: 1.0, line_width: 1.0,
+            content: "review".into(), author: "A".into(), paint: None, frame: None,
+            visible: None, locked: None, state_only: false, quads: vec![], strokes: vec![],
+            stamp_name: None, stamp_date: None, replace_ordinal: None, parent_id: None, review_state: None,
+        });
+        page.element_stack = Some("AC".into());
+        let saved = page_tree::write_pdf(None, &[page], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let source = Document::load_mem(&saved).unwrap();
+        let id = source.get_pages()[&1];
+        assert_eq!(super::element_stack(&source, id), Some("AC"));
+        let notes = annotation::read_annotations(&source, &[id]).unwrap();
+        assert_eq!(notes.len(), 1);
+        let mut reopened = PdfPageSpec::new(Some(0), 400.0, 600.0, 0);
+        for stack in ["AAC", "ACC"] {
+            reopened.element_stack = Some(stack.into());
+            assert!(page_tree::write_pdf(Some(&saved), std::slice::from_ref(&reopened), WORKING_BYTES, OUTPUT_BYTES).is_err());
+        }
+        reopened.element_stack = Some("AC".into());
+        let preview = page_tree::write_pdf_for_output(Some(&saved), std::slice::from_ref(&reopened),
+            PdfImageInputs::default(), WORKING_BYTES, OUTPUT_BYTES, true).unwrap();
+        let raster = Document::load_mem(&preview).unwrap();
+        assert!(annotation::read_annotations(&raster, &[id]).unwrap().is_empty());
+        let key = layer(&source, id).get(b"Resource").unwrap().as_name().unwrap();
+        let painted = |document: &Document| {
+            let xobjects = super::resources(document, id).unwrap().unwrap()
+                .get_deref(b"XObject", document).unwrap().as_dict().unwrap();
+            let stream = xobjects.get_deref(key, document).unwrap().as_stream().unwrap();
+            content_operations(stream).operations.into_iter().filter(|op| op.operator == "Do")
+                .map(|op| op.operands[0].as_name().unwrap().to_vec()).collect::<Vec<_>>()
+        };
+        assert_eq!(painted(&raster), vec![b"Slot0".to_vec(), b"Slot1".to_vec()]);
+        let mut temporary = Document::load_mem(&saved).unwrap();
+        let previous_layer = layer(&temporary, id).get(b"Layer").unwrap().as_reference().unwrap();
+        let original_stream = temporary.get_object(previous_layer).unwrap().as_stream().unwrap().content.clone();
+        super::compose_element_stack(&mut temporary, id, "AC").unwrap();
+        assert_eq!(temporary.get_object(previous_layer).unwrap().as_stream().unwrap().content, original_stream);
+        assert_eq!(painted(&temporary), painted(&raster));
+        assert_eq!(super::element_stack(&temporary, id), None);
+        assert_eq!(painted(&source), vec![b"Obj0".to_vec()]);
+        reopened.element_stack = None;
+        reopened.remove_annotation_ordinals.push(notes[0].ordinal);
+        let removed = page_tree::write_pdf(Some(&saved), &[reopened], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let cleared = Document::load_mem(&removed).unwrap();
+        assert_eq!(super::element_stack(&cleared, id), None);
+        assert_eq!(painted(&cleared), painted(&source));
+        assert!(annotation::read_annotations(&cleared, &[id]).unwrap().is_empty());
     }
 
     #[test]

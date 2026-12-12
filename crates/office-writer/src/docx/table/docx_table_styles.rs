@@ -108,12 +108,35 @@ fn fill<'a>(style: &'a Value) -> Result<Option<&'a str>, ExportError> {
 }
 
 pub(super) fn margins(table: &Value, cell: Option<&Value>) -> Result<[f64; 4], ExportError> {
-    let table_style = get(table, "style");
-    let margin = cell
-        .map(|cell| get(get(cell, "style"), "margin"))
-        .filter(|value| !value.is_null())
-        .unwrap_or_else(|| get(table_style, "cellMargin"));
-    margin_values(margin)
+    let base = margin_values(get(get(table, "style"), "cellMargin"))?;
+    let Some(cell) = cell else { return Ok(base) };
+    let style = get(cell, "style");
+    let mask = margin_mask(style)?;
+    if get(style, "margin").is_null() {
+        return Ok(base);
+    }
+    let direct = margin_values(get(style, "margin"))?;
+    Ok(std::array::from_fn(|i| if mask[i] { direct[i] } else { base[i] }))
+}
+
+fn margin_mask(style: &Value) -> Result<[bool; 4], ExportError> {
+    let sides = get(style, "marginSides");
+    if sides.is_null() {
+        return Ok([!get(style, "margin").is_null(); 4]);
+    }
+    let values = sides.as_array().filter(|values| {
+        !values.is_empty() && values.len() <= SIDES.len() && get(style, "margin").is_object()
+    }).ok_or_else(|| ExportError::invalid("DOCX cell margin sides require a margin"))?;
+    let mut mask = [false; 4];
+    for value in values {
+        let index = SIDES.iter().position(|side| Some(*side) == value.as_str())
+            .ok_or_else(|| ExportError::invalid("DOCX cell margin side is invalid"))?;
+        if mask[index] {
+            return Err(ExportError::invalid("DOCX cell margin side is duplicated"));
+        }
+        mask[index] = true;
+    }
+    Ok(mask)
 }
 
 fn margin_values(margin: &Value) -> Result<[f64; 4], ExportError> {
@@ -138,10 +161,12 @@ fn margin_values(margin: &Value) -> Result<[f64; 4], ExportError> {
     Ok(result)
 }
 
-fn margin_xml(tag: &str, margins: [f64; 4]) -> String {
+fn margin_xml(tag: &str, margins: [f64; 4], mask: [bool; 4]) -> String {
     let contents = SIDES
         .into_iter()
         .zip(margins)
+        .zip(mask)
+        .filter_map(|(pair, direct)| direct.then_some(pair))
         .map(|(side, value)| format!("<w:{side} w:w=\"{}\" w:type=\"dxa\"/>", pixels(value)))
         .collect::<String>();
     format!("<w:{tag}>{contents}</w:{tag}>")
@@ -189,6 +214,21 @@ fn border(
         ),
         json!({"width":width,"style":style,"color":color}),
     ))
+}
+
+// JSON.stringify emits integer CSS dimensions without a decimal point.
+// Comparing those to f64 values structurally would rewrite untouched XML.
+fn same_measurements(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_measurements(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, value)| {
+            b.get(key).is_some_and(|other| same_measurements(value, other))
+        }),
+        _ => left == right,
+    }
 }
 
 fn source_property(style: &Value) -> Option<&Value> {
@@ -296,7 +336,7 @@ fn properties(
         }
     };
     for (name, xml, current, always_replace) in generated {
-        if name == "tblOverlap"
+        if matches!(name, "tblOverlap" | "tblCellSpacing")
             && current.is_null()
             && baseline.is_some_and(|baseline| baseline.get(name).is_none())
         {
@@ -304,7 +344,10 @@ fn properties(
         }
         if !always_replace
             && !rewrites.iter().any(|value| value.as_str() == Some(name))
-            && baseline.is_some_and(|baseline| baseline.get(name) == Some(&current))
+            && baseline.and_then(|baseline| baseline.get(name)).is_some_and(|saved| {
+                saved == &current || matches!(name, "tblCellSpacing" | "tblBorders" | "tcMar" | "tblCellMar")
+                    && same_measurements(saved, &current)
+            })
         {
             continue;
         }
@@ -352,6 +395,10 @@ fn properties(
             "tblCaption",
             "tblDescription",
             "tblPrChange",
+        ][..],
+        "tblPrEx" => &[
+            "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout",
+            "tblCellMar", "tblLook", "tblPrExChange",
         ][..],
         "trPr" => &[
             "cnfStyle",
@@ -425,6 +472,77 @@ pub(super) fn table(
     revision.properties(numeric, &current, &previous, "tblPr")
 }
 
+fn spacing_property(
+    owner: &Value,
+    field: &str,
+) -> Result<(&'static str, String, Value, bool), ExportError> {
+    let spacing = number(owner, field, false)?;
+    if spacing.is_some_and(|value| value < 0.0) {
+        return Err(ExportError::invalid("DOCX cell spacing must be nonnegative"));
+    }
+    let xml = spacing
+        .map(|value| format!(r#"<w:tblCellSpacing w:w="{}" w:type="dxa"/>"#, pixels(value)))
+        .unwrap_or_default();
+    Ok(("tblCellSpacing", xml, json!(spacing), false))
+}
+
+/// Row table exceptions precede trPr and are independent of its revision marks.
+pub(super) fn row_exceptions(
+    context: &mut WriteContext<'_>,
+    row: &Value,
+) -> Result<String, ExportError> {
+    let source = get(get(row, "style"), "nativeTableExceptions");
+    let defaults = get(row, "borderDefaults");
+    if source.is_null() && defaults.is_null() && get(row, "defaultCellSpacing").is_null() {
+        return Ok(String::new());
+    }
+    if !defaults.is_null() && !defaults.is_object() {
+        return Err(ExportError::invalid("DOCX row border defaults must be an object"));
+    }
+    let mut edges = String::new();
+    let mut values = serde_json::Map::new();
+    for (field, tag) in TABLE_BORDERS {
+        if let Some(value) = defaults.get(field).filter(|value| !value.is_null()) {
+            let (xml, baseline) = border(context, tag, Some(value))?;
+            edges.push_str(&xml);
+            values.insert(field.to_owned(), baseline);
+        }
+    }
+    if !edges.is_empty() {
+        edges = format!("<w:tblBorders>{edges}</w:tblBorders>");
+    }
+    properties(
+        context,
+        "tblPrEx",
+        &json!({"nativeProperties":source}),
+        vec![
+            spacing_property(row, "defaultCellSpacing")?,
+            ("tblBorders", edges, Value::Object(values), false),
+        ],
+    )
+}
+
+fn preferred_width_xml(tag: &str, style: &Value, fallback: i64) -> Result<String, ExportError> {
+    let preferred = get(style, "preferredWidth");
+    let (kind, value) = if preferred.is_null() {
+        ("dxa", fallback)
+    } else {
+        let kind = enum_value(preferred, "type", &["auto", "nil", "dxa", "pct"], "dxa")?;
+        let amount = match kind {
+            "auto" | "nil" => 0,
+            _ => {
+                let factor = if kind == "pct" { 50.0 } else { 1.0 };
+                let value = preferred.get("value").and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.0 && *v * factor <= MAX_TWIPS)
+                    .ok_or_else(|| ExportError::invalid("DOCX table preferred width is invalid"))?;
+                (value * factor).round() as i64
+            }
+        };
+        (kind, amount)
+    };
+    Ok(format!("<w:{tag} w:w=\"{value}\" w:type=\"{kind}\"/>"))
+}
+
 fn table_properties(
     context: &mut WriteContext<'_>,
     style: &Value,
@@ -471,9 +589,10 @@ fn table_properties(
         vec![
             (
                 "tblW",
-                format!("<w:tblW w:w=\"{width}\" w:type=\"dxa\"/>"),
+                preferred_width_xml("tblW", style, width)?,
                 json!([width, column_widths]),
-                false,
+                source_property(style).and_then(|source| get(source, "baseline").get("preferredWidth"))
+                    .is_some_and(|saved| !same_measurements(saved, get(style, "preferredWidth"))),
             ),
             (
                 "jc",
@@ -481,6 +600,7 @@ fn table_properties(
                 json!(align),
                 false,
             ),
+            spacing_property(style, "cellSpacing")?,
             (
                 "tblInd",
                 format!("<w:tblInd w:w=\"{}\" w:type=\"dxa\"/>", pixels(indent)),
@@ -498,7 +618,7 @@ fn table_properties(
             ),
             (
                 "tblCellMar",
-                margin_xml("tblCellMar", cell_margin),
+                margin_xml("tblCellMar", cell_margin, [true; 4]),
                 json!(cell_margin),
                 false,
             ),
@@ -589,6 +709,7 @@ fn row_properties(
         get(row, "style"),
         vec![
             ("trHeight", height_xml, json!([height, rule]), false),
+            spacing_property(row, "cellSpacing")?,
             (
                 "cantSplit",
                 format!("<w:cantSplit w:val=\"{}\"/>", u8::from(!allow_split)),
@@ -666,10 +787,12 @@ fn cell_properties(
     }
     let align = enum_value(style, "verticalAlign", &["top", "center", "bottom"], "top")?;
     let cell_margin = margins(table, Some(cell))?;
+    let mask = margin_mask(style)?;
+    let direct: [Option<f64>; 4] = std::array::from_fn(|i| mask[i].then_some(cell_margin[i]));
     let margin = style
         .get("margin")
         .filter(|value| !value.is_null())
-        .map(|_| margin_xml("tcMar", cell_margin))
+        .map(|_| margin_xml("tcMar", cell_margin, mask))
         .unwrap_or_default();
     let borders = get(style, "borders");
     if !borders.is_null() && !borders.is_object() {
@@ -741,9 +864,11 @@ fn cell_properties(
         vec![
             (
                 "tcW",
-                format!("<w:tcW w:w=\"{width}\" w:type=\"dxa\"/>"),
+                preferred_width_xml("tcW", source_style, width)?,
                 json!(width),
-                false,
+                !continuation && source_property(source_style)
+                    .and_then(|source| get(source, "baseline").get("preferredWidth"))
+                    .is_some_and(|saved| !same_measurements(saved, get(source_style, "preferredWidth"))),
             ),
             (
                 "gridSpan",
@@ -786,7 +911,7 @@ fn cell_properties(
                     style
                         .get("margin")
                         .filter(|value| !value.is_null())
-                        .map(|_| cell_margin)
+                        .map(|_| direct)
                 ),
                 false,
             ),

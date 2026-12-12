@@ -101,6 +101,7 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,
     lines: measured.lines, cells: measured.cells, images: measured.images, dividers: measured.dividers, containers: measured.containers,
     tableFragments: measured.tables.map(table => ({ ...table, page, sourceStart: 0, sourceEnd: table.height,
+      y: table.y - (table.gridInsetTop ?? 0), height: table.height + (table.gridInsetTop ?? 0) + (table.gridInsetBottom ?? 0),
       repeatedHeader: false, continuedBefore: false, continuedAfter: false })) }
   const top = bottom ? bounds.y + bounds.height - measured.height : bounds.y, clip = { ...bounds }
   output.y = top; output.height = measured.height

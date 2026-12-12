@@ -86,7 +86,7 @@ export interface PdfElementTransform {
 }
 
 export type PdfElementTransformInput = Omit<PdfElementTransform, 'flipX' | 'flipY'> & Partial<Pick<PdfElementTransform, 'flipX' | 'flipY'>>
-type TransformPage = Pick<StructuredPage, 'getGeometry' | 'getContentObjects' | 'updateContentObject'> & Partial<Pick<StructuredPage, 'moveContentObject'>>
+type TransformPage = Pick<StructuredPage, 'getGeometry' | 'getContentObjects' | 'updateContentObject'> & Partial<Pick<FPdfPage, 'moveContentObject' | 'getElementOrder' | 'moveElement'>>
 
 export function pdfTransformSnapshot(page: Pick<TransformPage, 'getGeometry'>, object: PdfContentObject): PdfElementTransform {
   const { bounds: [left, top, right, bottom], angle, flipX, flipY } = object
@@ -150,6 +150,12 @@ export abstract class FPdfTransformable<Page extends TransformPage> {
 
   private move(destination: (index: number, count: number) => number): this {
     this.currentObject()
+    if (this.page.getElementOrder && this.page.moveElement) {
+      const order = this.page.getElementOrder(), index = order.findIndex(slot => slot.layer === 'content' && slot.id === this.id)
+      const target = destination(index, order.length)
+      if (index < 0 || target !== index && !this.page.moveElement('content', this.id, target)) throw new Error('PDF content reorder was not accepted.')
+      return this
+    }
     const objects = this.page.getContentObjects(), index = objects.findIndex(object => object.id === this.id)
     const target = destination(index, objects.length)
     if (target !== index && !this.page.moveContentObject?.(this.id, target)) throw new Error('PDF content reorder was not accepted.')

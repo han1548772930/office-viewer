@@ -160,7 +160,7 @@ export class SpreadsheetGeometry {
   readonly page?: SpreadsheetPageLayout
   private readonly outlineViews: Record<'row' | 'column', SheetOutlineViewModel[]>
   private readonly outlineLevels: Record<'row' | 'column', ReturnType<typeof sheetOutlineCanvasLevels>>
-  constructor(sheet: SpreadsheetRenderSheet, page?: SpreadsheetPageLayout) {
+  constructor(sheet: SpreadsheetRenderSheet, page?: SpreadsheetPageLayout, firstTableRow?: number) {
     this.sheet = sheet
     this.page = page
     this.outlineViews = { row: !page && sheet.outline ? getSheetOutlineViewModels(sheet.outline, 'row', sheet.rowCount) : [],
@@ -187,8 +187,10 @@ export class SpreadsheetGeometry {
     this.frozenRows = this.frozenFirstRow + freeze.rows
     this.frozenColumns = this.frozenFirstColumn + freeze.columns
     this.sheetOriginX = page?.originX ?? this.columns.offset(this.frozenFirstColumn)
-    this.sheetOriginY = page?.originY ?? this.rows.offset(this.frozenFirstRow)
-    this.frozenHeight = page ? 0 : this.rows.offset(this.frozenRows) - this.sheetOriginY
+    const spaceAboveTable = !page && !this.frozenFirstRow && firstTableRow !== undefined ? this.rows.offset(firstTableRow) : Infinity
+    const tableGap = spaceAboveTable < 28 ? 32 - spaceAboveTable : 0
+    this.sheetOriginY = page?.originY ?? this.rows.offset(this.frozenFirstRow) - tableGap
+    this.frozenHeight = page || !this.frozenRows ? 0 : this.rows.offset(this.frozenRows) - this.sheetOriginY
     this.frozenWidth = page ? 0 : this.columns.offset(this.frozenColumns) - this.sheetOriginX
     this.merges = (sheet.merges ?? []).flatMap(value => { const [a, b] = value.split(':'); const start = parseAddress(a), end = parseAddress(b ?? a); return start && end ? [{ startRow: Math.min(start.row, end.row), startColumn: Math.min(start.column, end.column), endRow: Math.max(start.row, end.row), endColumn: Math.max(start.column, end.column) }] : [] })
     const bands = new Map<string, MergeBand>()

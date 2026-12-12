@@ -3,6 +3,7 @@ import { workspaceUnitLink } from './workspace-unit-route'
 import { createWorkbenchPdfOcr } from './pdf-ocr-service'
 
 export const studio = new OfficeStudio({ bindServerIdentityOnFirstLogin: true, pdfOcrFactory: createWorkbenchPdfOcr,
+  pdfEditor: { mobileNavigation: new URL(window.location.href).searchParams.get('pdfNavigation') === 'mobile' },
   ole: { getLink: (unitId, type) => workspaceUnitLink(window.location.href, unitId, type) } })
 export const officeAPI = FOffice.newAPI(studio)
 

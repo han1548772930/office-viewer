@@ -16,6 +16,7 @@ mod presence_rebase;
 pub mod protocol;
 mod sheet_axis_identity;
 mod sheet_cell_rebase;
+mod sheet_pivot_chart_contract;
 mod sheet_thread_contract;
 mod signature_permissions;
 mod sqlite_numbers;

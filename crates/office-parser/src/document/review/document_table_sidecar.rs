@@ -20,6 +20,8 @@ use zip::ZipArchive;
 use crate::document_format_sidecar::{Element, parse_xml, read_xml};
 use crate::document_paragraph_source::ParagraphFormatSources;
 
+#[path = "document_table_spacing.rs"]
+mod table_spacing;
 #[path = "document_table_deleted_rows.rs"]
 mod deleted_rows;
 #[path = "document_table_format_revisions.rs"]
@@ -147,6 +149,16 @@ fn source_child<'a>(
         .map(|(source, _)| source)
 }
 
+// Keep explicit zero distinct from absent width. A negative or unknown unit
+// must not be normalized to an omitted width in either live or revision data.
+fn source_grid_twips(grid: &chart_xml::Node) -> Option<Vec<Option<u32>>> {
+    grid.children.iter().filter(|node| word(node, "gridCol"))
+        .map(|node| match word_attribute(node, "w") {
+            None => Some(None),
+            Some(raw) => raw.trim().parse::<u32>().ok().filter(|width| *width <= i32::MAX as u32).map(Some),
+        }).collect()
+}
+
 fn native_properties(
     xml: &str,
     source: Option<(&str, &TableNode)>,
@@ -226,6 +238,7 @@ fn native_properties(
             {
                 item["formatRevision"] = format;
             }
+            table_spacing::read_margins(&mut item, word_child(native_cell, "tcPr"));
             item["nativeProperties"] = properties;
             cells.push(item);
             column = column
@@ -261,7 +274,8 @@ fn native_properties(
             }
             _ => None,
         };
-        let row_properties = json!({"nativeProperties":properties,"cells":cells});
+        let mut row_properties = json!({"nativeProperties":properties,"cells":cells});
+        table_spacing::read_row(&mut row_properties, row, native_row, xml, &row_scope);
         if deleted {
             if let Some(marker) = marker {
                 if let Some(value) = archives.read(
@@ -310,6 +324,23 @@ fn native_properties(
     };
     promote_deleted_merge_starts(&mut rows, &archived);
     let mut output = json!({"version":1,"nativeProperties":properties,"rows":rows,"backgroundColor":background,"positioning":positioning});
+    table_spacing::read_spacing(&mut output, table_properties);
+    // Preserve omitted widths separately from Duke's positive edit grid. Only
+    // use this projection when the logical columns still match on import.
+    if let Some(grid) = word_child(&native, "tblGrid") {
+        let columns = source_grid_twips(grid);
+        if let Some(columns) = columns
+            && columns.iter().any(|width| width.is_none() || *width == Some(0))
+        {
+            output["sparseGridTwips"] = json!(columns);
+        }
+    }
+    if let Some(id) = table_properties
+        .and_then(|node| word_child(node, "tblStyle"))
+        .and_then(|node| word_attribute(node, "val"))
+    {
+        output["spacingStyleId"] = json!(id);
+    }
     if !archived.is_empty() {
         output["deletedRows"] = Value::Array(archived);
     }
@@ -606,12 +637,16 @@ pub(crate) fn restore(
         .iter()
         .flat_map(|story| collect(story).tables)
         .collect::<HashMap<_, _>>();
+    let mut spacing_styles = table_spacing::Styles::default();
     let mut entries = HashMap::new();
     let mut part_scopes = HashMap::new();
     let mut format_sources = None;
     let mut field_ids = HashMap::new();
     if let Some(archive) = archive.as_mut() {
         entries = read_entries(archive)?;
+        if !tables.is_empty() {
+            spacing_styles = table_spacing::Styles::read(archive)?;
+        }
         if styles.is_some() && tables.values().any(|table| table.review_rows.is_some()) {
             format_sources = Some(ParagraphFormatSources::read(archive)?);
         }
@@ -693,6 +728,7 @@ pub(crate) fn restore(
         entries: &HashMap<String, TableSourceEntry>,
         namespaces: &BTreeMap<String, String>,
         scopes: &HashMap<String, BTreeMap<String, String>>,
+        spacing_styles: &table_spacing::Styles,
         used: &mut HashSet<String>,
         used_sources: &mut HashSet<SourceAddress>,
         warnings: &mut Vec<String>,
@@ -727,6 +763,7 @@ pub(crate) fn restore(
                     let identity = native_identity(&xml)?;
                     let mut properties =
                         native_properties(&xml, Some((&block.id, source)), styles, format_sources, field_ids)?;
+                    spacing_styles.apply(&mut properties);
                     let archived_table = source.rows.is_empty();
                     if archived_table {
                         let archives = source.review_rows.as_ref().map_or(0, Vec::len);
@@ -799,6 +836,7 @@ pub(crate) fn restore(
                 entries,
                 namespaces,
                 scopes,
+                spacing_styles,
                 used,
                 used_sources,
                 warnings,
@@ -816,6 +854,7 @@ pub(crate) fn restore(
         &entries,
         &namespaces,
         &part_scopes,
+        &spacing_styles,
         &mut used,
         &mut used_sources,
         &mut warnings,

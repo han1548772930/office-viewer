@@ -378,6 +378,7 @@ pub(super) fn managed_top_level_text_ids(
 struct GraphicsState {
     transform: [f64; 6],
     font: Vec<u8>,
+    direct_font: Option<ObjectId>,
     font_size: f64,
     char_spacing: f64,
     word_spacing: f64,
@@ -394,6 +395,7 @@ impl Default for GraphicsState {
         Self {
             transform: IDENTITY,
             font: Vec::new(),
+            direct_font: None,
             font_size: 0.0,
             char_spacing: 0.0,
             word_spacing: 0.0,
@@ -434,6 +436,7 @@ impl TextMatrices {
 }
 
 struct DecodedText {
+    mapped: bool,
     text: String,
     advance: f64,
     ascent: f64,
@@ -449,6 +452,7 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
         return None;
     }
     let mut text = String::new();
+    let mut mapped = true;
     let mut advance = 0.0;
     for item in items {
         if let Some(value) = numeric(item) {
@@ -465,15 +469,28 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
             } else {
                 u16::from(chunk[0])
             };
-            let decoded = if composite {
-                native_fonts::horizontal_cid_text(font, code)?
-            } else {
-                font.char_to_unicode(u32::from(code))?
-            };
-            if decoded.contains('\u{fffd}') || decoded.chars().any(|ch| ch.is_control()) {
-                return None;
+            if mapped {
+                let decoded = if composite {
+                    native_fonts::horizontal_cid_text(font, code)
+                } else {
+                    font.char_to_unicode(u32::from(code))
+                };
+                if let Some(value) = decoded
+                    && !value.is_empty() && !value.contains('\u{fffd}')
+                    && !value.chars().any(|ch| ch.is_control())
+                    && text.len().saturating_add(value.len()) <= 65_536
+                {
+                    text.push_str(&value);
+                } else if composite {
+                    // Identity-H consumes exactly two bytes per CID. A missing
+                    // Unicode mapping leaves /W and /DW advances fully defined.
+                    // Never promote a partial string or suppress its source.
+                    text.clear();
+                    mapped = false;
+                } else {
+                    return None;
+                }
             }
-            text.push_str(&decoded);
             // The PDF default /DW is 1000. The extractor's fallback heuristic
             // cannot be used to suppress source text with an exact advance.
             let width = if composite {
@@ -505,6 +522,7 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
     }
     let lower = font.base_font.to_ascii_lowercase();
     Some(DecodedText {
+        mapped,
         text,
         advance,
         ascent: f64::from(font.ascent),
@@ -527,6 +545,7 @@ struct PageReader<'doc, 'fonts> {
     targets: Vec<NativeTarget>,
     incomplete: bool,
     active_forms: BTreeSet<ObjectId>,
+    group_boundary: bool,
 }
 
 impl PageReader<'_, '_> {
@@ -620,7 +639,7 @@ impl PageReader<'_, '_> {
     }
 
     fn add(&mut self, target: NativeTarget) -> Result<(), PdfError> {
-        if let Some(previous) = self.targets.last_mut() {
+        if !std::mem::take(&mut self.group_boundary) && let Some(previous) = self.targets.last_mut() {
             let a = &previous.object;
             let b = &target.object;
             let first = &previous.sources[0].path;
@@ -722,10 +741,14 @@ impl PageReader<'_, '_> {
             text.next_line(0.0, -state.leading);
             prefix.push(Operation::new("T*", Vec::new()));
         }
-        let Some(font) = child_dictionary(self.document, resources, b"Font")
-            .and_then(|fonts| fonts.get_deref(&state.font, self.document).ok())
-            .and_then(|font| font.as_dict().ok())
-        else {
+        let font = match state.direct_font {
+            Some(id) => self.document.get_dictionary(id).ok(),
+            None if state.font.is_empty() => None,
+            None => child_dictionary(self.document, resources, b"Font")
+                .and_then(|fonts| fonts.get_deref(&state.font, self.document).ok())
+                .and_then(|font| font.as_dict().ok()),
+        };
+        let Some(font) = font else {
             self.incomplete = true;
             text.known = false;
             return Ok(());
@@ -749,6 +772,10 @@ impl PageReader<'_, '_> {
             text.known = false;
             return Ok(());
         };
+        if !decoded.mapped {
+            self.incomplete = true;
+            self.group_boundary = true;
+        }
         let visible_text = text.active && state.render_mode != 3 && !decoded.text.trim().is_empty();
         let mut emitted = false;
         if text.active
@@ -804,6 +831,7 @@ impl PageReader<'_, '_> {
             }
         }
         if visible_text && !emitted {
+            self.group_boundary = true;
             self.incomplete = true;
         }
         text.current = multiply(text.current, [1.0, 0.0, 0.0, 1.0, decoded.advance, 0.0]);
@@ -877,7 +905,12 @@ impl PageReader<'_, '_> {
                         && let (Ok(name), Some(size)) = (name.as_name(), numeric(size))
                     {
                         state.font = name.to_vec();
+                        state.direct_font = None;
                         state.font_size = size;
+                    } else {
+                        state.font.clear();
+                        state.direct_font = None;
+                        state.font_size = 0.0;
                     }
                 }
                 "Tc" => {
@@ -960,12 +993,25 @@ impl PageReader<'_, '_> {
                         {
                             state.editable = false;
                         }
-                        // An ExtGState font has no resource alias. Until its
-                        // direct-font adapter is available, a later Tf must
-                        // establish the actual font instead of reusing an old one.
+                        // An ExtGState font is a reference and size, independent of
+                        // the resource names of a page or a nested Form XObject.
                         if settings.has(b"Font") {
                             state.font.clear();
+                            state.direct_font = None;
+                            state.font_size = 0.0;
+                            if let Ok(Object::Array(pair)) = settings.get_deref(b"Font", self.document)
+                                && let [Object::Reference(id), size] = pair.as_slice()
+                                && let Ok((_, value)) = self.document.dereference(size)
+                                && let Some(size) = numeric(value)
+                                && self.document.get_dictionary(*id).is_ok()
+                            {
+                                state.direct_font = Some(*id);
+                                state.font_size = size;
+                            }
                         }
+                    } else {
+                        // A malformed gs cannot safely inherit the preceding font.
+                        state.editable = false;
                     }
                 }
                 "Tj" | "TJ" | "'" | "\"" => {
@@ -1117,6 +1163,7 @@ pub(super) fn read_page_inventory(
         targets: Vec::new(),
         incomplete: false,
         active_forms: BTreeSet::new(),
+        group_boundary: false,
     };
     let mut state = GraphicsState::default();
     let mut text = TextMatrices::default();

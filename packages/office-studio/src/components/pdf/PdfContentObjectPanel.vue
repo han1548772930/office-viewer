@@ -325,7 +325,10 @@ function commitDraft(): boolean {
     return true
   } finally { applying = false }
 }
-defineExpose({ commitDraft })
+function hasPendingDraft(): boolean {
+  return applying || composing.value || conflicted.value || !!(draft.value && baseline && hasChanges(baseline, draft.value))
+}
+defineExpose({ commitDraft, hasPendingDraft })
 
 function dividerDraft(): Draft | undefined {
   return props.object?.kind === 'divider' && !applying && !composing.value && !conflicted.value && props.editable

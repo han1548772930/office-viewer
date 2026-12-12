@@ -256,6 +256,18 @@ fn check_write_plan(
     }) {
         return Err(PdfError::PermissionDenied);
     }
+    if !permissions.modify || !permissions.annotate {
+        let source = page_tree::source_pages(document, page_tree::page_root(document)?)?;
+        for page in plan {
+            let previous = page.source_index.and_then(|index| source.get(index))
+                .and_then(|id| crate::content::content_objects::element_stack(document, *id));
+            if page.element_stack.as_deref() != previous && (page.element_stack.is_some()
+                || page.content_objects.is_some() || !page.annotations.is_empty()
+                || !page.remove_annotation_ordinals.is_empty() || !page.annotation_order.is_empty()) {
+                return Err(PdfError::PermissionDenied);
+            }
+        }
+    }
     if permissions.assemble {
         return Ok(());
     }

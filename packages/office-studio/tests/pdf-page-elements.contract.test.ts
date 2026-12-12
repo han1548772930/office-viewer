@@ -1,3 +1,4 @@
+import { pdfAnnotationAboveContent } from '../src/features/pdf/pdf-element-stack.ts'
 import { hitPdfAnnotation } from '../src/components/pdf/pdf-annotation-tools.ts'
 import { hitContentObject } from '../src/components/pdf/pdf-content-interaction.ts'
 import { pdfObjectReplacementTargets, applyPdfObjectReplacements } from '../src/features/pdf/pdf-content-replacement.ts'
@@ -62,7 +63,7 @@ test('ink points scale with their frame on rotated pages and a locked or rewritt
     if (event.id === PDF_COMMANDS.updateAnnotation) (event.params as { patch: { opacity: number } }).patch.opacity = .2
   })
   try { expect(() => ink.setStyle({ opacity: .5 })).toThrow() } finally { veto.dispose() }
-  const deny = units.providePermission(pdf.getId(), ({ action }) => action !== 'annotate')
+  const deny = units.providePermission(pdf.getId(), ({ operation }) => operation !== 'annotate')
   try { expect(() => ink.remove()).toThrow() } finally { deny.dispose() }
   expect(() => ink.setStyle({ opacity: Infinity })).toThrow(RangeError)
   expect(() => page.insertAnnotation({ annotationType: 'ink', ink: { paths: [] } })).toThrow(RangeError)
@@ -167,7 +168,7 @@ test('annotation flags are independent, reversible and cannot bypass command or 
   expect(() => reply.remove()).toThrow()
   expect(() => reply.setStyle({ opacity: .5 })).toThrow()
   expect(() => page.addAnnotation({ kind: 'text', bounds, parentId: id })).toThrow()
-  const deny = units.providePermission(pdf.getId(), ({ action }) => action !== 'annotate')
+  const deny = units.providePermission(pdf.getId(), ({ operation }) => operation !== 'annotate')
   try { expect(() => reply.setLocked(false)).toThrow() } finally { deny.dispose() }
   const lock = studio.acquireCommandLock([PDF_COMMANDS.updateAnnotation], { id: 'flags', message: 'locked' }, { unitId: pdf.getId() })
   try { expect(() => reply.setVisible(true)).toThrow() } finally { lock.dispose() }
@@ -309,4 +310,104 @@ test('rotated stamps hit the artwork frame, preserve dimensions on moves and res
   stamp.setTransform(initial)
   expect(stamp.getData().bounds).toEqual([.25, .25, .75, .375])
   expect(stamp.getTransform()).toEqual(initial)
+})
+
+
+test('a note icon owns its placement, replies retain their original thread and cannot rotate separately', context => {
+  const { pdf, page } = fixture(context.onTestFinished)
+  page.addAnnotation({ kind: 'text', bounds: [.25, .25, .75, .375], content: 'comment' }, { id: 'note' })
+  page.addAnnotation({ kind: 'text', bounds: [.25, .25, .75, .375], content: 'response', parentId: 'note' }, { id: 'response' })
+  const note = new FPdfAnnotation(page, 'note'), reply = new FPdfAnnotation(page, 'response')
+  const initial = note.getTransform(), revision = pdf.getRevision()
+  note.setTransform({ ...initial, rotation: 45, flipY: true })
+  const hit = (x: number, y: number) => hitPdfAnnotation(page.getAnnotations(), [x / 200, y / 400], page.getGeometry(), 200, 400)?.id
+  expect(hit(100, 125)).toBe('note')
+  expect(hit(50, 75)).toBeUndefined()
+  expect(() => reply.setRotation(90)).toThrow()
+  expect(pdf.getRevision()).toBe(revision + 1)
+  expect(pdf.undo()).toBe(true)
+  expect(note.getTransform()).toEqual(initial)
+  expect(pdf.redo()).toBe(true)
+  expect(note.getTransform()).toMatchObject({ rotation: 45, flipY: true })
+  expect(page.getAnnotations().find(item => item.id === 'response')).toMatchObject({ parentId: 'note', content: 'response' })
+})
+
+
+test('page stack crosses content and annotations atomically, preserves peers and honors both permissions', context => {
+  const { page, pdf, studio, units } = fixture(context.onTestFinished)
+  const first = page.insertTextBox({ id: 'body', text: 'a', width: 80, height: 24 })
+  const line = page.insertDivider({ id: 'line', width: 100, height: 4 })
+  const mark = page.insertAnnotation({ id: 'mark', annotationType: 'highlight' })
+  const second = page.insertAnnotation({ id: 'last', annotationType: 'underline' })
+  const ids = () => page.getElements().map(item => item.getId())
+  const initial = pdf.getRevision()
+  mark.sendBackward()
+  expect(ids()).toEqual(['body', 'mark', 'line', 'last'])
+  expect(pdf.save().pages[0]!.elementStack).toBe('CACA')
+  first.bringToFront()
+  expect(ids()).toEqual(['mark', 'line', 'last', 'body'])
+  expect(pdf.getRevision()).toBe(initial + 2)
+  expect(pdf.undo()).toBe(true)
+  expect(ids()).toEqual(['body', 'mark', 'line', 'last'])
+  expect(pdf.redo()).toBe(true)
+  const deny = units.providePermission(pdf.getId(), ({ operation }) => operation !== 'annotate')
+  try {
+    expect(() => first.sendToBack()).toThrow()
+    expect(() => pdf.undo()).toThrow()
+  } finally { deny.dispose() }
+  const lock = studio.acquireCommandLock([PDF_COMMANDS.moveElement], { id: 'cross', message: 'locked' }, { unitId: pdf.getId() })
+  try { expect(() => mark.bringToFront()).toThrow() } finally { lock.dispose() }
+  expect(ids()).toEqual(['mark', 'line', 'last', 'body'])
+  second.remove()
+  expect(ids()).toEqual(['mark', 'line', 'body'])
+  line.sendToBack()
+  expect(ids()).toEqual(['line', 'mark', 'body'])
+  mark.bringToFront()
+  expect(page.getData().elementStack).toBeUndefined()
+  expect(ids()).toEqual(['line', 'body', 'mark'])
+})
+
+
+test('restoring a PDF stack rejects missing slots and keeps the order after undoing a removal', async context => {
+  const { page, pdf, units } = fixture(context.onTestFinished)
+  page.insertTextBox({ id: 'box', text: 'A', width: 100, height: 35 })
+  page.insertAnnotation({ id: 'mark', annotationType: 'highlight' }).sendToBack()
+  const snapshot = pdf.save()
+  const restored = await units.restore(snapshot, { id: 'stack-restored', makeCurrent: false })
+  const copy = restored.getPageByIndex(0)!
+  expect(copy.getElementOrder()).toEqual([{ layer: 'annotation', id: 'mark' }, { layer: 'content', id: 'box' }])
+  copy.getElements()[0]!.remove()
+  expect(copy.getData().elementStack).toBeUndefined()
+  expect(restored.undo()).toBe(true)
+  expect(copy.getElementOrder()).toEqual(page.getElementOrder())
+  for (const elementStack of ['ACC', 'AAC', 'CA', 'AC?']) {
+    const pages = [{ ...snapshot.pages[0]!, elementStack }]
+    await expect(units.restore({ ...snapshot, pages }, { id: 'invalid-stack' })).rejects.toThrow()
+    expect(units.hasId('invalid-stack')).toBe(false)
+  }
+})
+
+test('a change of write guards during undo cannot consume the PDF stack history entry', context => {
+  const { page, pdf, units } = fixture(context.onTestFinished)
+  page.insertTextBox({ id: 'body', text: 'A', width: 90, height: 30 })
+  page.insertAnnotation({ id: 'mark', annotationType: 'highlight' }).sendToBack()
+  const handle = units.captureSynchronizedUnit(pdf.getId())
+  const revision = pdf.getRevision()
+  const guard = handle.guardWrite(() => guard.dispose())
+  expect(() => pdf.undo()).toThrow()
+  expect(pdf.getRevision()).toBe(revision)
+  expect(page.getData().elementStack).toBe('AC')
+  expect(pdf.undo()).toBe(true)
+  expect(page.getData().elementStack).toBeUndefined()
+  expect(pdf.redo()).toBe(true)
+  expect(page.getData().elementStack).toBe('AC')
+})
+
+
+test('stack hit order counts hidden peers and distinguishes equal IDs in different layers', () => {
+  const objects = [{ id: 'first' }, { id: 'same' }], notes = [{ id: 'same' }, { id: 'last' }]
+  expect(pdfAnnotationAboveContent('CACA', objects, notes, objects[0]!, notes[0]!)).toBe(true)
+  expect(pdfAnnotationAboveContent('CACA', objects, notes, objects[1]!, notes[0]!)).toBe(false)
+  expect(pdfAnnotationAboveContent('CACA', objects, notes, objects[1]!, notes[1]!)).toBe(true)
+  expect(pdfAnnotationAboveContent('AACC', objects, notes, objects[0]!, notes[1]!)).toBe(false)
 })

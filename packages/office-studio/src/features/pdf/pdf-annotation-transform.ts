@@ -29,8 +29,11 @@ export function transformPdfAnnotation(item: Omit<PdfAnnotation, 'id'>, frame: P
   }
   if (item.kind === 'stamp' && !item.frame && !frame.angle && !frame.flipX && !frame.flipY) return { bounds: frame.bounds }
   if (item.kind === 'text') {
-    if (frame.angle || frame.flipX || frame.flipY) throw new RangeError('This PDF annotation has no editable point geometry.')
-    return { bounds: frame.bounds }
+    if (item.parentId) throw new RangeError('PDF replies have no independent placement.')
+    if (item.noteTransformable === false && (frame.angle || frame.flipX || frame.flipY)) {
+      throw new RangeError('Unsupported PDF note appearance.')
+    }
+    if (!item.frame && !frame.angle && !frame.flipX && !frame.flipY) return { bounds: frame.bounds }
   }
   const from = basis(original, width, height), to = basis(frame, width, height)
   let xMin = 1, yMin = 1, xMax = 0, yMax = 0

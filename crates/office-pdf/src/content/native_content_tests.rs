@@ -653,6 +653,38 @@ fn identical_font_aliases_in_different_resource_scopes_do_not_share_metrics() {
 }
 
 #[test]
+fn direct_graphics_state_font_survives_reopen_and_restores_the_page_font() {
+    let (mut document, pages) = fixture();
+    let courier = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier", "Encoding" => "WinAnsiEncoding"
+    });
+    let pair = document.add_object(lopdf::Object::Array(vec![lopdf::Object::Reference(courier), 18.into()]));
+    let setting = document.add_object(dictionary! { "Type" => "ExtGState", "Font" => pair });
+    let stream = document.add_object(Stream::new(Dictionary::new(),
+        b"BT /F1 12 Tf 40 400 Td (Before) Tj ET q /Special gs BT 40 360 Td (Direct) Tj ET Q BT 40 320 Td (After) Tj ET".to_vec()));
+    let page = document.get_dictionary_mut(pages[0]).unwrap();
+    page.set("Contents", stream);
+    page.get_mut(b"Resources").unwrap().as_dict_mut().unwrap().set("ExtGState", dictionary! { "Special" => setting });
+    let mut plan = plans(&document, &pages);
+    let items = plan[0].content_objects.as_mut().unwrap();
+    for text in ["Before", "After"] {
+        let item = items.iter().find(|object| object.text == text).unwrap();
+        assert_eq!(item.font_name, "Helvetica");
+        assert_eq!(item.font_size, 12.0);
+    }
+    let selected = items.iter_mut().find(|object| object.text == "Direct").unwrap();
+    assert_eq!(selected.font_name, "Courier");
+    assert_eq!(selected.font_size, 18.0);
+    let id = selected.id.clone();
+    selected.text = "Edited".into();
+    write_objects(&mut document, &pages, &plan);
+    assert!(!targets(&document, pages[0]).iter().any(|target| target.object.id == id));
+    let bytes = page_tree::serialize(&mut document, MEMORY).unwrap();
+    let opened = document_info::inspect_pdf_document(&bytes, MEMORY).unwrap();
+    assert!(opened.content_objects.iter().any(|entry| entry.object.id == id && entry.object.text == "Edited"));
+}
+
+#[test]
 fn identity_h_uses_the_file_character_collection_and_keeps_exact_cid_advances() {
     let (mut document, pages) = fixture();
     let descriptor = document.add_object(dictionary! {
@@ -718,6 +750,23 @@ fn identity_h_uses_the_file_character_collection_and_keeps_exact_cid_advances() 
         "文档",
         "explicit mappings remain authoritative"
     );
+    // The first TJ includes an unmapped CID and a known CID. The entire show
+    // stays native. The next show starts after both widths and the TJ offset.
+    let mixed = document.add_object(Stream::new(Dictionary::new(),
+        b"BT /Cjk 18 Tf 1 0 0 1 42 458 Tm [<0002> -100 <11CF>] TJ <0753> Tj ET".to_vec()));
+    document.get_dictionary_mut(pages[0]).unwrap().set("Contents", mixed);
+    let (known, partial) = super::read_page_inventory(&document, pages[0], None, MEMORY, &mut NativeFonts::new(MEMORY)).unwrap();
+    assert!(partial);
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].object.text, "档");
+    let offset = (known[0].object.bounds[0] - target.bounds[0]) * 360.0;
+    assert!((offset - 28.8).abs() < 1e-3);
+    content_objects::exclude_native_text_sources(&mut document, pages[0], &[known[0].object.id.clone()], MEMORY).unwrap();
+    let retained = document.get_page_content(pages[0]).unwrap();
+    let decoded = lopdf::content::Content::decode_strict(&retained).unwrap();
+    assert!(decoded.operations.iter().any(|op| op.operator == "TJ"
+        && op.operands[0].as_array().is_ok_and(|parts| parts.len() == 3
+            && parts[0].as_str().ok() == Some(&[0, 2][..]) && parts[2].as_str().ok() == Some(&[17, 207][..]))));
 }
 
 #[test]
