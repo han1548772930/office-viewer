@@ -43,6 +43,29 @@ describe('PDF mounted page text ownership', () => {
     } finally { h.scope.stop() }
   })
 
+  it('retains completed text for the unchanged neighbor while refreshing the revised page', async () => {
+    const h = harness()
+    try {
+      const [active, neighbor] = h.calls
+      active!.resolve([span]); neighbor!.resolve([span]); await nextTick()
+      h.revision.value++
+      expect(h.calls.map(call => call.id)).toEqual(['p0', 'p1'])
+      h.page.value = { ...pages[0]!, contentObjects: [] }
+      expect(h.calls.map(call => call.id)).toEqual(['p0', 'p1', 'p0'])
+      expect(active!.signal.aborted).toBe(true)
+      expect(neighbor!.signal.aborted).toBe(false)
+      expect(h.text.ready.value).toBe(false)
+      expect(h.text.readyOnPage('p1')).toBe(true)
+      h.visible.value = [h.page.value, pages[1]!]
+      h.calls[2]!.resolve([span]); await nextTick()
+      expect(h.text.ready.value).toBe(true)
+      expect(h.calls).toHaveLength(3)
+      h.allowed.value = false
+      expect(h.text.readyOnPage('p1')).toBe(false)
+      expect(neighbor!.signal.aborted).toBe(true)
+    } finally { h.scope.stop() }
+  })
+
   it('evicts departed pages and rejects late results after revision, permission and disposal changes', async () => {
     const h = harness()
     const old = [...h.calls]

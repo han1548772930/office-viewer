@@ -839,8 +839,8 @@ test('PDF bookmark deletion commits the active text draft, refuses IME and keeps
   await expect.poll(snapshot).toEqual({ text: 'Before', bookmark: true })
 })
 
-async function interceptPrint(page: Page, inspectLayout = false): Promise<void> {
-  await page.evaluate(inspectLayout => {
+async function interceptPrint(page: Page, inspectLayout = false, deferAfterPrint = false): Promise<void> {
+  await page.evaluate(({ inspectLayout, deferAfterPrint }) => {
     const capture = window as Window & { pdfPrintCaptures?: PdfPrintCapture[] }
     capture.pdfPrintCaptures = []
     const observer = new MutationObserver(records => {
@@ -856,18 +856,66 @@ async function interceptPrint(page: Page, inspectLayout = false): Promise<void> 
               ...(inspectLayout && image ? { imageBox: [image.style.left, image.style.top, image.style.width, image.style.height] } : {}) }
           })
           capture.pdfPrintCaptures?.push({ title: node.contentDocument?.title ?? '', pages })
-          host.dispatchEvent(new Event('afterprint'))
+          if (!deferAfterPrint) host.dispatchEvent(new Event('afterprint'))
         }
       }
     })
     observer.observe(document.body, { childList: true })
     window.addEventListener('pagehide', () => observer.disconnect(), { once: true })
-  }, inspectLayout)
+  }, { inspectLayout, deferAfterPrint })
 }
 
 function printCaptures(page: Page): Promise<PdfPrintCapture[]> {
   return page.evaluate(() => (window as Window & { pdfPrintCaptures?: PdfPrintCapture[] }).pdfPrintCaptures ?? [])
 }
+
+test('PDF Start Print opens the system printer and keeps the job exclusive through afterprint', async ({ page }) => {
+  await openSource(page)
+  await interceptPrint(page, false, true)
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('tab', { name: '开始', exact: true }).click()
+  const print = workbench.getByRole('button', { name: '打印', exact: true })
+  await print.click()
+  await expect.poll(async () => (await printCaptures(page)).length).toBe(1)
+  await expect(page.getByRole('dialog', { name: '打印 PDF' })).toBeHidden()
+  await expect(workbench.locator('.pdf-print-preparing')).toHaveCount(0)
+  await expect(print).toBeDisabled()
+  const frame = page.locator('iframe[title="workbench.pdf"]')
+  await expect(frame).toHaveCount(1)
+  expect(await evaluateWorkbench(page, async ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const another = officeAPI.createPdf({ makeCurrent: false })
+    try {
+      return { busy: pdf.isPrinting(), duplicate: await another.print(),
+        command: await studio.executeCommand('pdf.operation.print', { unitId: pdf.getId() }) }
+    } finally { officeAPI.closePdf(another.getId()) }
+  })).toEqual({ busy: true, duplicate: false, command: false })
+  await frame.evaluate(element => (element as HTMLIFrameElement).contentWindow?.dispatchEvent(new Event('afterprint')))
+  await expect(frame).toHaveCount(0)
+  await expect(print).toBeEnabled()
+
+  await print.click()
+  await expect.poll(async () => (await printCaptures(page)).length).toBe(2)
+  await frame.evaluate(element => (element as HTMLIFrameElement).contentWindow?.dispatchEvent(new Event('afterprint')))
+  await expect(frame).toHaveCount(0)
+})
+
+test('PDF print rechecks cancellation after preparation and releases the frame and print slot', async ({ page }) => {
+  await openSource(page)
+  await interceptPrint(page)
+  const cancelled = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, controller = new AbortController()
+    try {
+      await pdf.print({ signal: controller.signal, onPrepared: () => controller.abort() })
+      return { name: '', busy: pdf.isPrinting() }
+    } catch (error) { return { name: (error as Error).name, busy: pdf.isPrinting() } }
+  })
+  expect(cancelled).toEqual({ name: 'AbortError', busy: false })
+  await expect(page.locator('iframe[title="workbench.pdf"]')).toHaveCount(0)
+  expect(await printCaptures(page)).toEqual([])
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.print())).toBe(true)
+  await expect.poll(async () => (await printCaptures(page)).length).toBe(1)
+})
 
 test('PDF print dialog validates open-ended ranges and prints the same planned page order and copies', async ({ page }) => {
   await openSource(page)
@@ -1033,6 +1081,45 @@ test('tagged PDF form Tab follows structure children without changing annotation
     try { return reopened.getFormFieldsInTabOrder().map(field => field.name) }
     finally { officeAPI.closePdf(reopened.getId()) }
   })).toEqual(result.tab)
+})
+
+test('PDF AcroForm Tab follows right-to-left columns and reflects a page rotation before and after export', async ({ page }) => {
+  const widget = (name: string, bounds: string, flags = 0) =>
+    `<< /Type /Annot /Subtype /Widget /P 3 0 R /FT /Tx /F 4 /Ff ${flags} /T (${name}) /V () /Rect [${bounds}] >>`
+  await openSource(page, encodedPdf([
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R] >> /ViewerPreferences << /Direction /R2L >> >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 240 320] /Resources << >> >>',
+    '<< /Type /Page /Parent 2 0 R /Tabs /C /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>',
+    widget('Left bottom', '20 120 90 140'), widget('Right bottom', '140 120 215 140', 1),
+    widget('Left top', '20 230 90 250'), widget('Right top', '140 230 215 250'),
+  ]))
+  const original = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { paint: pdf.getFormFields().map(field => field.name), tab: pdf.getFormFieldsInTabOrder().map(field => field.name),
+      started: studio.executeCommandSync('pdf.ui.fill-forms', { unitId: pdf.getId() }) }
+  })
+  expect(original).toEqual({ paint: ['Left bottom', 'Right bottom', 'Left top', 'Right top'],
+    tab: ['Right top', 'Right bottom', 'Left top', 'Left bottom'], started: true })
+  const right = page.locator('.pdf-viewport').getByRole('textbox', { name: 'Right top' })
+  await expect(right).toBeFocused()
+  await right.fill('edited')
+  await right.press('Tab')
+  const left = page.locator('.pdf-viewport').getByRole('textbox', { name: 'Left top' })
+  await expect(left).toBeFocused()
+  await left.press('Shift+Tab')
+  await expect(right).toBeFocused()
+
+  const rotation = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const rotated = pdf.getPageByIndex(0)!.rotate(90)
+    const live = pdf.getFormFieldsInTabOrder().map(field => field.name)
+    const reopened = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    try { return { rotated, live, reopened: reopened.getFormFieldsInTabOrder().map(field => field.name),
+      paint: reopened.getFormFields().map(field => field.name), value: reopened.getFormFields().find(field => field.name === 'Right top')?.value } }
+    finally { officeAPI.closePdf(reopened.getId()) }
+  })
+  const rotated = ['Left top', 'Right top', 'Left bottom', 'Right bottom']
+  expect(rotation).toEqual({ rotated: true, live: rotated, reopened: rotated, paint: original.paint, value: { kind: 'text', text: 'edited' } })
 })
 
 test('native logical labels follow page identities through duplicate-label navigation, reorder and reopen', async ({ page }) => {

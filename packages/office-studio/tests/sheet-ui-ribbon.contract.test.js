@@ -23,6 +23,46 @@ function flatten(tabs) {
   return tabs.flatMap(tab => tab.groups.flatMap(group => group.items.flatMap(item => [item, ...(item.children ?? [])])))
 }
 
+test('the data sort menu passes explicit current and extended selections in fixed Univer order', () => {
+  const menu = flatten(createSheetRibbon(state)).find(item => item.id === 'sheet.menu.sort')
+  assert.deepEqual(menu.children.map(item => ribbonInvocation(item)), [
+    { commandId: 'sheet.command.sort-ascending', params: { extendSelection: false } },
+    { commandId: 'sheet.command.sort-ascending', params: { extendSelection: true } },
+    { commandId: 'sheet.command.sort-descending', params: { extendSelection: false } },
+    { commandId: 'sheet.command.sort-descending', params: { extendSelection: true } },
+    { commandId: 'sheet.operation.open-data-panel', params: 'sort' },
+  ])
+})
+
+test('the filter toolbar remains available when the actual filter is editable outside the current sort selection', () => {
+  const scope = { ...state, canSort: false, dataRangeEditable: false, filterEnabled: true, filterHasCriteria: true,
+    filterCanToggle: true, filterCriteriaEditable: true, filterPanelEditable: true }
+  const items = flatten(createSheetRibbon(scope))
+  const filter = items.find(item => item.id === 'sheet.data.filter'), sort = items.find(item => item.id === 'sheet.menu.sort')
+  assert.equal(sort.disabled, true)
+  assert.equal(filter.disabled, false)
+  assert.deepEqual(filter.children.map(item => [item.commandId, item.disabled]), [
+    ['sheet.command.clear-filter', false], ['sheet.command.reapply-filter', false], ['sheet.operation.open-data-panel', false],
+  ])
+  const unavailable = flatten(createSheetRibbon({ ...scope, filterCriteriaEditable: false, filterPanelEditable: false })).find(item => item.id === filter.id)
+  assert.ok(unavailable.children.every(item => item.disabled))
+})
+
+test('the desktop Data group retains its fixed four positions with every data extension mounted', () => {
+  const outlineContext = { unitId: 'book', sheetId: 'sheet', userId: 'owner',
+    selections: [{ startRow: 2, endRow: 4, startCol: 3, endCol: 5 }],
+    sheet: { rowCount: 20, columnCount: 10, outline: createSheetOutlineState() } }
+  const group = visibleRibbonTabs(createSheetRibbon({ ...state, outlineContext, legacyQueryVisible: true }))
+    .find(tab => tab.id === 'data').groups.find(group => group.id === 'organization')
+  const fixed = ['sheet.menu.sort', 'sheet.data.filter', 'sheet.operation.open-table-selector', 'sheet.toolbar.dimension-outline.group']
+  assert.deepEqual(group.items.slice(0, 4).map(item => item.id), fixed)
+  const grid = placeRibbonGridItems(group.items)
+  assert.deepEqual(grid.filter(placement => placement.column <= 2).map(({ item, row, column }) => [item.id, row, column]), [
+    [fixed[0], 1, 1], [fixed[2], 1, 2], [fixed[1], 2, 1], [fixed[3], 2, 2],
+  ])
+  for (const { item, row, column } of grid) assert.deepEqual([row, column], [item.gridLayout.row, item.gridLayout.column])
+})
+
 test('the sheet Ribbon exposes only populated semantic categories and stable editor intents', () => {
   const tabs = visibleRibbonTabs(createSheetRibbon(state))
   assert.deepEqual(tabs.map(tab => tab.title), ['开始', '插入', '公式', '数据', '协作', '视图'])
@@ -618,7 +658,7 @@ test('conditional formatting management exposes the ten source actions with shar
   const root = value => flatten(createSheetRibbon({ ...state, ...value })).find(item => item.id === 'sheet.operation.open-conditional-formatting')
   const management = root({ quickConditional: { canClearRange: true, canClearWorksheet: false } })
   assert.equal(management.type, 'menu')
-  assert.deepEqual(management.gridLayout, { row: 2, column: 1, showLabel: true })
+  assert.deepEqual(management.gridLayout, { row: 2, column: 1 })
   assert.deepEqual(management.children.map(item => ribbonInvocation(item)), [
     ...['highlightCell', 'top10', 'expression', 'colorScale', 'dataBar', 'iconSet', undefined, 'create'].map(params =>
       ({ commandId: 'sheet.operation.open-conditional-formatting', params })),
@@ -628,6 +668,10 @@ test('conditional formatting management exposes the ten source actions with shar
   assert.equal(management.children.at(-2).disabled, false)
   assert.equal(management.children.at(-1).disabled, true)
   assert.ok(root({ fontEditable: false }).children.every(item => item.disabled))
+  const protectedSelection = root({ quickConditionalEditable: false, quickConditionalWorksheetEditable: true,
+    quickConditional: { canClearRange: true, canClearWorksheet: true } })
+  assert.equal(protectedSelection.disabled, true)
+  assert.ok(protectedSelection.children.every(item => item.disabled))
 })
 
 test('filter split menu toggles auto-filter and exposes clear, reapply, and panel commands', () => {

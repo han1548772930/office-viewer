@@ -113,12 +113,12 @@ export function quickConditionalFormatSelection(rules: readonly SheetConditional
   const icons = config?.icons
   const activeIconSet = !config?.reverse && icons?.length === 3
     ? QUICK_CONDITIONAL_ICON_SETS.find(preset => icons.every((icon, index) => icon.iconType === preset && icon.iconId === String(index))) : undefined
-  const canClear = (candidates: readonly SheetConditionalFormatRule[]) => candidates.length > 0
-    && (!canEditRule || candidates.every(rule => canEditRule(rule.ranges)))
+  const canEdit = (candidates: readonly SheetConditionalFormatRule[]) => !canEditRule || candidates.every(rule => canEditRule(rule.ranges))
+  const canClear = (candidates: readonly SheetConditionalFormatRule[]) => candidates.length > 0 && canEdit(candidates)
   return {
     hasDataBar: active.some(rule => rule.type === 'dataBar'), hasIconSet: activeIconRule !== undefined, activeIconSet,
     canClearDataBar: canClear(relevant.filter(rule => rule.type === 'dataBar')),
     canClearIconSet: canClear(relevant.filter(rule => rule.type === 'iconSet')),
-    canClearRange: canClear(matching), canClearWorksheet: canClear(rules),
+    canClearRange: ranges.length > 0 && canEdit(matching), canClearWorksheet: canClear(rules),
   }
 }

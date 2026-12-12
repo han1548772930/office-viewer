@@ -148,6 +148,8 @@ export interface SheetRibbonState {
   filterEnabled?: boolean
   filterHasCriteria?: boolean
   filterCanToggle?: boolean
+  filterCriteriaEditable?: boolean
+  filterPanelEditable?: boolean
   fontFamily: string | null
   fontSize: number | null
   fontScript?: import('../../domain/model.ts').SheetFontScript | null
@@ -304,9 +306,8 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
     }
   }
   const outlineItems: RibbonItem[] = [
-    { ...createSheetOutlineRibbonItem(outlineContext), order: 5, gridLayout: { row: 2, column: 3 } },
-    { id: 'sheet.menu.outline-details', type: 'menu', title: '分组显示', icon: Grid2X2, order: 4, disabled: rowOutlineMenu.disabled,
-      gridLayout: { row: 1, column: 4 }, children: [
+    { id: 'sheet.menu.outline-details', type: 'menu', title: '分组显示', icon: Grid2X2, order: 20, disabled: rowOutlineMenu.disabled,
+      gridLayout: { row: 1, column: 7 }, children: [
         { ...rowOutlineMenu.children![0]!, title: '组合行', icon: Group },
         { ...columnOutlineMenu.children![0]!, title: '组合列', icon: Group },
         { ...rowOutlineMenu.children![1]!, title: '取消行分组', icon: Ungroup },
@@ -326,8 +327,8 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.menu.outline-summary-left', '汇总列在左侧', { commandId: 'sheet.command.set-outline-summary-position', params: { axis: 'column', atStart: true }, activated: state.outlineSummaryLeft, ...outlineActionState('column', 'summary-position', true) }),
         ] },
       ] },
-    button(OPEN_SHEET_OUTLINE_SETTINGS_OPERATION, '大纲设置', { icon: Settings2, order: 5, disabled: !state.outlineSettingsAvailable,
-      showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
+    button(OPEN_SHEET_OUTLINE_SETTINGS_OPERATION, '大纲设置', { icon: Settings2, order: 21, disabled: !state.outlineSettingsAvailable,
+      showLabel: true, gridLayout: { row: 2, column: 7, showLabel: true } }),
   ]
   const tabs: RibbonTab[] = [
     {
@@ -530,45 +531,46 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
     {
       id: 'data', title: '数据', order: 30, groups: [
         { id: 'organization', title: '数据整理', order: 10, items: [
-          { id: 'sheet.menu.sort', type: 'menu', title: '排序', icon: ArrowDownWideNarrow, disabled: !state.hasSheet || state.dataRangeEditable === false, gridLayout: { row: 1, column: 1 }, children: [
-            button('sheet.command.sort-ascending', '升序', { icon: ArrowUpAZ, disabled: !state.canSort, disabledReason: '请选择一个可编辑的数据区域或单元格' }),
+          { id: 'sheet.menu.sort', type: 'menu', title: '排序', icon: ArrowDownWideNarrow, order: 0, disabled: !state.hasSheet || state.dataRangeEditable === false, gridLayout: { row: 1, column: 1 }, children: [
+            button('sheet.command.sort-ascending', '升序', { icon: ArrowUpAZ, params: { extendSelection: false }, disabled: !state.canSort, disabledReason: '请选择一个可编辑的数据区域或单元格' }),
             button('sheet.command.sort-ascending-extended', '扩展选定区域升序', { commandId: 'sheet.command.sort-ascending', params: { extendSelection: true }, icon: ArrowUpAZ, disabled: !state.hasSheet || state.dataRangeEditable === false }),
-            button('sheet.command.sort-descending', '降序', { icon: ArrowDownAZ, disabled: !state.canSort, disabledReason: '请选择一个可编辑的数据区域或单元格' }),
+            button('sheet.command.sort-descending', '降序', { icon: ArrowDownAZ, params: { extendSelection: false }, disabled: !state.canSort, disabledReason: '请选择一个可编辑的数据区域或单元格' }),
             button('sheet.command.sort-descending-extended', '扩展选定区域降序', { commandId: 'sheet.command.sort-descending', params: { extendSelection: true }, icon: ArrowDownAZ, disabled: !state.hasSheet || state.dataRangeEditable === false }),
             button('sheet.operation.open-data-panel', '自定义排序', { params: 'sort', icon: ArrowDownWideNarrow, disabled: !state.hasSheet || state.dataRangeEditable === false }),
           ] },
-          { ...button('sheet.data.filter', '筛选', { commandId: 'sheet.command.toggle-auto-filter', icon: Filter, showLabel: true, activated: state.filterEnabled, disabled: !state.filterCanToggle, disabledReason: translate?.('sheet.filter.select-range', '请选择包含标题行和数据行的区域后再启用筛选'), gridLayout: { row: 2, column: 1 } }), type: 'split', children: [
-            button('sheet.menu.filter.clear', '清除筛选', { commandId: 'sheet.command.clear-filter', icon: FilterX, disabled: !state.filterHasCriteria || state.dataRangeEditable === false }),
-            button('sheet.menu.filter.reapply', '重新应用', { commandId: 'sheet.command.reapply-filter', disabled: !state.filterHasCriteria || state.dataRangeEditable === false }),
-            button('sheet.menu.filter.panel', '筛选条件', { commandId: 'sheet.operation.open-data-panel', params: 'filter', disabled: !state.filterEnabled || state.dataRangeEditable === false }),
+          { ...button('sheet.data.filter', '筛选', { commandId: 'sheet.command.toggle-auto-filter', icon: Filter, order: 1, showLabel: true, activated: state.filterEnabled, disabled: !state.filterCanToggle, disabledReason: translate?.('sheet.filter.select-range', '请选择包含标题行和数据行的区域后再启用筛选'), gridLayout: { row: 2, column: 1 } }), type: 'split', children: [
+            button('sheet.menu.filter.clear', '清除筛选', { commandId: 'sheet.command.clear-filter', icon: FilterX, disabled: !state.filterHasCriteria || (state.filterCriteriaEditable ?? state.dataRangeEditable) === false }),
+            button('sheet.menu.filter.reapply', '重新应用', { commandId: 'sheet.command.reapply-filter', disabled: !state.filterHasCriteria || (state.filterCriteriaEditable ?? state.dataRangeEditable) === false }),
+            button('sheet.menu.filter.panel', '筛选条件', { commandId: 'sheet.operation.open-data-panel', params: 'filter', disabled: !state.filterEnabled || (state.filterPanelEditable ?? state.dataRangeEditable) === false }),
           ] },
           button(SHEET_TABLE_COMMANDS.openSelector, '创建表格', { icon: TableProperties, order: 2,
             disabled: !state.hasSheet || state.tableAvailable === false || state.tableEditable === false || state.drawingFocused === true,
             gridLayout: { row: 1, column: 2 } }),
-          button('sheet.operation.open-text-to-columns', '文本分列', { icon: TableCellsSplit, showLabel: true, order: 3,
+          createSheetOutlineRibbonItem(outlineContext),
+          button('sheet.operation.open-text-to-columns', '文本分列', { icon: TableCellsSplit, showLabel: true, order: 10,
             disabled: !state.hasSheet || state.textToColumnsCanOpen !== true,
-            disabledReason: '请选择一个可读写的单列区域，并结束单元格编辑', gridLayout: { row: 2, column: 2, showLabel: true } }),
-          button('sheet.operation.open-remove-duplicates', '删除重复项', { icon: CopyMinus, showLabel: true, order: 4,
+            disabledReason: '请选择一个可读写的单列区域，并结束单元格编辑', gridLayout: { row: 1, column: 3, showLabel: true } }),
+          button('sheet.operation.open-remove-duplicates', '删除重复项', { icon: CopyMinus, showLabel: true, order: 11,
             disabled: !state.hasSheet || state.removeDuplicatesCanOpen !== true,
-            disabledReason: '请选择一个可读写的数据区域，并结束单元格编辑', gridLayout: { row: 1, column: 3, showLabel: true } }),
-          button('sheet.operation.open-goal-seek', '单变量求解', { icon: Goal, showLabel: true, order: 5,
+            disabledReason: '请选择一个可读写的数据区域，并结束单元格编辑', gridLayout: { row: 2, column: 3, showLabel: true } }),
+          button('sheet.operation.open-goal-seek', '单变量求解', { icon: Goal, showLabel: true, order: 12,
             disabled: !state.hasSheet || state.goalSeekCanOpen !== true, disabledReason: '请选择一个可读单元格，并结束编辑',
-            gridLayout: { row: 2, column: 3, showLabel: true } }),
-          button('sheet.operation.open-solver', '规划求解', { icon: Waypoints, showLabel: true, order: 6,
-            disabled: !state.hasSheet || state.solverCanOpen !== true, disabledReason: '请选择一个可读单元格，并结束编辑',
             gridLayout: { row: 1, column: 4, showLabel: true } }),
-          button('sheet.operation.open-text-import', '从文本/CSV 导入', { icon: FileInput, showLabel: true, order: 7,
-            disabled: !state.hasSheet || state.textImportCanOpen !== true, disabledReason: '请选择可读写的目标区域，并结束编辑',
+          button('sheet.operation.open-solver', '规划求解', { icon: Waypoints, showLabel: true, order: 13,
+            disabled: !state.hasSheet || state.solverCanOpen !== true, disabledReason: '请选择一个可读单元格，并结束编辑',
             gridLayout: { row: 2, column: 4, showLabel: true } }),
-          button('sheet.operation.open-xml-import', '从 XML 导入', { icon: FileCode2, showLabel: true, order: 8,
-            disabled: !state.hasSheet || state.xmlImportCanOpen !== true, disabledReason: '请选择可读工作表，并结束编辑',
+          button('sheet.operation.open-text-import', '从文本/CSV 导入', { icon: FileInput, showLabel: true, order: 14,
+            disabled: !state.hasSheet || state.textImportCanOpen !== true, disabledReason: '请选择可读写的目标区域，并结束编辑',
             gridLayout: { row: 1, column: 5, showLabel: true } }),
-          button(WORKBOOK_EXTERNAL_LINK_COMMANDS.open, '工作簿链接', { icon: Link, showLabel: true, order: 9,
-            disabled: !state.hasSheet || state.externalLinksCanOpen !== true, disabledReason: '当前权限、输入状态或打开的弹窗不允许管理链接。',
+          button('sheet.operation.open-xml-import', '从 XML 导入', { icon: FileCode2, showLabel: true, order: 15,
+            disabled: !state.hasSheet || state.xmlImportCanOpen !== true, disabledReason: '请选择可读工作表，并结束编辑',
             gridLayout: { row: 2, column: 5, showLabel: true } }),
-          ...(state.legacyQueryVisible ? [button(OPEN_SHEET_LEGACY_QUERY_OPERATION, '旧版查询表', { icon: DatabaseZap, showLabel: true, order: 11,
+          button(WORKBOOK_EXTERNAL_LINK_COMMANDS.open, '工作簿链接', { icon: Link, showLabel: true, order: 16,
+            disabled: !state.hasSheet || state.externalLinksCanOpen !== true, disabledReason: '当前权限、输入状态或打开的弹窗不允许管理链接。',
+            gridLayout: { row: 1, column: 6, showLabel: true } }),
+          ...(state.legacyQueryVisible ? [button(OPEN_SHEET_LEGACY_QUERY_OPERATION, '旧版查询表', { icon: DatabaseZap, showLabel: true, order: 17,
             disabled: !state.legacyQueryCanOpen, disabledReason: '请关闭其他数据工具并结束编辑。',
-            gridLayout: { row: 1, column: 6, showLabel: true } })] : []),
+            gridLayout: { row: 2, column: 6, showLabel: true } })] : []),
           ...outlineItems,
         ] },
         { id: 'rules', title: '规则', order: 20, items: [
@@ -576,18 +578,18 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             button('sheet.operation.open-data-validation', tr('sheet.validation.manage-rules', '管理验证规则'), { disabled: quickDisabled, activated: state.validationPanelOpen }),
             button('sheet.operation.add-data-validation', tr('sheet.validation.add', '添加规则'), { disabled: quickDisabled }),
           ] },
-          { id: newConditional, type: 'menu', title: '条件格式', icon: ChartColumnIncreasing, showLabel: true,
-            disabled: quickConditionalDisabled && quickConditionalWorksheetDisabled, order: 1, gridLayout: { row: 2, column: 1, showLabel: true }, children: [
+          { id: newConditional, type: 'menu', title: '条件格式', icon: ChartColumnIncreasing,
+            disabled: quickConditionalDisabled, order: 1, gridLayout: { row: 2, column: 1 }, children: [
               button(`${newConditional}.highlight`, '突出显示单元格规则', { commandId: newConditional, params: 'highlightCell', disabled: quickConditionalDisabled }),
               button(`${newConditional}.rank`, '排名和平均值规则', { commandId: newConditional, params: 'top10', disabled: quickConditionalDisabled }),
               button(`${newConditional}.formula`, '公式规则', { commandId: newConditional, params: 'expression', disabled: quickConditionalDisabled }),
               button(`${newConditional}.color-scale`, '色阶规则', { commandId: newConditional, params: 'colorScale', disabled: quickConditionalDisabled }),
               button(`${newConditional}.data-bar`, '数据条规则', { commandId: newConditional, params: 'dataBar', disabled: quickConditionalDisabled }),
               button(`${newConditional}.icon-set`, '图标集规则', { commandId: newConditional, params: 'iconSet', disabled: quickConditionalDisabled }),
-              button(`${newConditional}.manage`, '管理条件格式', { commandId: newConditional, disabled: quickConditionalWorksheetDisabled }),
+              button(`${newConditional}.manage`, '管理条件格式', { commandId: newConditional, disabled: quickConditionalDisabled }),
               button(`${newConditional}.create`, newConditionalLabel, { commandId: newConditional, params: 'create', disabled: quickConditionalDisabled }),
               button(`${newConditional}.clear-range`, clearConditionalLabel, { commandId: clearConditional, params: {}, disabled: quickConditionalDisabled || !state.quickConditional?.canClearRange }),
-              button(`${newConditional}.clear-worksheet`, '清除工作表的规则', { commandId: QUICK_CONDITIONAL_FORMAT_COMMANDS.clearWorksheet, params: {}, disabled: quickConditionalWorksheetDisabled || !state.quickConditional?.canClearWorksheet }),
+              button(`${newConditional}.clear-worksheet`, '清除工作表的规则', { commandId: QUICK_CONDITIONAL_FORMAT_COMMANDS.clearWorksheet, params: {}, disabled: quickConditionalDisabled || quickConditionalWorksheetDisabled || !state.quickConditional?.canClearWorksheet }),
             ] },
         ] },
         { id: 'pivot', title: '分析', order: 30, items: [

@@ -11,6 +11,7 @@ use crate::store;
 
 const MAX_PAGES: usize = 4_000;
 const MAX_IMAGES: usize = 10_000;
+const MAX_PAGE_CONTENT_OBJECTS: usize = 512;
 const ANNOTATION_COLLECTIONS: [&str; 2] = ["annotations", "removedAnnotations"];
 
 pub(crate) fn annotation_path(path: &[Segment]) -> bool {
@@ -133,6 +134,19 @@ fn array(value: &Value) -> Result<&[Value]> {
         .ok_or_else(|| ApiError::invalid("A PDF snapshot requires its page and image arrays."))
 }
 
+fn is_native_pdf_image_asset(asset: &str) -> bool {
+    let Some((object, generation)) = asset
+        .strip_prefix("native-image-")
+        .and_then(|value| value.split_once('g'))
+    else {
+        return false;
+    };
+    object.bytes().all(|byte| byte.is_ascii_digit())
+        && generation.bytes().all(|byte| byte.is_ascii_digit())
+        && object.parse::<u32>().is_ok_and(|value| value > 0)
+        && generation.parse::<u16>().is_ok()
+}
+
 pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
     let root = model
         .as_object()
@@ -197,8 +211,10 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                         | "annotations"
                         | "removedAnnotations"
                         | "textEdits"
+                        | "textEditsBeforeObjects"
                         | "formValues"
                         | "contentObjects"
+                        | "sourceContentObjectIds"
                 )
             })
         }) || !page_ids.insert(identity(&page["id"])?)
@@ -225,6 +241,49 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 ));
             }
             source_index(index)?;
+        }
+        let mut source_objects = BTreeSet::new();
+        if let Some(ids) = page.get("sourceContentObjectIds") {
+            let ids = array(ids)?;
+            if ids.len() > MAX_PAGE_CONTENT_OBJECTS || original.is_null() && !ids.is_empty() {
+                return Err(ApiError::invalid("Invalid PDF source content identities."));
+            }
+            for id in ids {
+                if !source_objects.insert(identity(id)?) {
+                    return Err(ApiError::invalid("Duplicate PDF source content identity."));
+                }
+            }
+        }
+        if let Some(before) = page.get("textEditsBeforeObjects")
+            && (original.is_null()
+                || page.get("sourceContentObjectIds").is_none()
+                || !before.as_u64().is_some_and(|count| {
+                    count > 0
+                        && page["textEdits"]
+                            .as_array()
+                            .is_some_and(|edits| count <= edits.len() as u64)
+                }))
+        {
+            return Err(ApiError::invalid("Invalid PDF source text edit prefix."));
+        }
+        if let Some(edits) = page["textEdits"].as_array() {
+            let before = page["textEditsBeforeObjects"].as_u64().unwrap_or_else(|| {
+                if page.get("sourceContentObjectIds").is_none() {
+                    edits.len() as u64
+                } else {
+                    0
+                }
+            });
+            if edits.iter().enumerate().any(|(index, edit)| {
+                edit.get("unmanagedSourceOnly").is_some_and(|scope| {
+                    scope.as_bool() != Some(true)
+                        || (index as u64) < before
+                        || original.is_null()
+                        || edit.get("occurrence").is_some()
+                })
+            }) {
+                return Err(ApiError::invalid("Invalid PDF source text edit scope."));
+            }
         }
         for key in [
             "links",
@@ -282,12 +341,16 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 }
                 if key == "contentObjects" && object["kind"] == "image" {
                     let asset = identity(&object["image"]["assetId"])?;
-                    if !asset_ids.contains(asset) {
+                    if asset_ids.contains(asset) {
+                        used_assets.insert(asset);
+                    } else if !source_objects.contains(id)
+                        || !id.starts_with("native-image-")
+                        || !is_native_pdf_image_asset(asset)
+                    {
                         return Err(ApiError::invalid(
                             "A PDF image object has no retained media.",
                         ));
                     }
-                    used_assets.insert(asset);
                 }
             }
         }
@@ -334,4 +397,50 @@ pub(crate) fn validate_bindings(connection: &Connection, unit: &str, model: &Val
         check(&asset["reference"], image_mime(&asset["format"])?)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::validate;
+
+    #[test]
+    fn source_backed_images_and_raw_prefix_share_the_canonical_pdf_snapshot() {
+        let source_id = "native-image-s8g0r0-8";
+        let model = json!({
+            "id":"pdf-native", "kind":"pdf", "version":1, "name":"Native PDF",
+            "source":{"unitId":"pdf-native", "mediaId":"pdf-source", "sha256":"a".repeat(64), "size":512},
+            "imageAssets":[],
+            "pages":[{"id":"page-1", "sourceIndex":0, "width":360, "height":540, "rotation":0,
+                "sourceContentObjectIds":[source_id],
+                "contentObjects":[{"id":source_id,"kind":"image","image":{"assetId":"native-image-6g0"}}],
+                "textEdits":[
+                    {"query":"before","replacement":"after","matchCase":true,"wholeWord":false,"expectedCount":1},
+                    {"query":"raw","replacement":"updated","matchCase":true,"wholeWord":false,"expectedCount":1,"unmanagedSourceOnly":true}
+                ],
+                "textEditsBeforeObjects":1
+            }],
+        });
+        validate(&model, "pdf-native")
+            .expect("an imported image reuses this unit's native PDF media");
+        let mut invalid = model.clone();
+        invalid["pages"][0]["textEditsBeforeObjects"] = json!(2);
+        assert!(
+            validate(&invalid, "pdf-native").is_err(),
+            "a raw edit scoped to unmanaged operations must follow the object plan"
+        );
+        let mut invalid = model.clone();
+        invalid["pages"][0]["sourceContentObjectIds"] = json!([source_id, source_id]);
+        assert!(
+            validate(&invalid, "pdf-native").is_err(),
+            "source operations cannot be declared twice"
+        );
+        let mut invalid = model;
+        invalid["pages"][0]["contentObjects"][0]["image"]["assetId"] = json!("unbound");
+        assert!(
+            validate(&invalid, "pdf-native").is_err(),
+            "unowned uploaded image references still fail"
+        );
+    }
 }

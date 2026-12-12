@@ -3,7 +3,10 @@ import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { Disposable } from '../../api/events.ts'
 import type { CellRange } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { SHEET_TABLE_COMMANDS, type SheetTableSelectorRequest } from '../../features/sheet-tables/sheet-table-create.ts'
+import { SHEET_TABLE_COMMANDS, sheetTableCreationRange, type SheetTableSelectorRequest } from '../../features/sheet-tables/sheet-table-create.ts'
+import { formatValidationRange } from '../../features/sheet-validation/validation-panel-state.ts'
+import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
+import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 
 interface SheetTableWorkbenchState {
   studio?: OfficeStudio; unitId?: string; sheetId: string; active: boolean; blocked: boolean; userId: string
@@ -18,9 +21,10 @@ interface SheetTableWorkbenchOptions {
 interface SheetTableDialogOwner { studio: OfficeStudio; request: SheetTableSelectorRequest; generation: number; model: object }
 
 export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
-  const open = ref(false), error = ref(''), pending = shallowRef<SheetTableDialogOwner>()
+  const open = ref(false), error = ref(''), draft = ref(''), picking = ref(false), pending = shallowRef<SheetTableDialogOwner>()
   const request = computed(() => pending.value?.request)
   let sequence = 0, stopped = false, subscription: Disposable | undefined, closeOwner: SheetTableDialogOwner | undefined
+  let closeFocus: Element | null | undefined
   function current(owner: SheetTableDialogOwner, revision = owner.request.expectedRevision): boolean {
     const state = options.state(), { studio, request } = owner
     return !stopped && state.active && state.studio === studio && state.unitId === request.unitId && state.sheetId === request.sheetId
@@ -37,21 +41,31 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
     if (!model) return
     const owner = { studio, request: cloneModel(value), generation: sequence, model }
     if (!current(owner)) return
-    error.value = ''; pending.value = owner; closeOwner = undefined; open.value = true
+    error.value = ''; draft.value = formatValidationRange(value.range); picking.value = false
+    pending.value = owner; closeOwner = undefined; closeFocus = undefined; open.value = true
   }
   function cancel(): void {
-    closeOwner = pending.value; open.value = false; pending.value = undefined; error.value = ''
+    closeOwner = pending.value
+    closeFocus = typeof document === 'undefined' ? undefined : document.activeElement
+    open.value = false; picking.value = false; pending.value = undefined; error.value = ''
   }
   function afterClose(): void {
-    const owner = closeOwner; closeOwner = undefined
+    const owner = closeOwner, origin = closeFocus; closeOwner = undefined; closeFocus = undefined
     if (!owner) return
-    void nextTick(() => { if (!open.value && !pending.value && current(owner) && options.canRestoreFocus()) options.focus() })
+    const dialog = origin?.closest('[role="dialog"]')
+    void nextTick(() => {
+      const document = origin?.ownerDocument, focused = document?.activeElement
+      if (focused && focused !== origin && focused !== document?.body && focused !== document?.documentElement && !dialog?.contains(focused)) return
+      if (!open.value && !pending.value && current(owner) && options.canRestoreFocus()) options.focus()
+    })
   }
   function confirm(range: string): boolean {
     const owner = pending.value
     if (!owner || !open.value || options.state().blocked) return false
     try {
       if (!current(owner) || owner.studio.getWorkbookModel(owner.request.unitId) !== owner.model) throw new Error('表格目标已更改，请关闭后重新选择范围。')
+      const validation = readDraftRange(owner, range.trim()).message
+      if (validation) { error.value = validation; return false }
       const { requestId: _requestId, ...command } = owner.request
       const changed = owner.studio.executeCommandSync(SHEET_TABLE_COMMANDS.add, { ...command, range, host: 'workbench' })
       if (!changed) return false
@@ -69,7 +83,8 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
         return true
       }
       closeOwner = completed
-      open.value = false; pending.value = undefined; error.value = ''
+      closeFocus = typeof document === 'undefined' ? undefined : document.activeElement
+      open.value = false; picking.value = false; pending.value = undefined; error.value = ''
       return true
     } catch (cause) { if (pending.value === owner) error.value = cause instanceof Error ? cause.message : '无法创建表格。'; return false }
   }
@@ -79,11 +94,48 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
     return studio.executeCommandSync(SHEET_TABLE_COMMANDS.openSelector, { unitId: state.unitId, sheetId: state.sheetId,
       ranges: cloneModel([...state.ranges]), host: 'workbench' })
   }
-  const canSubmit = computed(() => Boolean(pending.value && !options.state().blocked && current(pending.value)))
+  const canSubmit = computed(() => {
+    const owner = pending.value
+    return !!(owner && !options.state().blocked && current(owner)
+      && !owner.studio.getCommandDisabledReasons(SHEET_TABLE_COMMANDS.add, owner.request.unitId).length)
+  })
+  function readDraftRange(owner: SheetTableDialogOwner, text: string): { range?: CellRange; message: string } {
+    const workbook = owner.studio.getWorkbookModel(owner.request.unitId)
+    const sheet = workbook?.sheets.find(item => item.id === owner.request.sheetId)
+    if (!sheet || !workbook) return { message: '表格目标已关闭。' }
+    try {
+      const range = sheetTableCreationRange(sheet, text)
+      const intersects = (candidate: CellRange) => range.startRow <= candidate.endRow && range.endRow >= candidate.startRow
+        && range.startCol <= candidate.endCol && range.endCol >= candidate.startCol
+      const message = sheet.mergedRanges.some(intersects) ? '表格范围不能覆盖合并单元格。'
+        : workbook.tables?.some(table => table.sheetId === sheet.id && intersects(table.range)) ? '表格范围不能与现有表格重叠。'
+          : range.startRow === range.endRow ? '表格范围至少需要两行。' : ''
+      return { range, message }
+    } catch (cause) { return { message: cause instanceof Error ? cause.message : '表格范围无效。' } }
+  }
+  const draftRange = computed(() => pending.value && draft.value.trim() ? readDraftRange(pending.value, draft.value.trim()) : undefined)
+  const validation = computed(() => draftRange.value?.message ?? '')
+  function updateDraft(value: string): void { if (open.value && canSubmit.value) { draft.value = value; error.value = '' } }
+  function beginPick(): void { if (open.value && canSubmit.value) picking.value = true }
+  function stopPick(): void { picking.value = false }
+  function targetOwner(owner: SheetTableDialogOwner): string { return `sheet-table-range:${owner.request.requestId}` }
+  const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
+    const owner = pending.value, range = draftRange.value?.range
+    if (!owner || !open.value || !picking.value || !canSubmit.value) return undefined
+    return { owner: targetOwner(owner), guides: range ? [{ source: 0, range: {
+      startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol,
+    } }] : [], replacing: 0, canSelect: () => pending.value === owner && open.value && picking.value && canSubmit.value }
+  })
+  function pickRange(id: string, range: GridRange): void {
+    const owner = pending.value
+    if (!owner || !open.value || !picking.value || !canSubmit.value || id !== targetOwner(owner)) return
+    updateDraft(formatValidationRange({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }))
+  }
   watch(() => options.state().studio, studio => { subscription?.dispose(); subscription = studio?.events.addEvent('SheetTableSelectorRequested', requested) }, { immediate: true, flush: 'sync' })
   watch(() => { const state = options.state(); return [state.studio, state.unitId, state.sheetId, state.active, state.userId] as const }, (state, previous) => {
     if (previous && state.some((value, index) => value !== previous[index])) { sequence++; cancel(); closeOwner = undefined }
   }, { flush: 'sync' })
   onScopeDispose(() => { stopped = true; sequence++; subscription?.dispose(); cancel(); closeOwner = undefined })
-  return { open, request, error, canSubmit, openSelector, confirm, cancel, afterClose }
+  return { open, request, error, draft, validation, picking, rangeCanvas, canSubmit, beginPick, stopPick, pickRange,
+    updateDraft, openSelector, confirm, cancel, afterClose }
 }

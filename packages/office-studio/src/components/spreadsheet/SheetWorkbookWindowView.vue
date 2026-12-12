@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { Alert, Button, Modal, Tabs, theme } from 'antdv-next'
 import { Save } from 'lucide-vue-next'
-import { computed, defineAsyncComponent, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio'
-import { FOffice } from '../../api/facade'
+import { SHEET_ACTIVATION_COMMAND_IDS } from '../../api/sheet-activation-commands'
 import { WORKBOOK_WINDOW_COMMANDS } from '../../api/workbook-native-protection-commands'
 import type { NativeWindowSheetView } from '../../domain/workbook-views'
 import { CHART_SHEET_METADATA_KEY, readChartSheet } from '../../features/charts/chart-sheet-model'
@@ -26,13 +26,15 @@ const studio = owner.createWorkbenchContext(unitId, {
 })
 const workbook = computed(() => studio.getWorkbookModel(unitId))
 const view = computed(() => workbook.value && toExcelWorkbookView(workbook.value))
+const open = ref(true), error = ref('')
+const editor = ref<{ save(): Promise<void>; activateSheet(sheetId: string): boolean }>()
+const tabSwitchDisabled = computed(() => !open.value || !editor.value || studio.isDisposed
+  || SHEET_ACTIVATION_COMMAND_IDS.some(id => studio.getCommandDisabledReasons(id, unitId).length > 0))
 const tabs = computed(() => workbook.value?.sheets.filter(sheet => {
   if (sheet.visible === false) return false
   try { studio.assertCanViewWorksheet(unitId, sheet.id); return true }
   catch { return false }
-}).map(sheet => ({ key: sheet.id, label: sheet.name })) ?? [])
-const open = ref(true), error = ref('')
-const editor = ref<{ save(): Promise<void> }>()
+}).map(sheet => ({ key: sheet.id, label: sheet.name, disabled: tabSwitchDisabled.value })) ?? [])
 const canSaveView = computed(() => !studio.isReadOnly && !!workbook.value && workbook.value.nativeProtection?.flags.windows !== true)
 const width = computed(() => Math.max(360, Math.min(1600, (source.value?.windowWidth || 21000) / 15)))
 const height = computed(() => `min(78vh, ${Math.max(280, (source.value?.windowHeight || 12900) / 15)}px)`)
@@ -77,7 +79,11 @@ function restoreSheetView(sheetId: string): void {
   visited.set(sheetId, captureSheetView(sheetId))
 }
 
-if (workbook.value?.activeSheetId) restoreSheetView(workbook.value.activeSheetId)
+watch(() => workbook.value?.activeSheetId, sheetId => {
+  if (!sheetId || !open.value || studio.isDisposed) return
+  try { restoreSheetView(sheetId) }
+  catch (reason) { error.value = reason instanceof Error ? reason.message : '恢复工作表视图失败。' }
+}, { immediate: true })
 
 function keydown(event: KeyboardEvent): void {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || event.defaultPrevented || event.key.toLowerCase() !== 's') return
@@ -86,8 +92,9 @@ function keydown(event: KeyboardEvent): void {
 }
 
 function selectSheet(key: string | number): void {
-  if (typeof key !== 'string') return
-  try { FOffice.newAPI(studio).getWorkbook(unitId)?.setActiveSheet(key); restoreSheetView(key) }
+  if (typeof key !== 'string' || tabSwitchDisabled.value) return
+  error.value = ''
+  try { editor.value?.activateSheet(key) }
   catch (reason) { error.value = reason instanceof Error ? reason.message : '切换工作表失败。' }
 }
 

@@ -476,6 +476,83 @@ test('recent paste choices replace formatting in the same Canvas undo entry', as
   expect((await snapshot(page)).fontFamilies).not.toContain('Georgia')
 })
 
+test('Escape from the open paste menu dismisses it and returns keyboard input without changing history', async ({ page }) => {
+  const bridge = page.getByLabel('文档文字输入'), options = page.getByRole('button', { name: '粘贴选项', exact: true })
+  const undoDepth = () => evaluateWorkbench(page, ({ officeAPI, studio }) => studio.editor.history.units[officeAPI.getActiveDocument()!.id]?.undo.length ?? 0)
+  await bridge.focus()
+  await bridge.evaluate(element => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', 'paste focus')
+    clipboardData.setData('text/html', '<p><b>paste focus</b></p>')
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  await expect(options).toBeVisible()
+  const pasted = await snapshot(page), depth = await undoDepth()
+  await options.press('Enter')
+  const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: '仅保留文本' }) })
+  await expect(menu).toBeVisible()
+  await menu.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(options).toBeHidden()
+  await expect(bridge).toBeFocused()
+  expect(await snapshot(page)).toEqual(pasted)
+  expect(await undoDepth()).toBe(depth)
+})
+
+test('text-first paste can switch to a retained binary source without adding another undo entry', async ({ page }) => {
+  const bridge = page.getByLabel('文档文字输入'), options = page.getByRole('button', { name: '粘贴选项', exact: true })
+  const undoDepth = () => evaluateWorkbench(page, ({ officeAPI, studio }) => studio.editor.history.units[officeAPI.getActiveDocument()!.id]?.undo.length ?? 0)
+  const before = await snapshot(page), depth = await undoDepth()
+  await bridge.focus()
+  await bridge.evaluate(async element => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 4; canvas.height = 3
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#2477ca'; context.fillRect(0, 0, 4, 3)
+    const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('render fixture')), 'image/png'))
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', 'picture alternative')
+    clipboardData.setData('text/html', '<meta charset="utf-8">')
+    clipboardData.items.add(new File([png], 'picture.png', { type: 'image/png' }))
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  await expect.poll(async () => (await snapshot(page)).text).toBe('picture alternative')
+  expect((await snapshot(page)).hasPng).toBe(false)
+  await expect(options).toBeVisible()
+  await options.click()
+  await page.getByRole('menuitem', { name: '保留源格式', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).hasPng).toBe(true)
+  await expect(bridge).toBeFocused()
+  expect(await undoDepth()).toBe(depth + 1)
+  await bridge.press('Control+Z')
+  await expect.poll(() => snapshot(page)).toEqual(before)
+  await bridge.press('Control+Shift+Z')
+  await expect.poll(async () => (await snapshot(page)).hasPng).toBe(true)
+})
+
+test('authored paragraph tab positions save as editable native DOCX stops', async ({ page }) => {
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const document = officeAPI.getActiveDocument()!, paragraph = document.getParagraphs()[0]
+    const text = 'Tabs\t1\t2'
+    if (!paragraph?.setText(text) || !paragraph.setStyle({ tabStops: [
+      { offset: 96, alignment: 3, leader: 2 }, { offset: 170, alignment: 2, leader: 4 },
+    ] })) throw new Error('The document paragraph was not editable')
+    const file = await officeAPI.exportDocByUnitIdAsync(document.id)
+    const id = file && await officeAPI.importDocToUnitIdAsync(file)
+    const reopened = id && officeAPI.getDocument(id)
+    if (!reopened) throw new Error('The authored document could not reopen from DOCX')
+    const block = reopened.getModel().blocks.find(item => item.runs.map(run => run.text).join('') === text)
+    if (!block) throw new Error('The reopened document lost its inline tabs')
+    const source = block.metadata.source as { details?: { officeParagraphTabs?: { stops?: unknown[] } } } | undefined
+    return source?.details?.officeParagraphTabs?.stops
+  })
+  expect(result).toEqual(expect.arrayContaining([
+    { positionTwips: 1440, alignment: 'end', leader: 'dot' },
+    { positionTwips: 2550, alignment: 'center', leader: 'underscore' },
+  ]))
+})
+
 test('a rejected change of paste mode dismisses the choice and preserves the original undo entry', async ({ page }) => {
   const bridge = page.getByLabel('文档文字输入'), options = page.getByRole('button', { name: '粘贴选项', exact: true })
   await bridge.focus()
@@ -660,8 +737,10 @@ test('document context menus group paragraph and table actions and preserve tabl
   if (!tablePoint) throw new Error('Inserted table cell is not present in the document layout')
   await page.mouse.click(tablePoint.x, tablePoint.y, { button: 'right' })
   await expect(menu).toBeVisible()
-  await expect(menu.getByRole('separator')).toHaveCount(3)
-  await expect(menu.getByRole('menuitem')).toContainText(['复制', '段落设置', '在上方插入行', '删除表格'])
+  await expect(menu.getByRole('menuitem')).toContainText(['复制', '清除文本内容', '插入', '删除'])
+  await expect(menu.getByRole('menuitem', { name: '段落设置', exact: true })).toHaveCount(0)
+  await menu.getByRole('menuitem', { name: '插入', exact: true }).hover()
+  await expect(menu.getByRole('menuitem', { name: '在上方插入行', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(menu).toBeHidden()
   await page.getByLabel('文档文字输入').press('Control+Z')

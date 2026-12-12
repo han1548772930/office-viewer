@@ -79,6 +79,60 @@ const reopen = (page: Page) => evaluateWorkbench(page, async ({ officeAPI }) => 
 
 const occurrences = (value: string, query: string) => value.split(query).length - 1
 
+test('ordinal replacement updates the editable native target with one undo and retains the other showing operation', async ({ page }) => {
+  const { errors } = await importFixture(page)
+  const before = await model(page, 0)
+  const original = before.objects.find(object => object.text === 'Native TJ page 1')!
+  const count = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return pdf.replaceText('Native', '修订', { occurrence: 1, matchCase: true, pageIds: [pdf.getPages()[0]!.id] })
+  })
+  expect(count).toBe(1)
+  const edited = await model(page, 0)
+  expect(edited.revision).toBe(before.revision + 1)
+  expect(edited.objects.find(object => object.id === original.id)?.text).toBe('修订 TJ page 1')
+  expect(edited.objects.filter(object => object.id !== original.id)).toEqual(before.objects.filter(object => object.id !== original.id))
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())
+  expect((await model(page, 0)).objects).toEqual(before.objects)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())
+  const saved = await reopen(page)
+  expect(saved[0]!.objects.some(object => object.text === '修订 TJ page 1')).toBe(true)
+  expect(saved[0]!.objects.some(object => object.text === 'Native Tj page 1')).toBe(true)
+  expect(saved[1]!.objects.some(object => object.text === 'Native TJ page 2')).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('a legacy raw PDF replacement restores its current editable text and survives an object edit and native reopen', async ({ page }) => {
+  const { errors } = await importFixture(page)
+  const output = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const original = officeAPI.getActivePdf()!, snapshot = original.save()
+    const legacy = await officeAPI.restorePdf({ ...snapshot, id: 'pdf-legacy-replacement', pages: snapshot.pages.map((page, index) => index ? page
+      : { ...page, textEdits: [{ query: 'Native Tj', replacement: 'Prior raw', matchCase: true, wholeWord: false, expectedCount: 1 }] }) }, { makeCurrent: false })
+    try {
+      const first = legacy.getPageByIndex(0)!
+      const id = original.getPageByIndex(0)!.getContentObjects().find(object => object.text === 'Native Tj page 1')!.id
+      const text = () => first.getContentObjects().find(object => object.id === id)?.text
+      const prior = text()
+      const changed = first.updateContentObject(id, { text: 'Author text page 1' })
+      const edited = text(), prefix = legacy.save().pages[0]!.textEditsBeforeObjects
+      const undo = legacy.undo(), undone = text()
+      const redo = legacy.redo()
+      const saved = await officeAPI.openPdf(await legacy.exportPdf(), { makeCurrent: false })
+      try {
+        const texts = saved.getPageByIndex(0)!.getContentObjects().filter(object => object.kind === 'text').map(object => object.text)
+        return { prior, changed, edited, undo, undone, redo, prefix, texts }
+      } finally { officeAPI.closePdf(saved.getId()) }
+    } finally { officeAPI.closePdf(legacy.getId()) }
+  })
+  expect(output).toMatchObject({ prior: 'Prior raw page 1', changed: true, edited: 'Author text page 1', undo: true,
+    undone: 'Prior raw page 1', redo: true, prefix: 1 })
+  expect(output.texts).toContain('Author text page 1')
+  expect(output.texts).toContain('Native TJ page 1')
+  expect(output.texts).not.toContain('Prior raw page 1')
+  expect(output.texts).not.toContain('Native Tj page 1')
+  expect(errors).toEqual([])
+})
+
 for (const pageIndex of [0, 1]) {
   for (const operator of ['Tj', 'TJ']) {
     test(`ordinary PDF ${operator} text is editable by default, with one history and native reopen: page ${pageIndex + 1}`, async ({ page }) => {

@@ -348,6 +348,112 @@ test('function range selection rejects a changed owner revision and cannot inser
   await expect(page.getByRole('dialog', { name: '插入函数', exact: true }).getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
 })
 
+test('accepted worksheet tab navigation returns focus to the canvas without entering content history', async ({ page }) => {
+  const ownerName = await addReferencePeer(page), before = await capture(page)
+  const footer = page.getByTestId('sheet-footer'), canvas = page.getByRole('grid', { name: '工作表画布', exact: true })
+  const owner = footer.getByRole('tab', { name: ownerName, exact: true })
+  const peer = footer.getByRole('tab', { name: "Peer's data", exact: true })
+  await owner.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(owner).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(peer).toHaveAttribute('aria-selected', 'true')
+  await expect(canvas).toBeFocused()
+  const peerView = structuredClone(before)
+  peerView.model.activeSheetId = peerView.model.sheets.find(sheet => sheet.name === "Peer's data")!.id
+  expect(await capture(page)).toEqual(peerView)
+  await owner.click()
+  await expect(owner).toHaveAttribute('aria-selected', 'true')
+  await expect(canvas).toBeFocused()
+  expect(await capture(page)).toEqual(before)
+})
+
+test('tab navigation keeps focus moved by an accepted selection observer', async ({ page }) => {
+  const ownerName = await addReferencePeer(page), footer = page.getByTestId('sheet-footer')
+  const owner = footer.getByRole('tab', { name: ownerName, exact: true })
+  const peer = footer.getByRole('tab', { name: "Peer's data", exact: true })
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const target = studio.getWorkbookModel(studio.activeWorkbookId)?.sheets.find(sheet => sheet.name === "Peer's data")?.id
+    const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="公式编辑"]')!
+    const listener = studio.events.addEvent('SelectionsChanged', event => {
+      if (event.sheetId !== target) return
+      listener.dispose()
+      input.focus()
+    })
+  })
+  await owner.press('ArrowRight')
+  await expect(peer).toHaveAttribute('aria-selected', 'true')
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toBeFocused()
+})
+
+test('keyboard activation rechecks the workbook after a candidate tab focus listener edits it', async ({ page }) => {
+  const ownerName = await addReferencePeer(page), before = await capture(page), footer = page.getByTestId('sheet-footer')
+  const owner = footer.getByRole('tab', { name: ownerName, exact: true })
+  const peer = footer.getByRole('tab', { name: "Peer's data", exact: true })
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    document.querySelector('[role="tab"][aria-label="Peer\'s data"]')!.addEventListener('focus', () => {
+      sheet.getRange('D5').setValue('Newer edit')
+    }, { once: true })
+  })
+  await owner.press('ArrowRight')
+  await expect(owner).toHaveAttribute('aria-selected', 'true')
+  await expect(peer).toHaveAttribute('aria-selected', 'false')
+  const after = await capture(page)
+  expect(after.model.activeSheetId).toBe(before.model.activeSheetId)
+  expect(after.model.sheets.find(sheet => sheet.id === after.model.activeSheetId)?.cells['4:3']?.value).toBe('Newer edit')
+  expect(after.undo).toBe(before.undo + 1)
+})
+
+test('secondary window sheet tabs commit the current draft and restore its own native selection without moving the main tab', async ({ page }) => {
+  const ownerName = await addReferencePeer(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, first = book.getActiveSheet()!.getSheetId(), peer = book.getSheetByName("Peer's data")!.getSheetId()
+    book.setNativeWorkbookWindows([{ activeSheetId: first }, { activeSheetId: first, visibility: 'visible', sheetViews: [
+      { sheetId: first, activeCell: 'A1', ranges: ['A1'] }, { sheetId: peer, activeCell: 'C5', ranges: ['C5'], zoomPercent: 140 },
+    ] }])
+  })
+  const ribbon = page.getByTestId('workbench-ribbon'), entry = ribbon.getByRole('button', { name: '工作簿窗口', exact: true })
+  if (!await entry.isVisible()) await ribbon.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('button', { name: '工作簿窗口', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '工作簿窗口', exact: true })
+  await settings.getByRole('combobox', { name: '选择工作簿窗口', exact: true }).click()
+  await page.getByRole('option', { name: '窗口 2', exact: true }).click()
+  await settings.getByRole('button', { name: '打开次窗口', exact: true }).click()
+
+  const window = page.locator('[data-sheet-workbook-window]'), tabs = window.locator('.sheet-workbook-window-tabs')
+  const first = tabs.getByRole('tab', { name: ownerName, exact: true }), peer = tabs.getByRole('tab', { name: "Peer's data", exact: true })
+  const address = window.getByRole('textbox', { name: '名称框', exact: true })
+  const before = await capture(page)
+  await expect(first).toHaveAttribute('aria-selected', 'true')
+  await expect(peer).toBeEnabled()
+  await expect(address).toHaveValue('A1')
+  await window.getByRole('grid', { name: '工作表画布', exact: true }).press('F2')
+  const input = window.locator('.canvas-cell-input input')
+  await input.fill('Secondary window draft')
+  await input.dispatchEvent('compositionstart', { data: '' })
+  await peer.dispatchEvent('click')
+  await expect(first).toHaveAttribute('aria-selected', 'true')
+  await expect(input).toHaveValue('Secondary window draft')
+  expect(await capture(page)).toEqual(before)
+  await input.dispatchEvent('compositionend', { data: 'Secondary window draft' })
+  await peer.click()
+  await expect(peer).toHaveAttribute('aria-selected', 'true')
+  await expect(address).toHaveValue('C5')
+  await expect(window.getByTestId('sheet-footer').getByRole('slider', { name: '工作表缩放' })).toHaveAttribute('aria-valuenow', '140')
+  const after = await capture(page)
+  expect(after.model.activeSheetId).toBe(before.model.activeSheetId)
+  expect(after.model.sheets.find(sheet => sheet.id === after.model.activeSheetId)?.cells['0:0']?.value).toBe('Secondary window draft')
+  expect(after.undo).toBe(before.undo + 1)
+})
+
 for (const command of ['sheet.command.set-worksheet-activate', 'sheet.operation.set-worksheet-active', 'sheet.operation.set-active-sheet']) {
   test(`the ${command} lock disables footer tabs, keyboard activation and all-sheet menu entries`, async ({ page }) => {
     const ownerName = await addReferencePeer(page), before = await capture(page), footer = page.getByTestId('sheet-footer')
@@ -870,6 +976,34 @@ test('the public all-sheet UI lists ordinary hidden pages and keeps veryHidden p
   })).toEqual({ state: 2, content: 'Private content' })
   expect(await invokeTabUi(page, 'ui-sheet.command.show-menu-list')).toBe(true)
   await expect(page.getByRole('menuitem', { name: /Very hidden/ })).toHaveCount(0)
+})
+
+test('opening the worksheet list is cancelable and its visible tab choice uses the delayed activation command', async ({ page }) => {
+  await addReferencePeer(page)
+  const before = await capture(page), footer = page.getByTestId('sheet-footer')
+  const list = footer.getByRole('button', { name: '所有工作表', exact: true })
+  const peer = page.getByRole('menuitem', { name: "Peer's data", exact: true })
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const log: string[] = [], ids = ['ui-sheet.command.show-menu-list', 'sheet.command.set-worksheet-activate', 'sheet.operation.set-worksheet-active']
+    const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === ids[0]) event.cancel = true })
+    studio.events.addEvent('BeforeCommandExecute', event => { if (ids.includes(event.id)) log.push(event.id) })
+    Object.assign(window, { sheetListCommands: log, allowSheetList: () => { cancel.dispose(); log.length = 0 } })
+  })
+  await list.click()
+  await expect(peer).toBeHidden()
+  expect(await capture(page)).toEqual(before)
+  await page.evaluate(() => (window as Window & { allowSheetList(): void }).allowSheetList())
+  await list.click(); await expect(peer).toBeVisible(); await peer.click()
+  await expect(footer.getByRole('tab', { name: "Peer's data", exact: true })).toHaveAttribute('aria-selected', 'true')
+  expect(await page.evaluate(() => (window as Window & { sheetListCommands: string[] }).sheetListCommands)).toEqual([
+    'ui-sheet.command.show-menu-list', 'sheet.command.set-worksheet-activate', 'sheet.operation.set-worksheet-active',
+  ])
+  const after = await capture(page)
+  expect(after.undo).toBe(before.undo)
+  expect(after.revision).toBe(before.revision)
+  expect(after.model.sheets).toEqual(before.model.sheets)
 })
 
 test('footer menu configuration and plugin unload share real commands and current content history', async ({ page }) => {

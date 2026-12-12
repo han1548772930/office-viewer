@@ -125,13 +125,7 @@ pub(crate) fn render_pdf_page_with_images(
         return Err(PdfError::Invalid("Invalid PDF page rotation"));
     }
     let mut source_index = page.source_index;
-    if !page.text_edits.is_empty()
-        || page.content_objects.is_some()
-        || include_annotations
-            && (!page.annotations.is_empty()
-                || !page.remove_annotation_ordinals.is_empty()
-                || !page.form_values.is_empty())
-    {
+    if needs_page_appearance(page, include_annotations) {
         // Render the same appearance streams the writer will publish.
         // A temporary single-page native document also handles new blank pages.
         let updated = page_tree::write_pdf_with_images(
@@ -170,6 +164,15 @@ pub(crate) fn render_pdf_page_with_images(
         available,
         output_bytes,
     )
+}
+
+pub(crate) fn needs_page_appearance(page: &PdfPageSpec, include_annotations: bool) -> bool {
+    !page.text_edits.is_empty()
+        || page.content_objects.is_some()
+        || include_annotations
+            && (!page.annotations.is_empty()
+                || !page.remove_annotation_ordinals.is_empty()
+                || !page.form_values.is_empty())
 }
 
 fn pixel_budget(available_working_bytes: usize, output_bytes: usize) -> Result<usize, PdfError> {

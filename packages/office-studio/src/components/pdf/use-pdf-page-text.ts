@@ -44,9 +44,12 @@ export function usePdfPageText(options: {
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.page, options.revision, allowed,
     () => options.visiblePages?.()], () => {
     const pdf = options.pdf(), studio = options.studio(), page = options.page(), revision = options.revision.value
-    const candidates = allowed() && page ? [page, ...(options.visiblePages?.() ?? [])] : []
+    const candidates = allowed() && page ? [page, ...(options.visiblePages?.() ?? []).filter(candidate => candidate.id !== page.id)] : []
     const pages = new Map(candidates.map(page => [page.id, page]))
     for (const [id, owner] of layers) {
+      // A completed text layer belongs to the immutable page. A task still
+      // awaiting the Worker must be restarted under the new document revision.
+      if (pages.get(id) === owner.page && owner.loaded) owner.revision = revision
       if (pages.get(id) !== owner.page || !valid(owner)) { owner.controller.abort(); layers.delete(id) }
     }
     for (const [id, candidate] of pages) {

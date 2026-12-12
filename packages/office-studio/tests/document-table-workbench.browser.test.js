@@ -35,6 +35,7 @@ const history = () => page.evaluate(() => window.documentTableFixture.history())
 const selected = range => page.evaluate(range => window.documentTableFixture.select(range), range)
 async function hoverCell(row = 0, column = 0, pageIndex) { await page.waitForFunction(() => window.documentTableFixture.ready()); const point = await page.evaluate(({ row, column, pageIndex }) => window.documentTableFixture.point(row, column, pageIndex), { row, column, pageIndex }); await page.mouse.move(point.x, point.y); return point }
 async function contextProperty(title, row = 0, column = 0) { const point = await hoverCell(row, column); await page.mouse.click(point.x, point.y, { button: 'right' }); await page.getByRole('menuitem', { name: title, exact: true }).click(); return page.getByRole('dialog') }
+const tableContextItem = name => page.locator('.document-context-menu:visible').getByRole('menuitem', { name, exact: true })
 const rowSource = document => document.blocks.find(block => block.id === 'table').metadata.table
 const textAnchorArtifacts = resolve('.codex-artifacts/validation-20261208-cont/docs-floating-table-text-office')
 const floatingNotesArtifacts = resolve('.codex-artifacts/validation-20261208-cont/docs-floating-table-notes-office')
@@ -308,7 +309,8 @@ test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [fa
   const ribbon = await page.locator('[data-testid="workbench-ribbon"]').elementHandle()
   const point = await hoverCell()
   await page.mouse.click(point.x, point.y, { button: 'right' })
-  const insertRow = page.getByRole('menuitem', { name: '在上方插入行', exact: true })
+  await tableContextItem('插入').hover()
+  const insertRow = tableContextItem('在上方插入行')
   await expect(insertRow).toBeEnabled()
   const before = await snapshot(), beforeHistory = await history(), beforeCommands = await page.evaluate(() => window.documentTableFixture.commands())
   if (trigger === 'composition') await input.dispatchEvent('compositionstart', { data: '' })
@@ -321,8 +323,8 @@ test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [fa
     .filter(item => ['doc-table-background', 'doc-table-border-color', 'doc-table-border-width', 'doc-table-border-style', 'doc-table-insert', 'doc-table-delete'].includes(item.id))
     .map(item => item.disabled))).toEqual([true, true, true, true, true, true])
   if (trigger === 'composition') {
-    for (const name of ['在上方插入行', '在下方插入行', '在左侧插入列', '在右侧插入列', '删除所选行', '删除所选列', '删除表格', '行高与跨页', '单元格边距']) {
-      await expect(page.getByRole('menuitem', { name, exact: true })).toBeDisabled()
+    for (const name of ['插入', '删除', '行高与跨页', '单元格边距']) {
+      await expect(tableContextItem(name)).toBeDisabled()
     }
   }
   await ribbon.evaluate(element => {
@@ -347,6 +349,7 @@ test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [fa
   await input.focus()
   await hoverCell()
   await page.mouse.click(point.x, point.y, { button: 'right' })
+  await tableContextItem('插入').hover()
   await expect(insertRow).toBeEnabled()
   await insertRow.click()
   await expect.poll(async () => rowSource(await snapshot()).rows.length).toBe(11)
@@ -547,6 +550,85 @@ test('a row move across physical pages preserves paragraph IDs and creates one c
   assert.equal((await history()).undo, 1)
 })
 
+test('row headers drag a continuous selection, then reorder the selected single row once across pages', async () => {
+  const view = () => page.evaluate(() => window.documentTableFixture.structuralSelection())
+  const before = rowSource(await snapshot()), depth = (await history()).undo
+  await hoverCell(1, 0)
+  const handle = page.getByRole('button', { name: '选择第 2 行', exact: true }).first()
+  const start = await handle.boundingBox()
+  assert.ok(start)
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+  await page.mouse.down()
+  await expect.poll(async () => (await view())?.range).toEqual(rect(1, 0, 1, 2))
+  const third = page.getByRole('button', { name: '选择第 3 行', exact: true }).first()
+  const target = await third.boundingBox()
+  assert.ok(target)
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2)
+  await page.mouse.up()
+  await expect.poll(async () => (await view())?.range).toEqual(rect(1, 0, 2, 2))
+  assert.equal((await history()).undo, depth)
+  assert.deepEqual(rowSource(await snapshot()), before)
+
+  await handle.click()
+  await expect.poll(async () => (await view())?.range).toEqual(rect(1, 0, 1, 2))
+  const single = await handle.boundingBox()
+  assert.ok(single)
+  const position = { x: single.x + single.width / 2, y: single.y + single.height / 2 }
+  await page.mouse.move(position.x, position.y)
+  await page.mouse.down()
+  await page.mouse.move(position.x + 2, position.y)
+  await page.mouse.up()
+  assert.equal((await history()).undo, depth)
+  await page.mouse.move(position.x, position.y)
+  await page.mouse.down()
+  const drop = await page.evaluate(() => window.documentTableFixture.point(7, 0))
+  await page.mouse.move(drop.x, drop.y + 10, { steps: 6 })
+  assert.deepEqual(rowSource(await snapshot()), before)
+  await page.mouse.up()
+  await expect.poll(async () => rowSource(await snapshot()).rows[1].id).not.toBe(before.rows[1].id)
+  assert.equal((await history()).undo, depth + 1)
+  const moved = rowSource(await snapshot())
+  assert.ok(moved.rows.some(row => row.id === before.rows[1].id && row.cells[0].blocks[0].id === before.rows[1].cells[0].blocks[0].id))
+  assert.deepEqual(rowSource(await page.evaluate(() => window.documentTableFixture.saveReopen())).rows, moved.rows)
+})
+
+test('column headers select a range and Escape cancels a selected column reorder before publication', async () => {
+  const view = () => page.evaluate(() => window.documentTableFixture.structuralSelection())
+  await hoverCell(1, 0)
+  const first = page.getByRole('button', { name: '选择第 1 列', exact: true }).first()
+  const second = page.getByRole('button', { name: '选择第 2 列', exact: true }).first()
+  const before = rowSource(await snapshot()), depth = (await history()).undo
+  const from = await first.boundingBox(), to = await second.boundingBox()
+  assert.ok(from && to)
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 3 })
+  await page.mouse.up()
+  await expect.poll(async () => (await view())?.range).toEqual(rect(0, 0, 9, 1))
+  await first.click()
+  await expect.poll(async () => (await view())?.range).toEqual(rect(0, 0, 9, 0))
+  const start = await first.boundingBox(), drop = await second.boundingBox()
+  assert.ok(start && drop)
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(drop.x + drop.width / 2 + 12, drop.y + drop.height / 2, { steps: 4 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  assert.equal((await history()).undo, depth)
+  assert.deepEqual(rowSource(await snapshot()), before)
+})
+
+test('the final table fragment exposes the append-row control for the last logical row', async () => {
+  await hoverCell(9, 0)
+  const command = page.getByRole('button', { name: '在表格末尾插入行', exact: true })
+  await expect(command).toHaveCount(1)
+  const before = rowSource(await snapshot()), depth = (await history()).undo
+  await command.click()
+  await expect.poll(async () => rowSource(await snapshot()).rows.length).toBe(before.rows.length + 1)
+  assert.equal((await history()).undo, depth + 1)
+  assert.deepEqual(rowSource(await snapshot()).rows.slice(0, before.rows.length).map(row => row.id), before.rows.map(row => row.id))
+})
+
 test('mixed row and cell properties edit only the changed field and return focus to the input bridge', async () => {
   await selected(rect(0, 0, 1, 1))
   const before = rowSource(await snapshot()), dialog = await contextProperty('行高与跨页')
@@ -647,7 +729,8 @@ test.each(['header', 'footer', 'firstPageHeader', 'firstPageFooter', 'evenPageHe
   await selected(rect(1, 0, 2, 1))
   const original = await page.evaluate(() => window.documentTableFixture.hostSource()), point = await hoverCell(1, 0)
   await page.mouse.click(point.x, point.y, { button: 'right' })
-  await page.getByRole('menuitem', { name: '删除所选行', exact: true }).click()
+  await tableContextItem('删除').hover()
+  await tableContextItem(/^(删除行|删除所选行)$/).click()
   await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource().rows.length)).toBe(1)
   assert.deepEqual((await snapshot()).blocks, setup.body)
   assert.deepEqual(await history(), { undo: 1, redo: 0 })

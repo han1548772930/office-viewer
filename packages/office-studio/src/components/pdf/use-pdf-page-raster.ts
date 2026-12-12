@@ -22,6 +22,7 @@ export function usePdfPageRaster(options: {
 }) {
   const frame = shallowRef<PdfPageRasterFrame>()
   const loading = ref(false), error = ref('')
+  const dpiRequest = ref(0)
   const editingBodyKey = computed(() => {
     const body = options.editingContentObjectBody?.()
     return body === undefined ? undefined : JSON.stringify(pdfContentBodyBackdrop(body))
@@ -54,7 +55,7 @@ export function usePdfPageRaster(options: {
 
   function matches(context: FrameOwner): boolean {
     return !disposed && options.enabled() && context.pdf === options.pdf() && context.owner === options.owner()
-      && context.editingTextBoxId === options.editingTextBoxId?.() && context.page === options.page() && context.revision === options.revision() && context.dpi === options.dpi()
+      && context.editingTextBoxId === options.editingTextBoxId?.() && context.page === options.page() && context.revision === options.revision()
       && context.editingContentObjectId === options.editingContentObjectId?.()
       && context.editingBodyKey === editingBodyKey.value
       && context.editingBoundsKey === editingBoundsKey.value
@@ -85,7 +86,12 @@ export function usePdfPageRaster(options: {
     error.value = ''
   }, { flush: 'sync' })
 
-  watch([options.pdf, options.page, options.owner, options.revision, options.dpi,
+  // The Canvas scales an existing frame immediately. Finish one raster at a
+  // time and then request the latest DPI, instead of terminating its Worker
+  // on every wheel step. Content and ownership changes still cancel it.
+  watch(options.dpi, () => { if (!pending) dpiRequest.value++ }, { flush: 'sync' })
+
+  watch([options.pdf, options.page, options.owner, options.revision, dpiRequest,
     options.includeAnnotations, options.queue, options.enabled, options.ownerDocument, () => options.editingTextBoxId?.(), () => options.editingContentObjectId?.(),
     () => editingBodyKey.value, () => editingBoundsKey.value], (_value, _previous, cleanup) => {
     const context = capture()
@@ -123,7 +129,10 @@ export function usePdfPageRaster(options: {
     }).catch(reason => {
       if (!signal.aborted && owns(context)) error.value = reason instanceof Error ? reason.message : '无法显示 PDF 页面。'
     }).finally(() => {
-      if (pending === controller) { pending = undefined; loading.value = false }
+      if (pending !== controller) return
+      pending = undefined
+      loading.value = false
+      if (!disposed && options.dpi() !== context.dpi) dpiRequest.value++
     })
   }, { immediate: true, flush: 'post' })
 

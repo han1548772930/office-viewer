@@ -153,7 +153,7 @@ test('Canvas text uses the same ordinary tab position as layout, caret and hit t
 
 test('unsupported active stops and RTL remain unresolved instead of becoming guessed default destinations', () => {
   for (const stop of [{ alignment: 'num', positionTwips: 900 }, { alignment: 'left', positionTwips: 900, leader: 'heavy' },
-    { alignment: 'left', positionTwips: -1 }, { alignment: 'left', positionTwips: 0.5 }]) {
+    { alignment: 'left', positionTwips: -0x80000001 }, { alignment: 'left', positionTwips: 0.5 }]) {
     const { paragraph } = fixture('A\tB', [stop]), before = structuredClone(paragraph)
     assert.equal(documentParagraphTabs(paragraph), undefined); assert.deepEqual(paragraph, before)
   }

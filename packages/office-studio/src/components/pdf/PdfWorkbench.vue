@@ -233,7 +233,7 @@ const { open: findOpen, query: findQuery, wholeWord: findWholeWord, matchCase: f
   id => execute(actions.goToPage, { pageId: id, preserveScroll: id === currentId.value && !!continuous.value }), canEditContent,
   scope => !actionLocked(scope === 'page' ? actions.replacePage : actions.replaceDocument),
 )
-const { request: printDialog, busy: printing, error: printError, ready: printReady, open: openPrintDialog,
+const { request: printDialog, busy: printing, blocked: printBlocked, preparing: printPreparing, error: printError, ready: printReady, open: openPrintDialog,
   cancel: cancelPrint, closed: restorePrintFocus, print, quickPrint } = usePdfPrint(
   () => props.pdf, () => props.studio.currentUserId, printEnabled, revision, currentId, queue, root, focus, report,
 )
@@ -747,6 +747,7 @@ function setScrollTop(top: number, left?: number): void {
 
 watch([pageLayout, viewportSize, canvasInteractionOwner], ([next, size, owner], [previous, oldSize, oldOwner]) => {
   if (owner !== oldOwner) return
+  if (restoreWheelAnchor(next)) return
   const top = restorePdfScroll(previous.frames, next.frames, scrollTop.value, oldSize.height, size.height)
   if (top === undefined) return
   const from = previous.frames[pdfPageIndexAt(previous.frames, pdfReadingPosition(scrollTop.value, oldSize.height))]
@@ -1001,19 +1002,108 @@ function setZoom(value: unknown): boolean {
 }
 
 let wheelPageAt = -Infinity
-let wheelPreviewTimer: ReturnType<typeof setTimeout> | undefined
 const wheelPreview = ref(false)
-let pendingWheel: { percent: number; x: number; y: number; base: PdfZoom } | undefined
-let wheelFrame: number | undefined
-let wheelGeneration = 0
-function finishWheel() {
-  wheelGeneration++
-  if (wheelFrame !== undefined) cancelAnimationFrame(wheelFrame)
-  clearTimeout(wheelPreviewTimer)
-  pendingWheel = undefined; wheelFrame = undefined; wheelPreview.value = false
+interface PdfWheelGesture {
+  element: HTMLElement
+  window: Window
+  published: PdfZoom
+  percent: number
+  clientX: number
+  clientY: number
+  frame?: number
+  timer?: number
 }
-watch([canvasInteractionOwner, currentId, layout, modalOpen], () => { finishWheel(); wheelPageAt = -Infinity }, { flush: 'sync' })
-onBeforeUnmount(finishWheel)
+interface PdfWheelAnchor {
+  gesture: PdfWheelGesture
+  percent: number
+  pageId: string
+  index: number
+  clientX: number
+  clientY: number
+  x: number
+  y: number
+}
+let wheelGesture: PdfWheelGesture | undefined
+let wheelAnchor: PdfWheelAnchor | undefined
+
+function restoreWheelAnchor(next: typeof pageLayout.value): boolean {
+  const anchor = wheelAnchor
+  wheelAnchor = undefined
+  const element = viewport.value
+  if (!anchor || element !== anchor.gesture.element || zoom.value !== anchor.percent) return false
+  const frame = next.frames[continuous.value ? anchor.index : 0]
+  const host = element.querySelector(continuous.value ? '.pdf-page-strip' : '.pdf-page-layout')
+  if (frame?.id !== anchor.pageId || !host) return false
+  const bounds = host.getBoundingClientRect()
+  if (bounds.width <= 0 || bounds.height <= 0) return false
+  // Frame positions are available even if the zoom moves the page outside the
+  // currently mounted window. The same scroll update remounts the anchored page.
+  const left = bounds.left + (bounds.width - frame.width) / 2 + anchor.x * frame.width
+  const top = bounds.top + frame.top + anchor.y * frame.height
+  setScrollTop(element.scrollTop + top - anchor.clientY, element.scrollLeft + left - anchor.clientX)
+  return true
+}
+
+function publishWheelZoom(gesture: PdfWheelGesture, preview: boolean): boolean {
+  const { element, percent, clientX, clientY } = gesture
+  if (viewport.value !== element || element.ownerDocument.defaultView !== gesture.window
+    || element.ownerDocument.visibilityState === 'hidden' || !commandHost.current() || modalOpen.value
+    || zoom.value !== gesture.published || actionLocked(actions.setZoom)) return false
+  if (percent === gesture.published) return true
+  const candidates = element.querySelectorAll<HTMLElement>('[data-pdf-page-id] .pdf-page-canvas')
+  const paper = Array.from(candidates).find(node => {
+    const rect = node.getBoundingClientRect()
+    return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+  }) ?? activePaper()
+  const bounds = paper?.getBoundingClientRect()
+  const id = paper?.closest<HTMLElement>('[data-pdf-page-id]')?.dataset.pdfPageId
+  const frame = mountedPages.value.find(page => page.id === id)
+  const anchor = frame && bounds && bounds.width > 0 && bounds.height > 0 ? {
+    gesture, percent, pageId: frame.id, index: frame.index, clientX, clientY,
+    x: (clientX - bounds.left) / bounds.width, y: (clientY - bounds.top) / bounds.height,
+  } : undefined
+  wheelAnchor = anchor
+  wheelPreview.value = preview
+  if (!execute(actions.setZoom, { zoom: percent }) || zoom.value !== percent) {
+    if (wheelAnchor === anchor) wheelAnchor = undefined
+    return false
+  }
+  gesture.published = percent
+  return true
+}
+
+function finishWheel(flush = false): void {
+  const gesture = wheelGesture
+  wheelGesture = undefined
+  if (gesture?.frame !== undefined) gesture.window.cancelAnimationFrame(gesture.frame)
+  if (gesture?.timer !== undefined) gesture.window.clearTimeout(gesture.timer)
+  if (flush) { if (gesture) publishWheelZoom(gesture, false) }
+  else wheelAnchor = undefined
+  if (!wheelGesture) wheelPreview.value = false
+}
+watch([canvasInteractionOwner, currentId, layout, modalOpen, revision, canView, viewport], () => {
+  finishWheel()
+  wheelPageAt = -Infinity
+}, { flush: 'sync' })
+watch(viewport, (element, _, onCleanup) => {
+  const document = element?.ownerDocument, window = document?.defaultView
+  if (!document || !window) return
+  const flush = () => finishWheel(true)
+  const cancel = () => finishWheel()
+  const visibility = () => { if (document.visibilityState === 'hidden') cancel() }
+  document.addEventListener('pointerdown', flush, true)
+  document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('blur', flush)
+  window.addEventListener('pagehide', cancel)
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', flush, true)
+    document.removeEventListener('visibilitychange', visibility)
+    window.removeEventListener('blur', flush)
+    window.removeEventListener('pagehide', cancel)
+  })
+})
+onBeforeUnmount(() => finishWheel())
+
 function onViewportWheel(event: WheelEvent): void {
   const element = viewport.value
   if (!element || event.defaultPrevented || modalOpen.value || !canView.value || !commandHost.current()) return
@@ -1025,42 +1115,37 @@ function onViewportWheel(event: WheelEvent): void {
     const now = Date.now(), elapsed = now - wheelPageAt
     if (elapsed < 180) { wheelPageAt = now; return }
     const page = pages.value[index]!, owner = canvasInteractionOwner.value
+    wheelPageAt = now
     if (!execute(actions.goToPage, { pageId: page.id })) return
     wheelPageAt = now
+    const acceptedRevision = revision.value, acceptedScroll = scrollRequest.value
     if (index < from) void nextTick(() => {
-      if (owner === canvasInteractionOwner.value && viewport.value === element && !continuous.value && currentId.value === page.id)
+      if (owner === canvasInteractionOwner.value && viewport.value === element && !continuous.value && currentId.value === page.id
+        && scrollRequest.value === acceptedScroll && revision.value === acceptedRevision && commandHost.current()
+        && !modalOpen.value && props.pdf.getRevision() === acceptedRevision)
         setScrollTop(element.scrollHeight)
     })
     return
   }
   event.preventDefault(); event.stopPropagation()
   if (actionLocked(actions.setZoom)) return
-  if (pendingWheel && pendingWheel.base !== zoom.value) finishWheel()
-  const current = pendingWheel?.percent ?? (typeof zoom.value === 'number' ? zoom.value : pageSize.value.percentage)
+  const window = element.ownerDocument.defaultView
+  if (!window) return
+  if (wheelGesture && (wheelGesture.published !== zoom.value || wheelGesture.element !== element)) finishWheel()
+  const current = wheelGesture?.percent ?? (typeof zoom.value === 'number' ? zoom.value : pageSize.value.percentage)
   const percent = pdfWheelPercent(current, event)
-  if (!pendingWheel && percent === current) return
-  pendingWheel = { percent, x: event.clientX, y: event.clientY, base: zoom.value }
-  clearTimeout(wheelPreviewTimer)
-  wheelPreviewTimer = setTimeout(finishWheel, 180)
-  if (wheelFrame !== undefined) return
-  wheelFrame = requestAnimationFrame(() => {
-    wheelFrame = undefined
-    const sample = pendingWheel
-    pendingWheel = undefined
-    if (!sample || zoom.value !== sample.base || viewport.value !== element || !commandHost.current()) return
-    const hit = Array.from(element.querySelectorAll<HTMLElement>('[data-pdf-page-id]')).find(node => {
-      const r = node.getBoundingClientRect()
-      return sample.x >= r.left && sample.x <= r.right && sample.y >= r.top && sample.y <= r.bottom
-    }) ?? activePaper()
-    const r = hit?.getBoundingClientRect(), generation = wheelGeneration
-    const x = r?.width ? (sample.x - r.left) / r.width : 0, y = r?.height ? (sample.y - r.top) / r.height : 0
-    wheelPreview.value = true
-    if (!execute(actions.setZoom, { zoom: sample.percent })) { finishWheel(); return }
-    void nextTick(() => {
-      if (!hit?.isConnected || !element.contains(hit) || generation !== wheelGeneration || zoom.value !== sample.percent) return
-      const after = hit.getBoundingClientRect()
-      setScrollTop(element.scrollTop + after.top + after.height * y - sample.y, element.scrollLeft + after.left + after.width * x - sample.x)
-    })
+  if (!wheelGesture && percent === current) return
+  const gesture: PdfWheelGesture = wheelGesture ?? { element, window, published: zoom.value, percent, clientX: event.clientX, clientY: event.clientY }
+  wheelGesture = gesture
+  gesture.percent = percent
+  gesture.clientX = event.clientX
+  gesture.clientY = event.clientY
+  if (gesture.timer !== undefined) window.clearTimeout(gesture.timer)
+  gesture.timer = window.setTimeout(() => { if (wheelGesture === gesture) finishWheel(true) }, 180)
+  if (gesture.frame !== undefined) return
+  gesture.frame = window.requestAnimationFrame(() => {
+    gesture.frame = undefined
+    if (wheelGesture === gesture && !publishWheelZoom(gesture, true) && wheelGesture === gesture) finishWheel()
   })
 }
 
@@ -1865,7 +1950,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     const owner = canvasInteractionOwner.value, page = currentId.value
     if (!printReady() || !prepareCurrentInput() || canvasInteractionOwner.value !== owner || currentId.value !== page
       || modalOpen.value || actionLocked(command)) return false
-    return command === actions.print ? openPrintDialog() : quickPrint()
+    return command === actions.print ? openPrintDialog() : quickPrint(showAnnotations.value)
   }
   if (command === actions.copyText || command === actions.copy || command === actions.cut || command === actions.paste) {
     const page = currentId.value, objectId = selectedObject.value?.id
@@ -2690,8 +2775,8 @@ const tabs = computed<RibbonTab[]>(() => {
         item(actions.save, '保存 PDF', Save, remotePdf.value?.session ? savingToServer.value || !canView.value : !canSave.value, true),
         item(actions.saveCopy, '下载 PDF 副本', Download, !nativeExportEnabled.value, true),
         item(actions.downloadFormats, '下载内容', Download, !nativeDownloadEnabled.value, true),
-        item(actions.print, '打印 PDF', Printer, !printEnabled.value || printing.value, true),
-        item(actions.quickPrint, '快速打印', Printer, !printEnabled.value || printing.value, true),
+        item(actions.print, '打印 PDF', Printer, !printEnabled.value || printBlocked.value, true),
+        item(actions.quickPrint, '快速打印', Printer, !printEnabled.value || printBlocked.value, true),
       ] },
       { id: 'pdf-file-protection', title: '文档保护', items: [
         item(actions.protect, sourceEncrypted.value ? '更改 PDF 保护' : '设置 PDF 保护', LockKeyhole, !canProtect.value, true),
@@ -2729,6 +2814,9 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-page-organization', title: '页面', items: [
         placed(item(actions.organizePages, '组织页面', Files, !canView.value, true), 1, 1, 2),
         placed({ ...afterPage, id: 'pdf-insert-blank-page', title: '插入空白页' }, 1, 2, 2),
+      ] },
+      { id: 'pdf-print-tools', items: [
+        placed({ ...item(actions.quickPrint, '打印', Printer, !printEnabled.value || printBlocked.value, true), id: 'pdf.menu.print' }, 1, 1, 2),
       ] },
       { id: 'pdf-shortcuts', items: [
         placed({ ...item(TOGGLE_SHORTCUT_PANEL, '快捷键', Keyboard), activated: shortcutPanelOpen.value, shortcut: 'Ctrl+\\' }, 1, 1),
@@ -3050,6 +3138,9 @@ defineExpose({ save, saveCopy, focus })
       class="pdf-workbench" aria-label="PDF 工作台" :dir="direction" tabindex="-1" @keydown="onKeydown">
       <WorkbenchUIPart part="global" :unit-id="unitId" />
       <WorkbenchUIPart part="unit" :unit-id="unitId" />
+      <div v-if="printPreparing && !printDialog" class="pdf-print-preparing" aria-busy="true">
+        <div role="status" aria-live="polite"><Spin size="small" />正在打印…</div>
+      </div>
       <WorkbenchUIPart part="custom-header" :unit-id="unitId" />
       <WorkbenchUIPart part="header" :unit-id="unitId" />
       <header v-if="showHeader && canView && extensions?.isUIVisible('header') !== false" class="pdf-titlebar">
@@ -3253,7 +3344,9 @@ defineExpose({ save, saveCopy, focus })
 </template>
 
 <style scoped>
-.pdf-workbench { display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; width: 100%; min-width: 0; min-height: 0; color: v-bind('token.colorText'); background: v-bind('token.colorBgContainer'); }
+.pdf-workbench { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; width: 100%; min-width: 0; min-height: 0; color: v-bind('token.colorText'); background: v-bind('token.colorBgContainer'); }
+.pdf-print-preparing { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; cursor: wait; background: v-bind('token.colorBgMask'); }
+.pdf-print-preparing > div { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-radius: v-bind('`${token.borderRadiusLG}px`'); background: v-bind('token.colorBgElevated'); box-shadow: v-bind('token.boxShadowSecondary'); }
 .pdf-titlebar { display: flex; gap: 8px; align-items: center; min-height: 33px; padding-inline: 12px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); }
 .pdf-titlebar svg { flex: none; color: v-bind('token.colorTextSecondary'); }
 .pdf-titlebar > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }

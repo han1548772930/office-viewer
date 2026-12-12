@@ -141,5 +141,6 @@ export function documentCodeTabAdvance(grid: DocumentCodeTabGrid, lineWidth: num
   const stop = grid.stopsPx?.find(stop => stop > position + 1e-7)
   if (stop !== undefined) return Math.max(0, stop - position)
   const step = grid.defaultStepPx ?? grid.stepPx
+  if (step === 0) return 0
   return (Math.floor((position + 1e-7) / step) + 1) * step - position
 }

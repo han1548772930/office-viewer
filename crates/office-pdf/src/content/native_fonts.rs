@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use lopdf::{Dictionary, Document, Object, ObjectId, dictionary};
 use pdf_oxide::PdfDocument;
 use pdf_oxide::fonts::FontInfo;
+use pdf_oxide::fonts::cid_mappings;
 use pdf_oxide::object::ObjectRef;
 
 use crate::document::page_tree::{self, PdfError};
@@ -13,6 +14,32 @@ use crate::navigation::link_write;
 
 const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FONT_OBJECTS: usize = 4096;
+
+/// The source code is the CID for the Identity-H fonts admitted by load_font.
+/// Use an explicit Unicode entry first, then a collection identified by the
+/// descendant dictionary as specified in ISO 32000-1 section 9.10.2.
+pub(super) fn horizontal_cid_text(font: &FontInfo, cid: u16) -> Option<String> {
+    if let Some(text) = font
+        .to_unicode
+        .as_ref()
+        .and_then(|map| map.get())
+        .and_then(|map| map.get(&u32::from(cid)).map(|text| text.into_owned()))
+    {
+        return Some(text);
+    }
+    let collection = font.cid_system_info.as_ref()?;
+    if collection.registry != "Adobe" {
+        return None;
+    }
+    let scalar = match collection.ordering.as_str() {
+        "GB1" => cid_mappings::lookup_adobe_gb1(cid),
+        "CNS1" => cid_mappings::lookup_adobe_cns1(cid),
+        "Japan1" => cid_mappings::lookup_adobe_japan1(cid),
+        "Korea1" => cid_mappings::lookup_adobe_korea1(cid),
+        _ => None,
+    }?;
+    char::from_u32(scalar).map(|value| value.to_string())
+}
 
 pub(super) struct NativeFonts {
     entries: BTreeMap<usize, Option<FontInfo>>,

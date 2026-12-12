@@ -3,6 +3,7 @@ import { test, vi } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FOffice } from '../src/api/facade.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { bindWorkbookCommandGuard } from '../src/api/workbook-command-guards.ts'
 import { SHEET_ACTIVATION_OPERATION, SET_WORKSHEET_ACTIVE_OPERATION, SHEET_ACTIVATION_OPERATION_IDS,
   SET_WORKSHEET_ACTIVATE_COMMAND, SHEET_ACTIVATION_COMMAND_IDS, parseSheetActivationInput } from '../src/api/sheet-activation-commands.ts'
 
@@ -87,6 +88,27 @@ test('the fixed activation command yields four milliseconds then publishes its n
   ])
   assert.deepEqual(selections, ['two']); assert.deepEqual(changes, [])
   assert.deepEqual(content(studio, unitId), before)
+})
+
+test('a delayed worksheet-list activation retains the same source guard in its nested view operation', async t => {
+  const { studio, unitId, input } = runtime(t), before = state(studio, unitId)
+  activationClock(t)
+  let current = true
+  const published = []
+  const raw = bindWorkbookCommandGuard(input(), () => {
+    if (!current) throw new DOMException('The new edit owns the worksheet', 'AbortError')
+  })
+  studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === SET_WORKSHEET_ACTIVE_OPERATION) current = false
+  })
+  studio.events.addEvent('CommandExecuted', event => published.push(event.id))
+  const pending = studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, raw)
+  const rejected = assert.rejects(pending, { name: 'AbortError', message: 'The new edit owns the worksheet' })
+  await vi.advanceTimersByTimeAsync(0)
+  await vi.advanceTimersByTimeAsync(4)
+  await rejected
+  assert.deepEqual(state(studio, unitId), before)
+  assert.deepEqual(published, [])
 })
 
 test('the public activation command resolves omitted identifiers while preserving explicit background focus', async t => {

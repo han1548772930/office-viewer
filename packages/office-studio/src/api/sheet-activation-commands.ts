@@ -1,5 +1,6 @@
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
+import { bindWorkbookCommandGuard, workbookCommandGuard } from './workbook-command-guards.ts'
 
 /** Existing project ID plus the fixed Univer 1.6.3 operation ID. */
 export const SHEET_ACTIVATION_OPERATION = 'sheet.operation.set-active-sheet'
@@ -80,6 +81,7 @@ export function captureSheetActivationTarget(studio: OfficeStudio, commandId: st
   if (!(SHEET_ACTIVATION_COMMAND_IDS as readonly string[]).includes(commandId)) return undefined
   const input = commandId === SET_WORKSHEET_ACTIVATE_COMMAND ? resolveWorksheetActivateInput(studio, raw) : parseSheetActivationInput(raw)
   const before = fields(raw)
+  const guard = workbookCommandGuard(raw)
   const unitId = input?.unitId, model = unitId ? studio.getWorkbookModel(unitId) : undefined
   const target = model?.sheets.find(sheet => sheet.id === input?.subUnitId)
   const userId = studio.currentUserId, revision = model && unitId ? studio.getWorkbookRevision(unitId) : undefined
@@ -89,6 +91,7 @@ export function captureSheetActivationTarget(studio: OfficeStudio, commandId: st
   const identity = () => {
     const next = fields(raw)
     if (studio.isDisposed || studio.currentUserId !== userId || studio.workbenchNavigationGeneration !== navigationGeneration
+      || workbookCommandGuard(raw) !== guard
       || !!before !== !!next || before && next && (before.length !== next.length || before.some((value, index) => !Object.is(value, next[index])))
       || unitId && (studio.getWorkbookModel(unitId) !== model || model?.sheets.find(sheet => sheet.id === input?.subUnitId) !== target
         || studio.editor.history.units[unitId] !== history || model && (studio.getWorkbookRevision(unitId) !== revision
@@ -103,6 +106,7 @@ export function captureSheetActivationTarget(studio: OfficeStudio, commandId: st
   }
   return { unitId, input, assertCurrent() {
     identity()
+    if (guard) { guard(); identity() }
     if (!input || !model || !target) return
     studio.assertCanViewWorksheet(input.unitId, input.subUnitId)
     if (SHEET_ACTIVATION_COMMAND_IDS.some(id => studio.getCommandDisabledReasons(id, input.unitId).length)) {
@@ -128,7 +132,9 @@ export function registerSheetActivationCommands(studio: OfficeStudio): Disposabl
     // a replacement active workbook or tab when the timer completes.
     await new Promise<void>(resolve => setTimeout(resolve, 4))
     captured.assertCurrent()
-    return studio.executeCommandSync<SheetActivationCommandInput, boolean>(SET_WORKSHEET_ACTIVE_OPERATION, { ...input })
+    const guard = workbookCommandGuard(raw), request = { ...input }
+    return studio.executeCommandSync<SheetActivationCommandInput, boolean>(SET_WORKSHEET_ACTIVE_OPERATION,
+      guard ? bindWorkbookCommandGuard(request, guard) : request)
   }, { asynchronous: true }))
   return { dispose: () => { for (const registration of registrations) registration.dispose() } }
 }

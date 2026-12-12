@@ -47,6 +47,7 @@ export interface SheetContextMenuContext {
   hasHiddenColumns: boolean
   canClearFormat?: boolean
   canFormat?: boolean
+  sort?: { disabled: boolean; currentDisabled: boolean; ascendingLocked: boolean; descendingLocked: boolean; customLocked: boolean }
   canConvertText?: boolean
   hasHyperlink?: boolean
   cellNote?: { present: boolean; editable: boolean; params: { key: string; sheetId: string; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string } }
@@ -296,6 +297,7 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     protect,
     ...imageActions,
   ]
+  const sort = options.sort
   return [
     ...clipboard,
     ...linkActions,
@@ -318,6 +320,26 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
       ],
     },
     ...tableActions,
+    ...(sort ? [{
+      id: 'sheet.menu.sheets-sort-ctx', label: '排序', translationKey: 'sheet.items.sheet.menu.sort', icon: 'AscendingIcon',
+      commandId: '', separatorBefore: true, disabled: sort.disabled, children: [
+        { id: 'sheet.command.sort-range-asc-ctx', label: '升序', commandId: 'sheet.command.sort-ascending',
+          translationKey: 'sheet.items.sheet.command.sort-ascending', icon: 'AscendingIcon', params: { extendSelection: false },
+          disabled: sort.disabled || sort.currentDisabled || sort.ascendingLocked },
+        { id: 'sheet.command.sort-range-asc-ext-ctx', label: '扩展选定区域升序', commandId: 'sheet.command.sort-ascending',
+          translationKey: 'sheet.items.sheet.command.sort-ascending-extended', icon: 'ExpandAscendingIcon', params: { extendSelection: true },
+          disabled: sort.disabled || sort.ascendingLocked },
+        { id: 'sheet.command.sort-range-desc-ctx', label: '降序', commandId: 'sheet.command.sort-descending',
+          translationKey: 'sheet.items.sheet.command.sort-descending', icon: 'DescendingIcon', params: { extendSelection: false },
+          disabled: sort.disabled || sort.currentDisabled || sort.descendingLocked },
+        { id: 'sheet.command.sort-range-desc-ext-ctx', label: '扩展选定区域降序', commandId: 'sheet.command.sort-descending',
+          translationKey: 'sheet.items.sheet.command.sort-descending-extended', icon: 'ExpandDescendingIcon', params: { extendSelection: true },
+          disabled: sort.disabled || sort.descendingLocked },
+        { id: 'sheet.command.sort-range-custom-ctx', label: '自定义排序', commandId: 'sheet.operation.open-data-panel',
+          translationKey: 'sheet.items.sheet.operation.open-data-panel', icon: 'CustomSortIcon', params: 'sort',
+          disabled: sort.disabled || sort.customLocked },
+      ],
+    }] : []),
     ...freeze,
     protect,
     ...imageActions,

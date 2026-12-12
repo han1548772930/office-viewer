@@ -2,7 +2,9 @@ use js_sys::{Array, Reflect, Uint8Array};
 use office_wasm_bridge::{
     self as bridge, BoundaryCopyStats, BridgeError, RetainedBuffer, TaskControl, TaskKind,
 };
+use pdf_oxide::PdfDocument;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
@@ -930,15 +932,140 @@ pub async fn render_native_pdf_page(
         context.budget.max_output_bytes as usize,
     )
     .map_err(pdf_error)?;
-    let pixels = bridge::copy_bytes_out(&image.pixels, &mut stats)?;
+    raster_result(&context, image, &mut stats)
+}
+
+fn raster_result(
+    context: &TaskControl,
+    image: render::PdfRaster,
+    stats: &mut BoundaryCopyStats,
+) -> Result<JsValue, JsValue> {
+    let pixels = bridge::copy_bytes_out(&image.pixels, stats)?;
     let result = bridge::to_control(&RasterResult {
-        context: &context,
-        transfer: &stats,
+        context,
+        transfer: stats,
         width: image.width,
         height: image.height,
     })?;
     Reflect::set(&result, &JsValue::from_str("bytes"), pixels.as_ref())?;
     Ok(result)
+}
+
+struct RetainedPdfSource {
+    unit_id: String,
+    key: String,
+    bytes: usize,
+    document: PdfDocument,
+}
+
+thread_local! {
+    static PDF_SOURCE: RefCell<Option<RetainedPdfSource>> = const { RefCell::new(None) };
+}
+
+#[wasm_bindgen]
+pub fn clear_native_pdf_source() {
+    PDF_SOURCE.with(|slot| *slot.borrow_mut() = None);
+}
+
+fn with_retained_pdf_source<T>(
+    context: &TaskControl,
+    source: Option<Uint8Array>,
+    key: &str,
+    byte_length: u32,
+    stats: &mut BoundaryCopyStats,
+    visit: impl FnOnce(&PdfDocument, usize) -> Result<T, PdfError>,
+) -> Result<T, JsValue> {
+    if key.is_empty() || key.len() > 64 {
+        return Err(pdf_error(PdfError::Invalid(
+            "Invalid retained PDF source key",
+        )));
+    }
+    if byte_length == 0 || byte_length > input_limit(context) {
+        return Err(pdf_error(PdfError::Limit));
+    }
+    let byte_length = byte_length as usize;
+    let available = (context.budget.max_working_bytes as usize).saturating_sub(byte_length * 6);
+    // The parser is borrowed only across this synchronous operation. Protected
+    // sources always take the existing credential-checked task entry point.
+    PDF_SOURCE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(source) = source {
+            *slot = None;
+            if source.length() as usize != byte_length {
+                return Err(pdf_error(PdfError::Invalid(
+                    "Retained PDF source size changed",
+                )));
+            }
+            let bytes = bridge::copy_bytes_in(&source, input_limit(context), stats)?;
+            let document = PdfDocument::from_bytes(bytes.into_vec())
+                .map_err(|error| pdf_error(PdfError::Render(error)))?;
+            if document.is_encrypted() {
+                return Err(pdf_error(PdfError::Protected));
+            }
+            *slot = Some(RetainedPdfSource {
+                unit_id: context.unit_id.clone(),
+                key: key.to_owned(),
+                bytes: byte_length,
+                document,
+            });
+        }
+        let retained = slot
+            .as_ref()
+            .filter(|source| {
+                source.unit_id == context.unit_id
+                    && source.key == key
+                    && source.bytes == byte_length
+            })
+            .ok_or_else(|| pdf_error(PdfError::Invalid("Retained PDF source is unavailable")))?;
+        visit(&retained.document, available).map_err(pdf_error)
+    })
+}
+
+/// Render successive unmodified pages from one owned parser in this Worker.
+/// A warm call borrows the parser only during synchronous rendering.
+#[wasm_bindgen]
+pub async fn render_retained_native_pdf_page(
+    control: JsValue,
+    source: Option<Uint8Array>,
+    input: JsValue,
+    key: String,
+    byte_length: u32,
+) -> Result<JsValue, JsValue> {
+    let context = validate_control(control, TaskKind::Layout)?;
+    let request: RenderPage = bridge::from_control(input)?;
+    let page = &request.page;
+    let index = page
+        .source_index
+        .ok_or_else(|| pdf_error(PdfError::Invalid("Missing retained PDF source page")))?;
+    if render::needs_page_appearance(page, request.include_annotations) {
+        return Err(pdf_error(PdfError::Invalid(
+            "Invalid retained PDF render plan",
+        )));
+    }
+    let mut stats = BoundaryCopyStats {
+        control_dto_conversions: 3,
+        ..Default::default()
+    };
+    bridge::yield_to_browser().await?;
+    let image = with_retained_pdf_source(
+        &context,
+        source,
+        &key,
+        byte_length,
+        &mut stats,
+        |document, available| {
+            render::render_pdf_page_from_document(
+                document,
+                index,
+                page,
+                request.dpi,
+                request.include_annotations,
+                available,
+                context.budget.max_output_bytes as usize,
+            )
+        },
+    )?;
+    raster_result(&context, image, &mut stats)
 }
 
 #[derive(Deserialize)]
@@ -1194,6 +1321,48 @@ pub async fn read_native_pdf_text(
     })
 }
 
+/// Read one unchanged page's text from the same parser used for its raster.
+#[wasm_bindgen]
+pub async fn read_retained_native_pdf_text(
+    control: JsValue,
+    source: Option<Uint8Array>,
+    page: JsValue,
+    key: String,
+    byte_length: u32,
+) -> Result<JsValue, JsValue> {
+    let context = validate_control(control, TaskKind::DocumentSearch)?;
+    let request: TextLayerRequest = bridge::from_control(page)?;
+    if request.plan.is_some() {
+        return Err(pdf_error(PdfError::Invalid(
+            "Retained PDF text requires an unchanged page",
+        )));
+    }
+    let mut stats = BoundaryCopyStats {
+        control_dto_conversions: 3,
+        ..Default::default()
+    };
+    bridge::yield_to_browser().await?;
+    let spans = with_retained_pdf_source(
+        &context,
+        source,
+        &key,
+        byte_length,
+        &mut stats,
+        |document, _| {
+            text_layer::read_pdf_text_page(
+                document,
+                PdfSearchPage::new(request.source_index, request.rotation),
+                context.budget.max_output_bytes as usize,
+            )
+        },
+    )?;
+    bridge::to_control(&TextLayerResult {
+        context: &context,
+        transfer: &stats,
+        spans: &spans,
+    })
+}
+
 #[wasm_bindgen]
 pub async fn inspect_native_pdf_image(
     control: JsValue,
@@ -1328,7 +1497,11 @@ pub async fn validate_native_pdf_text_edits(
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_native_pdf, layout_native_pdf_content, write_native_pdf};
+    use super::{
+        clear_native_pdf_source, inspect_native_pdf, layout_native_pdf_content,
+        read_retained_native_pdf_text, render_native_pdf_page, render_retained_native_pdf_page,
+        write_native_pdf,
+    };
     use js_sys::{Reflect, Uint8Array};
     use office_wasm_bridge::{self as bridge, CONTROL_VERSION, TaskBudget, TaskControl, TaskKind};
     use serde::Serialize;
@@ -1336,6 +1509,125 @@ mod tests {
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
     wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    async fn retained_pdf_raster_reuses_the_source_and_rejects_other_owners() {
+        let mut control = TaskControl {
+            protocol_version: CONTROL_VERSION,
+            request_id: "retained-raster".into(),
+            unit_id: "raster-owner".into(),
+            base_revision: 4,
+            kind: TaskKind::Layout,
+            budget: TaskBudget {
+                max_input_bytes: 65_536,
+                max_output_bytes: 512 * 1024,
+                max_working_bytes: 32 * 1024 * 1024,
+            },
+        };
+        let source = include_bytes!(
+            "../../../../tests/fixtures/pdf-native-import-editing/native-import.pdf"
+        );
+        let bytes = Uint8Array::from(source.as_slice());
+        let input = serde_json::json!({"page":{"sourceIndex":1,"width":360,"height":540,"rotation":90},
+            "dpi":36,"includeAnnotations":true});
+        let request = bridge::to_control(&input).expect("raster DTO");
+        let task = bridge::to_control(&control).expect("raster control");
+        let normal = render_native_pdf_page(
+            task.clone(),
+            Some(bytes.clone()),
+            request.clone(),
+            None,
+            JsValue::UNDEFINED,
+            None,
+        )
+        .await
+        .expect("direct raster");
+        let cold = render_retained_native_pdf_page(
+            task.clone(),
+            Some(bytes.clone()),
+            request.clone(),
+            "source-1".into(),
+            bytes.length(),
+        )
+        .await
+        .expect("first retained raster");
+        control.base_revision += 1;
+        let next_task = bridge::to_control(&control).expect("view revision control");
+        let warm = render_retained_native_pdf_page(
+            next_task,
+            None,
+            request.clone(),
+            "source-1".into(),
+            bytes.length(),
+        )
+        .await
+        .expect("repeated raster of an unchanged source");
+        control.kind = TaskKind::DocumentSearch;
+        let text = read_retained_native_pdf_text(
+            bridge::to_control(&control).expect("native text control"),
+            None,
+            bridge::to_control(&serde_json::json!({"sourceIndex":1,"rotation":90}))
+                .expect("native text DTO"),
+            "source-1".into(),
+            bytes.length(),
+        )
+        .await
+        .expect("text shares the retained parser");
+        assert!(
+            js_sys::Array::from(
+                &Reflect::get(&text, &JsValue::from_str("spans")).expect("text spans")
+            )
+            .length()
+                > 0,
+            "the rotated page's existing text is still selectable"
+        );
+        control.kind = TaskKind::Layout;
+        let pixels = |value| {
+            Uint8Array::new(
+                &Reflect::get(value, &JsValue::from_str("bytes")).expect("raster bytes"),
+            )
+            .to_vec()
+        };
+        assert_eq!(
+            pixels(&cold),
+            pixels(&normal),
+            "first retained frame matches normal rendering"
+        );
+        assert_eq!(
+            pixels(&warm),
+            pixels(&normal),
+            "retained parser preserves a rotated page's raster"
+        );
+        let transfer =
+            Reflect::get(&warm, &JsValue::from_str("transfer")).expect("warm transfer stats");
+        assert_eq!(
+            Reflect::get(&transfer, &JsValue::from_str("inputBytes"))
+                .expect("bulk input bytes")
+                .as_f64(),
+            Some(0.0)
+        );
+        control.unit_id = "other-owner".into();
+        let other_task = bridge::to_control(&control).expect("other document control");
+        assert!(
+            render_retained_native_pdf_page(
+                other_task,
+                None,
+                request.clone(),
+                "source-1".into(),
+                bytes.length()
+            )
+            .await
+            .is_err(),
+            "another document cannot access a retained parser"
+        );
+        clear_native_pdf_source();
+        assert!(
+            render_retained_native_pdf_page(task, None, request, "source-1".into(), bytes.length())
+                .await
+                .is_err(),
+            "clearing an idle parser releases its source"
+        );
+    }
 
     #[wasm_bindgen_test]
     async fn native_record_layout_uses_typed_control_and_rejects_invalid_geometry() {

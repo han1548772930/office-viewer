@@ -701,8 +701,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
 
 export function documentTableContextMenuItems(translate?: OfficeTranslator): RibbonItem[] {
   const label = (key: string, fallback: string) => translate?.(key, fallback) ?? fallback
-  // Univer docs-ui menu/schema.ts MAIN_AREA LAYOUT: TABLE_INSERT_MENU_ID (order 1)
-  // then TABLE_DELETE_MENU_ID (order 2), each a SUBITEMS menu with ordered children.
+  // Docs Table UI 1.6.3 MAIN_AREA structure group uses ordered insert and delete submenus.
+  // Keep the project's menu IDs so existing Facade customization still resolves them.
   return [
     { id: 'doc.menu.table-insert', type: 'menu', title: label('doc.context.table-insert', '插入'), order: 1, children: [
       { id: 'doc-context-row-before', type: 'button', title: label('items.doc-table-row-before', '在上方插入行'), commandId: 'doc.command.table-insert-row', params: { position: 'before' }, order: 1 },
@@ -801,9 +801,9 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
   if (id === 'doc.command.delete-table-of-contents') return typeof params.tocId === 'string' && params.tocId.trim()
     ? { id, tocId: params.tocId } : undefined
   if (id === 'doc.command.set-paragraph-named-style') {
-    const namedStyle = params.namedStyle
-    return typeof namedStyle === 'string' && Object.hasOwn(DOCUMENT_NAMED_PARAGRAPH_STYLES, namedStyle)
-      ? { id, namedStyle: namedStyle as DocumentNamedParagraphStyle }
+    const { namedStyle, tableScope } = params
+    return typeof namedStyle === 'string' && Object.hasOwn(DOCUMENT_NAMED_PARAGRAPH_STYLES, namedStyle) && (tableScope === undefined || tableScope === 'top-left')
+      ? { id, namedStyle: namedStyle as DocumentNamedParagraphStyle, ...(tableScope ? { tableScope } : {}) }
       : undefined
   }
   if (id === 'doc.command.set-block-type') {

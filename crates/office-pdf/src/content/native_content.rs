@@ -12,7 +12,7 @@ use crate::content::content_objects::{
     self, LayerChanges, PdfContentAlignment, PdfContentDirection,
 };
 use crate::content::content_objects::{PdfContentObjectKind, PdfContentObjectSpec};
-use crate::content::native_fonts::NativeFonts;
+use crate::content::native_fonts::{self, NativeFonts};
 use crate::content::text_style::PdfTextBaseline;
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError};
@@ -116,6 +116,27 @@ fn point(matrix: [f64; 6], [x, y]: [f64; 2]) -> [f64; 2] {
     ]
 }
 
+fn display_size([left, bottom, right, top]: [f64; 4], rotation: i32) -> [f64; 2] {
+    if rotation.rem_euclid(180) == 90 {
+        [top - bottom, right - left]
+    } else {
+        [right - left, top - bottom]
+    }
+}
+
+fn physical_text_box(bounds: [f64; 4], frame: [f64; 4], rotation: i32) -> [f64; 4] {
+    let [left, top, right, bottom] = bounds;
+    let [width, height] = display_size(frame, rotation);
+    let [x, y] = page_boxes::user_point(
+        frame,
+        rotation,
+        [(left + right) / 2.0, (top + bottom) / 2.0],
+    );
+    let half_w = (right - left) * width / 2.0;
+    let half_h = (bottom - top) * height / 2.0;
+    [x - half_w, y - half_h, x + half_w, y + half_h]
+}
+
 fn numeric(object: &Object) -> Option<f64> {
     object
         .as_float_f64()
@@ -143,7 +164,8 @@ fn child_dictionary<'doc>(
 }
 
 struct RootStream<'doc> {
-    value: &'doc Object,
+    index: usize,
+    object_id: Option<ObjectId>,
     stream: &'doc Stream,
     path: SourcePath,
 }
@@ -182,7 +204,8 @@ fn roots(document: &Document, page: ObjectId) -> Result<Vec<RootStream<'_>>, Pdf
         };
         *count += 1;
         result.push(RootStream {
-            value,
+            index,
+            object_id: id,
             stream,
             path,
         });
@@ -224,6 +247,131 @@ fn decode(stream: &Stream, remaining: &mut usize) -> Result<Content, PdfError> {
         .checked_sub(content.operations.len().saturating_mul(64))
         .ok_or(PdfError::Limit)?;
     Ok(content)
+}
+
+fn root_token(path: &SourcePath) -> &str {
+    path.root
+        .rsplit_once('r')
+        .map_or(path.root.as_str(), |(token, _)| token)
+}
+
+/// Address an original top-level stream without changing its object identities.
+pub(super) struct SourceStreamIdentity {
+    pub(super) index: usize,
+    object_id: ObjectId,
+    token: String,
+}
+
+impl SourceStreamIdentity {
+    pub(super) fn rewrite(
+        &self,
+        document: &Document,
+        mut bytes: Vec<u8>,
+    ) -> Result<Stream, PdfError> {
+        let original = document.get_object(self.object_id)?.as_stream()?;
+        let mut stream = Stream::new(original.dict.clone(), Vec::new());
+        // Readers may concatenate Contents streams directly. Keep both lexical boundaries.
+        bytes.push(b'\n');
+        bytes.insert(0, b'\n');
+        stream.set_plain_content(bytes);
+        stream.dict.set(
+            SOURCE_KEY.to_vec(),
+            Object::string_literal(self.token.as_str()),
+        );
+        Ok(stream)
+    }
+}
+
+pub(super) fn match_source_streams(
+    document: &Document,
+    page: ObjectId,
+    ids: impl IntoIterator<Item = ObjectId>,
+) -> Result<Option<Vec<SourceStreamIdentity>>, PdfError> {
+    let mut ids = ids.into_iter();
+    let roots = roots(document, page)?;
+    let mut matches = Vec::with_capacity(roots.len());
+    for root in roots {
+        let Some(id) = ids.next().filter(|id| Some(*id) == root.object_id) else {
+            return Ok(None);
+        };
+        matches.push(SourceStreamIdentity {
+            index: root.index,
+            object_id: id,
+            token: root_token(&root.path).to_owned(),
+        });
+    }
+    Ok(ids.next().is_none().then_some(matches))
+}
+
+pub(super) fn same_operation(left: &Operation, right: &Operation) -> bool {
+    left.operator == right.operator && left.operands == right.operands
+}
+
+/// Match the replacement scan's decoded operations to the source paths.
+/// Tokens spanning streams cannot be assigned to independent operations.
+pub(super) fn top_level_replacement_targets<'operation, 'target, T>(
+    document: &Document,
+    page: ObjectId,
+    mut scanned: impl Iterator<Item = &'operation Operation>,
+    targets: &BTreeMap<&str, &'target T>,
+    working_bytes: usize,
+) -> Result<Option<BTreeMap<usize, &'target T>>, PdfError> {
+    let mut limit = MAX_PAGE_BYTES.min(working_bytes / 4);
+    let mut result = BTreeMap::new();
+    let mut position = 0;
+    for root in roots(document, page)? {
+        let content = decode(root.stream, &mut limit)?;
+        let identities = operation_ids(root.stream, content.operations.len())?;
+        for (operation, identity) in content.operations.iter().zip(identities) {
+            if scanned
+                .next()
+                .is_none_or(|candidate| !same_operation(candidate, operation))
+            {
+                return Ok(None);
+            }
+            if matches!(operation.operator.as_str(), "Tj" | "TJ" | "'" | "\"")
+                && let Some(identity) = identity
+                && let Some(&target) = targets.get(root.path.child(identity).id("text").as_str())
+            {
+                result.insert(position, target);
+            }
+            position += 1;
+        }
+    }
+    if scanned.next().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(result))
+}
+
+pub(super) fn managed_top_level_text_ids(
+    document: &Document,
+    page: ObjectId,
+    ids: &[String],
+    working_bytes: usize,
+) -> Result<BTreeSet<String>, PdfError> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    if !content_objects::valid_source_object_ids(ids) {
+        return Err(PdfError::Invalid("Invalid PDF source content identities"));
+    }
+    let requested: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+    let mut fonts = NativeFonts::new(working_bytes);
+    let native = read_page(document, page, None, working_bytes, &mut fonts)?;
+    let mut operations = BTreeSet::new();
+    for target in native {
+        if target.object.kind == PdfContentObjectKind::Text
+            && requested.contains(target.object.id.as_str())
+        {
+            for source in target.sources {
+                if source.path.operations.len() == 1 {
+                    operations.insert(source.path.id("text"));
+                }
+            }
+        }
+    }
+    Ok(operations)
 }
 
 #[derive(Clone)]
@@ -296,10 +444,10 @@ struct DecodedText {
 }
 
 fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Option<DecodedText> {
-    if font.wmode != 0 || !font.best_mapping_provenance().is_from_file() {
+    let composite = font.subtype == "Type0";
+    if font.wmode != 0 || !composite && !font.best_mapping_provenance().is_from_file() {
         return None;
     }
-    let composite = font.subtype == "Type0";
     let mut text = String::new();
     let mut advance = 0.0;
     for item in items {
@@ -318,13 +466,7 @@ fn decode_text(font: &FontInfo, state: &GraphicsState, items: &[Object]) -> Opti
                 u16::from(chunk[0])
             };
             let decoded = if composite {
-                // A Type0 source code is not Unicode. An exact ToUnicode entry
-                // is required until a source CID/CMap adapter is available.
-                font.to_unicode
-                    .as_ref()?
-                    .get()?
-                    .get(&u32::from(code))?
-                    .into_owned()
+                native_fonts::horizontal_cid_text(font, code)?
             } else {
                 font.char_to_unicode(u32::from(code))?
             };
@@ -410,13 +552,7 @@ impl PageReader<'_, '_> {
         {
             return None;
         }
-        let raw_w = self.box_[2] - self.box_[0];
-        let raw_h = self.box_[3] - self.box_[1];
-        let (display_w, display_h) = if self.rotation % 180 == 90 {
-            (raw_h, raw_w)
-        } else {
-            (raw_w, raw_h)
-        };
+        let [display_w, display_h] = display_size(self.box_, self.rotation);
         let width = (right - left).abs() * x_length;
         let height = (top - bottom).abs() * y_length;
         let origin =
@@ -487,21 +623,17 @@ impl PageReader<'_, '_> {
             let b = &target.object;
             let first = &previous.sources[0].path;
             let last = &target.sources[0].path;
-            let width = if self.rotation % 180 == 90 {
-                self.box_[3] - self.box_[1]
-            } else {
-                self.box_[2] - self.box_[0]
-            } * self.unit;
-            let height = if self.rotation % 180 == 90 {
-                self.box_[2] - self.box_[0]
-            } else {
-                self.box_[3] - self.box_[1]
-            } * self.unit;
-            let gap = (b.bounds[0] - a.bounds[2]) * width;
+            // Group operation identities in the source coordinate system so a
+            // page rotation cannot change which fragments one ID suppresses.
+            let horizontal = |angle: f64| {
+                let difference =
+                    (angle - f64::from(self.rotation) + 180.0).rem_euclid(360.0) - 180.0;
+                difference.abs() < 1e-5
+            };
             if a.kind == PdfContentObjectKind::Text
                 && b.kind == a.kind
-                && a.angle.abs() < 1e-5
-                && b.angle.abs() < 1e-5
+                && horizontal(a.angle)
+                && horizontal(b.angle)
                 && a.font_name == b.font_name
                 && a.font_size == b.font_size
                 && a.bold == b.bold
@@ -512,22 +644,42 @@ impl PageReader<'_, '_> {
                 && first.root == last.root
                 && first.operations[..first.operations.len() - 1]
                     == last.operations[..last.operations.len() - 1]
-                && (a.bounds[1] - b.bounds[1]).abs() * height < a.font_size * 0.1
-                && gap >= -a.font_size * 0.1
-                && gap < a.font_size * 0.6
                 && a.text.len() + b.text.len() + 1 <= 65_536
             {
-                if gap > a.font_size * 0.2
-                    && !previous.object.text.ends_with(' ')
-                    && !b.text.starts_with(' ')
+                let [left, bottom, right, top] =
+                    physical_text_box(a.bounds, self.box_, self.rotation);
+                let [next_left, next_bottom, next_right, next_top] =
+                    physical_text_box(b.bounds, self.box_, self.rotation);
+                let gap = (next_left - right) * self.unit;
+                if (top - next_top).abs() * self.unit < a.font_size * 0.1
+                    && gap >= -a.font_size * 0.1
+                    && gap < a.font_size * 0.6
                 {
-                    previous.object.text.push(' ');
+                    if gap > a.font_size * 0.2
+                        && !previous.object.text.ends_with(' ')
+                        && !b.text.starts_with(' ')
+                    {
+                        previous.object.text.push(' ');
+                    }
+                    previous.object.text.push_str(&b.text);
+                    let [left, bottom, right, top] = [
+                        left.min(next_left),
+                        bottom.min(next_bottom),
+                        right.max(next_right),
+                        top.max(next_top),
+                    ];
+                    let [x, y] = page_boxes::screen_point(
+                        self.box_,
+                        self.rotation,
+                        [(left + right) / 2.0, (bottom + top) / 2.0],
+                    );
+                    let [width, height] = display_size(self.box_, self.rotation);
+                    let half_w = (right - left) / width / 2.0;
+                    let half_h = (top - bottom) / height / 2.0;
+                    previous.object.bounds = [x - half_w, y - half_h, x + half_w, y + half_h];
+                    previous.sources.extend(target.sources);
+                    return Ok(());
                 }
-                previous.object.text.push_str(&b.text);
-                previous.object.bounds[2] = previous.object.bounds[2].max(b.bounds[2]);
-                previous.object.bounds[3] = previous.object.bounds[3].max(b.bounds[3]);
-                previous.sources.extend(target.sources);
-                return Ok(());
             }
         }
         if self.targets.len() >= 8192 {
@@ -1114,29 +1266,18 @@ pub(super) fn stage_source(
             let mut stream = writer.rewrite(root.stream, &root.path, resources, 0)?;
             // Strip only the occurrence suffix; reuse on one page is counted by
             // roots() again after export, without depending on new object IDs.
-            let token = root
-                .path
-                .root
-                .rsplit_once('r')
-                .map_or(root.path.root.as_str(), |(token, _)| token);
-            stream
-                .dict
-                .set(SOURCE_KEY.to_vec(), Object::string_literal(token));
-            let id = writer.changes.add_stream(stream)?;
-            changed.insert(
-                std::ptr::from_ref(root.value) as usize,
-                Object::Reference(id),
+            stream.dict.set(
+                SOURCE_KEY.to_vec(),
+                Object::string_literal(root_token(&root.path)),
             );
+            let id = writer.changes.add_stream(stream)?;
+            changed.insert(root.index, Object::Reference(id));
         }
     }
     let original = content_objects::content_list(document, document.get_dictionary(page)?)?;
     let mut result = Vec::with_capacity(original.len());
-    for value in original {
-        result.push(
-            changed
-                .remove(&(std::ptr::from_ref(value) as usize))
-                .unwrap_or_else(|| value.clone()),
-        );
+    for (index, value) in original.into_iter().enumerate() {
+        result.push(changed.remove(&index).unwrap_or_else(|| value.clone()));
     }
     Ok(Some(result))
 }

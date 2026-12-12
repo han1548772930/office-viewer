@@ -346,7 +346,7 @@ export { documentParagraphPagination, documentUsesTraditionalPagination, DOCUMEN
 export type { UniverDocumentData, UniverDocumentNoteData, UniverDocumentNoteSource, OfficeDocumentSnapshotSource } from './api/document-snapshot-types'
 export type { UniverDocumentTextStyle, UniverDocumentTextStyleRun, UniverDocumentTextRangeDescription,
   UniverDocumentColorStyle, UniverDocumentTextDecoration } from './api/document-text-style'
-export type { UniverDocumentParagraphStyle, DocumentParagraphStyleCommandParams } from './api/document-paragraph-style'
+export type { UniverDocumentParagraphStyle, DocumentParagraphStyleCommandParams, UniverDocumentTabStop } from './api/document-paragraph-style'
 export type { DocumentParagraphStylePatch } from './features/document/services/document-settings'
 export type { DocumentNoteContentInput, PublicDocumentNoteInput, PublicDocumentNoteDecoration,
   PublicDocumentFootnoteSettings, PublicDocumentEndnoteSettings } from './api/document-note-body'

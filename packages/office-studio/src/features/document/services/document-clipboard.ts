@@ -208,7 +208,7 @@ export function documentTablePasteCommand(model: DocumentModel, selection: Docum
     if (command?.id === 'doc.command.paste-blocks') return { ...command, tablePasteMode: mode }
   }
   if (plainText && !data.html && !data.text && data.imageBlocks?.length) return { id: 'doc.command.paste-blocks', blocks: [] }
-  const text = data.text || (data.html ? blocksFromHtml(data.html).map(blockPlainText).join('\n') : '')
+  const text = documentClipboardPlainText(data.html && (plainText || !data.text) ? blocksFromHtml(data.html) : [], data.text)
   const values = documentTableValuesFromTsv(text)
   if (!values) return undefined
   const block = findDocumentBlock(model, view.tableId), table = block && tableForBlock(block)
@@ -243,9 +243,7 @@ export function applyDocumentPasteMode(
   plainText = '',
 ): DocumentBlock[] {
   if (mode === 'text') {
-    const text = sourceBlocks.some(block => tableForBlock(block))
-      ? sourceBlocks.map(blockPlainText).join('\n')
-      : plainText || sourceBlocks.map(blockPlainText).join('\n')
+    const text = documentClipboardPlainText(sourceBlocks, plainText)
     const blocks = text ? paragraphsFromPlainText(text) : []
     if (destinationStyle) applyDocumentPasteDestinationStyle(blocks, destinationStyle, false)
     return blocks
@@ -280,6 +278,10 @@ export async function readDocumentClipboard(clipboard: DocumentClipboardReader, 
     }
   }
   return { text: await clipboard.readText() }
+}
+
+function documentClipboardPlainText(blocks: readonly DocumentBlock[], plainText: string): string {
+  return plainText && !blocks.some(block => tableForBlock(block)) ? plainText : blocks.map(blockPlainText).join('\n')
 }
 
 function blockPlainText(block: DocumentBlock): string {

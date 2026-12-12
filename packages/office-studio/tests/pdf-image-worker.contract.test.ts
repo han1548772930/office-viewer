@@ -64,3 +64,49 @@ test.each(['dimensions', 'input'])('rejects a native %s mismatch after browser p
   expect(data.error).toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
   expect(bitmap.close).toHaveBeenCalledTimes(1)
 })
+
+test('PDF raster and selectable text share one source read and refresh on source, owner or appearance changes', async () => {
+  const calls: Array<{ type: string; source?: number[]; page?: number }> = []
+  vi.stubGlobal('pdfImageNativeWasmCalls', calls)
+  let reply!: (result: Reply) => void
+  const scope = { onmessage: null as ((event: MessageEvent) => void) | null,
+    postMessage: (data: Reply['data'], transfer: Transferable[] = []) => reply({ data, transfer }) }
+  vi.stubGlobal('self', scope)
+  await import('../src/features/pdf/pdf-native.worker.ts')
+  let sequence = 0
+  const loadPage = async (owner: string, key: string, byte: number, sourceIndex: number, type: 'render' | 'text' = 'render', edited = false) => {
+    const source = new Blob([new Uint8Array([byte])]), read = vi.spyOn(source, 'arrayBuffer')
+    const result = new Promise<Reply>(resolve => { reply = resolve })
+    const context = createWasmTaskControl(type === 'render' ? 'layout' : 'documentSearch', `page-${++sequence}`, owner, sequence)
+    scope.onmessage!({ data: { type, retainedSourceKey: key, source, context,
+      moduleUrl: new URL('./fixtures/pdf-image-native-wasm.mjs', import.meta.url).href,
+      ...(type === 'text' ? { page: { sourceIndex, rotation: 0 } } : {
+        input: { dpi: 84, includeAnnotations: true, page: { sourceIndex, width: 360, height: 540, rotation: 0,
+          ...(edited ? { contentObjects: [] } : {}) } },
+      }) } } as MessageEvent)
+    const { data, transfer } = await result
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    expect(data.error).toBeUndefined()
+    expect(transfer).toEqual(type === 'text' ? [] : [data.bytes.buffer])
+    return { read, metrics: data.metrics }
+  }
+
+  const first = await loadPage('one', 'source-1', 51, 0)
+  const text = await loadPage('one', 'source-1', 51, 0, 'text')
+  const next = await loadPage('one', 'source-1', 51, 1)
+  expect(first.read).toHaveBeenCalledTimes(1)
+  expect(first.metrics.boundary).toMatchObject({ inputCopies: 1, inputBytes: 1, outputCopies: 1, outputBytes: 4 })
+  expect(text.read).toHaveBeenCalledTimes(0)
+  expect(text.metrics.boundary).toMatchObject({ inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0 })
+  expect(next.read).toHaveBeenCalledTimes(0)
+  expect(next.metrics.boundary).toMatchObject({ inputCopies: 0, inputBytes: 0, outputCopies: 1, outputBytes: 4 })
+  expect(next.metrics.imagePreparation).toBeUndefined()
+  expect((await loadPage('one', 'source-2', 52, 0)).read).toHaveBeenCalledTimes(1)
+  expect((await loadPage('two', 'source-2', 52, 0)).read).toHaveBeenCalledTimes(1)
+  expect((await loadPage('two', 'source-2', 52, 0, 'render', true)).read).toHaveBeenCalledTimes(1)
+  expect((await loadPage('two', 'source-2', 52, 0)).read).toHaveBeenCalledTimes(1)
+  expect(calls.filter(call => call.type !== 'clearRenderSource').map(({ type, source, page }) => [type, source, page])).toEqual([
+    ['retainedRender', [51], 0], ['retainedText', undefined, 0], ['retainedRender', undefined, 1], ['retainedRender', [52], 0],
+    ['retainedRender', [52], 0], ['render', [52], undefined], ['retainedRender', [52], 0],
+  ])
+})

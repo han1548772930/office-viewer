@@ -34,7 +34,7 @@ interface ConditionalPanelOwner {
   preview(ranges: readonly CellRange[]): void
 }
 
-/** A drawer owns one input/model/history session. External edits invalidate it rather than merge an old full list. */
+/** A rule editor owns one input, model revision and history session. */
 export function useSheetConditionalFormattingWorkbench(options: ConditionalWorkbenchOptions) {
   const context = shallowRef<ConditionalPanelOwner>(), highlighted = shallowRef<readonly CellRange[]>([])
   let sequence = 0, stopped = false, submitting = false
@@ -162,7 +162,10 @@ export function useSheetConditionalFormattingWorkbench(options: ConditionalWorkb
     return true
   }
   const disabled = computed(() => !context.value || !current(context.value) || options.state().blocked)
-  const canCreate = computed(() => !!context.value && !disabled.value && !!context.value.ranges.length && rangesAllowed(context.value, context.value.ranges, true))
+  const canCreate = computed(() => {
+    const owner = context.value, ranges = options.state().ranges
+    return !!owner && !disabled.value && ranges.length > 0 && rangesAllowed(owner, ranges, true)
+  })
   const previewRanges = computed(() => options.open.value && context.value && !disabled.value
     && rangesAllowed(context.value, highlighted.value, false) ? highlighted.value : [])
   watch(() => options.state().studio, (studio, _previous, cleanup) => {

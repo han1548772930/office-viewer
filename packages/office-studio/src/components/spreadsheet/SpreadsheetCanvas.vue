@@ -170,11 +170,11 @@ interface PivotCanvasProps {
   pivotControlCanUse?: (pivotTableId: string, row: number, col: number) => boolean
   pivotControlDisabled?: (pivotTableId: string, kind: SheetPivotTableCanvasControl['kind']) => boolean
 }
-const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'viewport-headers', headers: { width: number; height: number }): void
   (event: 'chart-page-fit', fit: { zoomRatio: number; accepted(): void }): void
-  (event: 'formula-reference', owner: string, range: GridRange): void
+  (event: 'formula-reference', owner: string, range: GridRange, append?: boolean): void
   (event: 'freehand-finish', result: NonNullable<ReturnType<ReturnType<typeof useSheetFreehandCanvas>['finish']>>): void
   (event: 'freehand-exit'): void
   (event: 'select-cell', key: string, pointer: PointerEvent): void
@@ -1312,6 +1312,7 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
       { region: region.value, date1904: props.sheet.date1904 }))
   })
   return { ...structure, readOnly: props.readOnly, canEditView: canEditWorksheetProtection(props.sheet, userId), clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
+    sort: props.sort,
     canClearFormat: !props.readOnly && !props.sheet.chartSheet && !props.editingKey && !composing.value
       && !props.selectedDrawingRefs?.length && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'formatCells')
       && canEditWorksheetProtection(props.sheet, userId) && canEditProtectedRanges(props.sheet, ranges, userId),
@@ -1376,7 +1377,7 @@ let pendingFillPress: { pointerId: number; source: GridRange; origin: SheetFillG
 let selectionPress: { pointerId: number; sheetId: string; painter: boolean } | undefined
 let dragScrollState: SheetDragScrollState | undefined
 type FormulaReferenceHit = Extract<GridHit, { kind: 'row' | 'column' | 'cell' }>
-let formulaReferencePress: { owner: string; start: FormulaReferenceHit } | undefined
+let formulaReferencePress: { owner: string; start: FormulaReferenceHit; append: boolean } | undefined
 let lastReferencePickAt = -Infinity
 let headerSelectionDrag: { axis: 'row' | 'column' } | undefined
 let gesturePointerId: number | undefined
@@ -2181,7 +2182,7 @@ function onPointerDown(event: PointerEvent) {
     if (start && root.value) {
       // Do not focus the canvas: the cell/formula input still owns the draft and caret.
       event.preventDefault()
-      formulaReferencePress = { owner: props.formulaReferencePick.owner, start }
+      formulaReferencePress = { owner: props.formulaReferencePick.owner, start, append: event.ctrlKey || event.metaKey }
       dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
       gesturePointerId = event.pointerId; lastPointer = position
       try { root.value.setPointerCapture(event.pointerId) }
@@ -2434,11 +2435,11 @@ function onPointerUp(event: PointerEvent) {
     return
   }
   if (formulaReferencePress && gesturePointerId === event.pointerId) {
-    const owner = formulaReferencePress.owner
+    const { owner, append } = formulaReferencePress
     if (event.type === 'pointerup') updateFormulaReferenceDrag(point(event))
     const picked = event.type === 'pointerup' ? formulaReferencePreview.value : undefined
     clearPointerGesture()
-    if (picked) { lastReferencePickAt = event.timeStamp; emit('formula-reference', owner, picked) }
+    if (picked) { lastReferencePickAt = event.timeStamp; emit('formula-reference', owner, picked, append) }
     return
   }
   if (onSlicerAntScrollUp(event)) return

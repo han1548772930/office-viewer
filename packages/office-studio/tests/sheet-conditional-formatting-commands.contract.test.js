@@ -249,6 +249,9 @@ test('management clear availability includes nonvisual rules and all old protect
   assert.equal(selected.canClearIconSet, false)
   assert.equal(quickConditionalFormatSelection([current, outside], [range(10, 13)], { row: 10, col: 13 }, canEdit).canClearRange, false)
   assert.equal(quickConditionalFormatSelection([current], [], undefined, canEdit).canClearWorksheet, true)
+  const emptySelection = quickConditionalFormatSelection([], [range(1, 1)], { row: 1, col: 1 }, canEdit)
+  assert.equal(emptySelection.canClearRange, true)
+  assert.equal(emptySelection.canClearWorksheet, false)
 })
 
 test('registered whole-sheet clear uses one reversible transaction and retains cells and snapshot reopen', () => {

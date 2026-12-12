@@ -1,0 +1,254 @@
+//! Apply public paragraph tab declarations to the current Word paragraph properties.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::source_xml::{self, Content, Element};
+use super::{TWIPS_PER_PIXEL, get};
+use crate::{ExportError, ExportWarning};
+
+const DEFAULT_WARNING: &str = "DOCX_PARAGRAPH_DEFAULT_TAB_UNMAPPED";
+
+fn invalid(detail: &str) -> ExportError {
+    ExportError::invalid(format!("DOCX_PARAGRAPH_TABS_INVALID: {detail}"))
+}
+
+pub(super) fn properties(
+    xml: String,
+    block: &Value,
+    warnings: &mut Vec<ExportWarning>,
+) -> Result<String, ExportError> {
+    let metadata = get(block, "metadata");
+    let source = get(metadata, "univerBodyParagraphSource");
+    let resolution = get(metadata, "univerParagraphPaginationResolution");
+    let authored = (get(source, "version").as_u64() == Some(1))
+        .then(|| get(get(source, "paragraph"), "paragraphStyle"));
+    let detached = get(metadata, "documentParagraphStyleIdentity")
+        .as_str()
+        .is_some_and(|id| id.starts_with("named:"));
+    let inherited = (get(resolution, "version").as_u64() == Some(1) && !detached)
+        .then(|| get(resolution, "inherited"));
+    if [authored, inherited]
+        .into_iter()
+        .flatten()
+        .any(|style| get(style, "defaultTabStop").as_f64().is_some())
+        && !warnings
+            .iter()
+            .any(|warning| warning.code == DEFAULT_WARNING)
+    {
+        warnings.push(ExportWarning::new(
+            DEFAULT_WARNING,
+            "DOCX stores automatic tab spacing at document scope. \
+             Paragraph-specific spacing was left in the editor model.",
+        ));
+    }
+
+    let toc = get(metadata, "documentToc");
+    if get(toc, "role").as_str() == Some("entry")
+        && get(
+            get(toc, "numberingTabContext"),
+            "resolvedParagraphFormatting",
+        )
+        .as_bool()
+            == Some(true)
+    {
+        return Ok(xml);
+    }
+
+    let mut declarations = BTreeMap::new();
+    for style in [inherited, authored].into_iter().flatten() {
+        let Some(raw) = style.get("tabStops") else {
+            continue;
+        };
+        if raw.is_null() {
+            continue;
+        }
+        let stops = raw
+            .as_array()
+            .ok_or_else(|| invalid("expected a tab stop list"))?;
+        if stops.len() > 16_384 {
+            return Err(invalid("tab stop count exceeds the native paragraph limit"));
+        }
+        for stop in stops {
+            let offset = get(stop, "offset")
+                .as_f64()
+                .ok_or_else(|| invalid("a stop has no offset"))?;
+            let twips = (offset * TWIPS_PER_PIXEL).round();
+            if !twips.is_finite() || twips < f64::from(i32::MIN) || twips > f64::from(i32::MAX) {
+                return Err(invalid("a stop exceeds the signed twip range"));
+            }
+            let position = twips as i64;
+            if declarations
+                .insert(position, (offset, stop))
+                .is_some_and(|(previous, _)| previous != offset)
+            {
+                return Err(invalid(
+                    "distinct stop offsets round to the same native twip",
+                ));
+            }
+        }
+    }
+    if declarations.is_empty() {
+        return Ok(xml);
+    }
+    if declarations.len() > 16_384 {
+        return Err(invalid(
+            "resolved tab stop count exceeds the native paragraph limit",
+        ));
+    }
+
+    let mut replacements = BTreeMap::new();
+    for (position, (_, stop)) in declarations {
+        let clear = match stop.get("clear") {
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| invalid("a stop has an invalid clear flag"))?,
+            None => false,
+        };
+        let (alignment, leader) = if clear {
+            ("clear", "none")
+        } else {
+            let alignment = match get(stop, "alignment").as_u64() {
+                Some(0 | 1) => "start",
+                Some(2) => "center",
+                Some(3) => "end",
+                _ => return Err(invalid("a stop has an invalid alignment")),
+            };
+            let leader = match stop.get("leader").map(Value::as_u64) {
+                None | Some(Some(0 | 1)) => "none",
+                Some(Some(2)) => "dot",
+                Some(Some(3)) => "hyphen",
+                Some(Some(4)) => "underscore",
+                Some(Some(5)) => "heavy",
+                Some(Some(6)) => "middleDot",
+                _ => return Err(invalid("a stop has an invalid leader")),
+            };
+            (alignment, leader)
+        };
+        replacements.insert(position, (alignment, leader));
+    }
+    let mut root = source_xml::parse_xml(&xml, false).map_err(ExportError::invalid)?;
+    overlay(&mut root, replacements).map_err(invalid)?;
+    source_xml::validate_namespace_bindings(
+        &root,
+        &BTreeMap::from([("w".into(), source_xml::WORD_NAMESPACE.into())]),
+    )
+    .map_err(ExportError::invalid)?;
+    Ok(root.render(None))
+}
+
+/// Merge current Word tab positions, leaving foreign children and revision properties intact.
+pub(super) fn overlay(
+    root: &mut Element,
+    replacements: BTreeMap<i64, (&str, &str)>,
+) -> Result<(), &'static str> {
+    if !root.is_word("pPr") {
+        return Err("invalid paragraph property root");
+    }
+    if root.children().filter(|node| node.is_word("tabs")).count() > 1 {
+        return Err("paragraph properties contain duplicate tab lists");
+    }
+    let mut tabs = root
+        .child("tabs")
+        .cloned()
+        .unwrap_or_else(|| Element::word("tabs"));
+    root.content
+        .retain(|node| !matches!(node, Content::Element(node) if node.is_word("tabs")));
+    let mut positions = BTreeMap::<i64, Option<usize>>::new();
+    for (index, child) in tabs.content.iter().enumerate() {
+        if let Content::Element(child) = child
+            && let Some(position) = stop_position(child)
+        {
+            positions
+                .entry(position)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(index));
+        }
+    }
+    for (position, (alignment, leader)) in replacements {
+        let stop = match positions.get(&position) {
+            Some(Some(index)) => &mut tabs.content[*index],
+            Some(None) => return Err("a native destination has duplicate tab stops"),
+            None => {
+                tabs.content.push(Content::Element(Element::word("tab")));
+                tabs.content
+                    .last_mut()
+                    .ok_or("a native tab stop could not be inserted")?
+            }
+        };
+        let Content::Element(stop) = stop else {
+            return Err("invalid native tab slot");
+        };
+        stop.set_word_attribute("val", alignment);
+        stop.set_word_attribute("pos", position.to_string());
+        stop.set_word_attribute("leader", leader);
+    }
+    sort_native_stops(&mut tabs);
+    let later = [
+        "suppressAutoHyphens",
+        "kinsoku",
+        "wordWrap",
+        "overflowPunct",
+        "topLinePunct",
+        "autoSpaceDE",
+        "autoSpaceDN",
+        "bidi",
+        "adjustRightInd",
+        "snapToGrid",
+        "spacing",
+        "ind",
+        "contextualSpacing",
+        "mirrorIndents",
+        "suppressOverlap",
+        "jc",
+        "textDirection",
+        "textAlignment",
+        "textboxTightWrap",
+        "outlineLvl",
+        "divId",
+        "cnfStyle",
+        "rPr",
+        "sectPr",
+        "pPrChange",
+    ];
+    let index = root
+        .content
+        .iter()
+        .position(|node| match node {
+            Content::Element(node) => {
+                node.namespace == source_xml::WORD_NAMESPACE && later.contains(&node.local.as_str())
+            }
+            _ => false,
+        })
+        .unwrap_or(root.content.len());
+    root.content.insert(index, Content::Element(tabs));
+    Ok(())
+}
+
+fn stop_position(node: &Element) -> Option<i64> {
+    node.is_word("tab").then_some(())?;
+    node.attribute("pos")?.parse().ok()
+}
+
+/// Reorder known tab slots while retaining foreign nodes at their original slots.
+fn sort_native_stops(tabs: &mut Element) {
+    let mut slots = Vec::new();
+    let mut stops = Vec::new();
+    for (index, node) in tabs.content.iter().enumerate() {
+        if let Content::Element(node) = node
+            && let Some(position) = stop_position(node)
+        {
+            slots.push(index);
+            stops.push((position, node.clone()));
+        }
+    }
+    stops.sort_by_key(|(position, _)| *position);
+    for (index, (_, stop)) in slots.into_iter().zip(stops) {
+        tabs.content[index] = Content::Element(stop);
+    }
+}
+
+#[cfg(test)]
+#[path = "docx_paragraph_tabs_tests.rs"]
+mod tests;

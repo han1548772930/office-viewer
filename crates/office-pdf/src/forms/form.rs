@@ -104,6 +104,17 @@ pub struct PdfFormChoice {
     native_index: usize,
 }
 
+/// Page tab traversal from /Tabs /R or /C and the document's /Direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum PdfFormTabOrder {
+    Row,
+    RowRightToLeft,
+    Column,
+    ColumnRightToLeft,
+}
+
 /// A displayed native Widget. Repeated Widgets of a terminal field share fieldId.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,6 +128,9 @@ pub struct PdfNativeFormField {
     /// Order of this widget in the logical structure for pages with /Tabs /S.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structure_order: Option<usize>,
+    /// Spatial tab traversal in the page's displayed orientation (ISO 32000-1, 12.5.1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_order: Option<PdfFormTabOrder>,
     pub rotation: i32,
     /// Counterclockwise native widget rotation, independent of clockwise page rotation.
     pub widget_rotation: i32,
@@ -655,9 +669,16 @@ pub(crate) fn inspect_forms(
     document: &Document,
     pages: &[ObjectId],
 ) -> Result<(Vec<PdfNativeFormField>, PdfNativeFormSubmission), PdfError> {
-    let Some(form) = dict(document, document.catalog()?, b"AcroForm") else {
+    let catalog = document.catalog()?;
+    let Some(form) = dict(document, catalog, b"AcroForm") else {
         return Ok((Vec::new(), PdfNativeFormSubmission::default()));
     };
+    let right_to_left = dict(document, catalog, b"ViewerPreferences").is_some_and(|preferences| {
+        preferences
+            .get_deref(b"Direction", document)
+            .and_then(Object::as_name)
+            .is_ok_and(|direction| direction == b"R2L")
+    });
     let tree = FieldTree::new(document, form)?;
     let mut output = Vec::new();
     let mut structured = BTreeMap::new();
@@ -666,10 +687,18 @@ pub(crate) fn inspect_forms(
     let mut fields = BTreeMap::<ObjectId, Option<FieldData>>::new();
     for (source_index, &page) in pages.iter().enumerate() {
         let dictionary = document.get_dictionary(page)?;
-        let use_structure = dictionary
+        let tabs = dictionary
             .get_deref(b"Tabs", document)
             .and_then(Object::as_name)
-            .is_ok_and(|tabs| tabs == b"S");
+            .ok();
+        let use_structure = tabs == Some(b"S".as_slice());
+        let tab_order = match (tabs, right_to_left) {
+            (Some(b"R"), false) => Some(PdfFormTabOrder::Row),
+            (Some(b"R"), true) => Some(PdfFormTabOrder::RowRightToLeft),
+            (Some(b"C"), false) => Some(PdfFormTabOrder::Column),
+            (Some(b"C"), true) => Some(PdfFormTabOrder::ColumnRightToLeft),
+            _ => None,
+        };
         let Some(annotations) = array(document, dictionary, b"Annots") else {
             continue;
         };
@@ -728,6 +757,7 @@ pub(crate) fn inspect_forms(
                 source_index,
                 ordinal,
                 structure_order: None,
+                tab_order,
                 rotation,
                 widget_rotation: widget_rotation(document, dict(document, widget, b"MK")),
                 quadding: field_quadding(document, form, &tree, widget_id),
@@ -2063,11 +2093,48 @@ pub(crate) fn write_forms(
 mod tests {
     use lopdf::{self, Document, Object, ObjectId, Stream, dictionary};
 
-    use super::{PdfFormValue, PdfFormValueSpec, PdfFormWidgetKind, read_form_fields, write_forms};
+    use super::{
+        PdfFormTabOrder, PdfFormValue, PdfFormValueSpec, PdfFormWidgetKind, read_form_fields,
+        write_forms,
+    };
     use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 
     const WORKING_BYTES: usize = 16 * 1024 * 1024;
     const OUTPUT_BYTES: usize = 512 * 1024;
+
+    #[test]
+    fn reports_spatial_tabs_and_direction_without_reordering_the_widgets() {
+        let Fixture { mut doc, pages, .. } = fixture();
+        let row = doc.add_object(Object::Name(b"R".to_vec()));
+        doc.get_dictionary_mut(pages[0])
+            .expect("first page")
+            .set("Tabs", row);
+        doc.get_dictionary_mut(pages[1])
+            .expect("second page")
+            .set("Tabs", "C");
+        let fields = read_form_fields(&doc, &pages).expect("default reading direction");
+        assert_eq!(fields[0].tab_order, Some(PdfFormTabOrder::Row));
+        assert_eq!(fields[4].tab_order, Some(PdfFormTabOrder::Column));
+
+        let direction = doc.add_object(Object::Name(b"R2L".to_vec()));
+        let preferences = doc.add_object(dictionary! { "Direction" => direction });
+        doc.catalog_mut()
+            .expect("catalog")
+            .set("ViewerPreferences", preferences);
+        let rtl = read_form_fields(&doc, &pages).expect("indirect viewer preferences");
+        assert_eq!(rtl[0].tab_order, Some(PdfFormTabOrder::RowRightToLeft));
+        assert_eq!(rtl[4].tab_order, Some(PdfFormTabOrder::ColumnRightToLeft));
+        assert_eq!(
+            serde_json::to_value(&rtl[4]).expect("wire field")["tabOrder"],
+            "column-right-to-left"
+        );
+        assert!(
+            rtl.iter()
+                .zip(fields)
+                .all(|(right, left)| right.id == left.id && right.ordinal == left.ordinal),
+            "reading direction must not reorder the annotation array"
+        );
+    }
 
     fn rect(values: [i32; 4]) -> Vec<Object> {
         values.into_iter().map(Object::from).collect()

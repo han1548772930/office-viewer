@@ -85,6 +85,7 @@ function geometry(row, column, page) {
 window.documentTableFixture = {
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   snapshot: () => copy(model.value), commands: () => commands.filter(id => !id.startsWith('doc.operation.')), notices: () => [...notices], point: geometry,
+  structuralSelection: () => { const input = api.value.getInputState()?.location; return input?.kind === 'body' ? copy(input.selection.tableSelection ?? null) : null },
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
   tableStyle: patch => tableApi().setTableStyle(patch),
   tableLayout: () => {

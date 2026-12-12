@@ -35,6 +35,40 @@ function fixture(editing?: { id: string; body?: PdfStructuredContent; bounds?: P
 }
 
 describe('PDF page raster ownership and frame replacement', () => {
+  it('finishes one raster during zoom and requests only the latest DPI', async () => {
+    const h = fixture(), first = h.requests[0]!
+    try {
+      h.dpi.value = 84; await nextTick()
+      h.dpi.value = 96; await nextTick()
+      h.dpi.value = 144; await nextTick()
+      expect(h.renderPage).toHaveBeenCalledTimes(1)
+      expect(first.signal.aborted).toBe(false)
+
+      await h.complete(1)
+      expect(h.raster.frame.value?.version).toBe(1)
+      expect(h.renderPage).toHaveBeenCalledTimes(2)
+      expect(h.renderPage).toHaveBeenLastCalledWith('page', expect.objectContaining({ dpi: 144 }))
+      await h.complete(2)
+      expect(h.writes.map(data => data[0])).toEqual([1, 2])
+      expect(h.raster.loading.value).toBe(false)
+    } finally { h.scope.stop() }
+  })
+
+  it('cancels a zooming page on content changes and renders its new revision at the current DPI', async () => {
+    const h = fixture(), first = h.requests[0]!
+    try {
+      h.dpi.value = 81; await nextTick()
+      h.edit(); await nextTick()
+      expect(first.signal.aborted).toBe(true)
+      expect(h.renderPage).toHaveBeenCalledTimes(2)
+      expect(h.renderPage).toHaveBeenLastCalledWith('page', expect.objectContaining({ dpi: 81 }))
+      first.task.resolve(h.image(1)); await settlePdfRaster()
+      expect(h.writes).toEqual([])
+      await h.complete(2)
+      expect(h.writes.map(data => data[0])).toEqual([2])
+    } finally { h.scope.stop() }
+  })
+
   // Unified-validation drafts for text-free native backing reuse.
   it('keeps the in-flight backing request while current paragraph text and runs change', async () => {
     const body: PdfStructuredContent = { kind: 'paragraph', blocks: [{ id: 'first', text: 'Before',

@@ -139,7 +139,7 @@ import type { FreehandTool } from '../features/drawing-groups/freehand-stroke.ts
 import type { useSheetFreehandCanvas } from './spreadsheet/use-sheet-freehand-canvas.ts'
 import { canConfigurePanelSlicer, readSlicerPanelSourceFields } from '../features/slicer/slicer-panel-state'
 import { OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
-import { SHEET_ACTIVATION_OPERATION, SHEET_ACTIVATION_COMMAND_IDS } from '../api/sheet-activation-commands.ts'
+import { SHEET_ACTIVATION_OPERATION, SHEET_ACTIVATION_COMMAND_IDS, SET_WORKSHEET_ACTIVATE_COMMAND } from '../api/sheet-activation-commands.ts'
 import { sameSheetTabOwner, sameSheetTabContext, snapshotSheetTabContext, type SheetTabContext } from '../features/sheet-workbench/sheet-tab-navigation.ts'
 import { resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource, type SheetSlicerInsertSource } from '../features/sheet-workbench/sheet-slicer-insert-context.ts'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
@@ -652,6 +652,8 @@ const sparklineContext = shallowRef<SparklineWorkbenchContext>()
 const customNumberFormatOpen = ref(false)
 const numberFormatPreview = ref<SheetNumberFormatPreview>()
 const sheetSidebarWidth = ref(384)
+const conditionalFormattingSidebarWidth = ref(384)
+const validationSidebarWidth = ref(312)
 const workbenchActive = ref(true)
 const sheetInputLocks = bindSheetInputCommandLocks(() => ({ studio: props.studio, unitId: workbook.value.id,
   input: workbenchActive.value && editingKey.value ? editValue.value.startsWith('=') ? 'formula' : editValue.value ? 'text' : 'empty' : undefined,
@@ -699,6 +701,9 @@ watch([() => props.studio, () => toRaw(workbook.value), workbenchActive, userId,
   detachedFormulaService.cancel()
 }, { flush: 'sync' })
 const conditionalFormattingOpen = ref(false)
+const conditionalFormattingPanel = ref<InstanceType<typeof ConditionalFormattingPanel>>()
+const conditionalRangePickerActive = computed(() => conditionalFormattingOpen.value && conditionalFormattingPanel.value?.rangePickerOpen === true)
+const conditionalRangeCanvas = computed(() => conditionalRangePickerActive.value ? conditionalFormattingPanel.value?.rangeCanvas : undefined)
 const validationCellOpen = ref(false)
 const functionEntries = computed(() => functionCategory.value === '常用与统计' ? SHEET_COMMON_FUNCTION_CATALOG
   : SHEET_FUNCTION_CATALOG.filter(entry => functionCategory.value === null || entry.category === functionCategory.value))
@@ -866,7 +871,7 @@ const sheetZoomBlocked = computed(() => {
 })
 const sheetActivationBlocked = computed(() => {
   const studio = props.studio, unitId = workbook.value.id
-  return !workbenchActive.value || !!studio && (studio.isDisposed ||
+  return !workbenchActive.value || conditionalRangePickerActive.value || !!studio && (studio.isDisposed ||
     SHEET_ACTIVATION_COMMAND_IDS.some(id => studio.getCommandDisabledReasons(id, unitId).length > 0))
 })
 const toolbarZoomBlocked = computed(() => sheetZoomBlocked.value ||
@@ -1350,8 +1355,15 @@ const numberFormatSource = computed(() => {
 const numberFormatSelectionKey = computed(() => JSON.stringify([workbook.value.id, activeSheet.value?.id,
   selectedRanges.value.map(range => [range.startRow, range.endRow, range.startColumn, range.endColumn, range.rangeType ?? 0])]))
 const sheetSidebarOpen = computed(() => Boolean(activeSheet.value && (customNumberFormatOpen.value
-  || validationPanelOpen.value && props.studio && workbook.value.id || pivotChartContext.value?.sidebar && pivotChartPanelOpen.value || pivotTableSidebarOpen.value)))
-watch(() => customNumberFormatOpen.value || validationPanelOpen.value || pivotChartPanelOpen.value && !!pivotChartContext.value?.sidebar,
+  || validationPanelOpen.value && props.studio && workbook.value.id || conditionalFormattingOpen.value
+  || pivotChartContext.value?.sidebar && pivotChartPanelOpen.value || pivotTableSidebarOpen.value)))
+const currentSheetSidebarWidth = computed(() => {
+  if (!sheetSidebarOpen.value) return 0
+  if (conditionalFormattingOpen.value) return conditionalFormattingSidebarWidth.value
+  if (validationPanelOpen.value) return validationSidebarWidth.value
+  return sheetSidebarWidth.value
+})
+watch(() => customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || pivotChartPanelOpen.value && !!pivotChartContext.value?.sidebar,
   open => { if (open) pivotTableUi.close(false, true) }, { flush: 'sync' })
 const selectedAddress = computed(() => {
   if (editingKey.value) return editingKey.value
@@ -2010,7 +2022,9 @@ const { fillOptions: sheetFillOptions, fillSelection, refill: refillSelection, r
   notify: value => emit('notify', value),
 })
 const canEditValidationSelection = computed(() => Boolean(props.studio && workbook.value.id && activeSheet.value && selectedRanges.value.length
-  && workbenchActive.value && !editComposing.value && !validationCellOpen.value && !validationPanelComposing.value && canViewWorksheetProtection(activeSheet.value, userId.value)
+  && workbenchActive.value && !activeSheet.value.chartSheet && !embeddedTab.value && !selectedDrawingRefs.value.length
+  && !nativeSheetRestriction(activeSheet.value.nativeProtection ?? undefined, 'formatCells')
+  && !editComposing.value && !validationCellOpen.value && !validationPanelComposing.value && canViewWorksheetProtection(activeSheet.value, userId.value)
   && canViewProtectedRanges(activeSheet.value, selectedModelRanges(), userId.value)
   && canEditWorksheetProtection(activeSheet.value, userId.value) && canEditProtectedRanges(activeSheet.value, selectedModelRanges(), userId.value)))
 const borderFormatState = ref<SheetBorderFormatState>(createSheetBorderFormatState())
@@ -2219,7 +2233,9 @@ const tableHostBlocked = computed(() => editComposing.value || !!selectedDrawing
   || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
   || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
   || pivotPanelOpen.value || pivotChartPanelOpen.value || pivotTableInsertOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
-const { open: tableSelectorOpen, request: tableSelectorRequest, error: tableSelectorError,
+const { open: tableSelectorOpen, error: tableSelectorError, draft: tableSelectorDraft, validation: tableSelectorValidation,
+  picking: tableSelectorPicking, rangeCanvas: tableSelectorRangeCanvas, pickRange: pickTableRange, updateDraft: updateTableDraft,
+  beginPick: beginTableRangePick, stopPick: stopTableRangePick,
   canSubmit: canSubmitTable, openSelector: openTableSelector, confirm: confirmTableSelector,
   cancel: cancelTableSelector, afterClose: afterTableSelectorClose } = useSheetTableWorkbench({
   state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value,
@@ -2231,12 +2247,20 @@ const { open: tableSelectorOpen, request: tableSelectorRequest, error: tableSele
   canRestoreFocus: () => !tableHostBlocked.value && !editingKey.value,
   focus: () => spreadsheetCanvas.value?.focus(),
 })
+function pickWorkbenchRange(owner: string, range: GridRange, append = false): void {
+  if (pivotTableSourceRequest.value) pivotTableSourceUi.pick(owner, range)
+  else if (pivotTableRangePicking.value) pivotChartUi.pickRange(owner, range)
+  else if (tableSelectorOpen.value) pickTableRange(owner, range)
+  else if (conditionalRangePickerActive.value) conditionalFormattingPanel.value?.pickRange(owner, range, append)
+  else pickFormulaReference(owner, range)
+}
 const canCreateTable = computed(() => !!props.studio && !!workbook.value.id && workbenchActive.value
   && canFormatSelection.value && !tableHostBlocked.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value)
+const conditionalFormattingSelectionRanges = computed(selectedModelRanges)
 const quickConditionalSelection = computed(() => {
   const sheet = activeSheet.value
-  return sheet && quickConditionalFormatSelection(sheet.conditionalFormats ?? [], selectedModelRanges(), parseCellKey(selectedKey.value),
-    ranges => canEditProtectedRanges(sheet, ranges, userId.value))
+  return sheet && quickConditionalFormatSelection(sheet.conditionalFormats ?? [], conditionalFormattingSelectionRanges.value, parseCellKey(selectedKey.value),
+    ranges => canViewProtectedRanges(sheet, ranges, userId.value) && canEditProtectedRanges(sheet, ranges, userId.value))
 })
 const conditionalFormattingHostBlocked = computed(() => !!editingKey.value || editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
@@ -2244,14 +2268,19 @@ const conditionalFormattingHostBlocked = computed(() => !!editingKey.value || ed
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
   || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || pivotTableInsertOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value || validationCellOpen.value)
+const canUseConditionalFormattingSelection = computed(() => {
+  const sheet = activeSheet.value
+  return !!sheet && !embeddedTab.value && !conditionalRangePickerActive.value && canQuickFormatSelection.value && canStyleSelection.value && !conditionalFormattingHostBlocked.value
+    && canViewWorksheetProtection(sheet, userId.value) && canViewProtectedRanges(sheet, conditionalFormattingSelectionRanges.value, userId.value)
+})
 const { context: conditionalFormattingContext, disabled: conditionalFormattingDisabled, canCreate: canCreateConditionalFormat,
   previewRanges: conditionalFormattingPreview, openPanel: openConditionalFormattingOwner,
   receiveView: receiveConditionalFormattingView } = useSheetConditionalFormattingWorkbench({
   open: conditionalFormattingOpen,
   state: () => ({ studio: props.studio, model: workbook.value, sheet: activeSheet.value, sheetId: activeSheetId.value,
     userId: userId.value, active: workbenchActive.value, blocked: conditionalFormattingHostBlocked.value,
-    inputSessionId: editSession.value?.sessionId, ranges: selectedModelRanges(),
-    defaultRange: selectedModelRanges().map(range => formatValidationRange(range)).join(';') || selectedKey.value }),
+    inputSessionId: editSession.value?.sessionId, ranges: conditionalFormattingSelectionRanges.value,
+    defaultRange: conditionalFormattingSelectionRanges.value.map(range => formatValidationRange(range)).join(';') || selectedKey.value }),
   refresh: (studio, unitId, current) => {
     const model = studio.getWorkbookModel(unitId)
     if (!model || !current()) return
@@ -2384,7 +2413,7 @@ const sortFilterHostBlocked = computed(() => !workbenchActive.value || !activeSh
   || conditionalFormattingOpen.value || validationCellOpen.value || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value
   || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value || pivotTableInsertOpen.value || slicerPanelOpen.value || outlineUiOpen.value)
 const dataPanelHostBlocked = computed(() => sortFilterHostBlocked.value || !!editingKey.value)
-const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable, panelEditable: dataPanelEditable, openDataPanel,
+const { canUseDataRange, canSort: canSortDataRange, filterToolbar, panelEditable: dataPanelEditable, openDataPanel,
   quickSortRequest, quickSortEditable, chooseQuickSortRange,
   selectDataPanelSortRange, assertDataPanelCurrent, receiveDataPanelChange, sortSelection, runAutoFilterCommand, cancelSort } = useSheetSortFilterWorkbench({
   state: () => {
@@ -2401,6 +2430,14 @@ const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable
     if (current()) commitHistory({ prepared: true, syncSelection: false, current })
   },
   focus: () => spreadsheetCanvas.value?.focus(), notify: (type, message) => emit('notify', { type, message }),
+})
+const sheetContextSort = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id
+  if (!studio || !unitId || activeSheet.value?.chartSheet) return undefined
+  return { disabled: !canUseDataRange.value, currentDisabled: !canSortDataRange.value,
+    ascendingLocked: studio.getCommandDisabledReasons('sheet.command.sort-ascending', unitId).length > 0,
+    descendingLocked: studio.getCommandDisabledReasons('sheet.command.sort-descending', unitId).length > 0,
+    customLocked: studio.getCommandDisabledReasons('sheet.operation.open-data-panel', unitId).length > 0 }
 })
 const textImportUi = useSheetTextImport({
   state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
@@ -2809,7 +2846,7 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   validationPanelOpen: validationPanelOpen.value,
   quickValidationEditable: canEditValidationSelection.value && !quickDataValidationBusy.value,
   quickConditional: quickConditionalSelection.value,
-  quickConditionalEditable: canQuickFormatSelection.value,
+  quickConditionalEditable: canUseConditionalFormattingSelection.value,
   quickConditionalWorksheetEditable: canQuickFormatWorksheet.value,
   shortcutPanelOpen: shortcutPanelOpen.value,
   hyperlinkAvailable: canOpenHyperlinkDialog(),
@@ -2823,9 +2860,11 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   goalSeekCanOpen: goalSeekUi.canOpen.value,
   solverCanOpen: solverUi.canOpen.value,
   dataRangeEditable: canUseDataRange.value,
-  filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
-  filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
-  filterCanToggle: canUseDataRange.value,
+  filterEnabled: props.studio ? filterToolbar.value.enabled : Boolean(activeSheet.value?.autoFilter),
+  filterHasCriteria: props.studio ? filterToolbar.value.hasCriteria : Object.keys(activeSheet.value?.autoFilter?.columns ?? {}).length > 0,
+  filterCanToggle: filterToolbar.value.canToggle,
+  filterCriteriaEditable: filterToolbar.value.canEditCriteria,
+  filterPanelEditable: filterToolbar.value.rangeEditable,
   frozen: isFrozen.value, freezeBoundary: freezeBoundary.value, zoom: zoom.value, zoomBlocked: toolbarZoomBlocked.value, fullscreen: isFullscreen.value,
   crosshairEnabled: crosshair.value.enabled, crosshairToken: crosshair.value.token, crosshairPalette: crosshairPalette.value,
   calculationMode: workbook.value.calculationMode ?? 'automatic',
@@ -4024,6 +4063,13 @@ function handleGridKeydown(event: KeyboardEvent) {
   if (!target?.closest('.spreadsheet-canvas')) return
   if (target?.matches('input, textarea, select')
     && !target.closest('.canvas-cell-input, .formula-input')) return
+  if (conditionalRangePickerActive.value) {
+    if (event.key === 'Tab') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Escape') conditionalFormattingPanel.value?.cancelRangePick()
+    return
+  }
   if (!editingKey.value && event.altKey && !event.shiftKey && (event.ctrlKey || event.metaKey) && event.code === 'KeyM'
     && !event.getModifierState('AltGraph') && cellThreadAccess.value?.editable) {
     event.preventDefault(); event.stopPropagation(); void executeRibbon(SHEET_CELL_THREAD_COMMANDS.add); return
@@ -4390,7 +4436,10 @@ async function applyCustomNumberFormat(pattern: string, complete: (applied: bool
 }
 function resizeSheetSidebar(sizes: number[]): void {
   const size = sizes[1]
-  if (sheetSidebarOpen.value && size !== undefined && Number.isFinite(size)) sheetSidebarWidth.value = Math.max(280, Math.min(800, size))
+  if (!sheetSidebarOpen.value || size === undefined || !Number.isFinite(size)) return
+  const width = conditionalFormattingOpen.value ? conditionalFormattingSidebarWidth
+    : validationPanelOpen.value ? validationSidebarWidth : sheetSidebarWidth
+  width.value = Math.max(280, Math.min(800, size))
 }
 async function runBorderFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
   const sheet = activeSheet.value
@@ -4524,7 +4573,7 @@ function saveViewSession() {
   if (activeSheetId.value) viewSessions.set(activeSheetId.value, captureViewSession())
 }
 
-function activateSheet(id: string): boolean {
+function activateSheet(id: string, fromList = false): boolean {
   if (pivotTableSourceRequest.value) return pivotTableSourceUi.display(id)
   if (pivotChartUi.picking.value) return pivotChartUi.displayPickSheet(id)
   const studio = props.studio, unitId = workbook.value.id, user = userId.value
@@ -4546,11 +4595,47 @@ function activateSheet(id: string): boolean {
   const session = editSession.value, textSelection = editTextSelection.value
   const retainEdit = keepFormulaEditOnSheet(id) && !editComposing.value && !!sheetFormulaReferenceSlot(editValue.value, textSelection)
   if (editComposing.value || !retainEdit && !finishEdit() || studio !== props.studio || unitId !== workbook.value.id
-    || user !== userId.value || !switchDisplayedSheet(id)) return false
+    || user !== userId.value) return false
+  if (fromList && studio && unitId && !retainEdit) {
+    if (sheetActivationBlocked.value || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook') return false
+    const owner = snapshotSheetTabContext(getSheetTabContext())
+    const current = () => sameSheetTabContext(owner, getSheetTabContext()) && !editSession.value && !editingKey.value && !editComposing.value
+      && !pivotTableSourceRequest.value && !pivotChartUi.picking.value
+    const request = bindWorkbookCommandGuard({ unitId, subUnitId: id, host: 'workbench' as const }, () => {
+      if (!current()) throw new DOMException('切换工作表前，页签或编辑状态已更改。', 'AbortError')
+    })
+    void studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, request).catch(error => {
+      if (current()) emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '工作表激活未接受。' })
+    })
+    return true
+  }
+  if (!switchDisplayedSheet(id)) return false
   if (retainEdit && session && editSession.value === session && editTextSelection.value === textSelection && activeSheetId.value === id) {
     editTextSelection.value = { ...textSelection, host: 'formula' }
     restoreCellInputFocus(session)
   }
+  return true
+}
+
+let cancelTabFocus: (() => void) | undefined
+onUnmounted(() => cancelTabFocus?.())
+function activateSheetFromTab(id: string, focusOrigin?: HTMLElement): boolean {
+  cancelTabFocus?.()
+  cancelTabFocus = undefined
+  const previousId = activeSheetId.value
+  if (!activateSheet(id)) return false
+  if (id === previousId || activeSheetId.value !== id || editingKey.value || pivotTableSourceRequest.value || pivotChartUi.picking.value) return true
+  const root = workbenchRef.value, document = root?.ownerDocument, window = document?.defaultView
+  if (!root?.isConnected || !focusOrigin || !root.contains(focusOrigin) || !document || !window) return true
+  const owner = snapshotSheetTabContext(getSheetTabContext())
+  const frame = window.requestAnimationFrame(() => {
+    cancelTabFocus = undefined
+    if (workbenchRef.value !== root || !root.isConnected || !root.contains(focusOrigin) || !sameSheetTabContext(owner, getSheetTabContext())
+      || sheetActivationBlocked.value || editingKey.value || pivotTableSourceRequest.value || pivotChartUi.picking.value) return
+    const focused = document.activeElement
+    if (focused === focusOrigin || focused === document.body || focused === document.documentElement) spreadsheetCanvas.value?.focus()
+  })
+  cancelTabFocus = () => window.cancelAnimationFrame(frame)
   return true
 }
 
@@ -5241,12 +5326,13 @@ function conditionalFormattingHostCurrent(studio: OfficeStudio | undefined, unit
       && studio.getWorkbookModel(unitId)?.activeSheetId === sheetId)
 }
 function openConditionalFormattingPanel(initialType?: ConditionalFormatPanelInitialType): void {
-  if (initialType && !canQuickFormatSelection.value) return
+  if (!canUseConditionalFormattingSelection.value) return
   openConditionalFormattingOwner(initialType)
 }
 function runQuickConditionalFormatting(id: QuickConditionalFormatCommandId, params?: unknown): void {
   const sheet = activeSheet.value
-  if (!sheet || !(id === QUICK_CONDITIONAL_FORMAT_COMMANDS.clearWorksheet ? canQuickFormatWorksheet.value : canQuickFormatSelection.value)) return
+  if (!sheet || !canUseConditionalFormattingSelection.value) return
+  if (id === QUICK_CONDITIONAL_FORMAT_COMMANDS.clearWorksheet && !canQuickFormatWorksheet.value) return
   const studio = props.studio, unitId = workbook.value.id, sheetId = sheet.id, ranges = selectedModelRanges()
   const current = () => conditionalFormattingHostCurrent(studio, unitId, sheetId)
   if (!current()) return
@@ -5751,7 +5837,15 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (SHEET_BORDER_FORMAT_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
   if (SHEET_LAYOUT_FORMAT_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
   if (['sheet.command.sort-ascending', 'sheet.command.sort-descending', 'sheet.command.toggle-auto-filter',
-    'sheet.command.clear-filter', 'sheet.command.reapply-filter', 'sheet.operation.open-data-panel'].includes(commandId) && !canUseDataRange.value) return
+    'sheet.command.clear-filter', 'sheet.command.reapply-filter', 'sheet.operation.open-data-panel'].includes(commandId)) {
+    if (props.studio?.getCommandDisabledReasons(commandId, workbook.value.id).length) return
+    const filter = filterToolbar.value
+    let allowed = canUseDataRange.value
+    if (commandId === 'sheet.command.toggle-auto-filter') allowed = filter.canToggle
+    else if (commandId === 'sheet.command.clear-filter' || commandId === 'sheet.command.reapply-filter') allowed = filter.canEditCriteria
+    else if (commandId === 'sheet.operation.open-data-panel' && params !== 'sort' && filter.range) allowed = filter.rangeEditable
+    if (!allowed) return
+  }
   if (commandId !== 'sheet.command.undo' && commandId !== 'sheet.command.redo'
     && !SHEET_FORMAT_PAINTER_COMMAND_IDS.includes(commandId) && !crosshairOperation && !finishEdit()) return
   if ((SHEET_OUTLINE_COMMAND_IDS as readonly string[]).includes(commandId)) {
@@ -5798,7 +5892,9 @@ async function executeRibbon(commandId: string, params?: unknown) {
     },
     'sheet.operation.open-data-panel': () => { dataPanelColumn.value = undefined; return openDataPanel(params === 'sort' ? 'sort' : 'filter') },
     [SHEET_TABLE_COMMANDS.openSelector]: () => { openTableSelector() },
-    'sheet.operation.open-data-validation': openDataValidationPanel,
+    'sheet.operation.open-data-validation': () => {
+      if (canEditValidationSelection.value && !quickDataValidationBusy.value) openDataValidationPanel()
+    },
     'sheet.operation.add-data-validation': () => applyQuickDataValidation('add-default'),
     'sheet.operation.quick-data-validation': () => applyQuickDataValidation(params),
     'sheet.operation.open-conditional-formatting': () => openConditionalFormattingPanel(params === 'create' ? 'create' : CONDITIONAL_FORMAT_EDITOR_TYPES.find(type => type === params)),
@@ -6040,7 +6136,7 @@ watch(customNumberFormatOpen, async numberFormatOpen => {
 })
 watch(hyperlinkDialogOpen, open => { if (!open) void nextTick(() => { if (workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
 watch(() => workbook.value.id, id => { if (hyperlinkCell.value?.unitId !== id) hyperlinkDialogOpen.value = false })
-defineExpose({ save: saveWorkbook, focus: () => spreadsheetCanvas.value?.focus() })
+defineExpose({ save: saveWorkbook, focus: () => spreadsheetCanvas.value?.focus(), activateSheet })
 
 onMounted(() => {
   document.addEventListener('fullscreenchange', syncFullscreen)
@@ -6185,9 +6281,9 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
         <WorkbenchUIPart part="custom-left" :unit-id="workbook.id" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="workbook.id" />
-    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly || pivotRangePreviewActive" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
-      :freehand-tool="pivotRangePreviewActive ? 'select' : freehandTool" :freehand-styles="freehandStyles" @freehand-finish="finishFreehand" @freehand-exit="setFreehandTool('select')"
-      :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="pivotRangePreviewActive || sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
+    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly || pivotRangePreviewActive || conditionalRangePickerActive" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
+      :freehand-tool="pivotRangePreviewActive || conditionalRangePickerActive ? 'select' : freehandTool" :freehand-styles="freehandStyles" @freehand-finish="finishFreehand" @freehand-exit="setFreehandTool('select')"
+      :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="pivotRangePreviewActive || sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" :sort="sheetContextSort" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
       :pivot-controls-blocked="sheetPivotChartUiBlocked() || pivotFilterBusy || pivotCollapseBusy || Boolean(pivotFilterSession) || pivotRangePreviewActive"
@@ -6199,8 +6295,8 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
       :sparkline-permission-generation="sparklineSourceEpoch" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editSession?.sheetId === activeSheetId ? editingKey : null" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-owner="studio" :workbook-id="workbook.id"
-      :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="pivotTableSourceCanvas ?? pivotTableRangeCanvas ?? formulaReferencePick?.canvas"
-      @formula-reference="(owner, range) => pivotTableSourceRequest ? pivotTableSourceUi.pick(owner, range) : pivotTableRangePicking ? pivotChartUi.pickRange(owner, range) : pickFormulaReference(owner, range)"
+      :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="pivotTableSourceCanvas ?? pivotTableRangeCanvas ?? tableSelectorRangeCanvas ?? conditionalRangeCanvas ?? formulaReferencePick?.canvas"
+      @formula-reference="pickWorkbenchRange"
       :watermark="effectiveWatermark"
       :print-pages="uiPrintGridOpen && uiPrintGridVisible ? uiPrintPages : undefined"
       :watermark-user="watermarkUser"
@@ -6246,13 +6342,18 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
           :commit-chart-layout="updateChartLayout" @overlay-commands="publishChartCommands" @remove-chart="removeChart" />
         <WorkbenchUIPart part="custom-right" :unit-id="workbook.id" />
       </SplitterPanel>
-      <SplitterPanel class="sheet-context-panel" :size="sheetSidebarOpen ? sheetSidebarWidth : 0" :min="sheetSidebarOpen ? 280 : 0" :max="800" :resizable="sheetSidebarOpen">
+      <SplitterPanel class="sheet-context-panel" :size="currentSheetSidebarWidth" :min="sheetSidebarOpen ? 280 : 0" :max="800" :resizable="sheetSidebarOpen">
         <PivotTablePanel v-if="pivotTableSidebarContext" :key="pivotTableSidebarContext.key" :open="pivotTableSidebarOpen" :studio="pivotTableSidebarContext.studio"
           :workbook-id="pivotTableSidebarContext.unitId" :sheet-id="pivotTableSidebarContext.sheetId" :pivot-table-id="pivotTableSidebarContext.pivotTableId" :source-range="''" sidebar
           :active="workbenchActive" :pick-source="pivotTableSourceUi.begin" @update:open="pivotTableSidebarContext.setOpen"
           @busy-change="pivotTableSidebarContext.setBusy" @settings="openPivotTableSettings" />
         <CustomNumberFormatPanel v-if="customNumberFormatOpen" v-model:open="customNumberFormatOpen" :disabled="!canStyleSelection" :date1904="activeDate1904" :current-pattern="numberFormatSource.pattern" :sample-value="numberFormatSource.sample" :selection-key="numberFormatSelectionKey" @preview="previewNumberFormat" @apply="applyCustomNumberFormat" @preference-error="(message) => emit('notify', { type: 'warning', message })" />
         <SheetDataValidationPanel v-else-if="validationPanelOpen && dataValidationPanelContext" :key="dataValidationPanelContext.key" :open="validationPanelOpen" :context="dataValidationPanelContext" :source-range="dataValidationPanelContext.defaultRange" :canvas-ranges="selectedModelRanges()" @add="applyQuickDataValidation('add-default')" />
+        <ConditionalFormattingPanel v-else-if="conditionalFormattingContext && activeSheet" ref="conditionalFormattingPanel" :key="conditionalFormattingContext.key" :open="conditionalFormattingOpen"
+          :rules="conditionalFormattingContext.rules" :default-range="conditionalFormattingContext.defaultRange" :selection-ranges="conditionalFormattingSelectionRanges"
+          :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"
+          :can-create="canCreateConditionalFormat" :can-edit-rule="conditionalFormattingContext.canEditRule" :can-apply-rules="conditionalFormattingContext.canApplyRules"
+          @preview="conditionalFormattingContext.preview" @update:open="conditionalFormattingContext.setOpen" @closed="conditionalFormattingContext.closed" />
         <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"
           :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId"
           :create-mode="pivotChartContext.createMode" :pivot-table-sheet-id="pivotChartContext.pivotTableSheetId" :pivot-table-address="pivotChartContext.pivotTableAddress" :sidebar="pivotChartContext.sidebar" :active="workbenchActive" :standalone="pivotChartContext.standalone"
@@ -6317,8 +6418,9 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @confirm="uiCalculationConfirm" @cancel="uiCalculationClose()" @closed="uiCalculationAfterClose" />
     <SheetAxisSizeDialog :request="axisSizeRequest" :error="axisSizeError" @confirm="confirmAxisSize" @cancel="cancelAxisSize" @closed="afterAxisSizeClose" />
     <SheetRangeThemeDialog :request="rangeThemeRequest" :error="rangeThemeError" @confirm="confirmRangeTheme" @cancel="cancelRangeTheme" @closed="afterRangeThemeClose" />
-    <SheetTableSelectorDialog :open="tableSelectorOpen" :range="tableSelectorRequest?.range ?? { startRow: 0, endRow: 0, startCol: 0, endCol: 0 }"
-      :error="tableSelectorError" :can-submit="canSubmitTable" :submit="confirmTableSelector" @cancel="cancelTableSelector" @closed="afterTableSelectorClose" />
+    <SheetTableSelectorDialog :open="tableSelectorOpen" :draft="tableSelectorDraft" :validation="tableSelectorValidation" :picking="tableSelectorPicking"
+      :error="tableSelectorError" :can-submit="canSubmitTable" :submit="confirmTableSelector" @cancel="cancelTableSelector" @closed="afterTableSelectorClose"
+      @update:draft="updateTableDraft" @begin-pick="beginTableRangePick" @stop-pick="stopTableRangePick" />
     <SheetImagePickerDialog :request="imagePickerRequest" :busy="imageBusy" :error="imageError" :progress="imageProgress" @confirm="confirmImagePicker" @cancel="cancelImagePicker" @closed="afterImageClose" />
     <SheetImageEditorDialog :request="imageEditorRequest" :busy="imageBusy" :error="imageError" @confirm="confirmImageEditor" @cancel="cancelImageEditor" @closed="afterImageClose" />
     <SheetImageSaveDialog :request="imageSaveRequest" :busy="imageBusy" :error="imageError" @confirm="confirmImageSave" @cancel="cancelImageSave" @closed="afterImageClose" />
@@ -6349,7 +6451,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :gridlines="{ visible: activeSheet?.showGridlines !== false, disabled: !activeSheet || !canEditWorksheetProtection(activeSheet, userId) }"
       :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :activation-blocked="sheetActivationBlocked" :zoom-blocked="sheetZoomBlocked" :get-zoom-owner="getSheetZoomOwner" :get-tab-context="getSheetTabContext"
       :content-editable="!contextReadOnly" :menu-blocked="Boolean(editingKey || renameSheetId || pivotTableInsertOpen)" :is-tab-command-disabled="sheetTabCommandDisabled" :execute-tab-ui-command="executeTabUiCommand"
-      @tab-command="executeSheetTabCommand" @view-command="executeRibbon" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
+      @tab-command="executeSheetTabCommand" @view-command="executeRibbon" @activate="activateSheetFromTab" @activate-from-list="id => activateSheet(id, true)" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
     <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" :pivot-table-id="pivotPanelReportId" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" />
     <SheetPivotTableSourcePicker v-if="pivotTableSourceRequest" :key="pivotTableSourceRequest.id" :request="pivotTableSourceRequest" :error="pivotTableSourceError"
       @change="pivotTableSourceUi.update" @confirm="pivotTableSourceUi.confirm" @cancel="pivotTableSourceUi.cancel" />
@@ -6418,11 +6520,6 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <SheetRemoveDuplicatesDialog v-if="removeDuplicatesRequest" :request="removeDuplicatesRequest" :editable="removeDuplicatesEditable"
       :busy="removeDuplicatesBusy" :progress="removeDuplicatesProgress" @submit="removeDuplicatesUi.submit" @cancel="removeDuplicatesUi.close()" />
     <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :table-id="dataPanelTableId" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
-    <ConditionalFormattingPanel v-if="conditionalFormattingContext && activeSheet" :key="conditionalFormattingContext.key" :open="conditionalFormattingOpen"
-      :rules="conditionalFormattingContext.rules" :default-range="conditionalFormattingContext.defaultRange" :selection-range="selectedModelRanges().at(-1)"
-      :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"
-      :can-create="canCreateConditionalFormat" :can-edit-rule="conditionalFormattingContext.canEditRule" :can-apply-rules="conditionalFormattingContext.canApplyRules"
-      @preview="conditionalFormattingContext.preview" @update:open="conditionalFormattingContext.setOpen" @closed="conditionalFormattingContext.closed" />
     <SheetNativeEditableRangesDialog v-if="activeSheet" :open="!!nativeEditableDialog" :mode="nativeEditableDialog?.mode ?? 'manage'"
       :studio="studio" :unit-id="nativeRangeUnitId()" :sheet-id="activeSheet.id" :active="workbenchActive"
       :standalone="studio ? undefined : standaloneProtectionContext" :selection="selectedModelRanges()" :unlock-names="nativeEditableDialog?.names"

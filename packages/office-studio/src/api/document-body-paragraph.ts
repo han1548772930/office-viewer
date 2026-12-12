@@ -33,8 +33,14 @@ export function documentBodyNamedStyle(id: unknown, styles: DocumentBodyDecodeOp
     visited.add(key)
     const parent = typeof raw.basedOn === 'string' ? resolve(raw.basedOn, depth + 1) : {}
     const bullet = mergeBodyBullet(parent.bullet, raw.bullet)
+    const inheritedParagraphStyle = bodyRecord(parent.paragraphStyle), currentParagraphStyle = bodyRecord(raw.paragraphStyle)
+    const paragraphStyle = { ...inheritedParagraphStyle, ...currentParagraphStyle }
+    if (Array.isArray(inheritedParagraphStyle.tabStops) && Array.isArray(currentParagraphStyle.tabStops)) {
+      const stops = new Map([...inheritedParagraphStyle.tabStops, ...currentParagraphStyle.tabStops].map(stop => [bodyRecord(stop).offset, stop]))
+      paragraphStyle.tabStops = [...stops.values()]
+    }
     return { ...parent, ...raw, textStyle: { ...bodyRecord(parent.textStyle), ...bodyRecord(raw.textStyle) },
-      paragraphStyle: { ...bodyRecord(parent.paragraphStyle), ...bodyRecord(raw.paragraphStyle) }, ...(bullet === undefined ? {} : { bullet }) }
+      paragraphStyle, ...(bullet === undefined ? {} : { bullet }) }
   }
   return resolve(currentId, 0)
 }

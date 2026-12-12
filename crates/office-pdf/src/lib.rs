@@ -63,7 +63,8 @@ pub use export::download::{
 pub use export::pdfa::PdfArchiveDownload;
 pub use export::rtf::{PdfRtfDownload, download_pdf_rtf};
 pub use forms::form::{
-    PdfFormChoice, PdfFormValue, PdfFormValueSpec, PdfFormWidgetKind, PdfNativeFormField,
+    PdfFormChoice, PdfFormTabOrder, PdfFormValue, PdfFormValueSpec, PdfFormWidgetKind,
+    PdfNativeFormField,
 };
 pub use forms::form_action::{
     PdfFormActionProblem, PdfNativeFormAction, PdfNativeFormSubmission, PdfNativeSubmissionField,

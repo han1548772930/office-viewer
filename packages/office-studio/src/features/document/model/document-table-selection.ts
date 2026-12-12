@@ -52,10 +52,11 @@ export function documentTableDescendantIds(blocks: readonly DocumentBlock[]): Se
 }
 
 /** Selects actual paragraphs in the logical range, including nested cell text. */
-export function documentTableSelectedTextTargets(model: DocumentModel, view: DocumentTableViewSelection): TextTarget[] {
+export function documentTableSelectedTextTargets(model: DocumentModel, view: DocumentTableViewSelection, scope?: 'top-left'): TextTarget[] {
   const normalized = resolveDocumentTableViewSelection(model, view), block = findDocumentBlock(model, normalized.tableId)!
-  const owners = documentTableCellsInRange(documentTableGrid(tableForBlock(block)!), normalized.range)
-  const ids = new Set(owners.flatMap(owner => [...documentTableDescendantIds(documentTableCellBlocks(owner.cell))]))
+  const grid = documentTableGrid(tableForBlock(block)!), range = normalized.range
+  const owners = scope === 'top-left' ? [grid.cellAt(range.startRow, range.startColumn)] : documentTableCellsInRange(grid, range)
+  const ids = new Set(owners.flatMap(owner => owner ? [...documentTableDescendantIds(documentTableCellBlocks(owner.cell))] : []))
   return textTargets(model).filter(target => ids.has(target.cellBlockId ?? target.blockId))
 }
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, inject, ref, useId, watch } from 'vue'
-import { Alert, Button, Checkbox, ColorPicker, Drawer, Form, FormItem, Input, InputNumber, Select, Tooltip } from 'antdv-next'
-import { ArrowDown, ArrowLeft, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-vue-next'
+import { computed, inject, nextTick, ref, useId, watch } from 'vue'
+import { Alert, Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Select, Tooltip } from 'antdv-next'
+import { ArrowDown, ArrowLeft, ArrowUp, Grid2X2, GripVertical, Plus, Trash2, X } from 'lucide-vue-next'
 import type { CellRange, SheetConditionalFormatFormulaAnchor, SheetConditionalFormatRule, SheetConditionalFormatType, SheetConditionalFormatValueConfig } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { conditionalFormatFormulaAnchor, reanchorConditionalFormatRule } from '../../features/conditional-formatting/conditional-format-formulas.ts'
@@ -13,10 +13,14 @@ import { conditionalIconPresets } from '../../features/conditional-formatting/co
 import { conditionalIconSequence, createConditionalIconConfig, validateConditionalIconConfig, validateConditionalThreshold } from '../../features/conditional-formatting/icon-set-config.ts';
 import ConditionalIcon from './ConditionalIcon.vue'
 import ConditionalThresholdInput from './ConditionalThresholdInput.vue'
+import SheetConditionalRangeSelector from './SheetConditionalRangeSelector.vue'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme.ts'
+import { parseSheetAddress } from '../../features/sheet-workbench/sheet-workbench.ts'
+import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
+import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 
-const props = defineProps<{ open: boolean; rules: SheetConditionalFormatRule[]; defaultRange: string; selectionRange?: CellRange; initialType?: ConditionalFormatPanelInitialType;
+const props = defineProps<{ open: boolean; rules: SheetConditionalFormatRule[]; defaultRange: string; selectionRanges?: readonly CellRange[]; initialType?: ConditionalFormatPanelInitialType;
   disabled?: boolean; canCreate?: boolean; canEditRule?: (rule: SheetConditionalFormatRule) => boolean;
   canApplyRules?: (rules: readonly SheetConditionalFormatRule[]) => boolean;
   submit: (rules: readonly SheetConditionalFormatRule[]) => SheetConditionalFormatSubmitResult }>()
@@ -24,10 +28,13 @@ const emit = defineEmits<{ 'update:open': [value: boolean]; closed: []; preview:
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const themeStyle = useRibbonTheme()
 const controlId = useId()
+const defaultStyle = { fill: '#e8ecfc', fontColor: '#2f56ef' }
+const defaultScaleColors = { minimum: '#d0d9fb', midpoint: '#7790f3', maximum: '#2e55ef' }
+const defaultHighlightOperators = { text: 'containsText', number: 'between', timePeriod: 'yesterday', duplicateValues: '', uniqueValues: '' }
 const draftId = ref<string | null>(null)
 const editing = ref(false)
 const ruleType = ref<SheetConditionalFormatType>('highlightCell')
-const highlightSubtype = ref<'text' | 'number' | 'timePeriod' | 'duplicateValues' | 'uniqueValues'>('number')
+const highlightSubtype = ref<'text' | 'number' | 'timePeriod' | 'duplicateValues' | 'uniqueValues'>('text')
 const iconSet = ref('3Arrows')
 const rank = ref(10)
 const rankPercent = ref(false)
@@ -38,21 +45,27 @@ const iconThresholds = ref<IconConfig[]>(createConditionalIconConfig('3Arrows'))
 const minimum = ref<SheetConditionalFormatValueConfig>({ type: 'min' })
 const midpoint = ref<SheetConditionalFormatValueConfig>({ type: 'percentile', value: 50 })
 const maximum = ref<SheetConditionalFormatValueConfig>({ type: 'max' })
-const useMidpoint = ref(true)
+const useMidpoint = ref(false)
 const isGradient = ref(false)
-const negativeColor = ref('#f8696b')
+const positiveColor = ref<string>(QUICK_CONDITIONAL_DATA_BAR.positiveColor)
+const negativeColor = ref<string>(QUICK_CONDITIONAL_DATA_BAR.nativeColor)
 const draftRanges = ref('A1')
+const sidebar = ref<HTMLElement>()
+const rangePickerOpen = ref(false)
+const rangePickerGeneration = ref(0)
+const rangePicker = ref<InstanceType<typeof SheetConditionalRangeSelector>>()
 const draftOrigin = ref<SheetConditionalFormatFormulaAnchor>()
-const operator = ref<string>('greaterThan')
+const operator = ref('containsText')
 const standardDeviations = ref(0)
-const formula1 = ref('0')
-const formula2 = ref('1')
-const fill = ref('#fff2cc')
-const fontColor = ref('#9c6500')
+const formula1 = ref('')
+const formula2 = ref('100')
+const fill = ref(defaultStyle.fill)
+const fontColor = ref(defaultStyle.fontColor)
 const useFill = ref(true)
 const useFontColor = ref(true)
-const minimumColor = ref('#f8696b')
-const maximumColor = ref('#63be7b')
+const minimumColor = ref(defaultScaleColors.minimum)
+const midpointColor = ref(defaultScaleColors.midpoint)
+const maximumColor = ref(defaultScaleColors.maximum)
 const bold = ref(false)
 const italic = ref(false)
 const underline = ref(false)
@@ -62,11 +75,17 @@ const error = ref('')
 const localRules = ref<SheetConditionalFormatRule[]>([])
 const ruleListScope = ref<ConditionalFormatRuleListScope>('worksheet')
 const composing = ref(false), hoveredId = ref(''), focusedId = ref(''), draggedId = ref(''), dropTargetId = ref('')
-const actionsDisabled = computed(() => Boolean(props.disabled || composing.value))
-const scopedRules = computed(() => conditionalFormatRuleListForScope(localRules.value, ruleListScope.value, props.selectionRange))
+const actionsDisabled = computed(() => Boolean(props.disabled || composing.value || rangePickerOpen.value))
+const scopedRules = computed(() => conditionalFormatRuleListForScope(localRules.value, ruleListScope.value, props.selectionRanges?.at(-1)))
 const visibleRules = computed(() => scopedRules.value.filter(rule => props.canEditRule?.(rule) ?? true))
-const editorDisabled = computed(() => Boolean(props.disabled || (draftId.value === null ? props.canCreate === false
-  : !localRules.value.some(rule => rule.id === draftId.value && (props.canEditRule?.(rule) ?? true)))))
+const editorDisabled = computed(() => Boolean(props.disabled || draftId.value !== null
+  && !localRules.value.some(rule => rule.id === draftId.value && (props.canEditRule?.(rule) ?? true))))
+const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
+  const picker = rangePicker.value, generation = rangePickerGeneration.value
+  if (!props.open || !rangePickerOpen.value || !picker || editorDisabled.value) return undefined
+  return { owner: `${controlId}:conditional-range:${generation}`, guides: picker.guides, replacing: picker.activeRow,
+    canSelect: () => props.open && rangePickerOpen.value && rangePickerGeneration.value === generation && !editorDisabled.value && !picker.composing }
+})
 const canClearList = computed(() => !actionsDisabled.value && !!scopedRules.value.length
   && scopedRules.value.every(rule => props.canEditRule?.(rule) ?? true)
   && candidateAllowed(removeConditionalFormatRuleDraft(localRules.value, scopedRules.value.map(rule => rule.id))))
@@ -80,14 +99,14 @@ const ruleListScopeOptions = computed(() => [
 const previewIcons = computed(() => conditionalIconSequence({ icons: iconThresholds.value, reverse: reverseIcons.value }))
 const needsSecondValue = computed(() => operator.value === 'between' || operator.value === 'notBetween')
 const operatorOptions = computed(() => [
+  ['between', t('conditional.operator.between', '介于')],
+  ['notBetween', t('conditional.operator.notBetween', '不介于')],
   ['equal', t('conditional.operator.equal', '等于')],
   ['notEqual', t('conditional.operator.notEqual', '不等于')],
   ['greaterThan', t('conditional.operator.greaterThan', '大于')],
   ['greaterThanOrEqual', t('conditional.operator.greaterThanOrEqual', '大于或等于')],
   ['lessThan', t('conditional.operator.lessThan', '小于')],
   ['lessThanOrEqual', t('conditional.operator.lessThanOrEqual', '小于或等于')],
-  ['between', t('conditional.operator.between', '介于')],
-  ['notBetween', t('conditional.operator.notBetween', '不介于')],
 ].map(([value, label]) => ({ value, label })))
 const typeOptions = [
   ['highlightCell', '突出显示单元格规则'], ['top10', '排名和平均值规则'], ['dataBar', '数据条规则'],
@@ -110,28 +129,24 @@ const formulaBasis = computed(() => {
   } catch { return undefined }
 })
 
-watch([ruleType, highlightSubtype], ([type]) => {
-  if (type === 'highlightCell' && highlightSubtype.value === 'timePeriod') operator.value = 'today'
-  else if (type === 'top10') operator.value = 'isNotBottom'
-  else if (type === 'highlightCell' && highlightSubtype.value === 'text') operator.value = 'containsText'
-  else if (type === 'highlightCell' && highlightSubtype.value === 'number') operator.value = 'greaterThan'
-}, { flush: 'sync' })
+function resetConditionInputs() {
+  const type = ruleType.value, subtype = highlightSubtype.value
+  operator.value = type === 'highlightCell' ? defaultHighlightOperators[subtype] : type === 'top10' ? 'isNotBottom' : ''
+  formula1.value = type === 'expression' ? '=' : type === 'highlightCell' && subtype === 'number' ? '10' : ''
+  formula2.value = '100'
+}
+watch([ruleType, highlightSubtype], resetConditionInputs, { flush: 'sync' })
 
 watch(() => props.open, open => {
   composing.value = false; hoveredId.value = ''; focusedId.value = ''; clearDrag()
+  rangePickerOpen.value = false
   emit('preview', [])
   if (!open) return
   ruleListScope.value = 'worksheet'
   localRules.value = props.rules.map(cloneRule).sort((left, right) => left.priority - right.priority)
   error.value = ''
   if (props.initialType) {
-    newRule()
-    ruleType.value = props.initialType === 'create' ? 'highlightCell' : props.initialType
-    if (props.initialType === 'expression') formula1.value = '='
-    if (props.initialType === 'dataBar') {
-      fill.value = QUICK_CONDITIONAL_DATA_BAR.positiveColor
-      negativeColor.value = QUICK_CONDITIONAL_DATA_BAR.nativeColor
-    }
+    newRule(props.initialType)
     return
   }
   if (localRules.value.length) {
@@ -143,23 +158,22 @@ watch(() => props.open, open => {
   editing.value = false
 }, { immediate: true })
 
-function newRule() {
+function newRule(initialType: ConditionalFormatPanelInitialType = 'create', range = props.defaultRange) {
   editing.value = true
   draftId.value = null
   draftOrigin.value = undefined
-  ruleType.value = 'highlightCell'
-  highlightSubtype.value = 'number'
-  draftRanges.value = props.defaultRange || 'A1'
-  operator.value = 'greaterThan'
+  ruleType.value = initialType === 'create' ? 'highlightCell' : initialType
+  highlightSubtype.value = 'text'
+  resetConditionInputs()
+  draftRanges.value = range || 'A1'
   standardDeviations.value = 0
-  formula1.value = '0'
-  formula2.value = '1'
-  fill.value = '#fff2cc'
-  fontColor.value = '#9c6500'
+  fill.value = defaultStyle.fill
+  fontColor.value = defaultStyle.fontColor
   useFill.value = true
   useFontColor.value = true
-  minimumColor.value = '#f8696b'
-  maximumColor.value = '#63be7b'
+  minimumColor.value = defaultScaleColors.minimum
+  midpointColor.value = defaultScaleColors.midpoint
+  maximumColor.value = defaultScaleColors.maximum
   bold.value = false
   italic.value = false
   underline.value = false
@@ -174,15 +188,16 @@ function newRule() {
   minimum.value = { type: 'min' }
   midpoint.value = { type: 'percentile', value: 50 }
   maximum.value = { type: 'max' }
-  useMidpoint.value = true
+  useMidpoint.value = false
   isGradient.value = false
-  negativeColor.value = '#f8696b'
+  positiveColor.value = QUICK_CONDITIONAL_DATA_BAR.positiveColor
+  negativeColor.value = QUICK_CONDITIONAL_DATA_BAR.nativeColor
   error.value = ''
 }
 
 function createRule() {
   if (actionsDisabled.value || props.canCreate === false) return
-  newRule()
+  newRule('create', props.selectionRanges?.map(formatRange).join(';') || props.defaultRange)
 }
 function editRule(rule: SheetConditionalFormatRule) {
   if (actionsDisabled.value || props.canEditRule?.(rule) === false) return
@@ -211,12 +226,13 @@ function selectRule(rule: SheetConditionalFormatRule) {
   formula1.value = highlightSubtype.value === 'text' ? String(rule.value ?? rule.formula1)
     : rule.formula1 || (ruleType.value === 'expression' && typeof rule.value === 'string' ? rule.value : '')
   formula2.value = rule.formula2 ?? '1'
-  fill.value = rule.style.fill ?? rule.config?.positiveColor ?? (rule.config?.thresholds?.length === 3 ? rule.config.thresholds[1]?.color : undefined) ?? '#ffffff'
+  fill.value = rule.style.fill ?? '#ffffff'
   fontColor.value = rule.style.fontColor ?? '#1f2937'
   useFill.value = rule.style.fill !== undefined
   useFontColor.value = rule.style.fontColor !== undefined
-  minimumColor.value = rule.config?.thresholds?.[0]?.color ?? '#f8696b'
-  maximumColor.value = rule.config?.thresholds?.at(-1)?.color ?? '#63be7b'
+  minimumColor.value = rule.config?.thresholds?.[0]?.color ?? defaultScaleColors.minimum
+  midpointColor.value = (rule.config?.thresholds?.length === 3 ? rule.config.thresholds[1]?.color : undefined) ?? defaultScaleColors.midpoint
+  maximumColor.value = rule.config?.thresholds?.at(-1)?.color ?? defaultScaleColors.maximum
   bold.value = rule.style.bold ?? false
   italic.value = rule.style.italic ?? false
   underline.value = rule.style.underline ?? false
@@ -234,7 +250,8 @@ function selectRule(rule: SheetConditionalFormatRule) {
   midpoint.value = { ...(rule.config?.thresholds?.length === 3 ? rule.config.thresholds[1]?.value : undefined) ?? { type: 'percentile', value: 50 } }
   useMidpoint.value = rule.config?.thresholds?.length === 3
   isGradient.value = rule.config?.isGradient ?? false
-  negativeColor.value = rule.config?.nativeColor ?? '#f8696b'
+  positiveColor.value = rule.config?.positiveColor ?? QUICK_CONDITIONAL_DATA_BAR.positiveColor
+  negativeColor.value = rule.config?.nativeColor ?? QUICK_CONDITIONAL_DATA_BAR.nativeColor
   reverseIcons.value = rule.config?.reverse ?? false
   iconThresholds.value = rule.config?.icons?.map(icon => ({ ...icon, value: { ...icon.value } })) ?? createConditionalIconConfig(iconSet.value)
   error.value = ''
@@ -282,8 +299,8 @@ function saveDraft(): boolean {
       isBottom: normalizedType === 'top10' ? operator.value === 'isBottom' : previous?.isBottom,
       isPercent: normalizedType === 'top10' ? rankPercent.value : previous?.isPercent,
       stdDev: normalizedType === 'office' ? previous?.stdDev : normalizedType === 'average' && !['equalAverage', 'notEqualAverage'].includes(operator.value) ? standardDeviations.value : undefined,
-      config: ruleType.value === 'dataBar' ? { min: { ...minimum.value }, max: { ...maximum.value }, isGradient: isGradient.value, positiveColor: fill.value, nativeColor: negativeColor.value, isShowValue: showValue.value }
-        : ruleType.value === 'colorScale' ? { thresholds: [{ value: { ...minimum.value }, color: minimumColor.value }, ...(useMidpoint.value ? [{ value: { ...midpoint.value }, color: fill.value }] : []), { value: { ...maximum.value }, color: maximumColor.value }] }
+      config: ruleType.value === 'dataBar' ? { min: { ...minimum.value }, max: { ...maximum.value }, isGradient: isGradient.value, positiveColor: positiveColor.value, nativeColor: negativeColor.value, isShowValue: showValue.value }
+        : ruleType.value === 'colorScale' ? { thresholds: [{ value: { ...minimum.value }, color: minimumColor.value }, ...(useMidpoint.value ? [{ value: { ...midpoint.value }, color: midpointColor.value }] : []), { value: { ...maximum.value }, color: maximumColor.value }] }
           : ruleType.value === 'iconSet' ? { iconSet: iconSet.value, isShowValue: showValue.value, reverse: reverseIcons.value, icons: iconThresholds.value.map(icon => ({ ...icon, value: { ...icon.value } })) }
             : ruleType.value === 'office' ? previous?.config : undefined,
       style, priority: existingIndex < 0 ? localRules.value[0]?.priority ?? 1 : localRules.value[existingIndex]!.priority,
@@ -355,11 +372,49 @@ function dropRule(id: string): void {
   clearDrag()
 }
 function closePanel(): void {
-  if (!composing.value) { clearDrag(); emit('preview', []); emit('update:open', false) }
+  if (composing.value || rangePickerOpen.value || !props.open) return
+  clearDrag()
+  emit('preview', [])
+  emit('update:open', false)
+  emit('closed')
 }
-function panelKeydown(event: KeyboardEvent): void {
+function guardCompositionKey(event: KeyboardEvent): void {
   if ((composing.value || event.isComposing || event.keyCode === 229) && ['Enter', 'Escape'].includes(event.key)) event.stopPropagation()
 }
+function panelKeydown(event: KeyboardEvent): void {
+  event.stopPropagation()
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  event.preventDefault()
+  if (rangePickerOpen.value) cancelRangePick()
+  else closePanel()
+}
+
+function openRangePick(): void {
+  if (!props.open || !editing.value || actionsDisabled.value || editorDisabled.value) return
+  rangePickerGeneration.value++
+  rangePickerOpen.value = true
+}
+function cancelRangePick(): void {
+  if (!rangePicker.value?.composing) rangePickerOpen.value = false
+}
+function acceptPickedRange(value: string): void {
+  if (!rangePickerOpen.value || editorDisabled.value || rangePicker.value?.composing) return
+  draftRanges.value = value
+  cancelRangePick()
+}
+function pickRange(owner: string, range: GridRange, append = false): void {
+  const pick = rangeCanvas.value
+  if (!pick || pick.owner !== owner || pick.canSelect?.(range) === false) return
+  rangePicker.value?.pickRange({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }, append)
+}
+function afterRangePickerClose(): void {
+  void nextTick(() => {
+    if (props.open && editing.value && !rangePickerOpen.value && !editorDisabled.value) {
+      sidebar.value?.querySelector<HTMLElement>('[data-conditional-range-pick]')?.focus()
+    }
+  })
+}
+defineExpose({ rangePickerOpen, rangeCanvas, pickRange, cancelRangePick })
 watch([() => props.open, () => props.disabled, composing, ruleListScope], () => {
   if (!props.open || actionsDisabled.value) clearDrag()
   hoveredId.value = ''; focusedId.value = ''
@@ -382,14 +437,10 @@ function apply() {
   try {
     const result = props.submit(localRules.value.map(cloneRule))
     if (!result.accepted) { error.value = result.error; return }
-    emit('update:open', false)
+    closePanel()
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : t('conditional.error.apply', '无法应用条件格式，草稿已保留。')
   }
-}
-
-function afterDrawerOpenChange(open: boolean) {
-  if (!open) emit('closed')
 }
 
 function returnToRules() {
@@ -411,25 +462,12 @@ function changeIndividualIcon(icon: IconConfig, value: unknown) {
 
 function parseRanges(value: string): CellRange[] {
   const ranges = value.split(/[;,]/).map(token => token.trim()).filter(Boolean).map(token => {
-    const bounds = token.split(':')
-    if (bounds.length > 2) throw new TypeError(t('conditional.error.range', '范围格式无效。'))
-    const start = parseCell(bounds[0]!)
-    const end = parseCell(bounds[1] ?? bounds[0]!)
-    if (!start || !end || end.row < start.row || end.column < start.column) throw new TypeError(t('conditional.error.range', '范围格式无效。'))
-    return { startRow: start.row, startCol: start.column, endRow: end.row, endCol: end.column }
+    const range = parseSheetAddress(token, { rowCount: 1_048_576, columnCount: 16_384 })?.range
+    if (!range) throw new TypeError(t('conditional.error.range', '范围格式无效。'))
+    return { startRow: range.startRow, startCol: range.startColumn, endRow: range.endRow, endCol: range.endColumn }
   })
   if (!ranges.length) throw new TypeError(t('conditional.error.range', '范围格式无效。'))
   return ranges
-}
-
-function parseCell(address: string): { row: number; column: number } | undefined {
-  const match = /^\$?([A-Z]+)\$?(\d+)$/i.exec(address.trim())
-  if (!match) return undefined
-  let column = 0
-  for (const letter of match[1]!.toUpperCase()) column = column * 26 + letter.charCodeAt(0) - 64
-  const row = Number(match[2])
-  if (row < 1 || row > 1_048_576 || column > 16_384 || !Number.isSafeInteger(row)) return undefined
-  return { row: row - 1, column: column - 1 }
 }
 
 function formatRange(range: CellRange): string {
@@ -454,8 +492,13 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
 </script>
 
 <template>
-  <Drawer :open="open" :title="t('conditional.title', '条件格式')" placement="right" :size="384" :mask="false" :closable="!composing" :keyboard="!composing" :focusable="{ trap: false, focusTriggerAfterClose: false }" :after-open-change="afterDrawerOpenChange" :styles="{ header: { padding: '16px 16px 8px' }, body: { padding: '16px' }, footer: { padding: '16px', display: 'flex', justifyContent: 'flex-end', gap: '8px' } }" @close="closePanel">
-    <div class="conditional-panel" :style="themeStyle" @compositionstart.capture="composing = true" @compositionend.capture="composing = false" @keydown.capture="panelKeydown">
+  <aside v-if="open" ref="sidebar" class="conditional-sidebar" :style="themeStyle" :aria-label="t('conditional.title', '条件格式')"
+    @compositionstart.capture="composing = true" @compositionend.capture="composing = false" @keydown.capture="guardCompositionKey" @keydown="panelKeydown">
+    <header class="conditional-sidebar-header">
+      <h2>{{ t('conditional.title', '条件格式') }}</h2>
+      <Button v-if="!composing" type="text" size="small" :disabled="rangePickerOpen" :aria-label="t('common.close', '关闭')" @click="closePanel"><X :size="16" /></Button>
+    </header>
+    <div class="conditional-panel">
       <aside v-if="!editing" class="conditional-rule-list" :aria-label="t('conditional.rules', '规则')">
         <Form layout="vertical" class="conditional-rule-scope" @submit.prevent>
           <FormItem :label="t('conditional.scope.label', '显示规则范围')" :html-for="`${controlId}-scope`">
@@ -485,17 +528,24 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
           <Tooltip :title="t('conditional.delete', '删除规则')"><Button type="text" size="small" danger :disabled="actionsDisabled" :aria-label="t('conditional.delete', '删除规则')" @click="removeRule(rule.id)"><Trash2 :size="14" /></Button></Tooltip>
         </div>
       </aside>
-      <Form v-else layout="vertical" class="conditional-rule-editor" :disabled="editorDisabled" @submit.prevent>
+      <Form v-else layout="vertical" class="conditional-rule-editor" :disabled="editorDisabled || rangePickerOpen" @submit.prevent>
         <Button type="text" class="conditional-back" :disabled="actionsDisabled" @click="returnToRules"><ArrowLeft :size="14" />{{ t('conditional.rules', '规则') }}</Button>
-        <FormItem :label="t('conditional.range', '应用范围')" :extra="formulaBasis"><Input v-model:value="draftRanges" :aria-label="t('conditional.range', '应用范围')" /></FormItem>
+        <FormItem :label="t('conditional.range', '应用范围')" :extra="formulaBasis">
+          <Input v-model:value="draftRanges" :readonly="rangePickerOpen" :aria-label="t('conditional.range', '应用范围')">
+            <template #suffix>
+              <Button data-conditional-range-pick type="text" size="small" :disabled="actionsDisabled || editorDisabled"
+                :aria-label="t('sheets-formula-ui.rangeSelector.buttonTooltip', '选择范围')" @click="openRangePick"><Grid2X2 :size="16" /></Button>
+            </template>
+          </Input>
+        </FormItem>
         <FormItem v-if="ruleType !== 'office'" label="规则类型"><Select v-model:value="ruleType" aria-label="规则类型" :options="typeOptions" /></FormItem>
         <Alert v-else type="info" title="原有条件规则" description="保留原有条件，可调整应用范围、格式和顺序。" show-icon />
-        <FormItem v-if="ruleType === 'highlightCell'" label="条件类型"><Select v-model:value="highlightSubtype" :options="[{value:'text',label:'文本'},{value:'number',label:'数值'},{value:'timePeriod',label:'日期期间'},{value:'duplicateValues',label:'重复值'},{value:'uniqueValues',label:'唯一值'}]" /></FormItem>
+        <FormItem v-if="ruleType === 'highlightCell'" label="条件类型"><Select v-model:value="highlightSubtype" aria-label="条件类型" :options="[{value:'text',label:'文本'},{value:'number',label:'数值'},{value:'timePeriod',label:'日期期间'},{value:'duplicateValues',label:'重复值'},{value:'uniqueValues',label:'唯一值'}]" /></FormItem>
         <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'number'" :label="t('conditional.operator', '条件')"><Select v-model:value="operator" :options="operatorOptions" /></FormItem>
-        <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'text'" label="文本条件"><Select v-model:value="operator" :options="[{value:'containsText',label:'包含'},{value:'notContainsText',label:'不包含'},{value:'beginsWith',label:'开头为'},{value:'endsWith',label:'结尾为'},{value:'equal',label:'等于'},{value:'notEqual',label:'不等于'},{value:'containsBlanks',label:'包含空白'},{value:'notContainsBlanks',label:'不包含空白'},{value:'containsErrors',label:'包含错误'},{value:'notContainsErrors',label:'不包含错误'}]" /></FormItem>
+        <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'text'" label="文本条件"><Select v-model:value="operator" aria-label="文本条件" :options="[{value:'containsText',label:'包含'},{value:'notContainsText',label:'不包含'},{value:'beginsWith',label:'开头为'},{value:'endsWith',label:'结尾为'},{value:'equal',label:'等于'},{value:'notEqual',label:'不等于'},{value:'containsBlanks',label:'包含空白'},{value:'notContainsBlanks',label:'不包含空白'},{value:'containsErrors',label:'包含错误'},{value:'notContainsErrors',label:'不包含错误'}]" /></FormItem>
         <FormItem v-if="ruleType === 'top10'" label="排名类型"><Select v-model:value="operator" :options="[{value:'isNotBottom',label:'前几项'},{value:'isBottom',label:'后几项'},{value:'greaterThanAverage',label:'高于平均值'},{value:'greaterThanOrEqualAverage',label:'高于或等于平均值'},{value:'lessThanAverage',label:'低于平均值'},{value:'lessThanOrEqualAverage',label:'低于或等于平均值'},{value:'equalAverage',label:'等于平均值'},{value:'notEqualAverage',label:'不等于平均值'}]" /></FormItem>
         <div v-if="typeNeedsValue || ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" class="conditional-values">
-          <FormItem :label="formulaLabel"><Select v-if="ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" v-model:value="operator" :aria-label="formulaLabel" :options="[{value:'today',label:'今天'},{value:'yesterday',label:'昨天'},{value:'tomorrow',label:'明天'},{value:'last7Days',label:'最近 7 天'},{value:'thisWeek',label:'本周'},{value:'lastWeek',label:'上周'},{value:'nextWeek',label:'下周'},{value:'thisMonth',label:'本月'},{value:'lastMonth',label:'上月'},{value:'nextMonth',label:'下月'}]" /><Input v-else v-model:value="formula1" :aria-label="formulaLabel" /></FormItem>
+          <FormItem :label="formulaLabel"><Select v-if="ruleType === 'highlightCell' && highlightSubtype === 'timePeriod'" v-model:value="operator" :aria-label="formulaLabel" :options="[{value:'yesterday',label:'昨天'},{value:'today',label:'今天'},{value:'tomorrow',label:'明天'},{value:'last7Days',label:'最近 7 天'},{value:'lastWeek',label:'上周'},{value:'thisWeek',label:'本周'},{value:'nextWeek',label:'下周'},{value:'lastMonth',label:'上月'},{value:'thisMonth',label:'本月'},{value:'nextMonth',label:'下月'}]" /><Input v-else v-model:value="formula1" :aria-label="formulaLabel" /></FormItem>
           <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'number' && needsSecondValue" :label="t('conditional.second-value-formula', '第二个数值或公式')"><Input v-model:value="formula2" :aria-label="t('conditional.second-value-formula', '第二个数值或公式')" /></FormItem>
         </div>
         <div v-if="ruleType === 'top10' && (operator === 'isNotBottom' || operator === 'isBottom')" class="conditional-values"><FormItem label="项数"><InputNumber v-model:value="rank" :min="1" :max="1000" /></FormItem><FormItem :label="null"><Checkbox v-model:checked="rankPercent">百分比</Checkbox></FormItem></div>
@@ -507,9 +557,9 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
             <ConditionalThresholdInput v-if="useMidpoint" v-model:value="midpoint" :disabled="editorDisabled" label="中间值" />
           </template>
           <ConditionalThresholdInput v-model:value="maximum" :disabled="editorDisabled" boundary="max" :automatic="ruleType === 'dataBar'" label="最大值" />
-          <div v-if="ruleType === 'dataBar'" class="conditional-colors"><FormItem label="正值颜色"><ColorPicker v-model:value="fill" value-format="hex" /></FormItem><FormItem label="负值颜色"><ColorPicker v-model:value="negativeColor" value-format="hex" /></FormItem></div>
+          <div v-if="ruleType === 'dataBar'" class="conditional-colors"><FormItem label="正值颜色"><ColorPicker v-model:value="positiveColor" value-format="hex" /></FormItem><FormItem label="负值颜色"><ColorPicker v-model:value="negativeColor" value-format="hex" /></FormItem></div>
           <template v-if="ruleType === 'dataBar'"><FormItem :label="null"><Checkbox v-model:checked="isGradient">渐变填充</Checkbox></FormItem><FormItem :label="null"><Checkbox v-model:checked="showValue">显示数值</Checkbox></FormItem></template>
-          <div v-else class="conditional-colors"><FormItem label="最小值颜色"><ColorPicker v-model:value="minimumColor" value-format="hex" /></FormItem><FormItem v-if="useMidpoint" label="中间值颜色"><ColorPicker v-model:value="fill" value-format="hex" /></FormItem><FormItem label="最大值颜色"><ColorPicker v-model:value="maximumColor" value-format="hex" /></FormItem></div>
+          <div v-else class="conditional-colors"><FormItem label="最小值颜色"><ColorPicker v-model:value="minimumColor" value-format="hex" /></FormItem><FormItem v-if="useMidpoint" label="中间值颜色"><ColorPicker v-model:value="midpointColor" value-format="hex" /></FormItem><FormItem label="最大值颜色"><ColorPicker v-model:value="maximumColor" value-format="hex" /></FormItem></div>
         </div>
         <div v-if="ruleType === 'iconSet'" class="conditional-rule-editor">
           <FormItem label="图标集"><Select :value="iconSet" :options="iconSetOptions" @update:value="changeIconSet" /></FormItem>
@@ -533,15 +583,22 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
       </Form>
       <Alert v-if="error" type="error" :title="error" show-icon role="alert" />
     </div>
-    <template #footer>
-      <Button :disabled="composing" @click="closePanel">{{ t('common.cancel', '取消') }}</Button>
+    <footer class="conditional-sidebar-footer">
+      <Button :disabled="composing || rangePickerOpen" @click="closePanel">{{ t('common.cancel', '取消') }}</Button>
       <Button type="primary" :disabled="actionsDisabled || editing && editorDisabled || !candidateAllowed(localRules)" @click="apply">{{ t('common.apply', '应用') }}</Button>
-    </template>
-  </Drawer>
+    </footer>
+  </aside>
+  <SheetConditionalRangeSelector ref="rangePicker" :open="rangePickerOpen" :draft="draftRanges"
+    :disabled="editorDisabled" :parse-ranges="parseRanges" :format-range="formatRange" @confirm="acceptPickedRange" @cancel="cancelRangePick" @closed="afterRangePickerClose" />
 </template>
 
 <style scoped>
-.conditional-panel { display: grid; min-height: 0; }
+.conditional-sidebar { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; border-inline-start: 1px solid var(--ribbon-border); color: var(--ribbon-text); background: var(--ribbon-background); }
+.conditional-sidebar-header, .conditional-sidebar-footer { display: flex; flex: none; align-items: center; gap: 8px; padding: 12px; }
+.conditional-sidebar-header { justify-content: space-between; padding-block-end: 8px; }
+.conditional-sidebar-header h2 { margin: 0; font-size: 16px; font-weight: 500; }
+.conditional-sidebar-footer { justify-content: flex-end; border-block-start: 1px solid var(--ribbon-border); }
+.conditional-panel { display: grid; flex: 1; align-content: start; min-height: 0; padding: 0 12px 12px; overflow: auto; }
 .conditional-rule-list, .conditional-rule-editor { display: grid; align-content: start; gap: 10px; min-width: 0; }
 .conditional-rule-scope :deep(.ant-form-item) { margin-bottom: 0; }
 .conditional-rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }

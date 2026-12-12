@@ -13,6 +13,8 @@ export interface PdfFormField {
   readonly designId: string | null
   readonly pageId: string
   readonly structureOrder?: number
+  /** Native spatial traversal expressed in the displayed page orientation. */
+  readonly tabOrder?: 'row' | 'row-right-to-left' | 'column' | 'column-right-to-left'
   readonly rotation: PdfPage['rotation']
   /** Native counterclockwise /MK/R, not the screen rotation of the page. */
   readonly widgetRotation?: PdfPage['rotation']
@@ -338,17 +340,44 @@ export function applyPdfFormOverrides(
   return next
 }
 
-/** Input is in physical page and paint order. Preserve that order everywhere
- * except the widget navigation sequence of an explicitly structured page. */
+function spatialTabOrder(fields: readonly PdfFormField[], order: NonNullable<PdfFormField['tabOrder']>): PdfFormField[] {
+  const rows = order === 'row' || order === 'row-right-to-left'
+  const rightToLeft = order === 'row-right-to-left' || order === 'column-right-to-left'
+  const positions = fields.map((field, index) => {
+    const [left, top, right, bottom] = field.bounds
+    const startX = rightToLeft ? -right : left
+    const endX = rightToLeft ? -left : right
+    return { field, index, start: rows ? top : startX, end: rows ? bottom : endX, within: rows ? startX : top }
+  }).sort((a, b) => a.start - b.start || a.index - b.index)
+
+  const result: PdfFormField[] = []
+  for (let first = 0; first < positions.length;) {
+    let last = first + 1
+    let sharedEnd = positions[first]!.end
+    // Members share a positive interval on the axis perpendicular to traversal.
+    // A chain of overlaps cannot merge two rows or columns without a shared band.
+    while (last < positions.length && positions[last]!.start < sharedEnd) {
+      sharedEnd = Math.min(sharedEnd, positions[last]!.end)
+      last++
+    }
+    const band = positions.slice(first, last).sort((a, b) => a.within - b.within || a.index - b.index)
+    for (const item of band) result.push(item.field)
+    first = last
+  }
+  return result
+}
+
+/** Derive widget navigation without changing the source annotation paint order. */
 export function pdfFormTabOrder(fields: readonly PdfFormField[]): readonly PdfFormField[] {
-  if (!fields.some(field => field.structureOrder !== undefined)) return fields
+  if (!fields.some(field => field.structureOrder !== undefined || field.tabOrder !== undefined)) return fields
   const result: PdfFormField[] = []
   for (let start = 0; start < fields.length;) {
     let end = start + 1
     while (end < fields.length && fields[end]!.pageId === fields[start]!.pageId) end++
     const page = fields.slice(start, end)
-    page.sort((a, b) => (a.structureOrder ?? Number.MAX_SAFE_INTEGER) - (b.structureOrder ?? Number.MAX_SAFE_INTEGER))
-    result.push(...page)
+    const order = page[0]!.tabOrder
+    result.push(...(order ? spatialTabOrder(page, order)
+      : page.sort((a, b) => (a.structureOrder ?? Number.MAX_SAFE_INTEGER) - (b.structureOrder ?? Number.MAX_SAFE_INTEGER))))
     start = end
   }
   return result

@@ -1,7 +1,7 @@
 //! Native edits of PDF text-showing operators. The source glyph encoding is
 //! preserved and every modified string must be representable in that font.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use lopdf::content::{Content, Operation};
@@ -9,7 +9,8 @@ use lopdf::{Dictionary, Document, Encoding, Object, ObjectId, Stream};
 use regex::{self, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::content::content_objects;
+use crate::content::content_objects::{self, PdfNativeContentObject};
+use crate::content::native_content::{self, SourceStreamIdentity};
 use crate::document::page_tree::PdfError;
 
 const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -32,6 +33,9 @@ pub struct PdfTextEdit {
     pub occurrence: Option<usize>,
     #[serde(default)]
     pub expected_count: Option<usize>,
+    /// Match only original text outside the page's managed object layer.
+    #[serde(default)]
+    pub unmanaged_source_only: bool,
 }
 
 impl PdfTextEdit {
@@ -43,6 +47,7 @@ impl PdfTextEdit {
             whole_word,
             occurrence: None,
             expected_count: None,
+            unmanaged_source_only: false,
         }
     }
 
@@ -51,6 +56,7 @@ impl PdfTextEdit {
             || self.query.len() > 1024
             || self.replacement.len() > MAX_EDIT_BYTES
             || self.replacement.contains(['\r', '\n', '\0'])
+            || self.unmanaged_source_only && self.occurrence.is_some()
             || self
                 .occurrence
                 .is_some_and(|index| index >= MAX_REPLACEMENTS)
@@ -79,6 +85,11 @@ struct Segment {
     edits: Vec<(Range<usize>, bool)>,
 }
 
+struct ModeledTextMatch<'object, 'result> {
+    object: &'object ObjectText,
+    replacement: &'result mut Option<ObjectTextReplacement>,
+}
+
 fn replace_strings(
     operands: &mut Vec<Object>,
     encoding: &Encoding<'_>,
@@ -86,6 +97,7 @@ fn replace_strings(
     edit: &PdfTextEdit,
     seen: &mut usize,
     growth_budget: &mut usize,
+    mut modeled: Option<ModeledTextMatch<'_, '_>>,
 ) -> Result<usize, PdfError> {
     let mut text = String::new();
     let mut segments = Vec::new();
@@ -121,6 +133,30 @@ fn replace_strings(
         }
         if hit.as_str() == edit.replacement {
             continue;
+        }
+        if let Some(modeled) = &mut modeled
+            && modeled.object.text == text
+        {
+            if text.len() - hit.as_str().len() + edit.replacement.len() > MAX_EDIT_BYTES {
+                return Err(PdfError::Limit);
+            }
+            // Preserve the stream's ordinal while updating the exact modeled
+            // target. The author layer handles glyphs absent in the source font.
+            let start = text[..hit.start()].encode_utf16().count();
+            let end = start + hit.as_str().encode_utf16().count();
+            let mut next = text.clone();
+            next.replace_range(hit.range(), &edit.replacement);
+            *modeled.replacement = Some(ObjectTextReplacement {
+                id: modeled.object.id.clone(),
+                text: next,
+                count: 1,
+                edits: vec![ObjectTextEdit {
+                    start,
+                    end,
+                    text: edit.replacement.clone(),
+                }],
+            });
+            return Ok(0);
         }
         let first = segments.partition_point(|segment| segment.range.end <= hit.start());
         let mut previous = None;
@@ -209,16 +245,25 @@ fn replace_operation(
     edit: &PdfTextEdit,
     seen: &mut usize,
     growth_budget: &mut usize,
+    modeled: Option<ModeledTextMatch<'_, '_>>,
 ) -> Result<usize, PdfError> {
     if operation.operator == "TJ" {
         if let [Object::Array(items)] = operation.operands.as_mut_slice() {
-            return replace_strings(items, encoding, pattern, edit, seen, growth_budget);
+            return replace_strings(items, encoding, pattern, edit, seen, growth_budget, modeled);
         }
     } else {
         let index = if operation.operator == "\"" { 2 } else { 0 };
         if let Some(operand @ Object::String(_, _)) = operation.operands.get_mut(index) {
             let mut items = vec![std::mem::replace(operand, Object::Null)];
-            let count = replace_strings(&mut items, encoding, pattern, edit, seen, growth_budget)?;
+            let count = replace_strings(
+                &mut items,
+                encoding,
+                pattern,
+                edit,
+                seen,
+                growth_budget,
+                modeled,
+            )?;
             *operand = items
                 .pop()
                 .ok_or(PdfError::Invalid("Missing PDF text operand"))?;
@@ -236,44 +281,155 @@ pub(crate) fn apply_text_edits(
     edits: &[PdfTextEdit],
     working_bytes: usize,
 ) -> Result<Vec<usize>, PdfError> {
-    let (counts, content) = prepare_text_edits(document, page, edits, working_bytes)?;
-    if let Some(content) = content {
-        let mut streams = Vec::with_capacity(3);
-        for (index, bytes) in content.segments.into_iter().enumerate() {
-            if index == 1 {
-                if let Some(overlay) = content.overlay {
+    apply_source_text_edits(document, page, edits, &[], working_bytes)
+}
+
+pub(crate) fn apply_source_text_edits(
+    document: &mut Document,
+    page: ObjectId,
+    edits: &[PdfTextEdit],
+    managed_source_ids: &[String],
+    working_bytes: usize,
+) -> Result<Vec<usize>, PdfError> {
+    let (counts, content) = prepare_text_edits(
+        document,
+        page,
+        edits,
+        working_bytes,
+        None,
+        managed_source_ids,
+        true,
+    )?;
+    match content {
+        Some(PreparedContent::OriginalStreams(updates)) => {
+            let mut contents =
+                content_objects::content_list(document, document.get_dictionary(page)?)?
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+            for update in updates {
+                let stream = update.source.rewrite(document, update.bytes)?;
+                let id = document.try_add_object(stream)?;
+                contents[update.source.index] = Object::Reference(id);
+            }
+            document.get_dictionary_mut(page)?.set("Contents", contents);
+        }
+        Some(PreparedContent::Combined { overlay, segments }) => {
+            let mut streams = Vec::with_capacity(3);
+            for (index, bytes) in segments.into_iter().enumerate() {
+                if index == 1
+                    && let Some(overlay) = overlay
+                {
                     streams.push(Object::Reference(overlay));
                 }
+                if !bytes.is_empty() {
+                    let stream = document.try_add_object(Stream::new(Dictionary::new(), bytes))?;
+                    streams.push(Object::Reference(stream));
+                }
             }
-            if !bytes.is_empty() {
-                let stream = document.try_add_object(Stream::new(Dictionary::new(), bytes))?;
-                streams.push(Object::Reference(stream));
-            }
+            document.get_dictionary_mut(page)?.set("Contents", streams);
         }
-        document.get_dictionary_mut(page)?.set("Contents", streams);
+        None => {}
     }
     Ok(counts)
 }
 
-struct PreparedContent {
+struct PreparedStream {
+    source: SourceStreamIdentity,
+    bytes: Vec<u8>,
+}
+
+enum PreparedContent {
+    OriginalStreams(Vec<PreparedStream>),
+    Combined {
+        overlay: Option<ObjectId>,
+        segments: Vec<Vec<u8>>,
+    },
+}
+
+struct ContentStreamSlice {
+    object_id: ObjectId,
+    group: usize,
+    bytes: Range<usize>,
+}
+
+struct SourceOperations {
+    source: SourceStreamIdentity,
+    group: usize,
+    operations: Range<usize>,
+    scan_positions: Range<usize>,
+}
+
+struct NativeContentGroups {
     overlay: Option<ObjectId>,
-    segments: Vec<Vec<u8>>,
+    groups: Vec<Content>,
+    streams: Option<Vec<SourceOperations>>,
+}
+
+fn match_stream_operations(
+    document: &Document,
+    page: ObjectId,
+    slices: &[ContentStreamSlice],
+    buffers: &[Vec<u8>],
+    groups: &[Content],
+) -> Option<Vec<SourceOperations>> {
+    let identities = native_content::match_source_streams(
+        document,
+        page,
+        slices.iter().map(|slice| slice.object_id),
+    )
+    .ok()
+    .flatten()?;
+    let mut offsets = vec![0; groups.len()];
+    for group in 1..groups.len() {
+        offsets[group] = offsets[group - 1] + groups[group - 1].operations.len();
+    }
+    let mut consumed = vec![0; groups.len()];
+    let mut result = Vec::with_capacity(slices.len());
+    for (slice, source) in slices.iter().zip(identities) {
+        let original = Content::decode(&buffers[slice.group][slice.bytes.clone()]).ok()?;
+        let start = consumed[slice.group];
+        let end = start + original.operations.len();
+        let combined = groups[slice.group].operations.get(start..end)?;
+        if !combined
+            .iter()
+            .zip(&original.operations)
+            .all(|(left, right)| native_content::same_operation(left, right))
+        {
+            return None;
+        }
+        let offset = offsets[slice.group];
+        result.push(SourceOperations {
+            source,
+            group: slice.group,
+            operations: start..end,
+            scan_positions: offset + start..offset + end,
+        });
+        consumed[slice.group] = end;
+    }
+    groups
+        .iter()
+        .zip(consumed)
+        .all(|(group, count)| group.operations.len() == count)
+        .then_some(result)
 }
 
 fn native_content_groups(
     document: &Document,
     page: ObjectId,
     limit: usize,
-) -> Result<(Option<ObjectId>, Vec<Content>), PdfError> {
+    preserve_streams: bool,
+) -> Result<NativeContentGroups, PdfError> {
     let overlay = content_objects::owned_streams(document, page)?;
-    let mut groups = vec![Vec::new()];
+    let mut buffers = vec![Vec::new()];
+    let mut slices = Vec::new();
     let mut remaining = limit;
     for id in document.get_page_contents(page) {
         if Some(id) == overlay {
-            if groups.len() != 1 {
+            if buffers.len() != 1 {
                 return Err(PdfError::Invalid("Repeated PDF author content layer"));
             }
-            groups.push(Vec::new());
+            buffers.push(Vec::new());
             continue;
         }
         let stream = document.get_object(id)?.as_stream()?;
@@ -281,31 +437,43 @@ fn native_content_groups(
         remaining = remaining
             .checked_sub(bytes.len().saturating_add(1))
             .ok_or(PdfError::Limit)?;
-        let group = groups
+        let group = buffers.len() - 1;
+        let buffer = buffers
             .last_mut()
             .ok_or(PdfError::Invalid("Missing PDF content group"))?;
-        group.extend_from_slice(&bytes);
-        group.push(b'\n');
+        let start = buffer.len();
+        buffer.extend_from_slice(&bytes);
+        if preserve_streams {
+            slices.push(ContentStreamSlice {
+                object_id: id,
+                group,
+                bytes: start..buffer.len(),
+            });
+        }
+        buffer.push(b'\n');
     }
-    if overlay.is_some() && groups.len() != 2 {
+    if overlay.is_some() && buffers.len() != 2 {
         return Err(PdfError::Invalid("Missing PDF author content layer"));
     }
-    let groups: Vec<Content> = groups
-        .into_iter()
-        .map(|bytes| Content::decode(&bytes))
+    let groups: Vec<Content> = buffers
+        .iter()
+        .map(|bytes| Content::decode(bytes))
         .collect::<Result<_, _>>()?;
-    Ok((overlay, groups))
+    // When operations span stream boundaries, keep the accepted combined
+    // reader and writer rather than splitting an operator or its operands.
+    let streams = if preserve_streams {
+        match_stream_operations(document, page, &slices, &buffers, &groups)
+    } else {
+        None
+    };
+    Ok(NativeContentGroups {
+        overlay,
+        groups,
+        streams,
+    })
 }
 
-fn prepare_text_edits(
-    document: &Document,
-    page: ObjectId,
-    edits: &[PdfTextEdit],
-    working_bytes: usize,
-) -> Result<(Vec<usize>, Option<PreparedContent>), PdfError> {
-    if edits.is_empty() {
-        return Ok((Vec::new(), None));
-    }
+pub(crate) fn check_edit_budget(edits: &[PdfTextEdit]) -> Result<(), PdfError> {
     if edits.len() > MAX_PAGE_EDITS
         || edits
             .iter()
@@ -315,23 +483,82 @@ fn prepare_text_edits(
     {
         return Err(PdfError::Limit);
     }
+    Ok(())
+}
+
+fn prepare_text_edits(
+    document: &Document,
+    page: ObjectId,
+    edits: &[PdfTextEdit],
+    working_bytes: usize,
+    mut modeled: Option<&mut ModeledOccurrence<'_>>,
+    managed_source_ids: &[String],
+    preserve_streams: bool,
+) -> Result<(Vec<usize>, Option<PreparedContent>), PdfError> {
+    if edits.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    check_edit_budget(edits)?;
     let limit = MAX_PAGE_BYTES.min(working_bytes / 16);
-    let (overlay, mut groups) = native_content_groups(document, page, limit)?;
+    let NativeContentGroups {
+        overlay,
+        mut groups,
+        streams,
+    } = native_content_groups(document, page, limit, preserve_streams)?;
     let operations: usize = groups.iter().map(|group| group.operations.len()).sum();
     if operations > limit / 16 {
         return Err(PdfError::Limit);
+    }
+    let target_by_operation = modeled.as_ref().map_or_else(BTreeMap::new, |modeled| {
+        native_content::top_level_replacement_targets(
+            document,
+            page,
+            groups.iter().flat_map(|group| &group.operations),
+            &modeled.targets,
+            working_bytes,
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    });
+    let mut managed_operations = BTreeMap::new();
+    if edits.iter().any(|edit| edit.unmanaged_source_only) {
+        let managed_ids = native_content::managed_top_level_text_ids(
+            document,
+            page,
+            managed_source_ids,
+            working_bytes,
+        )?;
+        if !managed_ids.is_empty() {
+            let ids = managed_ids.iter().map(|id| (id.as_str(), &())).collect();
+            managed_operations = native_content::top_level_replacement_targets(
+                document,
+                page,
+                groups.iter().flat_map(|group| &group.operations),
+                &ids,
+                working_bytes,
+            )?
+            .ok_or(PdfError::Invalid(
+                "Cannot identify the PDF source text operations",
+            ))?;
+        }
     }
     let fonts = document.get_page_fonts(page)?;
     let mut encodings = BTreeMap::new();
     let mut growth_budget = limit.saturating_sub(operations.saturating_mul(16));
     let mut counts = Vec::with_capacity(edits.len());
+    let mut changed = BTreeSet::new();
     for edit in edits {
         let pattern = edit.pattern()?;
         let mut font = None;
         let mut stack = Vec::new();
         let mut seen = 0;
         let mut replaced: usize = 0;
-        for operation in groups.iter_mut().flat_map(|group| &mut group.operations) {
+        for (index, operation) in groups
+            .iter_mut()
+            .flat_map(|group| &mut group.operations)
+            .enumerate()
+        {
             match operation.operator.as_str() {
                 "q" => {
                     if stack.len() >= 256 {
@@ -351,6 +578,9 @@ fn prepare_text_edits(
                     );
                 }
                 "Tj" | "TJ" | "'" | "\"" => {
+                    if edit.unmanaged_source_only && managed_operations.contains_key(&index) {
+                        continue;
+                    }
                     let Some(font) = font.as_ref() else { continue };
                     if !encodings.contains_key(font) {
                         let Some(dictionary) = fonts.get(font) else {
@@ -367,14 +597,25 @@ fn prepare_text_edits(
                         encodings.insert(font.clone(), encoding);
                     }
                     if let Some(encoding) = encodings.get(font) {
-                        replaced = replaced.saturating_add(replace_operation(
+                        let modeled = modeled.as_mut().zip(target_by_operation.get(&index)).map(
+                            |(modeled, &object)| ModeledTextMatch {
+                                object,
+                                replacement: &mut modeled.replacement,
+                            },
+                        );
+                        let count = replace_operation(
                             operation,
                             encoding,
                             &pattern,
                             edit,
                             &mut seen,
                             &mut growth_budget,
-                        )?);
+                            modeled,
+                        )?;
+                        if count != 0 && streams.is_some() {
+                            changed.insert(index);
+                        }
+                        replaced = replaced.saturating_add(count);
                     }
                 }
                 _ => {}
@@ -391,6 +632,27 @@ fn prepare_text_edits(
         counts.push(replaced);
     }
     if counts.iter().any(|count| *count != 0) {
+        if let Some(streams) = streams {
+            let mut updates = Vec::new();
+            let mut remaining_output = limit;
+            for stream in streams {
+                if changed.range(stream.scan_positions).next().is_none() {
+                    continue;
+                }
+                let bytes = Content {
+                    operations: &groups[stream.group].operations[stream.operations],
+                }
+                .encode()?;
+                remaining_output = remaining_output
+                    .checked_sub(bytes.len() + 2)
+                    .ok_or(PdfError::Limit)?;
+                updates.push(PreparedStream {
+                    source: stream.source,
+                    bytes,
+                });
+            }
+            return Ok((counts, Some(PreparedContent::OriginalStreams(updates))));
+        }
         let segments = groups
             .iter()
             .map(Content::encode)
@@ -398,7 +660,10 @@ fn prepare_text_edits(
         if segments.iter().map(Vec::len).sum::<usize>() > limit {
             return Err(PdfError::Limit);
         }
-        return Ok((counts, Some(PreparedContent { overlay, segments })));
+        return Ok((
+            counts,
+            Some(PreparedContent::Combined { overlay, segments }),
+        ));
     }
     Ok((counts, None))
 }
@@ -408,6 +673,11 @@ fn prepare_text_edits(
 pub(crate) struct PageTextEditRequest {
     pub source_index: Option<usize>,
     pub edits: Vec<PdfTextEdit>,
+    #[serde(default)]
+    pub text_edits_before_objects: usize,
+    /// Refresh imported objects from the source after its legacy prefix.
+    #[serde(default)]
+    pub include_source_content_objects: bool,
     #[serde(default)]
     pub objects: Vec<ObjectText>,
     /// Ordinary native targets already represented by the object records.
@@ -420,6 +690,13 @@ pub(crate) struct PageTextEditRequest {
 pub(crate) struct ObjectText {
     id: String,
     text: String,
+    #[serde(default)]
+    source_object_id: Option<String>,
+}
+
+struct ModeledOccurrence<'object> {
+    targets: BTreeMap<&'object str, &'object ObjectText>,
+    replacement: Option<ObjectTextReplacement>,
 }
 
 #[derive(Serialize)]
@@ -446,6 +723,14 @@ struct ObjectTextEdit {
 pub(crate) struct PageTextEditResult {
     count: usize,
     objects: Vec<ObjectTextReplacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_content_objects: Option<Vec<PdfNativeContentObject>>,
+}
+
+struct SourceInspectionPage {
+    object_id: ObjectId,
+    source_index: usize,
+    result_index: usize,
 }
 
 fn replace_object_text(
@@ -536,14 +821,44 @@ pub(crate) fn validate_text_edits(
     let mut seen = std::collections::BTreeSet::new();
     let mut remaining: usize = 2 * 1024 * 1024;
     let mut result = Vec::with_capacity(pages.len());
+    let mut inspected = Vec::new();
     for page in pages {
-        if page.edits.is_empty() || page.objects.len() > MAX_PAGE_REPLACEMENT_TARGETS {
+        check_edit_budget(&page.edits)?;
+        if page.edits.is_empty()
+            || page.objects.len() > MAX_PAGE_REPLACEMENT_TARGETS
+            || page.text_edits_before_objects > page.edits.len()
+            || page.include_source_content_objects
+                && (page.text_edits_before_objects == 0 || page.source_index.is_none())
+        {
             return Err(PdfError::Invalid("Invalid PDF replacement page"));
+        }
+        let (before, after) = page.edits.split_at(page.text_edits_before_objects);
+        if before.iter().any(|edit| edit.unmanaged_source_only) {
+            return Err(PdfError::Invalid("Invalid PDF source text edit prefix"));
         }
         for edit in &page.edits {
             remaining = remaining
                 .checked_sub(edit.query.len().saturating_add(edit.replacement.len()))
                 .ok_or(PdfError::Limit)?;
+        }
+        let last = page
+            .edits
+            .last()
+            .ok_or(PdfError::Invalid("Missing PDF replacement expression"))?;
+        let mut modeled = ModeledOccurrence {
+            targets: BTreeMap::new(),
+            replacement: None,
+        };
+        if after.len() == 1 && last.occurrence.is_some() && last.expected_count.is_none() {
+            for object in &page.objects {
+                if let Some(id) = object.source_object_id.as_deref()
+                    && (!id.starts_with("native-text-")
+                        || id.len() > 256
+                        || modeled.targets.insert(id, object).is_some())
+                {
+                    return Err(PdfError::Invalid("Invalid PDF source text object"));
+                }
+            }
         }
         let count = match page.source_index {
             Some(index) => {
@@ -556,28 +871,48 @@ pub(crate) fn validate_text_edits(
                 let document = document
                     .as_mut()
                     .ok_or(PdfError::Invalid("Missing PDF replacement source"))?;
-                // Explicit occurrence remains relative to the original native
-                // showing order; only whole-page object replacement excludes it.
-                if page
-                    .edits
-                    .last()
-                    .is_some_and(|edit| edit.occurrence.is_none())
-                {
-                    content_objects::exclude_native_text_sources(
+                let prefix_counts = apply_text_edits(document, id, before, working_bytes)?;
+                if page.include_source_content_objects {
+                    inspected.push(SourceInspectionPage {
+                        object_id: id,
+                        source_index: index,
+                        result_index: result.len(),
+                    });
+                }
+                let counts = if after.is_empty() {
+                    prefix_counts
+                } else {
+                    // Whole-page replacement counts the managed text in the object layer.
+                    if last.occurrence.is_none()
+                        && !last.unmanaged_source_only
+                        && !after.iter().any(|edit| edit.unmanaged_source_only)
+                        && !page.include_source_content_objects
+                    {
+                        content_objects::exclude_native_text_sources(
+                            document,
+                            id,
+                            &page.source_content_object_ids,
+                            working_bytes,
+                        )?;
+                    }
+                    let modeled = (!modeled.targets.is_empty()).then_some(&mut modeled);
+                    prepare_text_edits(
                         document,
                         id,
-                        &page.source_content_object_ids,
+                        after,
                         working_bytes,
-                    )?;
-                }
-                let (counts, _bytes) =
-                    prepare_text_edits(document, id, &page.edits, working_bytes)?;
+                        modeled,
+                        &page.source_content_object_ids,
+                        false,
+                    )?
+                    .0
+                };
                 *counts
                     .last()
                     .ok_or(PdfError::Invalid("Missing PDF replacement result"))?
             }
             None => {
-                if page.edits.len() != 1 {
+                if page.edits.len() != 1 || !before.is_empty() {
                     return Err(PdfError::Invalid(
                         "Invalid native text edits for a blank PDF page",
                     ));
@@ -585,10 +920,6 @@ pub(crate) fn validate_text_edits(
                 0
             }
         };
-        let last = page
-            .edits
-            .last()
-            .ok_or(PdfError::Invalid("Missing PDF replacement expression"))?;
         let pattern = last.pattern()?;
         let mut objects = Vec::new();
         let mut ids = std::collections::BTreeSet::new();
@@ -601,7 +932,34 @@ pub(crate) fn validate_text_edits(
                 objects.push(replacement);
             }
         }
-        result.push(PageTextEditResult { count, objects });
+        if let Some(replacement) = modeled.replacement {
+            remaining = remaining
+                .checked_sub(
+                    replacement.text.len()
+                        + last.replacement.len()
+                        + std::mem::size_of::<ObjectTextEdit>(),
+                )
+                .ok_or(PdfError::Limit)?;
+            objects.push(replacement);
+        }
+        result.push(PageTextEditResult {
+            count,
+            objects,
+            source_content_objects: page.include_source_content_objects.then(Vec::new),
+        });
+    }
+    if let Some(document) = document.as_ref().filter(|_| !inspected.is_empty()) {
+        let page_ids: Vec<_> = inspected.iter().map(|page| page.object_id).collect();
+        let (inventory, _) =
+            content_objects::read_editable_content_objects(document, &page_ids, working_bytes)?;
+        for mut object in inventory {
+            let page = &inspected[object.source_index];
+            object.source_index = page.source_index;
+            result[page.result_index]
+                .source_content_objects
+                .get_or_insert_with(Vec::new)
+                .push(object);
+        }
     }
     Ok(result)
 }
@@ -619,6 +977,7 @@ mod tests {
         let source = super::ObjectText {
             id: "record".into(),
             text: "😀a middle a".into(),
+            source_object_id: None,
         };
         let edit = PdfTextEdit::new("a".into(), "Z".into(), true, false);
         let mut budget = MEMORY;
@@ -653,6 +1012,7 @@ mod tests {
         let source = super::ObjectText {
             id: "record".into(),
             text: "a a a".into(),
+            source_object_id: None,
         };
         let edit = PdfTextEdit::new("a".into(), "LONG".into(), true, false);
         let mut budget = source.id.len() + source.text.len() + 16;

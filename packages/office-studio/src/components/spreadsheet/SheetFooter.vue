@@ -17,7 +17,7 @@ import SheetTabContextMenu from './SheetTabContextMenu.vue'
 import SheetTabDeleteDialog from './SheetTabDeleteDialog.vue'
 import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n.ts'
 import { createSheetTabDragController, type SheetTabDragState } from '../../features/sheet-workbench/sheet-tab-drag-controller.ts'
-import { sheetTabNavigationIndex, snapshotSheetTabOwner, sameSheetTabOwner, snapshotSheetTabContext,
+import { sheetTabNavigationIndex, snapshotSheetTabContext,
   sameSheetTabContext, sameSheetTabHost, type SheetTabContext } from '../../features/sheet-workbench/sheet-tab-navigation.ts'
 import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
 import type { WorksheetLifecycleCommandInput } from '../../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
@@ -30,7 +30,8 @@ import { sheetGridlinePaint } from '../../rendering/spreadsheet/gridline-paint'
 const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; structureEditable?: boolean; contentEditable?: boolean; menuBlocked?: boolean; isTabCommandDisabled?: (commandId: string, sheetId: string) => boolean; executeTabUiCommand?: (id: SheetTabUiCommandId, input: SheetTabUiInput) => boolean; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
   gridlines?: { visible: boolean; disabled: boolean }; crosshair?: SheetCrosshairState; crosshairPalette?: readonly SheetCrosshairSwatch[]; editorOwner?: string; activationBlocked?: boolean; zoomBlocked?: boolean; getZoomOwner: () => unknown; getTabContext?: () => SheetTabContext }>()
 const emit = defineEmits<{
-  (event: 'activate', id: string): void
+  (event: 'activate', id: string, focusOrigin?: HTMLElement): void
+  (event: 'activate-from-list', id: string): void
   (event: 'add'): void
   (event: 'rename', id: string, name?: string, context?: WorksheetLifecycleCommandInput, complete?: (applied: boolean) => void): void
   (event: 'copy', id: string, context?: WorksheetLifecycleCommandInput): void
@@ -117,11 +118,22 @@ const { menuRequest: tabMenuRequest, renameRequest: tabRenameRequest, deleteRequ
   ...(props.executeTabUiCommand ? { uiCommand: (id: SheetTabUiCommandId, input: SheetTabUiInput) => props.executeTabUiCommand!(id, input) } : {}),
   showMenu: () => setAllSheetsOpen(true),
 })
+function sheetListBlocked() {
+  const id = readTabContext().activeSheetId
+  return !id || Boolean(tabRenameRequest.value || tabDeleteRequest.value
+    || props.isTabCommandDisabled?.(SHEET_TAB_UI_COMMANDS.showMenu, id))
+}
 function setAllSheetsOpen(open: boolean): boolean {
-  if (open && (props.activationBlocked || tabRenameRequest.value || tabDeleteRequest.value)) return false
+  if (open && sheetListBlocked()) return false
   allSheetsOwner.value = open ? readTabContext() : undefined
   allSheetsOpen.value = open
   return true
+}
+function toggleAllSheetsDropdown(open: boolean) {
+  if (!open) { setAllSheetsOpen(false); return }
+  if (sheetListBlocked()) return
+  if (props.executeTabUiCommand) props.executeTabUiCommand(SHEET_TAB_UI_COMMANDS.showMenu, { subUnitId: readTabContext().activeSheetId })
+  else setAllSheetsOpen(true)
 }
 function requestUi(request: Pick<SheetTabUiRequest, 'commandId' | 'sheetId' | 'assertCurrent'>): boolean {
   request.assertCurrent()
@@ -189,17 +201,18 @@ watch(() => [props.workbookId, props.activeSheetId, props.revision, props.histor
   if (request && (!interactionCurrent(request) || props.activationBlocked
     || props.sheets.find(sheet => sheet.id === request.sheetId)?.tabColor !== request.color)) closeTabColor(false)
   if (tabColorFocus && !interactionCurrent(tabColorFocus)) clearTabColorFocus()
-  if (allSheetsOwner.value && (!sameSheetTabContext(allSheetsOwner.value, readTabContext()) || props.activationBlocked)) setAllSheetsOpen(false)
+  if (allSheetsOwner.value && (!sameSheetTabContext(allSheetsOwner.value, readTabContext()) || sheetListBlocked())) setAllSheetsOpen(false)
 })
 
+function tabActivationBlocked() { return props.activationBlocked || Boolean(tabRenameRequest.value || tabDeleteRequest.value) }
 function onTabPointerDown(event: PointerEvent, id: string) {
-  if (props.activationBlocked || tabRenameRequest.value || tabDeleteRequest.value || event.defaultPrevented) return
+  if (tabActivationBlocked() || event.defaultPrevented) return
   const wasActive = readTabContext().activeSheetId === id
-  emit('activate', id)
+  if (!wasActive) emit('activate', id, event.button === 0 ? (event.currentTarget as HTMLElement) : undefined)
   if (wasActive) tabDrag.start(event, id)
 }
 function onTabClick(event: MouseEvent, id: string) {
-  if (event.detail === 0 && !props.activationBlocked && !tabRenameRequest.value && !tabDeleteRequest.value) emit('activate', id)
+  if (event.detail === 0 && !tabActivationBlocked() && !event.defaultPrevented) emit('activate', id, event.currentTarget as HTMLElement)
 }
 function onTabWheel(event: WheelEvent) {
   const root = tabs.value
@@ -229,20 +242,20 @@ const allSheetsMenu = computed(() => {
       || props.isTabCommandDisabled?.('sheet.command.set-worksheet-show', sheet.id))) })),
   selectedKeys: [props.activeSheetId],
   onClick: ({ key }: { key: string | number }) => {
-    if (props.activationBlocked || !allSheetsOpen.value || !owner || owner !== allSheetsOwner.value || !sameSheetTabContext(owner, readTabContext())) return
+    if (props.activationBlocked || sheetListBlocked() || !allSheetsOpen.value || !owner || owner !== allSheetsOwner.value || !sameSheetTabContext(owner, readTabContext())) return
     const sheet = menuEntries.value.find(entry => entry.id === String(key))
     if (sheet?.hidden && (props.structureEditable === false || props.isTabCommandDisabled?.('sheet.command.set-worksheet-show', sheet.id))) return
     setAllSheetsOpen(false)
     if (sheet?.hidden && props.structureEditable !== false) emit('show', sheet.id, bindWorkbookCommandGuard(commandContext(owner), () => {
       if (!sameSheetTabContext(owner, readTabContext())) throw new Error('工作表列表的工作台或内容已更改。')
     }))
-    else if (sheet && !sheet.hidden) emit('activate', sheet.id)
+    else if (sheet && !sheet.hidden && sheet.id !== owner.activeSheetId) emit('activate-from-list', sheet.id)
   },
   }
 })
 
 function onTabKeydown(event: KeyboardEvent, index: number) {
-  if (props.activationBlocked || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  if (tabActivationBlocked() || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   const sheets = visibleSheets.value
   if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) {
     event.preventDefault(); event.stopPropagation(); if (sheets[index]) openTabMenu(sheets[index]!.id); return
@@ -252,13 +265,13 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
   event.preventDefault()
   event.stopPropagation()
   const sheet = sheets[next]
-  const root = tabs.value, owner = snapshotSheetTabOwner(props.getZoomOwner())
-  if (!sheet || !root?.isConnected) return
-  // The source focuses the candidate tab before requesting activation; avoid a
-  // delayed callback that could focus a replacement workbench or new input.
-  root.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
-  if (root !== tabs.value || !root.isConnected || !sameSheetTabOwner(owner, props.getZoomOwner())) return
-  if (sheet.id !== props.activeSheetId) emit('activate', sheet.id)
+  const root = tabs.value, owner = readTabContext()
+  const target = root?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]
+  if (!sheet || !root?.isConnected || !target || target.dataset.sheetId !== sheet.id || target.disabled) return
+  target.focus()
+  if (!interactionCurrent({ root, owner }) || tabActivationBlocked() || !target.isConnected || !root.contains(target)
+    || root.ownerDocument.activeElement !== target) return
+  if (sheet.id !== owner.activeSheetId) emit('activate', sheet.id, target)
 }
 
 const canScrollLeft = ref(false)
@@ -289,7 +302,7 @@ onUnmounted(() => { stopped = true; observer?.disconnect(); tabDrag.dispose(); c
   <footer class="sheet-bar" :style="footerTheme" :data-ribbon-editor-owner="editorOwner" data-testid="sheet-footer" @keydown.stop>
     <div class="sheet-navigation">
       <Tooltip title="添加工作表"><Button type="text" size="small" aria-label="添加工作表" :disabled="structureEditable === false" @click="emit('add')"><Plus :size="17" /></Button></Tooltip>
-      <Dropdown :open="allSheetsOpen" :trigger="['click']" placement="topLeft" :menu="allSheetsMenu" :classes="{ root: 'office-command-menu' }" @update:open="setAllSheetsOpen"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner" :disabled="activationBlocked || Boolean(tabRenameRequest || tabDeleteRequest)"><List :size="16" /></Button></Dropdown>
+      <Dropdown :open="allSheetsOpen" :trigger="['click']" placement="topLeft" :menu="allSheetsMenu" :classes="{ root: 'office-command-menu' }" @update:open="toggleAllSheetsDropdown"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner" :disabled="sheetListBlocked()"><List :size="16" /></Button></Dropdown>
       <div ref="tabs" class="sheet-tabs" role="tablist" aria-label="工作表" @scroll="measureTabs" @wheel="onTabWheel" @dragstart.prevent>
         <div v-for="(sheet, index) in visibleSheets" :key="sheet.id" class="sheet-tab-slot" :data-sheet-id="sheet.id">
           <SheetTabRenameInput v-if="tabRenameRequest?.sheetId === sheet.id" :key="tabRenameRequest.requestId" :request="tabRenameRequest"

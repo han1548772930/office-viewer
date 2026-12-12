@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyPdfFormOverrides, displayedPdfFormField, nativeFormFieldsById, nativePdfFormDesign, pdfFormOverrides, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
+import { applyPdfFormOverrides, displayedPdfFormField, nativeFormFieldsById, nativePdfFormDesign, pdfFormOverrides, pdfFormTabOrder, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
 import type { NativePdfFormField, PdfFormValue } from '../src/features/pdf/pdf-form-model'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan'
 
@@ -16,7 +16,32 @@ const pages: PdfPage[] = [
 ]
 const second: NativePdfFormField = { ...text, id: 'widget-3-0', sourceIndex: 1 }
 
+const tabPositions = [
+  { id: 'bottom-left', bounds: [.15, .66, .4, .77] }, { id: 'top-right', bounds: [.6, .2, .9, .35] },
+  { id: 'bottom-right', bounds: [.58, .61, .86, .71] }, { id: 'top-left', bounds: [.1, .22, .35, .3] },
+] as const
+
 describe('native PDF form model', () => {
+  it.each([
+    ['row', ['top-left', 'top-right', 'bottom-left', 'bottom-right']],
+    ['row-right-to-left', ['top-right', 'top-left', 'bottom-right', 'bottom-left']],
+    ['column', ['top-left', 'bottom-left', 'top-right', 'bottom-right']],
+    ['column-right-to-left', ['top-right', 'bottom-right', 'top-left', 'bottom-left']],
+  ] as const)('follows spatial %s traversal without modifying paint order', (tabOrder, expected) => {
+    const fields = tabPositions.map((position, ordinal) => displayedPdfFormField({ ...text, ...position, ordinal, tabOrder }, pages[0]!))
+    const later = displayedPdfFormField(second, pages[1]!)
+    expect(pdfFormTabOrder([...fields, later]).map(field => field.id)).toEqual([...expected, later.id])
+    expect(fields.map(field => field.id)).toEqual(tabPositions.map(position => position.id))
+  })
+
+  it('orders columns by their displayed rectangle after a pending page rotation', () => {
+    const rotated = { ...pages[0]!, rotation: 90 } as const
+    const fields = tabPositions.map((position, ordinal) => displayedPdfFormField({
+      ...text, ...position, ordinal, tabOrder: 'column-right-to-left',
+    }, rotated))
+    expect(pdfFormTabOrder(fields).map(field => field.id)).toEqual(['top-left', 'top-right', 'bottom-left', 'bottom-right'])
+  })
+
   it('retains a shared form change on both widget pages and rotates visible geometry', () => {
     const value: PdfFormValue = { kind: 'text', text: 'Updated' }
     const changed = applyPdfFormOverrides(pages, [text, second], new Map([[text.fieldId, { fieldId: text.fieldId, value }]]))

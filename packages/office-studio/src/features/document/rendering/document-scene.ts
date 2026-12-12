@@ -66,6 +66,7 @@ export interface DocumentSceneOptions { remotePresence?: readonly OfficePresence
 export interface DocumentSceneOptions {drawingHandles?:boolean;drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentSceneOptions { drawingControls?: ReadonlyMap<string,DocumentShapeCanvasTransformer> }
 export interface DocumentSceneOptions { imageSelectionKey?: string }
+export interface DocumentSceneOptions { tableDeleteHeaders?: readonly LayoutRect[] }
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
@@ -478,6 +479,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   if (gesture?.guide) {
     const { x1, y1, x2, y2 } = gesture.guide
     appendEditorLine(x1, y1, x2, y2, guideColor, Math.max(1, scale))
+  }
+  for (const header of editor?.tableDeleteHeaders ?? []) {
+    commands.push({ kind: 'rect', ...rect(header), fill: 'rgba(217, 48, 37, 0.16)' })
   }
   function appendImageOutline(frame: DocumentImageFrame, handles: boolean, key: string) {
     if (!visible(frame)) return

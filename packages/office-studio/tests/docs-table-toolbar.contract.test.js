@@ -10,6 +10,7 @@ import { createBlankDocument } from '../src/domain/model.ts'
 const api = { FOffice, OfficeStudio, cloneModel, createBlankDocument }
 import * as commands from '../src/features/document/commands/document-commands.ts'
 import * as models from '../src/features/document/model/document-model.ts'
+import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
 import * as controlService from '../src/features/document/services/content-controls.ts'
 import * as clipboard from '../src/features/document/services/document-clipboard.ts'
 import * as toolbar from '../src/components/document/document-toolbar-state.ts'
@@ -64,7 +65,7 @@ test('table context follows logical selection and exposes executable structural 
   const tableTab = tabs.find(candidate => candidate.id === 'table')
   assert.equal(tableTab.contextual, true)
   assert.deepEqual(tableTab.groups.map(group => [group.id, group.items.length]), [['doc-table-style', 5], ['doc-table-layout', 6], ['doc-table-data', 2], ['doc-table-options', 4]])
-  // Univer docs-ui menu/schema.ts MAIN_AREA LAYOUT: table insert / delete submenus.
+  // Docs Table UI MAIN_AREA structure group exposes insert and delete submenus.
   const menus = ribbon.documentTableContextMenuItems()
   assert.deepEqual(menus.map(menu => [menu.id, menu.type, menu.children.length]), [['doc.menu.table-insert', 'menu', 4], ['doc.menu.table-delete', 'menu', 3]])
   const items = menus.flatMap(menu => menu.children)
@@ -74,6 +75,22 @@ test('table context follows logical selection and exposes executable structural 
   const plain = toolbar.documentToolbarState(model, models.collapsedSelection({ blockId: 'before', offset: 0 }))
   assert.equal(plain.table, undefined)
   assert.equal(ribbon.createDocumentRibbon({ ...context, state: plain, table: { ...context.table, selection: models.collapsedSelection({ blockId: 'before', offset: 0 }) } }).some((candidate) => candidate.id === 'table'), false)
+})
+
+test('table floating paragraph style checks and updates only the top-left cell, retaining the structural range', () => {
+  const { model } = fixture(2, 2)
+  const view = createDocumentTableViewSelection(model, 'table', { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 })
+  model.permissionRules = [{ id: 'locked-neighbor', scope: 'paragraph', targetId: 'r0c1', action: 'edit', effect: 'deny', userIds: [] }]
+  const command = ribbon.documentCommandFromRibbon('doc.command.set-paragraph-named-style', { namedStyle: 'heading2', tableScope: 'top-left' })
+  assert.equal(commands.documentNamedParagraphStyleState(model, view).available, false)
+  assert.equal(commands.documentNamedParagraphStyleState(model, view, undefined, 'top-left').available, true)
+  assert.throws(() => commands.executeDocumentCommand(model, selection(model, 0, 0), command), /请选择表格范围/)
+  const applied = commands.executeDocumentCommand(model, view, command)
+  assert.deepEqual(applied.tableSelection, view.tableSelection)
+  assert.deepEqual(currentTable(model).rows.flatMap(row => row.cells).map(cell => cell.blocks[0].metadata.namedStyleType),
+    ['heading2', undefined, undefined, undefined])
+  model.permissionRules = [{ ...model.permissionRules[0], targetId: 'r0c0' }]
+  assert.equal(commands.documentNamedParagraphStyleState(model, view, undefined, 'top-left').available, false)
 })
 
 test('Docs brush and clear formatting resolve the fixed UI keys, not Sheets item translations', () => {

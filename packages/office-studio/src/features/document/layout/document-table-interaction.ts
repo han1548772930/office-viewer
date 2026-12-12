@@ -54,6 +54,68 @@ export function documentTableLogicalHit(fragment: LayoutTableFragment, x: number
   return row && column ? { row: row.row, column: column.column } : undefined
 }
 
+export function documentTableHeaderHit(fragments: readonly LayoutTableFragment[], axis: 'row' | 'column', x: number, y: number): { index: number; fragment: LayoutTableFragment } | undefined {
+  let result: { index: number; fragment: LayoutTableFragment } | undefined, distance = Infinity
+  for (const fragment of fragments) {
+    const rect = documentTableVisibleRect(fragment)
+    if (rect.width <= 0 || rect.height <= 0) continue
+    const row = axis === 'row'
+    if (row ? y < rect.y || y >= rect.y + rect.height : x < rect.x || x >= rect.x + rect.width) continue
+    const edgeDistance = row ? Math.max(rect.x - x, x - rect.x - rect.width, 0) : Math.max(rect.y - y, y - rect.y - rect.height, 0)
+    if (edgeDistance >= distance) continue
+    const index = row ? documentTableFragmentRows(fragment).find(item => y >= item.visibleTop && y < item.visibleBottom)?.row
+      : documentTableFragmentColumns(fragment).find(item => x >= item.start && x < item.end)?.column
+    if (index !== undefined) { result = { index, fragment }; distance = edgeDistance }
+  }
+  return result
+}
+
+export function documentTableHeaderCanReorder(view: DocumentTableViewSelection | undefined, tableId: string, axis: 'row' | 'column', index: number): boolean {
+  if (view?.tableId !== tableId || view.kind !== axis) return false
+  const { range } = view
+  return axis === 'row' ? range.startRow === index && range.endRow === index : range.startColumn === index && range.endColumn === index
+}
+
+export function documentTableHeaderDragStarted(start: Pick<LayoutRect, 'x' | 'y'>, point: Pick<LayoutRect, 'x' | 'y'>): boolean {
+  return Math.hypot(point.x - start.x, point.y - start.y) >= 4
+}
+
+export function documentTableFragmentOwnsLastRow(fragment: LayoutTableFragment, row: ReturnType<typeof documentTableFragmentRows>[number], rowCount: number): boolean {
+  return !fragment.repeatedHeader && !fragment.continuedAfter && row.ownsBottom && row.row === rowCount - 1
+}
+
+/** The toolbar belongs to the visible portion of the structural selection on
+ * its physical page. Text input has no structural toolbar anchor. */
+export function documentTableFloatingAnchor(fragments: readonly LayoutTableFragment[], view: DocumentTableViewSelection | undefined,
+  viewport: LayoutRect): LayoutRect | undefined {
+  if (!view) return undefined
+  const { range } = view
+  for (const fragment of fragments) {
+    if (fragment.tableId !== view.tableId || view.pageAffinity !== undefined && fragment.page !== view.pageAffinity) continue
+    const table = documentTableVisibleRect(fragment), columns = documentTableFragmentColumns(fragment)
+    const left = columns[range.startColumn], right = columns[range.endColumn]
+    const rows = documentTableFragmentRows(fragment).filter(row => row.row >= range.startRow && row.row <= range.endRow)
+    const first = rows[0], last = rows.at(-1)
+    if (!left || !right || !first || !last) continue
+    const selection = intersectTableRect({ x: left.start, width: right.end - left.start, y: first.visibleTop, height: last.visibleBottom - first.visibleTop },
+      intersectTableRect(table, viewport))
+    if (selection.width <= 0 || selection.height <= 0) continue
+    return view.kind === 'cell' || view.kind === 'range' ? selection : { ...selection, y: table.y, height: 0 }
+  }
+}
+
+/** Table anchor shifted by the 20 px table gap and the RectPopup offset. */
+export function documentTableFloatingPopupAnchor(anchor: LayoutRect): LayoutRect {
+  return { ...anchor, y: anchor.y - 28, height: anchor.height + 16 }
+}
+
+/** Push the measured popup inside the 8 px viewport inset. */
+export function documentTableFloatingPosition(anchor: LayoutRect, popup: Pick<LayoutRect, 'width' | 'height'>,
+  viewport: Pick<LayoutRect, 'width' | 'height'>): { left: number; top: number } {
+  return { left: Math.max(8, Math.min(anchor.x + (anchor.width - popup.width) / 2, viewport.width - popup.width - 8)),
+    top: Math.max(8, Math.min(documentTableFloatingPopupAnchor(anchor).y - popup.height, viewport.height - popup.height - 8)) }
+}
+
 export function documentTableSelectionAtHit(model: DocumentModel, hit: DocumentTableHit, fallback: DocumentSelection): DocumentSelection {
   const row = hit.cell.row!, column = hit.cell.columnIndex!
   return createDocumentTableViewSelection(model, hit.fragment.tableId, { startRow: row, endRow: row + (hit.cell.rowSpan ?? 1) - 1,
@@ -89,6 +151,16 @@ export function documentTableAxisSelection(model: DocumentModel, tableId: string
     range.startColumn = Math.min(range.startColumn, previous.range.startColumn); range.endColumn = Math.max(range.endColumn, previous.range.endColumn)
   }
   return createDocumentTableViewSelection(model, tableId, range, kind, page, fallback)
+}
+
+export function documentTableHeaderContextSelection(model: DocumentModel, tableId: string, axis: 'row' | 'column',
+  index: number, page: number, current: DocumentSelection): DocumentSelection {
+  const view = current.tableSelection
+  if (view?.tableId === tableId && (view.kind === axis || view.kind === 'table')) {
+    const { startRow, endRow, startColumn, endColumn } = view.range
+    if (axis === 'row' ? index >= startRow && index <= endRow : index >= startColumn && index <= endColumn) return current
+  }
+  return documentTableAxisSelection(model, tableId, axis, index, page, current)
 }
 
 export function documentTableRangeBetweenHits(model: DocumentModel, anchor: DocumentTableHit, focus: DocumentTableHit, fallback: DocumentSelection): DocumentSelection | undefined {

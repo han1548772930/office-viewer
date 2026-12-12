@@ -442,7 +442,7 @@ const covers = (entry, row, col) => entry.ranges.some(area => row >= area.startR
 const conditionalCommand = 'sheet.command.set-conditional-formats'
 const dataBarCommand = 'sheet.command.add-data-bar-conditional-rule'
 const iconSetCommand = 'sheet.command.add-icon-set-conditional-rule'
-const conditionalPanel = () => page.getByRole('dialog', { name: '条件格式', exact: true })
+const conditionalPanel = () => page.getByRole('complementary', { name: '条件格式', exact: true })
 const conditionalMatches = (sheetId = 'painter-main') => page.evaluate(id => ['A1', 'A2', 'A3', 'A4'].map(address =>
   window.painterFixture.sceneAt(address, id).fills.includes('#35a65f')), sheetId)
 const valueEvents = () => page.evaluate(() => window.painterFixture.valueChanges())
@@ -483,11 +483,100 @@ test('management menu opens all six editors and a new rule without publishing ca
     await expect(conditionalPanel()).toBeVisible()
     await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A1:A2')
     await expect(conditionalPanel().getByText(editor, { exact: true })).toBeVisible()
+    if (editor === '公式规则') await expect(conditionalPanel().getByRole('textbox', { name: '公式', exact: true })).toHaveValue('=')
+    if (editor === '突出显示单元格规则') await expect(conditionalPanel().getByRole('textbox', { name: '匹配内容', exact: true })).toHaveValue('')
+    if (editor === '色阶规则') await expect(conditionalPanel().getByRole('checkbox', { name: '使用中间值', exact: true })).not.toBeChecked()
     await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click()
     await expectConditionalClosed()
   }
   assert.deepEqual(await snapshot(), before)
   assert.equal((await history()).undo, 0)
+})
+
+for (const variant of ['classic', 'grid']) test(`conditional formatting sidebar resizes the Canvas and uses the live range in ${variant}`, async () => {
+  await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-boundary') }, variant)
+  await select('G7')
+  const before = await snapshot()
+  const canvasWidth = () => page.locator('.sheet-canvas-stack').evaluate(element => element.clientWidth)
+  const fullWidth = await canvasWidth()
+  await openConditionalPanel()
+  await expect.poll(async () => Math.round((await conditionalPanel().boundingBox())?.width ?? 0)).toBe(384)
+  const compactWidth = await canvasWidth()
+  assert.ok(compactWidth < fullWidth)
+  const handle = page.locator('.sheet-canvas-layout .ant-splitter-bar-dragger')
+  const box = await handle.boundingBox()
+  assert.ok(box)
+  const x = box.x + box.width / 2, y = box.y + box.height / 2
+  await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 60, y, { steps: 4 }); await page.mouse.up()
+  await expect.poll(canvasWidth).toBeLessThan(compactWidth)
+  await clickCell('D4')
+  await conditionalPanel().getByRole('button', { name: '新建规则', exact: true }).click()
+  const rangeInput = conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })
+  await expect(rangeInput).toHaveValue('D4')
+  await rangeInput.press('Escape')
+  await expectConditionalClosed()
+  await expect.poll(canvasWidth).toBe(fullWidth)
+  assert.deepEqual(await snapshot(), before)
+  assert.equal((await history()).undo, 0)
+})
+
+test('the conditional format menu follows the current range and retains a no-op clear on an editable empty range', async () => {
+  await page.evaluate(() => {
+    window.painterFixture.seed('conditional-boundary')
+    window.painterFixture.protect({ startRow: 3, endRow: 3, startCol: 3, endCol: 3 })
+  })
+  const before = await snapshot()
+  await select('D4')
+  await page.getByRole('tab', { name: '数据', exact: true }).click()
+  const root = (await homeItem('sheet.operation.open-conditional-formatting')).getByRole('button', { name: '条件格式', exact: true })
+  await expect(root).toBeDisabled()
+  await select('G7')
+  await root.click()
+  const rangeClear = page.getByRole('menu', { name: '条件格式', exact: true }).getByRole('menuitem', { name: '清除所选区域的规则', exact: true })
+  await expect(rangeClear).toBeEnabled()
+  await rangeClear.click()
+  assert.deepEqual(await snapshot(), before)
+  assert.equal((await history()).undo, 0)
+})
+
+test('the conditional range selector keeps Canvas picks in its draft until confirmed and applies both ranges once', async () => {
+  await page.evaluate(() => window.painterFixture.seed('conditional-boundary'))
+  await select('G7')
+  const selection = await page.evaluate(() => window.painterFixture.selectionState())
+  const before = await conditionalRules()
+  await openConditionalPanel()
+  await editConditionalRule()
+  const range = conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })
+  const initial = await range.inputValue()
+  const trigger = conditionalPanel().locator('[data-conditional-range-pick]')
+  const picker = page.getByRole('dialog', { name: '选择范围', exact: true })
+
+  await trigger.click(); await expect(picker).toBeVisible()
+  await clickCell('D4')
+  await expect(picker.getByRole('textbox').last()).toHaveValue('D4')
+  await picker.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(picker).toBeHidden(); await expect(trigger).toBeFocused()
+  await expect(range).toHaveValue(initial)
+  assert.deepEqual(await page.evaluate(() => window.painterFixture.selectionState()), selection)
+
+  await trigger.click(); await expect(picker).toBeVisible()
+  await clickCell('D4')
+  await page.keyboard.down('Control'); await clickCell('F6'); await page.keyboard.up('Control')
+  await expect(picker.getByRole('textbox').last()).toHaveValue('F6')
+  await picker.getByRole('button', { name: /^确\s*[认定]$/ }).click()
+  await expect(picker).toBeHidden()
+  await expect(range).toHaveValue('D4;F6')
+  assert.deepEqual(await conditionalRules(), before)
+  assert.equal((await history()).undo, 0)
+  await applyConditionalPanel()
+  await expectConditionalClosed()
+  assert.deepEqual((await conditionalRules())[0].ranges, [
+    { startRow: 3, endRow: 3, startCol: 3, endCol: 3 },
+    { startRow: 5, endRow: 5, startCol: 5, endCol: 5 },
+  ])
+  assert.equal((await history()).undo, 1)
+  await grid().press('Control+z')
+  assert.deepEqual(await conditionalRules(), before)
 })
 
 test('management clear distinguishes selected coverage from the entire sheet and shares history', async () => {
@@ -508,6 +597,23 @@ test('management clear distinguishes selected coverage from the entire sheet and
   await grid().press('Control+z'); assert.deepEqual(await conditionalRules(), partial)
   await grid().press('Control+z'); assert.deepEqual(await conditionalRules(), original)
   assert.deepEqual(contents(await snapshot()), before)
+})
+
+test('a new conditional color scale commits the two default endpoints in one history entry', async () => {
+  await select('A1:A2')
+  const before = await conditionalRules()
+  await page.getByRole('tab', { name: '数据', exact: true }).click()
+  await command('sheet.operation.open-conditional-formatting')
+  await page.getByRole('menu', { name: '条件格式', exact: true }).getByRole('menuitem', { name: '色阶规则', exact: true }).click()
+  await expect(conditionalPanel()).toBeVisible()
+  await applyConditionalPanel()
+  await expectConditionalClosed()
+  const [rule] = await conditionalRules()
+  assert.equal(rule.type, 'colorScale')
+  assert.deepEqual(rule.config.thresholds.map(({ value, color }) => [value.type, color]), [['min', '#d0d9fb'], ['max', '#2e55ef']])
+  assert.equal((await history()).undo, 1)
+  await grid().press('Control+z')
+  assert.deepEqual(await conditionalRules(), before)
 })
 
 test('Insert quick visual rules render on Canvas, reflect model selection, and clear only one type in the selected part', async () => {
@@ -757,6 +863,7 @@ test('condition-panel list actions keep independent protected priorities and rej
     } else {
       await conditionalPanel().getByRole('button', { name: '新建规则', exact: true }).click()
       await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('G7')
+      await chooseAntSelect(page, conditionalPanel().getByRole('combobox', { name: '条件类型', exact: true }), '数值')
       await conditionalPanel().getByRole('textbox', { name: '数值或公式', exact: true }).fill('5')
       await conditionalPanel().getByRole('button', { name: '保存规则', exact: true }).click()
       await expect(rows).toHaveCount(3)
@@ -1035,7 +1142,7 @@ for (const variant of ['classic', 'grid']) test(`condition-panel composition kee
   for (const name of [/^应\s*用$/, /^取\s*消$/, '更新规则', '规则']) {
     await expect(conditionalPanel().getByRole('button', { name, exact: true })).toBeDisabled()
   }
-  await expect(conditionalPanel().locator('.ant-drawer-close')).toHaveCount(0)
+  await expect(conditionalPanel().getByRole('button', { name: '关闭', exact: true })).toHaveCount(0)
   await input.press('Escape'); await input.press('Enter'); await expect(conditionalPanel()).toBeVisible()
   await conditionalPanel().getByRole('button', { name: /^应\s*用$/ }).dispatchEvent('click')
   await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).dispatchEvent('click')

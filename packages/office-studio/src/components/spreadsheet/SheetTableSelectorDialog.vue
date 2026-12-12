@@ -1,29 +1,43 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal } from 'antdv-next'
-import type { CellRange } from '../../domain/model.ts'
-import { formatValidationRange } from '../../features/sheet-validation/validation-panel-state.ts'
+import { Grid2X2 } from 'lucide-vue-next'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme.ts'
+import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 
-const props = defineProps<{ open: boolean; range: CellRange; error: string; canSubmit: boolean; submit(range: string): boolean }>()
-const emit = defineEmits<{ cancel: []; closed: [] }>()
+const props = defineProps<{ open: boolean; draft: string; validation: string; error: string; canSubmit: boolean; picking: boolean; submit(range: string): boolean }>()
+const emit = defineEmits<{ cancel: []; closed: []; 'update:draft': [value: string]; 'begin-pick': []; 'stop-pick': [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
-const style = useRibbonTheme(), draft = ref(''), composing = ref(false)
-watch(() => props.open, open => { if (open) { draft.value = formatValidationRange(props.range); composing.value = false } }, { immediate: true })
-const disabled = computed(() => !props.canSubmit || composing.value || !draft.value.trim())
-function confirm(): void { if (!disabled.value) props.submit(draft.value.trim()) }
+const style = useRibbonTheme(), composing = ref(false)
+const { renderDialog, startDrag, resetDrag } = useSheetDialogDrag(() => props.open && props.canSubmit && !composing.value)
+watch(() => props.open, open => { if (open) { composing.value = false; resetDrag() } }, { immediate: true })
+const disabled = computed(() => !props.canSubmit || composing.value || !props.draft.trim())
+function confirm(): void { if (!disabled.value) props.submit(props.draft.trim()) }
 function cancel(): void { if (!composing.value) emit('cancel') }
+function beginPick(): void { if (props.open && props.canSubmit && !composing.value) emit('begin-pick') }
+function togglePick(): void { if (props.picking) emit('stop-pick'); else beginPick() }
+function startComposition(): void { composing.value = true; emit('stop-pick') }
+function endComposition(): void { composing.value = false; beginPick() }
 </script>
 
 <template>
-  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :width="300" :title="t('sheet.table.create', '创建表格')" :footer="null" :keyboard="!composing" :style="style"
-    :focus-trigger-after-close="false" @cancel="cancel">
+  <Modal :closable="{ disabled: composing, afterClose: () => emit('closed') }" :open="open" :width="300" :footer="null"
+    :keyboard="!composing" :style="style" :mask="false" :scroll-lock="false"
+    :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }"
+    :focusable="{ trap: false, focusTriggerAfterClose: false }" :modal-render="renderDialog" @cancel="cancel">
+    <template #title><span class="sheet-table-selector-title" @pointerdown="startDrag">{{ t('sheet.table.create', '创建表格') }}</span></template>
     <Form layout="vertical" class="sheet-table-selector" @submit.prevent="confirm">
       <FormItem :label="t('sheet.table.range', '表格范围')" name="range">
-        <Input v-model:value="draft" :auto-focus="true" :disabled="!canSubmit" :aria-label="t('sheet.table.range', '表格范围')" @compositionstart="composing = true" @compositionend="composing = false" />
+        <Input :value="draft" :auto-focus="true" :disabled="!canSubmit" :aria-label="t('sheet.table.range', '表格范围')"
+          @update:value="value => emit('update:draft', value)" @focus="beginPick" @compositionstart="startComposition" @compositionend="endComposition">
+          <template #suffix>
+            <Button type="text" size="small" :disabled="!canSubmit || composing" :aria-pressed="picking"
+              :aria-label="t('sheets-formula-ui.rangeSelector.buttonTooltip', '选择范围')" @pointerdown.prevent @click="togglePick"><Grid2X2 :size="16" /></Button>
+          </template>
+        </Input>
       </FormItem>
-      <Alert v-if="error" type="error" show-icon :title="error" />
+      <Alert v-if="error || validation" type="error" show-icon :title="error || validation" />
       <div class="sheet-table-selector-actions">
         <Button :disabled="composing" @click="cancel">{{ t('sheet.table.cancel', '取消') }}</Button>
         <Button type="primary" html-type="submit" :disabled="disabled">{{ t('sheet.table.confirm', '确认') }}</Button>
@@ -33,5 +47,6 @@ function cancel(): void { if (!composing.value) emit('cancel') }
 </template>
 
 <style scoped>
+.sheet-table-selector-title { display: block; cursor: move; touch-action: none; user-select: none; }
 .sheet-table-selector-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 </style>

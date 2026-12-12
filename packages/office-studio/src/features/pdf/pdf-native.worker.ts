@@ -31,6 +31,11 @@ interface NativePdfWasm {
     index: number, images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
   render_native_pdf_page(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
     images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
+  render_retained_native_pdf_page?(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
+    key: string, byteLength: number): Promise<unknown>
+  read_retained_native_pdf_text?(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
+    key: string, byteLength: number): Promise<unknown>
+  clear_native_pdf_source?(): void
   search_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
     images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
   read_native_pdf_text(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
@@ -40,13 +45,28 @@ interface NativePdfWasm {
 
 let busy = false
 let session: { moduleUrl: string; wasm: NativePdfWasm; memory: WebAssembly.Memory } | undefined
+let retainedSource: { unitId: string; key: string; size: number } | undefined
+
+function clearRetainedSource(): void {
+  retainedSource = undefined
+  session?.wasm.clear_native_pdf_source?.()
+}
 
 async function nativeSession(moduleUrl: string): Promise<NonNullable<typeof session>> {
   if (session?.moduleUrl === moduleUrl) return session
+  clearRetainedSource()
   const wasm = await import(/* @vite-ignore */ moduleUrl) as NativePdfWasm
   const memory = requireWasmMemory(await wasm.default())
   session = { moduleUrl, wasm, memory }
   return session
+}
+
+function canRetainRenderSource(input: unknown): boolean {
+  if (!isWasmRecord(input) || !isWasmRecord(input.page)) return false
+  const page = input.page
+  const hasEdits = (value: unknown) => Array.isArray(value) && value.length > 0
+  return typeof page.sourceIndex === 'number' && page.contentObjects === undefined && !hasEdits(page.textEdits)
+    && (input.includeAnnotations === false || !hasEdits(page.annotations) && !hasEdits(page.removeAnnotationOrdinals) && !hasEdits(page.formValues))
 }
 
 function passwordInput(value: unknown): Uint8Array | undefined {
@@ -95,6 +115,7 @@ scope.onmessage = ({ data }) => {
   const secrets: Uint8Array[] = []
   void (async () => {
     if (!isWasmRecord(data) || typeof data.moduleUrl !== 'string') throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF Worker request.')
+    if (retainedSource && data.type !== 'render' && data.type !== 'text') clearRetainedSource()
     const transform = data.type === 'sanitize' ? { type: 'sanitize', flags: data.flags }
       : data.type === 'frame' ? { type: 'frame', edit: data.edit }
         : data.type === 'metadata' ? { type: 'metadata', patch: data.patch }
@@ -189,7 +210,19 @@ scope.onmessage = ({ data }) => {
     if ((data.type === 'contentLayout' || data.type === 'contentAutoFitLayout') && typeof wasm.layout_native_pdf_content !== 'function') {
       throw new WasmProtocolError('WASM_API_MISSING', 'The PDF content layout module is incompatible.')
     }
-    const sourceBytes = nativeSource === null ? undefined : new Uint8Array(await nativeSource.arrayBuffer())
+    const key = data.retainedSourceKey
+    const size = nativeSource?.size ?? 0
+    const retainedOperation = data.type === 'render' && canRetainRenderSource(data.input) ? wasm.render_retained_native_pdf_page
+      : data.type === 'text' && isWasmRecord(data.page) && data.page.plan === undefined ? wasm.read_retained_native_pdf_text : undefined
+    const cachedSource = typeof key === 'string' && key.length > 0 && key.length <= 64
+      && size > 0 && images.length === 0 && !password
+      && memory.buffer.byteLength <= Math.min(request.budget.maxWorkingBytes, 256 * 1024 * 1024)
+      && typeof wasm.clear_native_pdf_source === 'function' && typeof retainedOperation === 'function'
+      ? { key, size, unitId: request.unitId, run: retainedOperation } : undefined
+    const warmSource = !!cachedSource && !!retainedSource && retainedSource.unitId === cachedSource.unitId
+      && retainedSource.key === cachedSource.key && retainedSource.size === cachedSource.size
+    if (retainedSource && !warmSource) clearRetainedSource()
+    const sourceBytes = nativeSource === null || warmSource ? undefined : new Uint8Array(await nativeSource.arrayBuffer())
     if (sourceBytes) { imagePreparation.nativeBufferReads++; imagePreparation.nativeBufferReadBytes += sourceBytes.byteLength }
     const addedBytes: Uint8Array[] = []
     for (const file of additions as Blob[]) {
@@ -210,7 +243,8 @@ scope.onmessage = ({ data }) => {
       imagePreparation.nativeBufferReads++; imagePreparation.nativeBufferReadBytes += packed.byteLength
       if (packed.byteLength !== nativeImageBytes) throw new WasmProtocolError('PDF_INVALID', 'PDF image resource length changed.')
     }
-    const value = data.type === 'contentLayout' || data.type === 'contentAutoFitLayout' ? await wasm.layout_native_pdf_content(request, data.input)
+    const value = cachedSource ? await cachedSource.run(request, sourceBytes, data.type === 'text' ? data.page : data.input, cachedSource.key, cachedSource.size)
+      : data.type === 'contentLayout' || data.type === 'contentAutoFitLayout' ? await wasm.layout_native_pdf_content(request, data.input)
       : data.type === 'inspect' ? await wasm.inspect_native_pdf(request, sourceBytes!, password)
       : signatures ? await wasm.inspect_native_pdf_signatures(request, sourceBytes!, password)
       : data.type === 'inspectImage' ? await wasm.inspect_native_pdf_image(request, sourceBytes!, sourceFormat)
@@ -256,9 +290,10 @@ scope.onmessage = ({ data }) => {
     }
     const secretBytes = secrets.reduce((count, secret) => count + secret.byteLength, 0)
     if (boundary.inputCopies !== (sourceBytes ? 1 : 0) + addedBytes.length + (packed ? 1 : 0) + secrets.length
-      || boundary.inputBytes !== nativeInputBytes + secretBytes) {
+      || boundary.inputBytes !== nativeInputBytes - (warmSource ? size : 0) + secretBytes) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF input copy count.')
     }
+    if (cachedSource) retainedSource = { unitId: cachedSource.unitId, key: cachedSource.key, size: cachedSource.size }
     const metrics = {
       elapsedMs: performance.now() - started,
       boundary,
@@ -273,6 +308,7 @@ scope.onmessage = ({ data }) => {
       width: reply.width, height: reply.height, format: reply.format, metrics,
       reusable: memory.buffer.byteLength <= Math.min(request.budget.maxWorkingBytes, 256 * 1024 * 1024) }, buffer ? [buffer] : [])
   })().catch(error => {
+    clearRetainedSource()
     scope.postMessage({ context, error: serializeWasmError(error, { code: 'PDF_FAILED', message: 'PDF processing failed.' }) })
   }).finally(() => { for (const secret of secrets) secret.fill(0); busy = false })
 }

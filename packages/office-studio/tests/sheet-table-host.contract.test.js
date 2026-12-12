@@ -82,6 +82,37 @@ test('invalid ranges retain the draft and visible error; successful correction u
   } finally { h.dispose() }
 })
 
+test('canvas range picking is bound to its table request and rejects one-row drafts before publication', () => {
+  const h = host()
+  try {
+    const before = cloneModel(h.model())
+    assert.equal(h.controller.openSelector(), true)
+    assert.equal(h.controller.draft.value, 'A1:B3')
+    h.controller.beginPick()
+    const first = h.controller.rangeCanvas.value
+    assert.ok(first)
+    h.controller.pickRange(first.owner, { startRow: 3, endRow: 3, startColumn: 3, endColumn: 4 })
+    assert.equal(h.controller.draft.value, 'D4:E4')
+    assert.match(h.controller.validation.value, /两行/)
+    assert.equal(h.controller.confirm('D4:E4'), false)
+    assert.deepEqual(h.model(), before); assert.equal(h.history(), 0)
+    h.controller.cancel()
+    assert.equal(first.canSelect({ startRow: 3, endRow: 5, startColumn: 3, endColumn: 4 }), false)
+    assert.equal(h.controller.openSelector(), true)
+    h.controller.beginPick()
+    const second = h.controller.rangeCanvas.value
+    assert.notEqual(second.owner, first.owner)
+    h.controller.pickRange(first.owner, { startRow: 3, endRow: 5, startColumn: 3, endColumn: 4 })
+    assert.equal(h.controller.draft.value, 'A1:B3')
+    h.controller.pickRange(second.owner, { startRow: 3, endRow: 5, startColumn: 3, endColumn: 4 })
+    assert.equal(h.controller.draft.value, 'D4:E6')
+    assert.equal(h.controller.validation.value, '')
+    assert.equal(h.controller.confirm('D4:E6'), true)
+    assert.deepEqual(h.model().tables[0].range, { startRow: 3, endRow: 5, startCol: 3, endCol: 4 })
+    assert.equal(h.history(), 1)
+  } finally { h.dispose() }
+})
+
 test('sheet, workbook, user and active-session changes cancel pending requests without focusing a replacement', async () => {
   for (const change of [state => { state.sheetId = 'other' }, state => { state.unitId = 'replacement' },
     state => { state.userId = 'replacement-user' }, state => { state.active = false; state.active = true }]) {

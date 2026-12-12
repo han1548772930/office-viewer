@@ -89,6 +89,9 @@ pub struct PdfPageSpec {
     pub remove_annotation_ordinals: Vec<usize>,
     #[serde(default)]
     pub text_edits: Vec<PdfTextEdit>,
+    /// Prefix replayed against the source before applying its object plan.
+    #[serde(default)]
+    pub text_edits_before_objects: Option<usize>,
     #[serde(default)]
     pub form_values: Vec<PdfFormValueSpec>,
     #[serde(default)]
@@ -112,10 +115,21 @@ impl PdfPageSpec {
             annotations: Vec::new(),
             remove_annotation_ordinals: Vec::new(),
             text_edits: Vec::new(),
+            text_edits_before_objects: None,
             form_values: Vec::new(),
             content_objects: None,
             source_content_object_ids: None,
         }
+    }
+
+    fn source_text_edit_count(&self) -> usize {
+        self.text_edits_before_objects.unwrap_or_else(|| {
+            if self.source_content_object_ids.is_none() {
+                self.text_edits.len()
+            } else {
+                0
+            }
+        })
     }
 }
 
@@ -508,6 +522,18 @@ pub(crate) fn write_pdf_with_images(
         if ![0, 90, 180, 270].contains(&page.rotation) {
             return Err(PdfError::Invalid("Invalid requested page rotation"));
         }
+        if page.text_edits_before_objects.is_some_and(|count| {
+            count == 0 || count > page.text_edits.len() || page.source_content_object_ids.is_none()
+        }) {
+            return Err(PdfError::Invalid("Invalid PDF source text edit prefix"));
+        }
+        if page.text_edits[..page.source_text_edit_count()]
+            .iter()
+            .any(|edit| edit.unmanaged_source_only)
+        {
+            return Err(PdfError::Invalid("Invalid PDF source text edit prefix"));
+        }
+        text_edit::check_edit_budget(&page.text_edits)?;
         unchanged &= page.links.is_empty()
             && page.remove_link_ordinals.is_empty()
             && page.annotations.is_empty()
@@ -605,11 +631,12 @@ pub(crate) fn write_pdf_with_images(
     annotation::write_annotations(&mut document, &children, pages)?;
     form::write_forms(&mut document, &children, pages)?;
     for (page, plan) in children.iter().zip(pages) {
-        // Legacy author-only plans keep their original ordering. Full native
-        // object plans must suppress promoted source instances before raw edits.
-        if plan.source_content_object_ids.is_none() {
-            text_edit::apply_text_edits(&mut document, *page, &plan.text_edits, working_bytes)?;
-        }
+        text_edit::apply_text_edits(
+            &mut document,
+            *page,
+            &plan.text_edits[..plan.source_text_edit_count()],
+            working_bytes,
+        )?;
     }
     content_objects::write_content_objects_with_images(
         &mut document,
@@ -620,9 +647,15 @@ pub(crate) fn write_pdf_with_images(
         working_bytes,
     )?;
     for (page, plan) in children.iter().zip(pages) {
-        if plan.source_content_object_ids.is_some() {
-            text_edit::apply_text_edits(&mut document, *page, &plan.text_edits, working_bytes)?;
-        }
+        text_edit::apply_source_text_edits(
+            &mut document,
+            *page,
+            &plan.text_edits[plan.source_text_edit_count()..],
+            plan.source_content_object_ids
+                .as_deref()
+                .unwrap_or_default(),
+            working_bytes,
+        )?;
     }
     for (page, plan) in children.iter().zip(pages) {
         if plan.remove_link_ordinals.is_empty() {

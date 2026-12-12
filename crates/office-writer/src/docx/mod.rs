@@ -79,6 +79,8 @@ mod embedded_anchors;
 mod glossary_writer;
 #[path = "formatting/docx_paragraph_borders.rs"]
 mod paragraph_borders;
+#[path = "formatting/docx_paragraph_tabs.rs"]
+mod paragraph_tabs;
 #[path = "docx_toc_tabs.rs"]
 mod toc_tabs;
 
@@ -1671,7 +1673,7 @@ impl<'a> WriteContext<'a> {
         let paragraph_properties =
             structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
         let paragraph_properties = paragraph_borders::properties(&paragraph_properties, block)?;
-        Ok(paragraph_properties)
+        paragraph_tabs::properties(paragraph_properties, block, &mut self.warnings)
     }
 
     fn break_paragraph(&mut self, block: &Value, kind: &str) -> Result<String, ExportError> {

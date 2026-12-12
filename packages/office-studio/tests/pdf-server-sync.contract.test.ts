@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import type { PdfSnapshot } from '../src/api/pdf-facade.ts'
 import { OfficeServerClient } from '../src/features/collaboration/office-server-client.ts'
 import type { OfficeServerPolicy, SyncChangeset, SyncRecord, SyncRequest, SyncSnapshot } from '../src/features/collaboration/office-server-protocol.ts'
-import { OfficeServerPdfTransport, type OfficePdfResourceCache } from '../src/features/collaboration/pdf-server-document.ts'
+import { officePdfAuthorFields, officePdfSnapshotPage, OfficeServerPdfTransport, type OfficePdfResourceCache } from '../src/features/collaboration/pdf-server-document.ts'
 import { connectOfficeServerPdf, invalidateOfflineOfficeServerPdf, isPdfOfflineTransportFailure, readOfflineOfficeServerPdf, type OfficeServerPdfConnectOptions } from '../src/features/collaboration/pdf-server-sync.ts'
 import type { SyncJournal, SyncJournalRecord } from '../src/features/collaboration/sync-journal.ts'
 import { applySyncMutations } from '../src/features/collaboration/sync-mutations.ts'
@@ -13,6 +13,15 @@ const original: PdfSnapshot = {
   version: 1, id: unitId, name: 'Report', source: new Blob(['PDF fixture bytes'], { type: 'application/pdf' }),
   pages: [{ id: 'first-page', sourceIndex: 0, width: 240, height: 320, rotation: 0 }],
 }
+
+test('the collaborative PDF page keeps source object claims and the legacy edit prefix', () => {
+  const page = { ...original.pages[0]!, sourceContentObjectIds: ['native-text-s8g0r0-3', 'native-image-s8g0r0-8'],
+    textEdits: [{ query: 'source', replacement: 'current', wholeWord: true, matchCase: true, expectedCount: 1 },
+      { query: 'raw', replacement: 'updated', wholeWord: true, matchCase: true, expectedCount: 1, unmanagedSourceOnly: true as const }],
+    textEditsBeforeObjects: 1 }
+  const wire = officePdfAuthorFields({ ...original, pages: [page] }).pages[0]!
+  assert.deepEqual(officePdfSnapshotPage(structuredClone(wire)), page)
+})
 
 function gate() {
   let release!: () => void

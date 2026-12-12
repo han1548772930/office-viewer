@@ -115,7 +115,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.format-paragraph'; patch: DocumentParagraphStylePatch }
   | { id: 'doc.command.change-paragraph-indent'; direction: -1 | 1 }
   | { id: 'doc.command.toggle-paragraph-spacing'; position: DocumentParagraphSpacingPosition }
-  | { id: 'doc.command.set-paragraph-named-style'; namedStyle: DocumentNamedParagraphStyle }
+  | { id: 'doc.command.set-paragraph-named-style'; namedStyle: DocumentNamedParagraphStyle; tableScope?: 'top-left' }
   | { id: 'doc.command.set-block-type'; type: DocumentBlock['type']; level?: number }
   | { id: 'doc.command.change-list-type'; listType: ListPreset }
   | { id: 'doc.command.change-list-nesting-level'; direction: -1 | 1 }
@@ -455,8 +455,11 @@ export function canChangeDocumentParagraphIndent(model: DocumentModel, selection
   } catch { return false }
 }
 
-function namedParagraphStyleTargets(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext) {
-  return selectedTargets(model, selection).flatMap((target) => {
+function namedParagraphStyleTargets(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext, tableScope?: 'top-left') {
+  if (tableScope !== undefined && (tableScope !== 'top-left' || !selection.tableSelection)) throw new RangeError('请选择表格范围。')
+  const targets = tableScope && selection.tableSelection
+    ? documentTableSelectedTextTargets(model, selection.tableSelection, tableScope) : selectedTargets(model, selection)
+  return targets.flatMap((target) => {
     const block = blockAtPoint(model, target)
     if (!block || !['paragraph', 'heading', 'quote', 'bullet', 'numbered', 'checklist'].includes(block.type)) return []
     const range = { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } }
@@ -466,9 +469,10 @@ function namedParagraphStyleTargets(model: DocumentModel, selection: DocumentSel
   })
 }
 
-export function documentNamedParagraphStyleState(model: DocumentModel, selection: DocumentSelection, permissionContext?: DocumentPermissionContext): { available: boolean; reason?: string } {
+export function documentNamedParagraphStyleState(model: DocumentModel, selection: DocumentSelection, permissionContext?: DocumentPermissionContext,
+  tableScope?: 'top-left'): { available: boolean; reason?: string } {
   try {
-    const targets = namedParagraphStyleTargets(model, selection, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
+    const targets = namedParagraphStyleTargets(model, selection, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' }, tableScope)
     return targets.length ? { available: true } : { available: false, reason: '当前选择没有可设置段落样式的文字。' }
   } catch (error) {
     return { available: false, reason: error instanceof Error ? error.message : String(error) }
@@ -744,7 +748,7 @@ function executeDocumentCommandMutation(
       return selection
     }
     case 'doc.command.set-paragraph-named-style': {
-      const targets = namedParagraphStyleTargets(model, selection, context)
+      const targets = namedParagraphStyleTargets(model, selection, context, command.tableScope)
       for (const block of targets) applyNamedParagraphStyle(block, command.namedStyle)
       return selection
     }

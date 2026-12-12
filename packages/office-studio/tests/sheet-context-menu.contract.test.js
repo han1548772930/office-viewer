@@ -14,6 +14,28 @@ const options = { sheetId: 'sheet-a', canDeleteRow: true, canDeleteColumn: true,
 const flattenItems = (items) => items.flatMap(item => [item, ...flattenItems(item.children ?? [])])
 const commands = (hit, state = options) => flattenItems(createSheetContextMenuItems(hit, state)).filter(item => item.commandId).map(item => item.commandId)
 
+test('the main cell menu shares sort payloads and applies separate command locks', () => {
+  const hit = { kind: 'cell', row: 2, column: 1, key: 'B3' }
+  const sort = { disabled: false, currentDisabled: false, ascendingLocked: true, descendingLocked: false, customLocked: false }
+  const source = createSheetContextMenuItems(hit, { ...options, sort })
+  const entry = source.find(item => item.id === 'sheet.menu.sheets-sort-ctx')
+  assert.ok(source.indexOf(entry) < source.findIndex(item => item.id === 'freeze'))
+  assert.deepEqual(entry.children.map(item => [item.commandId, item.params, item.disabled]), [
+    ['sheet.command.sort-ascending', { extendSelection: false }, true],
+    ['sheet.command.sort-ascending', { extendSelection: true }, true],
+    ['sheet.command.sort-descending', { extendSelection: false }, false],
+    ['sheet.command.sort-descending', { extendSelection: true }, false],
+    ['sheet.operation.open-data-panel', 'sort', false],
+  ])
+  for (const axisHit of [{ kind: 'row', row: 2 }, { kind: 'column', column: 1 }, { kind: 'all' }]) {
+    assert.ok(!createSheetContextMenuItems(axisHit, { ...options, sort }).some(item => item.id === entry.id))
+  }
+  assert.ok(!createSheetContextMenuItems(hit, { ...options, sort, readOnly: true }).some(item => item.id === entry.id))
+  const blocked = createSheetContextMenuItems(hit, { ...options, sort: { ...sort, disabled: true } }).find(item => item.id === entry.id)
+  assert.ok(blocked.disabled)
+  assert.ok(blocked.children.every(item => item.disabled))
+})
+
 test('cell context menu exposes clipboard, editing, row/column, freeze and protection commands', () => {
   const items = createSheetContextMenuItems({ kind: 'cell', row: 2, column: 1, key: 'B3' }, options)
   const actualCommands = commands({ kind: 'cell', row: 2, column: 1, key: 'B3' })

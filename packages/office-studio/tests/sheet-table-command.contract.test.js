@@ -56,7 +56,7 @@ test('the fixed table root occupies Data organization row1/column2 and keeps the
   const root = group.items.find(item => item.id === SHEET_TABLE_COMMANDS.openSelector)
   assert.equal(root.commandId, SHEET_TABLE_COMMANDS.openSelector); assert.equal(root.order, 2)
   assert.deepEqual(root.gridLayout, { row: 1, column: 2 }); assert.equal(root.disabled, false)
-  assert.deepEqual(group.items.find(item => item.id === 'sheet.menu.outline-details').gridLayout, { row: 1, column: 4 })
+  assert.deepEqual(group.items.find(item => item.id === 'sheet.menu.outline-details').gridLayout, { row: 1, column: 7 })
   assert.equal(createSheetRibbon({ ...{ hasSheet: true }, tableAvailable: true, tableEditable: false }).find(tab => tab.id === 'data')
     .groups.find(group => group.id === 'organization').items.find(item => item.id === SHEET_TABLE_COMMANDS.openSelector).disabled, true)
 })

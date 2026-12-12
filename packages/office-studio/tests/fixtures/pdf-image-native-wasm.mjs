@@ -21,12 +21,28 @@ export async function write_native_pdf(context, source, plan, packed, manifest) 
   copies.inputCopies += source ? 1 : 0; copies.inputBytes += source?.byteLength ?? 0
   return { context, bytes, transfer: copies }
 }
+export function clear_native_pdf_source() {
+  calls().push({ type: 'clearRenderSource' })
+}
+export async function render_retained_native_pdf_page(context, source, input, key, size) {
+  calls().push({ type: 'retainedRender', page: input.page.sourceIndex, key, size, source: source && Array.from(source) })
+  const bytes = new Uint8Array([19, 26, 34, 255])
+  return { context, bytes, width: 1, height: 1, transfer: transfer(source, bytes) }
+}
+export async function read_retained_native_pdf_text(context, source, page, key, size) {
+  calls().push({ type: 'retainedText', page: page.sourceIndex, key, size, source: source && Array.from(source) })
+  return { context, spans: [], transfer: transfer(source) }
+}
+export async function render_native_pdf_page(context, source) {
+  calls().push({ type: 'render', source: source && Array.from(source) })
+  const bytes = new Uint8Array([19, 26, 34, 255])
+  return { context, bytes, width: 1, height: 1, transfer: transfer(source, bytes) }
+}
 function unexpected() { throw new Error('Unexpected PDF operation in the image protocol fixture.') }
 export const layout_native_pdf_content = unexpected
 export const inspect_native_pdf = unexpected
 export const merge_native_pdf = unexpected
 export const copy_native_pdf = unexpected
-export const render_native_pdf_page = unexpected
 export const search_native_pdf = unexpected
 export const read_native_pdf_text = unexpected
 export const validate_native_pdf_text_edits = unexpected

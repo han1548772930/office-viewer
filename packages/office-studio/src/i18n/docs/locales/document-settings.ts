@@ -10,8 +10,6 @@ const en = {
   'doc.context.paragraph-settings': 'Paragraph settings', 'doc.context.section-settings': 'Section settings',
   'doc.context.copy': 'Copy', 'doc.context.cut': 'Cut', 'doc.context.paste': 'Paste', 'doc.context.delete': 'Delete',
   'doc.context.table-insert': 'Insert', 'doc.context.table-delete': 'Delete',
-  'doc.context.paste-special': 'Paste special', 'doc.context.paste-special.source': 'Keep source formatting',
-  'doc.context.paste-special.destination': 'Match destination formatting', 'doc.context.paste-special.text': 'Keep text only',
   'groups.doc-insert-edit': 'Editing',
   'groups.doc-others': 'Other', 'groups.doc-insert-media': 'Media', 'groups.doc-insert-cell': 'Contents',
   'groups.doc-insert-others': 'Other', 'groups.doc-view-visibility': 'Show', 'groups.doc-view-others': 'Other',
@@ -52,8 +50,6 @@ const zh = {
   'doc.context.paragraph-settings': '段落设置', 'doc.context.section-settings': '分节设置',
   'doc.context.copy': '复制', 'doc.context.cut': '剪切', 'doc.context.paste': '粘贴', 'doc.context.delete': '删除',
   'doc.context.table-insert': '插入', 'doc.context.table-delete': '删除',
-  'doc.context.paste-special': '选择性粘贴', 'doc.context.paste-special.source': '保留源格式',
-  'doc.context.paste-special.destination': '匹配目标格式', 'doc.context.paste-special.text': '仅保留文本',
   'groups.doc-insert-edit': '编辑',
   'groups.doc-others': '其他', 'groups.doc-insert-media': '媒体', 'groups.doc-insert-cell': '目录',
   'groups.doc-insert-others': '其他', 'groups.doc-view-visibility': '显示选项', 'groups.doc-view-others': '其他',
@@ -138,11 +134,46 @@ const historyLabels: Record<OfficeLocale, string> = {
   'pt-BR': 'Histórico de edição', 'ru-RU': 'История изменений', 'sk-SK': 'História úprav', 'vi-VN': 'Lịch sử chỉnh sửa',
   'zh-CN': '编辑历史', 'zh-HK': '編輯歷史', 'zh-TW': '編輯歷史',
 }
+// Fixed Univer 1.6.3 docs-ui pasteOptions locale strings (Apache-2.0).
+const pasteLabels: Record<OfficeLocale, readonly [title: string, special: string, source: string, destination: string, text: string]> = {
+  'ar-SA': ['خيارات اللصق', 'لصق خاص', 'الاحتفاظ بتنسيق المصدر', 'مطابقة تنسيق الوجهة', 'الاحتفاظ بالنص فقط'],
+  'ca-ES': ['Opcions d’enganxament', 'Enganxament especial', 'Mantén el format d’origen', 'Adapta al format de destinació', 'Mantén només el text'],
+  'de-DE': ['Einfügeoptionen', 'Inhalte einfügen', 'Ursprüngliche Formatierung beibehalten', 'Zielformatierung übernehmen', 'Nur Text übernehmen'],
+  'en-US': ['Paste options', 'Paste special', 'Keep source formatting', 'Match destination formatting', 'Keep text only'],
+  'es-ES': ['Opciones de pegado', 'Pegado especial', 'Mantener formato de origen', 'Adaptar al formato de destino', 'Conservar solo texto'],
+  'fa-IR': ['گزینه‌های چسباندن', 'چسباندن ویژه', 'حفظ قالب‌بندی مبدأ', 'تطبیق با قالب‌بندی مقصد', 'فقط متن'],
+  'fr-FR': ['Options de collage', 'Collage spécial', 'Conserver la mise en forme source', 'Adapter à la mise en forme de destination', 'Conserver uniquement le texte'],
+  'id-ID': ['Opsi tempel', 'Tempel khusus', 'Pertahankan format sumber', 'Sesuaikan format tujuan', 'Simpan teks saja'],
+  'it-IT': ['Opzioni di incolla', 'Incolla speciale', 'Mantieni formattazione originale', 'Adatta alla formattazione di destinazione', 'Mantieni solo testo'],
+  'ja-JP': ['貼り付けのオプション', '形式を選択して貼り付け', '元の書式を保持', '貼り付け先の書式に合わせる', 'テキストのみ保持'],
+  'ko-KR': ['붙여넣기 옵션', '선택하여 붙여넣기', '원본 서식 유지', '대상 서식에 맞추기', '텍스트만 유지'],
+  'pl-PL': ['Opcje wklejania', 'Wklej specjalnie', 'Zachowaj formatowanie źródłowe', 'Dopasuj formatowanie docelowe', 'Zachowaj tylko tekst'],
+  'pt-BR': ['Opções de colagem', 'Colar especial', 'Manter formatação original', 'Usar formatação de destino', 'Manter somente texto'],
+  'ru-RU': ['Параметры вставки', 'Специальная вставка', 'Сохранить исходное форматирование', 'Использовать форматирование назначения', 'Сохранить только текст'],
+  'sk-SK': ['Možnosti prilepenia', 'Prilepiť špeciálne', 'Zachovať zdrojové formátovanie', 'Prispôsobiť cieľovému formátovaniu', 'Zachovať iba text'],
+  'vi-VN': ['Tùy chọn dán', 'Dán đặc biệt', 'Giữ định dạng nguồn', 'Khớp định dạng đích', 'Chỉ giữ văn bản'],
+  'zh-CN': ['粘贴选项', '选择性粘贴', '保留源格式', '匹配目标格式', '仅保留文本'],
+  'zh-HK': ['貼上選項', '選擇性貼上', '保留來源格式', '符合目標格式', '只保留文字'],
+  'zh-TW': ['貼上選項', '選擇性貼上', '保留來源格式', '符合目的地格式', '只保留文字'],
+}
+// Univer 1.6.3 docs-table-ui locale clearContent captions.
+const tableClearContent: Record<OfficeLocale, string> = {
+  'ar-SA': 'مسح محتوى النص', 'ca-ES': 'Esborra el contingut del text', 'de-DE': 'Textinhalt löschen',
+  'en-US': 'Clear text content', 'es-ES': 'Borrar contenido de texto', 'fa-IR': 'پاک کردن محتوای متن',
+  'fr-FR': 'Effacer le contenu du texte', 'id-ID': 'Hapus konten teks', 'it-IT': 'Cancella contenuto testo',
+  'ja-JP': 'テキスト内容をクリア', 'ko-KR': '텍스트 내용 지우기', 'pl-PL': 'Wyczyść zawartość tekstu',
+  'pt-BR': 'Limpar conteúdo do texto', 'ru-RU': 'Очистить текстовое содержимое', 'sk-SK': 'Vymazať textový obsah',
+  'vi-VN': 'Xóa nội dung văn bản', 'zh-CN': '清除文本内容', 'zh-HK': '清除文字內容', 'zh-TW': '清除文字內容',
+}
 export const documentSettingsLocaleMessages: Partial<Record<OfficeLocale, Record<string, string>>> = Object.fromEntries(
   (Object.keys(toolbarGroups) as OfficeLocale[]).map(locale => {
     const [options, addBefore, removeBefore, addAfter, removeAfter] = lineSpacingMenuLabels[locale]
+    const [pasteTitle, pasteSpecial, pasteSource, pasteDestination, pasteText] = pasteLabels[locale]
     return [locale, { ...(locale.startsWith('zh-') ? zh : en), ...toolbarGroups[locale],
       'docs-history-ui.menu.history': historyLabels[locale],
+      'doc.context.table-clear-content': tableClearContent[locale],
+      'doc.paste.options': pasteTitle, 'doc.context.paste-special': pasteSpecial,
+      'doc.context.paste-special.source': pasteSource, 'doc.context.paste-special.destination': pasteDestination, 'doc.context.paste-special.text': pasteText,
       'items.doc-line-spacing-options': options, 'items.doc-add-space-before': addBefore, 'items.doc-remove-space-before': removeBefore,
       'items.doc-add-space-after': addAfter, 'items.doc-remove-space-after': removeAfter,
     }]

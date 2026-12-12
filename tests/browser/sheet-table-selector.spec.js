@@ -30,6 +30,47 @@ async function open() {
 }
 async function appearance(variant, dark = false) { await page.evaluate(({ variant, dark }) => window.tableFixture.appearance(dark, variant), { variant, dark }) }
 
+test('the modeless table selector can move and pick a range without replacing the grid selection', async () => {
+  await select('A1:B3')
+  const before = await snapshot(), oldHistory = await history()
+  await open()
+  const heading = dialog().locator('.sheet-table-selector-title')
+  const title = await heading.boundingBox()
+  await page.mouse.move(title.x + 30, title.y + title.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(title.x + 110, title.y + title.height / 2 + 36, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(async () => (await heading.boundingBox()).x - title.x).toBeCloseTo(80, 0)
+
+  await rangeInput().focus()
+  const picker = dialog().locator('button[aria-pressed]')
+  await expect(picker).toHaveAttribute('aria-pressed', 'true')
+  const viewport = await grid().boundingBox()
+  const point = (row, column) => ({ x: viewport.x + 44 + 120 * column + 30, y: viewport.y + 26 + 28 * row + 12 })
+  const from = point(3, 3), oneRow = point(3, 4), to = point(5, 4)
+  async function drag(target) {
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(target.x, target.y, { steps: 4 })
+    await page.mouse.up()
+  }
+  await drag(oneRow)
+  await expect(rangeInput()).toHaveValue('D4:E4')
+  await expect(dialog().getByRole('alert')).toContainText('至少需要两行')
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(await history(), oldHistory)
+  await drag(to)
+  await expect(rangeInput()).toHaveValue('D4:E6')
+  await expect(dialog().getByRole('alert')).toHaveCount(0)
+  await expect(nameBox()).toHaveValue('A1:B3')
+  await dialog().getByRole('button', { name: /^确\s*认$/ }).click()
+  await expect(dialog()).toBeHidden()
+  assert.deepEqual((await snapshot()).tables[0].range, { startRow: 3, endRow: 5, startCol: 3, endCol: 4 })
+  assert.equal((await history()).undo, oldHistory.undo + 1)
+  await page.evaluate(() => window.tableFixture.undo())
+  assert.deepEqual(await snapshot(), before)
+})
+
 test('initial setup and studio attachment synchronously initialize table, painter and validation hosts without content/history changes', async () => {
   const original = await snapshot(), oldHistory = await history()
   await expect(grid()).toBeVisible(); await expect(dialog()).toBeHidden()

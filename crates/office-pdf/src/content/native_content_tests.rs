@@ -103,6 +103,61 @@ fn ordinary_text_images_and_each_painted_form_have_independent_targets() {
 }
 
 #[test]
+fn joined_text_keeps_one_source_identity_when_rotated_and_deleted() {
+    let (mut document, pages) = fixture();
+    let page = pages[0];
+    let stream = document.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F1 18 Tf 1 0 0 1 42 458 Tm (Alpha ) Tj (Beta) Tj ET\n".to_vec(),
+    ));
+    document
+        .get_dictionary_mut(page)
+        .expect("first source page")
+        .set("Contents", stream);
+    let original = targets(&document, page);
+    assert_eq!(
+        original.len(),
+        1,
+        "one line made from adjacent text-showing operators"
+    );
+    let id = &original[0].object.id;
+    for rotation in [90, 180, 270] {
+        document
+            .get_dictionary_mut(page)
+            .expect("first source page")
+            .set("Rotate", rotation);
+        let rotated = targets(&document, page);
+        assert_eq!(
+            rotated.len(),
+            1,
+            "rotating the view keeps both operations in one record"
+        );
+        assert_eq!(&rotated[0].object.id, id);
+        assert_eq!(rotated[0].object.text, "Alpha Beta");
+    }
+    document
+        .get_dictionary_mut(page)
+        .expect("first source page")
+        .set("Rotate", 0);
+    let mut plan = plans(&document, &pages);
+    plan[0].rotation = 90;
+    plan[0].content_objects = Some(Vec::new());
+    let source = page_tree::serialize(&mut document, MEMORY).expect("source with split text shows");
+    let written = page_tree::write_pdf(Some(&source), &plan, MEMORY, MEMORY)
+        .expect("rotate and delete the only target");
+    let reopened = page_tree::load_pdf(&written, MEMORY).expect("reopen rotated result");
+    let first = page_tree::source_pages(
+        &reopened,
+        page_tree::page_root(&reopened).expect("page tree"),
+    )
+    .expect("source order")[0];
+    assert!(
+        targets(&reopened, first).is_empty(),
+        "deletion suppresses both original operators"
+    );
+}
+
+#[test]
 fn unchanged_full_object_plan_keeps_source_streams_and_has_no_author_layer() {
     let (mut document, pages) = fixture();
     let before = pages
@@ -324,6 +379,199 @@ fn replacement_counts_native_records_once_including_repeated_forms() {
 }
 
 #[test]
+fn ordinal_replacement_targets_the_exact_showing_operation_and_can_use_new_glyphs() {
+    let (document, pages) = fixture();
+    let objects: Vec<_> = targets(&document, pages[0]).into_iter()
+        .filter(|target| target.object.kind == PdfContentObjectKind::Text)
+        .enumerate()
+        .map(|(index, target)| serde_json::json!({"id": index.to_string(), "text": target.object.text, "sourceObjectId": target.object.id}))
+        .collect();
+    let request: text_edit::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+        "sourceIndex":0,
+        "edits":[{"query":"Native", "replacement":"修订", "matchCase":true, "wholeWord":false, "occurrence":1}],
+        "objects":objects,
+    })).expect("typed source target request");
+    let result = serde_json::to_value(
+        text_edit::validate_text_edits(Some(SOURCE), &[request], MEMORY)
+            .expect("ordinal reaches the author writer without re-encoding the original font"),
+    )
+    .expect("replacement DTO");
+    assert_eq!(
+        result[0]["count"], 0,
+        "no legacy raw edit is needed for this target"
+    );
+    assert_eq!(
+        result[0]["objects"],
+        serde_json::json!([{
+            "id":"1", "text":"修订 TJ page 1", "count":1, "edits":[{"start":0, "end":6, "text":"修订"}],
+        }])
+    );
+}
+
+#[test]
+fn legacy_raw_edits_refresh_the_object_view_and_replay_before_the_new_object_plan() {
+    let (mut document, pages) = fixture();
+    let before = targets(&document, pages[0]);
+    let first_id = before
+        .iter()
+        .find(|target| target.object.text == "Native Tj page 1")
+        .expect("first source string")
+        .object
+        .id
+        .clone();
+    let request: text_edit::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+        "sourceIndex":0, "textEditsBeforeObjects":1, "includeSourceContentObjects":true,
+        "edits":[{"query":"Native Tj", "replacement":"Prior raw", "matchCase":true, "wholeWord":false, "expectedCount":1}],
+    })).expect("typed legacy restore request");
+    let inspection = serde_json::to_value(
+        text_edit::validate_text_edits(Some(SOURCE), &[request], MEMORY)
+            .expect("legacy edits replay against the original source"),
+    )
+    .expect("source objects DTO");
+    let refreshed = inspection[0]["sourceContentObjects"]
+        .as_array()
+        .expect("refreshed source catalog");
+    assert!(
+        refreshed
+            .iter()
+            .any(|target| target["id"] == first_id && target["text"] == "Prior raw page 1"),
+        "raw replacements keep the editable target's identity and refresh its text"
+    );
+    let mixed: text_edit::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+        "sourceIndex":0, "textEditsBeforeObjects":1, "includeSourceContentObjects":true,
+        "sourceContentObjectIds":[first_id],
+        "edits":[
+            {"query":"Native Tj", "replacement":"Prior raw", "matchCase":true, "wholeWord":false, "expectedCount":1},
+            {"query":"page", "replacement":"leaf", "matchCase":true, "wholeWord":false, "expectedCount":1, "unmanagedSourceOnly":true}
+        ],
+    })).expect("legacy prefix and scoped suffix");
+    let mixed = serde_json::to_value(
+        text_edit::validate_text_edits(Some(SOURCE), &[mixed], MEMORY)
+            .expect("scoped raw edit can replay beside a restored source catalog"),
+    )
+    .expect("source objects DTO");
+    assert!(
+        mixed[0]["sourceContentObjects"]
+            .as_array()
+            .expect("refreshed source catalog")
+            .iter()
+            .any(|target| target["id"] == first_id && target["text"] == "Prior raw page 1"),
+        "the scoped suffix does not reset the managed target to its old source text"
+    );
+
+    let mut legacy =
+        text_edit::PdfTextEdit::new("Native Tj".into(), "Prior raw".into(), true, false);
+    legacy.expected_count = Some(1);
+    text_edit::apply_text_edits(
+        &mut document,
+        pages[0],
+        std::slice::from_ref(&legacy),
+        MEMORY,
+    )
+    .expect("prepare source text for the new object plan");
+    let mut plan = plans(&document, &pages);
+    plan[0].text_edits = vec![legacy];
+    plan[0].text_edits_before_objects = Some(1);
+    let object = plan[0]
+        .content_objects
+        .as_mut()
+        .expect("complete page plan")
+        .iter_mut()
+        .find(|object| object.id == first_id)
+        .expect("same ID in the new plan");
+    object.text = "Final author text".into();
+    let edited = page_tree::write_pdf(Some(SOURCE), &plan, MEMORY, MEMORY)
+        .expect("raw prefix and one authored edit");
+    let reopened = page_tree::load_pdf(&edited, MEMORY).expect("reopen written PDF");
+    let reopened_pages = page_tree::source_pages(
+        &reopened,
+        page_tree::page_root(&reopened).expect("page tree"),
+    )
+    .expect("reopened page order");
+    let (objects, _) =
+        content_objects::read_editable_content_objects(&reopened, &reopened_pages, MEMORY)
+            .expect("author and untouched source objects");
+    assert_eq!(
+        objects
+            .iter()
+            .filter(|entry| entry.source_index == 0
+                && entry.object.id == first_id
+                && entry.object.text == "Final author text")
+            .count(),
+        1
+    );
+    assert!(
+        objects
+            .iter()
+            .all(|entry| entry.object.text != "Native Tj page 1"
+                && entry.object.text != "Prior raw page 1"),
+        "neither prior text is redrawn beside the authored replacement"
+    );
+    assert!(
+        objects
+            .iter()
+            .any(|entry| entry.source_index == 1 && entry.object.text == "Native Tj page 2"),
+        "unrelated source pages remain unchanged"
+    );
+}
+
+#[test]
+fn unmanaged_raw_replacements_keep_the_same_scope_when_a_managed_source_is_still_painted() {
+    let (document, pages) = fixture();
+    let first = targets(&document, pages[0])
+        .into_iter()
+        .find(|target| target.object.text == "Native Tj page 1")
+        .expect("one managed object")
+        .object;
+    let request: text_edit::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+        "sourceIndex":0, "sourceContentObjectIds":[first.id],
+        "edits":[{"query":"Native", "replacement":"Updated", "matchCase":true, "wholeWord":false, "unmanagedSourceOnly":true}],
+        "objects":[{"id":"record", "text":first.text}],
+    })).expect("whole-page replacement with managed and unmanaged sources");
+    let result = serde_json::to_value(
+        text_edit::validate_text_edits(Some(SOURCE), &[request], MEMORY)
+            .expect("validate the two disjoint replacement domains"),
+    )
+    .expect("replacement DTO");
+    assert_eq!(
+        result[0]["count"], 1,
+        "only the unmodeled TJ contributes a raw edit"
+    );
+    assert_eq!(
+        result[0]["objects"][0]["count"], 1,
+        "the same query edits the managed object once"
+    );
+
+    let mut plan = plans(&document, &pages);
+    let mut raw = text_edit::PdfTextEdit::new("Native".into(), "Updated".into(), true, false);
+    raw.expected_count = Some(1);
+    raw.unmanaged_source_only = true;
+    plan[0].text_edits = vec![raw];
+    plan[0].source_content_object_ids = Some(vec![first.id.clone()]);
+    plan[0].content_objects = Some(vec![first]);
+    let result = page_tree::write_pdf(Some(SOURCE), &plan, MEMORY, MEMORY)
+        .expect("a present managed source does not change the raw edit count");
+    let reopened = page_tree::load_pdf(&result, MEMORY).expect("reopen the written PDF");
+    let page = page_tree::source_pages(
+        &reopened,
+        page_tree::page_root(&reopened).expect("page root"),
+    )
+    .expect("page order")[0];
+    let texts: Vec<_> = targets(&reopened, page)
+        .into_iter()
+        .map(|target| target.object.text)
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Native Tj page 1"),
+        "the managed source remains original"
+    );
+    assert!(
+        texts.iter().any(|text| text == "Updated TJ page 1"),
+        "the raw edit replays against its intended source"
+    );
+}
+
+#[test]
 fn browser_numeric_normalization_does_not_promote_untouched_geometry() {
     let (document, pages) = fixture();
     let source = targets(&document, pages[0]);
@@ -401,6 +649,74 @@ fn identical_font_aliases_in_different_resource_scopes_do_not_share_metrics() {
             .filter(|target| target.object.text == "Shared form text")
             .all(|target| target.object.font_name == "Helvetica"),
         "Form F1 remains its own resource dictionary"
+    );
+}
+
+#[test]
+fn identity_h_uses_the_file_character_collection_and_keeps_exact_cid_advances() {
+    let (mut document, pages) = fixture();
+    let descriptor = document.add_object(dictionary! {
+        "Type" => "FontDescriptor", "FontName" => "STSong-Light", "Ascent" => 880,
+        "Descent" => -120, "Flags" => 4, "FontBBox" => vec![0.into(), (-120).into(), 1000.into(), 880.into()],
+    });
+    let descendant = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType0", "BaseFont" => "STSong-Light",
+        "CIDSystemInfo" => dictionary! { "Registry" => lopdf::Object::string_literal("Adobe"),
+            "Ordering" => lopdf::Object::string_literal("GB1"), "Supplement" => 5 },
+        "DW" => 900, "W" => vec![4559.into(), lopdf::Object::Array(vec![600.into()])],
+        "FontDescriptor" => descriptor,
+    });
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "STSong-Light", "Encoding" => "Identity-H",
+        "DescendantFonts" => vec![lopdf::Object::Reference(descendant)],
+    });
+    let stream = document.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /Cjk 18 Tf 1 0 0 1 42 458 Tm <11CF0753> Tj ET\n".to_vec(),
+    ));
+    let page = document.get_dictionary_mut(pages[0]).expect("fixture page");
+    page.set("Contents", stream);
+    page.set(
+        "Resources",
+        dictionary! {"Font" => dictionary! {"Cjk" => font}},
+    );
+    let first = targets(&document, pages[0]);
+    assert_eq!(
+        first.len(),
+        1,
+        "a standard Adobe character collection gives source text"
+    );
+    let target = &first[0].object;
+    assert_eq!(target.text, "中国");
+    assert!(
+        ((target.bounds[2] - target.bounds[0]) * 360.0 - 27.0).abs() < 1e-3,
+        "600 + 900 CID widths at 18 pt determine the exact source advance"
+    );
+
+    document
+        .get_dictionary_mut(descendant)
+        .expect("CID font")
+        .set(
+            "CIDSystemInfo",
+            dictionary! {
+                "Registry" => lopdf::Object::string_literal("Custom"),
+                "Ordering" => lopdf::Object::string_literal("GB1"), "Supplement" => 5,
+            },
+        );
+    assert!(
+        targets(&document, pages[0]).is_empty(),
+        "a different registry cannot borrow Adobe's CIDs"
+    );
+    let unicode = document.add_object(Stream::new(Dictionary::new(),
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n2 beginbfchar <11CF> <6587> <0753> <6863> endbfchar\n".to_vec()));
+    document
+        .get_dictionary_mut(font)
+        .expect("Type 0 font")
+        .set("ToUnicode", unicode);
+    assert_eq!(
+        targets(&document, pages[0])[0].object.text,
+        "文档",
+        "explicit mappings remain authoritative"
     );
 }
 

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
+import { Window } from 'happy-dom'
 import * as clipboard from '../src/features/document/services/document-clipboard.ts'
 import * as models from '../src/features/document/model/document-model.ts'
+import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
 
 test('binary-only clipboard data becomes a real image paste and remains an empty plain-text projection', () => {
   const image = models.createParagraph(); image.type = 'image'; image.runs = []
@@ -87,10 +89,31 @@ test('destination mode preserves table and paragraph structure while applying ta
 
 test('plain-text mode flattens table cells to tabs and rows to paragraphs', () => {
   const source = [paragraph('before', 'Before'), tableBlock(), paragraph('after', 'After')]
-  const flattened = clipboard.applyDocumentPasteMode(source, 'text', undefined, 'Before\nBold\tPlain\nAfter')
+  const flattened = clipboard.applyDocumentPasteMode(source, 'text', undefined, 'Flattened web clipboard alternative')
 
   assert.deepEqual(flattened.map(block => models.runText(block.runs)), ['Before', 'Bold\tPlain', 'After'])
   assert.ok(flattened.every(block => block.type === 'paragraph'))
+})
+
+test('text mode uses the source HTML matrix in a table selection even if the plain MIME item lacks columns', async () => {
+  const browser = new Window()
+  vi.stubGlobal('document', browser.document)
+  vi.stubGlobal('Node', browser.Node)
+  vi.stubGlobal('HTMLElement', browser.HTMLElement)
+  try {
+    const table = tableBlock(), model = { blocks: [table] }
+    const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+    const selection = createDocumentTableViewSelection(model, table.id, range, 'range')
+    const clipboardData = { text: 'A B', html: '<table><tr><td>A</td><td>B</td></tr></table>' }
+    assert.deepEqual(clipboard.documentTablePasteCommand(model, selection, clipboardData, true), {
+      id: 'doc.command.table-set-range-text', tableId: table.id, range, mode: 'matrix', values: [['A', 'B']],
+    })
+    const nonTable = { text: 'kept', html: '<p>alternate</p>' }
+    assert.deepEqual(clipboard.documentTablePasteCommand(model, selection, nonTable, true)?.values, [['kept']])
+  } finally {
+    vi.unstubAllGlobals()
+    await browser.happyDOM.abort()
+  }
 })
 
 test('destination hyperlink and field metadata are not character formatting', () => {

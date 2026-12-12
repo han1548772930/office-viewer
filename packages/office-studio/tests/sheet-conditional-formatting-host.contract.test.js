@@ -63,6 +63,12 @@ test('opening copies the authoritative full list even when the view projection i
     const owner = h.controller.context.value
     assert.equal(owner.rules.length, 3); owner.rules[0].metadata.retained.push('draft')
     assert.deepEqual(h.model(), before); assert.equal(h.controller.openPanel('create'), false)
+    assert.equal(h.controller.canCreate.value, true)
+    h.state.ranges = []
+    assert.equal(h.controller.canCreate.value, false)
+    h.state.ranges = [area(3, 5)]
+    assert.equal(h.controller.canCreate.value, true)
+    assert.equal(h.controller.context.value, owner)
     owner.setOpen(false); owner.closed(); await nextTick()
     assert.equal(h.history(), 0); assert.deepEqual(h.refreshed, []); assert.deepEqual(h.focused, ['conditional-host'])
   } finally { h.dispose() }

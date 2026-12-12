@@ -92,6 +92,7 @@ test('editing a quick list keeps commas and quotes inside each option and commit
   await ribbon.getByRole('button', { name: '数据验证', exact: true }).click()
   await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
+  await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(312)
   const input = panel.getByRole('textbox', { name: '数据验证列表选项', exact: true })
   await expect(input).toHaveValue('Red,"Green, dark","It""s blue"')
   await input.fill('Red,"Green, dark","It""s blue",Approved')

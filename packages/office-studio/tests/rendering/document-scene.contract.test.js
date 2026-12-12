@@ -35,7 +35,7 @@ function model() {
   }
 }
 
-function sceneAt(documentModel, scrollTop) {
+function sceneAt(documentModel, scrollTop, options = {}) {
   const layout = layoutDocument(documentModel, { measure: text => text.length * 8 })
   const selection = { anchor: { blockId: 'first', offset: 2 }, focus: { blockId: 'first', offset: 2 } }
   return sceneFromDocument(documentModel, layout, { width: 900, height: 700, scrollLeft: 0, scrollTop, zoom: 100 }, {
@@ -44,8 +44,21 @@ function sceneAt(documentModel, scrollTop) {
     caretVisible: true,
     composing: false,
     images: new Map(),
+    ...options,
   })
 }
+
+test('pending table header deletion adds a viewport overlay and leaves the printing scene clean', () => {
+  const header = { x: 35, y: 50, width: 20, height: 20 }, tableDeleteHeaders = [header]
+  const danger = command => command.kind === 'rect' && command.fill === 'rgba(217, 48, 37, 0.16)'
+  const interactive = sceneAt(model(), 0, { tableDeleteHeaders }).commands.filter(danger)
+  const scrolled = sceneAt(model(), 12, { tableDeleteHeaders }).commands.filter(danger)
+  assert.equal(interactive.length, 1)
+  assert.equal(scrolled.length, 1)
+  assert.equal(interactive[0].width, 20)
+  assert.equal(scrolled[0].y, interactive[0].y - 12)
+  assert.ok(!sceneAt(model(), 0, { tableDeleteHeaders, printing: true }).commands.some(danger))
+})
 
 test('document scene emits Canvas commands for visible page text and caret', () => {
   const scene = sceneAt(model(), 0)

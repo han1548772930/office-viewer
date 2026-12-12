@@ -15,11 +15,15 @@ import { DOCUMENT_PARAGRAPH_SPACING_FLAGS, markDocumentParagraphSpacingAuthored 
 import { assertDocumentPermission, permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions'
 
 export const DOCUMENT_PARAGRAPH_STYLE_COMMAND = 'doc.command.update-paragraph-style'
+export interface UniverDocumentTabStop {
+  offset: number; alignment: 0 | 1 | 2 | 3; leader?: 0 | 1 | 2 | 3 | 4 | 5 | 6; clear?: boolean
+}
 export interface UniverDocumentParagraphStyle extends Record<string, unknown> {
   borderTop?: DocumentParagraphBorderValue; borderLeft?: DocumentParagraphBorderValue; borderBottom?: DocumentParagraphBorderValue
   borderRight?: DocumentParagraphBorderValue; borderBetween?: DocumentParagraphBorderValue
   textStyle?: UniverDocumentTextStyle; paragraphMarkTextStyle?: UniverDocumentTextStyle; paragraphMarkStyleId?: string
   horizontalAlign?: number; direction?: number; spacingRule?: number; lineSpacing?: number
+  defaultTabStop?: number; tabStops?: readonly UniverDocumentTabStop[]
   keepLines?: 0 | 1; keepNext?: 0 | 1; widowControl?: 0 | 1; pageBreakBefore?: 0 | 1
 }
 export interface DocumentParagraphStyleCommandParams {

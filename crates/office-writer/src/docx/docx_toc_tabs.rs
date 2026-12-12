@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::source_xml::{Content, Element};
-use super::{get, source_xml};
+use super::{get, paragraph_tabs, source_xml};
 use crate::ExportError;
 
 #[derive(Deserialize)]
@@ -163,96 +162,7 @@ impl Metrics {
             return Err(error("directory measurements omit a current text tab"));
         }
         let mut root = source_xml::parse_xml(&xml, false).map_err(ExportError::invalid)?;
-        if !root.is_word("pPr") {
-            return Err(error("directory paragraph properties have an invalid root"));
-        }
-        if root.children().filter(|node| node.is_word("tabs")).count() > 1 {
-            return Err(error(
-                "directory paragraph properties contain duplicate tab owners",
-            ));
-        }
-        let mut tabs = root
-            .child("tabs")
-            .cloned()
-            .unwrap_or_else(|| Element::word("tabs"));
-        root.content
-            .retain(|node| !matches!(node, Content::Element(node) if node.is_word("tabs")));
-        for (position, (alignment, leader)) in generated {
-            if tabs
-                .children()
-                .filter(|node| {
-                    node.is_word("tab")
-                        && node
-                            .attribute("pos")
-                            .and_then(|value| value.parse::<i64>().ok())
-                            == Some(position)
-                })
-                .count()
-                > 1
-            {
-                return Err(error(
-                    "a native directory destination has duplicate tab owners",
-                ));
-            }
-            let mut stop = tabs
-                .children()
-                .find(|node| {
-                    node.is_word("tab")
-                        && node
-                            .attribute("pos")
-                            .and_then(|value| value.parse::<i64>().ok())
-                            == Some(position)
-                })
-                .cloned()
-                .unwrap_or_else(|| Element::word("tab"));
-            tabs.content.retain(|node| {
-                !matches!(node, Content::Element(node) if node.is_word("tab")
-                    && node.attribute("pos").and_then(|value| value.parse::<i64>().ok())
-                        == Some(position))
-            });
-            stop.set_word_attribute("val", alignment);
-            stop.set_word_attribute("pos", position.to_string());
-            stop.set_word_attribute("leader", leader);
-            tabs.content.push(Content::Element(stop));
-        }
-        sort_native_stops(&mut tabs);
-        let later = [
-            "suppressAutoHyphens",
-            "kinsoku",
-            "wordWrap",
-            "overflowPunct",
-            "topLinePunct",
-            "autoSpaceDE",
-            "autoSpaceDN",
-            "bidi",
-            "adjustRightInd",
-            "snapToGrid",
-            "spacing",
-            "ind",
-            "contextualSpacing",
-            "mirrorIndents",
-            "suppressOverlap",
-            "jc",
-            "textDirection",
-            "textAlignment",
-            "textboxTightWrap",
-            "outlineLvl",
-            "divId",
-            "cnfStyle",
-            "rPr",
-            "sectPr",
-            "pPrChange",
-        ];
-        let index = root
-            .content
-            .iter()
-            .position(|node| {
-                matches!(node, Content::Element(node)
-                    if node.namespace == source_xml::WORD_NAMESPACE
-                        && later.contains(&node.local.as_str()))
-            })
-            .unwrap_or(root.content.len());
-        root.content.insert(index, Content::Element(tabs));
+        paragraph_tabs::overlay(&mut root, generated).map_err(error)?;
         source_xml::validate_namespace_bindings(
             &root,
             &BTreeMap::from([("w".into(), source_xml::WORD_NAMESPACE.into())]),
@@ -269,32 +179,6 @@ impl Metrics {
             )));
         }
         Ok(())
-    }
-}
-
-/// Reorder known tab slots while retaining foreign nodes at their original slots.
-fn sort_native_stops(tabs: &mut Element) {
-    let mut slots = Vec::new();
-    let mut stops = Vec::new();
-    for (index, node) in tabs.content.iter().enumerate() {
-        let Content::Element(node) = node else {
-            continue;
-        };
-        if !node.is_word("tab") {
-            continue;
-        }
-        let Some(position) = node
-            .attribute("pos")
-            .and_then(|value| value.parse::<i64>().ok())
-        else {
-            continue;
-        };
-        slots.push(index);
-        stops.push((position, node.clone()));
-    }
-    stops.sort_by_key(|(position, _)| *position);
-    for (index, (_, stop)) in slots.into_iter().zip(stops) {
-        tabs.content[index] = Content::Element(stop);
     }
 }
 

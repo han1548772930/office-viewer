@@ -260,6 +260,38 @@ test('PDF focused canvas sends Ctrl and Meta wheel zoom to the view command only
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
 })
 
+test('PDF wheel zoom flushes the last sample on pointer-down and keeps the paper point under the pointer', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 740 })
+  const workbench = await openPdf(page)
+  const viewport = workbench.locator('.pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 170 })
+  })
+  await expect(workbench.getByRole('button', { name: '重置缩放' })).toHaveText('170%')
+  const anchor = await viewport.evaluate(element => {
+    element.scrollTop = (element.scrollHeight - element.clientHeight) / 3
+    element.scrollLeft = (element.scrollWidth - element.clientWidth) / 3
+    const host = element.getBoundingClientRect()
+    const paper = element.querySelector('[data-pdf-current-page="true"] .pdf-page-canvas')!.getBoundingClientRect()
+    const clientX = host.left + element.clientWidth * .45
+    const clientY = host.top + element.clientHeight * .4
+    const x = (clientX - paper.left) / paper.width
+    const y = (clientY - paper.top) / paper.height
+    const wheel = new WheelEvent('wheel', { clientX, clientY, ctrlKey: true, deltaY: -40, bubbles: true, cancelable: true })
+    element.dispatchEvent(wheel)
+    element.ownerDocument.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    return { x, y, clientX, clientY, blocked: wheel.defaultPrevented }
+  })
+  expect(anchor.blocked).toBe(true)
+  await expect(workbench.getByRole('button', { name: '重置缩放' })).toHaveText('234%')
+  await expect.poll(() => viewport.evaluate((element, point) => {
+    const paper = element.querySelector('[data-pdf-current-page="true"] .pdf-page-canvas')!.getBoundingClientRect()
+    return Math.max(Math.abs(paper.left + paper.width * point.x - point.clientX),
+      Math.abs(paper.top + paper.height * point.y - point.clientY))
+  }, anchor)).toBeLessThan(1.5)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
 test('PDF thumbnail initial selection and right-click navigation retain zoom and reject a vetoed target', async ({ page }) => {
   const workbench = await openPdf(page)
   const first = workbench.getByRole('button', { name: '第 1 页', exact: true })

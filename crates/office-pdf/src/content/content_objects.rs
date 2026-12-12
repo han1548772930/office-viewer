@@ -942,7 +942,6 @@ pub(crate) fn read_editable_content_objects(
     let mut authored = authored.into_iter().peekable();
     let mut incomplete = false;
     for (source_index, &page) in pages.iter().enumerate() {
-        let rotation = page_tree::page_geometry(document, page)?.rotation;
         let mut ids = BTreeSet::new();
         let mut page_authored = Vec::new();
         while authored
@@ -954,45 +953,48 @@ pub(crate) fn read_editable_content_objects(
             };
             page_authored.push(entry);
         }
-        let targets = match native_content::read_page_inventory(
-            document,
-            page,
-            None,
-            working_bytes,
-            &mut fonts,
-        ) {
-            Ok((targets, page_incomplete)) => {
-                incomplete |= page_incomplete;
-                targets
+        if page_authored.len() >= MAX_PAGE_OBJECTS || result.len() + reserved >= MAX_OBJECTS {
+            incomplete = true;
+        } else {
+            // A previously readable PDF stays open when a source page's native
+            // edit inventory cannot be built. Its drawing remains available.
+            match native_content::read_page_inventory(
+                document,
+                page,
+                None,
+                working_bytes,
+                &mut fonts,
+            ) {
+                Ok((targets, page_incomplete)) => {
+                    incomplete |= page_incomplete;
+                    let rotation = page_tree::page_geometry(document, page)?.rotation;
+                    for target in targets {
+                        if ids.len() + page_authored.len() >= MAX_PAGE_OBJECTS
+                            || result.len() + reserved >= MAX_OBJECTS
+                        {
+                            incomplete = true;
+                            break;
+                        }
+                        let mut next_budget = budget;
+                        if validate(&target.object, &mut next_budget).is_err() {
+                            incomplete = true;
+                            continue;
+                        }
+                        budget = next_budget;
+                        if !ids.insert(target.object.id.clone()) {
+                            return Err(PdfError::Invalid(
+                                "Duplicate native PDF content object ID",
+                            ));
+                        }
+                        result.push(PdfNativeContentObject {
+                            source_index,
+                            rotation,
+                            object: target.object,
+                        });
+                    }
+                }
+                Err(_) => incomplete = true,
             }
-            // Native target inventory must not make a previously readable PDF
-            // fail to open. Source bytes remain the authority for skipped pages.
-            Err(_) => {
-                incomplete = true;
-                Vec::new()
-            }
-        };
-        for target in targets {
-            if ids.len() + page_authored.len() >= MAX_PAGE_OBJECTS
-                || result.len() + reserved >= MAX_OBJECTS
-            {
-                incomplete = true;
-                break;
-            }
-            let mut next_budget = budget;
-            if validate(&target.object, &mut next_budget).is_err() {
-                incomplete = true;
-                continue;
-            }
-            budget = next_budget;
-            if !ids.insert(target.object.id.clone()) {
-                return Err(PdfError::Invalid("Duplicate native PDF content object ID"));
-            }
-            result.push(PdfNativeContentObject {
-                source_index,
-                rotation,
-                object: target.object,
-            });
         }
         for entry in page_authored {
             reserved -= 1;
@@ -1021,12 +1023,7 @@ pub(crate) fn exclude_native_text_sources(
     if ids.is_empty() {
         return Ok(());
     }
-    if ids.len() > MAX_PAGE_OBJECTS
-        || ids
-            .iter()
-            .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES)
-        || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
-    {
+    if !valid_source_object_ids(ids) {
         return Err(PdfError::Invalid(
             "Invalid PDF replacement source identities",
         ));
@@ -1062,6 +1059,14 @@ pub(crate) fn exclude_native_text_sources(
     page.set("Resources", resources);
     page.set("Contents", contents);
     Ok(())
+}
+
+pub(super) fn valid_source_object_ids(ids: &[String]) -> bool {
+    ids.len() <= MAX_PAGE_OBJECTS
+        && ids
+            .iter()
+            .all(|id| !id.is_empty() && id.len() <= MAX_ID_BYTES)
+        && ids.iter().collect::<BTreeSet<_>>().len() == ids.len()
 }
 
 /// Update editable bounds after a page-frame change. Native Form matrices and
@@ -2122,13 +2127,7 @@ fn stage_page(
 ) -> Result<Option<PageLayerWrite>, PdfError> {
     let page = document.get_dictionary(page_id)?;
     let by_id: BTreeMap<_, _> = specs.iter().map(|spec| (spec.id.as_str(), spec)).collect();
-    if source_ids.is_some_and(|ids| {
-        ids.len() > MAX_PAGE_OBJECTS
-            || ids
-                .iter()
-                .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES)
-            || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
-    }) {
+    if source_ids.is_some_and(|ids| !valid_source_object_ids(ids)) {
         return Err(PdfError::Invalid("Invalid PDF source content identities"));
     }
     let has_native_specs = specs.iter().any(|spec| spec.id.starts_with("native-"));

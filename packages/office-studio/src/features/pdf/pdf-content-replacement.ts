@@ -9,6 +9,12 @@ export interface PdfObjectTextReplacement {
   readonly edits?: readonly { readonly start: number; readonly end: number; readonly text: string }[]
 }
 
+export interface PdfObjectReplacementTarget {
+  readonly id: string
+  readonly text: string
+  readonly sourceObjectId?: string
+}
+
 function replaceRecord<T extends PdfParagraphBlock>(record: T, replacement: string | PdfObjectTextReplacement): T {
   const text = typeof replacement === 'string' ? replacement : replacement.text
   const edits = typeof replacement === 'string' ? undefined : replacement.edits
@@ -38,17 +44,17 @@ function coveredTableCells(table: PdfTableContent): ReadonlySet<number> {
   return covered
 }
 
-function visitEditableText(objects: readonly PdfContentObject[], visit: (id: string, text: string) => string | PdfObjectTextReplacement): readonly PdfContentObject[] {
+function visitEditableText(objects: readonly PdfContentObject[], visit: (id: string, text: string, sourceObjectId?: string) => string | PdfObjectTextReplacement): readonly PdfContentObject[] {
   let sequence = 0
-  const supply = (text: string) => text ? visit(String(++sequence), text) : text
-  function record<T extends { readonly text: string }>(record: T): T {
-    const replacement = supply(record.text)
+  const supply = (text: string, sourceObjectId?: string) => text ? visit(String(++sequence), text, sourceObjectId) : text
+  function record<T extends { readonly text: string }>(record: T, sourceObjectId?: string): T {
+    const replacement = supply(record.text, sourceObjectId)
     const text = typeof replacement === 'string' ? replacement : replaceRecord({ id: '', text: record.text }, replacement).text
     return text !== record.text ? { ...record, text } : record
   }
   return objects.map(object => {
     const { body } = object
-    if (!body) return object.kind === 'text' ? record(object) : object
+    if (!body) return object.kind === 'text' ? record(object, object.id.startsWith('native-text-') ? object.id : undefined) : object
     if (body.kind === 'paragraph') {
       const blocks = body.blocks.map(block => replaceRecord(block, supply(block.text)))
       if (blocks.every((block, index) => block === body.blocks[index])) return object
@@ -67,9 +73,12 @@ function visitEditableText(objects: readonly PdfContentObject[], visit: (id: str
 }
 
 /** Numeric task-local ids avoid combining arbitrary source IDs into oversized strings. */
-export function pdfObjectReplacementTargets(objects: readonly PdfContentObject[]): readonly { id: string; text: string }[] {
-  const targets: { id: string; text: string }[] = []
-  visitEditableText(objects, (id, text) => { targets.push({ id, text }); return text })
+export function pdfObjectReplacementTargets(objects: readonly PdfContentObject[], bindSourceOperations = false): readonly PdfObjectReplacementTarget[] {
+  const targets: PdfObjectReplacementTarget[] = []
+  visitEditableText(objects, (id, text, sourceObjectId) => {
+    targets.push({ id, text, ...(bindSourceOperations && sourceObjectId ? { sourceObjectId } : {}) })
+    return text
+  })
   if (targets.length > MAX_PDF_TEXT_REPLACEMENT_TARGETS) throw new RangeError('PDF text replacement target budget exceeded.')
   return targets
 }

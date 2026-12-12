@@ -11,7 +11,7 @@ import { normalizePdfFormValue, validPdfFieldId } from './pdf-form-model.ts'
 import type { NativePdfFormDesign, NativePdfFormField, PdfFormValue, PdfFormValueSpec } from './pdf-form-model.ts'
 import { normalizeNativePdfFormSubmission, type NativePdfFormSubmission } from './pdf-form-submission.ts'
 import { contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_CONTENT_OBJECTS, MAX_PDF_CONTENT_TEXT, normalizeContentObject } from './pdf-content-object-model.ts'
-import { MAX_PDF_TEXT_REPLACEMENT_TARGETS } from './pdf-content-replacement.ts'
+import { MAX_PDF_TEXT_REPLACEMENT_TARGETS, type PdfObjectReplacementTarget } from './pdf-content-replacement.ts'
 import { pdfStructuredBytes } from './pdf-structured-content.ts'
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentImageFormat, PdfContentObject, PdfContentObjectInput } from './pdf-content-object-model.ts'
 import { PDF_IMAGE_MAX_SIDE } from './pdf-image-bytes.ts'
@@ -34,6 +34,7 @@ export interface NativePdfWritePage extends PdfRenderPage {
   annotations?: readonly NativePdfAnnotationEdit[]
   removeAnnotationOrdinals?: readonly number[]
   textEdits?: readonly PdfTextEdit[]
+  textEditsBeforeObjects?: number
   formValues?: readonly PdfFormValueSpec[]
   contentObjects?: readonly PdfContentObject[]
   sourceContentObjectIds?: readonly string[]
@@ -207,6 +208,7 @@ export type PdfMetadataPatch = Partial<Readonly<Record<'title' | 'subject' | 'au
 interface PdfNativeTextReplacement {
   count: number
   objects: { id: string; text: string; count: number; edits?: readonly { start: number; end: number; text: string }[] }[]
+  sourceContentObjects?: readonly NativePdfContentObject[]
 }
 export type NativePdfRequest = (
   | { type: 'contentLayout'; source: null; input: { object: PdfContentObject; width: number; height: number } }
@@ -237,7 +239,8 @@ export type NativePdfRequest = (
   } }
   | { type: 'text'; source: Blob | null; page: { sourceIndex: number; rotation: PdfPage['rotation']; plan?: readonly NativePdfWritePage[] } }
   | { type: 'replace'; source: Blob | null; pages: readonly { sourceIndex: number | null; edits: readonly PdfTextEdit[];
-    objects?: readonly { id: string; text: string }[]; sourceContentObjectIds?: readonly string[] }[] }
+    objects?: readonly PdfObjectReplacementTarget[]; sourceContentObjectIds?: readonly string[];
+    textEditsBeforeObjects?: number; includeSourceContentObjects?: boolean }[] }
 ) & { images?: readonly PdfContentImageAsset[]; sourcePassword?: Uint8Array<ArrayBuffer> }
 
 export interface NativePdfTaskOptions {
@@ -252,6 +255,7 @@ let taskSequence = 0
 // One idle transport across PDFs. Factories are owned by the document facade;
 // unmarked/custom callers retain the existing one-task transport contract.
 const reusableFactories = new WeakSet<() => Worker>()
+const retainedSourceKeys = new WeakMap<Blob, string>()
 let idleWorker: { factory: () => Worker; worker: Worker; unitId: string; moduleUrl: string; timer: ReturnType<typeof setTimeout> } | undefined
 
 export function createNativePdfWorkerFactory(factory: () => Worker): () => Worker {
@@ -414,6 +418,7 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
   if (!Array.isArray(value) || value.length > 16_000) return false
   const ids = new Set<string>(), counts = new Map<number, number>()
   const ranks = new Set<number>()
+  const tabOrders = new Map<number, unknown>()
   let bytes = 0
   const encoder = new TextEncoder()
   const charge = (input: unknown, limit: number) => {
@@ -428,6 +433,8 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || !validPdfFieldId(field.fieldId) || typeof field.sourceIndex !== 'number'
       || !Number.isSafeInteger(field.sourceIndex) || field.sourceIndex < 0 || field.sourceIndex >= pageCount
       || field.structureOrder !== undefined && (typeof field.structureOrder !== 'number' || !Number.isSafeInteger(field.structureOrder) || field.structureOrder < 0 || field.structureOrder >= value.length || ranks.has(field.structureOrder))
+      || field.tabOrder !== undefined && (field.structureOrder !== undefined
+        || !['row', 'row-right-to-left', 'column', 'column-right-to-left'].some(order => order === field.tabOrder))
       || typeof field.ordinal !== 'number' || !Number.isSafeInteger(field.ordinal) || field.ordinal < 0
       || ![0, 90, 180, 270].some(rotation => rotation === field.rotation)
       || field.widgetRotation !== undefined && ![0, 90, 180, 270].some(rotation => rotation === field.widgetRotation)
@@ -445,6 +452,8 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || field.exportValue !== undefined && field.exportValue !== null && !charge(field.exportValue, 65_536)
       || !Array.isArray(field.options) || field.options.length > 1024
       || !field.options.every(option => isWasmRecord(option) && charge(option.value, 65_536) && charge(option.label, 65_536))) return false
+    if (tabOrders.has(field.sourceIndex) && tabOrders.get(field.sourceIndex) !== field.tabOrder) return false
+    tabOrders.set(field.sourceIndex, field.tabOrder)
     if (typeof field.structureOrder === 'number') ranks.add(field.structureOrder)
     ids.add(field.id)
     const count = (counts.get(field.sourceIndex) ?? 0) + 1
@@ -813,10 +822,18 @@ function requestNativePdf(
           const validCount = (count: unknown): count is number => typeof count === 'number' && Number.isSafeInteger(count)
             && count >= 0 && count <= 16_000
           const response = data.replacements
+          let sourceObjects = 0
           if (!Array.isArray(response) || response.length !== request.pages.length
             || !response.every((entry, index) => {
               if (!isWasmRecord(entry) || !validCount(entry.count) || !Array.isArray(entry.objects) || entry.objects.length > MAX_PDF_TEXT_REPLACEMENT_TARGETS) return false
-              const sources = new Map(request.pages[index]?.objects?.map(object => [object.id, object.text]))
+              const page = request.pages[index]!
+              if (page.includeSourceContentObjects) {
+                if (!nativeContentObjects(entry.sourceContentObjects, 4000)
+                  || entry.sourceContentObjects.some(object => object.sourceIndex !== page.sourceIndex)) return false
+                sourceObjects += entry.sourceContentObjects.length
+                if (sourceObjects > MAX_PDF_CONTENT_OBJECTS) return false
+              } else if (entry.sourceContentObjects !== undefined) return false
+              const sources = new Map(page.objects?.map(object => [object.id, object.text]))
               const ids = new Set(sources.keys())
               return entry.objects.every(object => {
                 if (!isWasmRecord(object) || typeof object.id !== 'string' || !ids.delete(object.id)
@@ -835,7 +852,7 @@ function requestNativePdf(
                       || !Number.isSafeInteger(edit.start) || !Number.isSafeInteger(edit.end)
                       || edit.start < end || edit.start >= edit.end || edit.end > source.length
                       || !boundary(edit.start) || !boundary(edit.end) || typeof edit.text !== 'string'
-                      || edit.text !== request.pages[index]!.edits.at(-1)!.replacement) return false
+                      || edit.text !== page.edits.at(-1)!.replacement) return false
                     length += edit.start - end + edit.text.length
                     if (length > 65_536) return false
                     pieces.push(source.slice(end, edit.start), edit.text)
@@ -902,7 +919,12 @@ function requestNativePdf(
     }
     try {
       options.signal?.throwIfAborted()
-      worker.postMessage({ ...request, context, moduleUrl })
+      let retainedSourceKey: string | undefined
+      if ((request.type === 'render' || request.type === 'text') && request.source && reusableFactories.has(createWorker)) {
+        retainedSourceKey = retainedSourceKeys.get(request.source) ?? context.requestId
+        retainedSourceKeys.set(request.source, retainedSourceKey)
+      }
+      worker.postMessage({ ...request, context, moduleUrl, ...(retainedSourceKey === undefined ? {} : { retainedSourceKey }) })
     } catch (error) { fail(error) }
   })
 }

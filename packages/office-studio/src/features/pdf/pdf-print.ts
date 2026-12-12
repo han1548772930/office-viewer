@@ -28,13 +28,14 @@ export interface PdfPrintOptions {
   color?: 'color' | 'grayscale'
   includeAnnotations?: boolean
   signal?: AbortSignal
+  /** Runs once the pages are ready, before invoking the browser print dialog. */
+  onPrepared?: () => void
 }
 
 interface NativePrintJob {
   signal: AbortSignal
   check(): void
   render(pageId: string, workingBytes: number, scale: number): Promise<PdfRenderedPage>
-  onClosed(): void
 }
 
 const PRINT_MEMORY = 384 * 1024 * 1024
@@ -122,18 +123,23 @@ export async function outputNativePdfPrint(
   let encodedBytes = 0, decodedBytes = 0, released = false
   let output: Window | null = null
   let closeTimer: ReturnType<typeof setTimeout> | undefined
-  const release = () => {
+  let settle!: (printed: boolean) => void
+  const printed = new Promise<boolean>(resolve => { settle = resolve })
+  const afterPrint = () => release(true)
+  const cancel = () => release(false)
+  const release = (completed: boolean) => {
     if (released) return
     released = true
-    if (closeTimer) clearTimeout(closeTimer)
-    output?.removeEventListener('afterprint', release)
-    job.signal.removeEventListener('abort', release)
+    if (closeTimer !== undefined) clearTimeout(closeTimer)
+    output?.removeEventListener('afterprint', afterPrint)
+    job.signal.removeEventListener('abort', cancel)
     for (const { url } of bitmaps.values()) URL.revokeObjectURL(url)
+    bitmaps.clear()
     raster.width = raster.height = 1
     frame.remove()
-    job.onClosed()
+    settle(completed)
   }
-  job.signal.addEventListener('abort', release, { once: true })
+  job.signal.addEventListener('abort', cancel, { once: true })
   try {
     document.body.appendChild(frame)
     const target = frame.contentDocument
@@ -203,14 +209,16 @@ export async function outputNativePdfPrint(
       await image.decode()
     }
     job.check()
-    output.addEventListener('afterprint', release, { once: true })
+    options.onPrepared?.()
+    job.check()
     output.focus()
     job.check()
+    output.addEventListener('afterprint', afterPrint, { once: true })
     output.print()
-    if (!released) closeTimer = setTimeout(release, 300_000)
-    return true
+    if (!released) closeTimer = setTimeout(cancel, 300_000)
+    return await printed
   } catch (error) {
-    release()
+    release(false)
     throw error
   }
 }

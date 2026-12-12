@@ -2,7 +2,7 @@
 import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { Button, Menu, Tooltip, theme } from 'antdv-next'
 import type { MenuItemType, MenuRef } from 'antdv-next'
-import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, ChartLine, ClipboardPaste, Columns3, Copy, Download, Eraser, Eye, EyeOff, Grid2X2, Group, Hash, Image, Link, LockKeyhole, Minus, PinOff, Plus, Rows3, Scissors, ShieldCheck, Snowflake, Trash2 } from 'lucide-vue-next'
+import { ArrowDownAZ, ArrowDownToLine, ArrowDownWideNarrow, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, ArrowUpToLine, ChartLine, ClipboardPaste, Columns3, Copy, Download, Eraser, Eye, EyeOff, Grid2X2, Group, Hash, Image, Link, LockKeyhole, Minus, PinOff, Plus, Rows3, Scissors, ShieldCheck, Snowflake, Trash2 } from 'lucide-vue-next'
 import type { SheetContextMenuContext } from './sheet-context-menu.ts'
 import type { GridHit, GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { createSheetContextMenuItems, translateSheetContextMenuItems } from './sheet-context-menu.ts'
@@ -44,6 +44,7 @@ const props = defineProps<{
   sparkline?: SheetContextMenuContext['sparkline']
   outline?: SheetContextMenuContext['outline']
   table?: SheetContextMenuContext['table']
+  sort?: SheetContextMenuContext['sort']
 }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
@@ -134,6 +135,11 @@ const menuIcons = {
   SaveImagesIcon: Download,
   SparklineIcon: ChartLine,
   OutlineIcon: Group,
+  AscendingIcon: ArrowUpAZ,
+  ExpandAscendingIcon: ArrowUpAZ,
+  DescendingIcon: ArrowDownAZ,
+  ExpandDescendingIcon: ArrowDownAZ,
+  CustomSortIcon: ArrowDownWideNarrow,
 } as const
 
 function toMenuItem(item: (typeof items.value)[number]): MenuItemType {

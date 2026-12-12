@@ -1,0 +1,157 @@
+//! Deferred native writer contracts for public paragraph tabs.
+
+use std::io::{Cursor, Read};
+
+use serde_json::{Value, json};
+use zip::ZipArchive;
+
+use super::super::source_xml;
+use super::{DEFAULT_WARNING, properties};
+
+fn paragraph(tab_stops: Value) -> Value {
+    json!({
+        "id": "paragraph", "type": "paragraph", "level": 0,
+        "style": { "align": "left", "indent": 0 },
+        "runs": [{ "id": "run", "text": "A\tB", "fontFamily": "Arial", "fontSize": 11 }],
+        "metadata": {
+            "univerBodyParagraphSource": { "version": 1, "paragraph": {
+                "paragraphStyle": { "defaultTabStop": 30, "tabStops": tab_stops }
+            } },
+            "univerParagraphPaginationResolution": { "version": 1, "inherited": {
+                "tabStops": [{ "offset": 80, "alignment": 1 }, { "offset": 100, "alignment": 2 }]
+            } }
+        }
+    })
+}
+
+#[test]
+fn declared_stops_overlay_only_the_current_word_tab_list() {
+    let block = paragraph(json!([
+        { "offset": 80, "clear": true, "alignment": 1 },
+        { "offset": 130.5, "alignment": 3, "leader": 2 },
+        { "offset": -8, "alignment": 1, "leader": 6 }
+    ]));
+    let before = block.clone();
+    let xml = format!(
+        concat!(
+            "<w:pPr xmlns:w=\"{}\" xmlns:f=\"urn:foreign\">",
+            "<w:tabs><f:tab f:pos=\"1200\"/><w:tab w:pos=\"1200\" w:val=\"right\" ",
+            "f:keep=\"yes\"/><w:tab w:pos=\"600\" w:val=\"bar\"/></w:tabs>",
+            "<w:spacing/><w:pPrChange><w:pPr><w:tabs><w:tab w:pos=\"500\"/>",
+            "</w:tabs></w:pPr></w:pPrChange></w:pPr>"
+        ),
+        source_xml::WORD_NAMESPACE
+    );
+    let mut warnings = Vec::new();
+    let result =
+        properties(xml, &block, &mut warnings).expect("public stops must write as Word tabs");
+    let root = source_xml::parse_xml(&result, false).expect("native properties must remain XML");
+    let children: Vec<_> = root.children().map(|child| child.local.as_str()).collect();
+    assert_eq!(children, ["tabs", "spacing", "pPrChange"]);
+    let tabs = root
+        .child("tabs")
+        .expect("current paragraph owns one tabs element");
+    let stops: Vec<_> = tabs
+        .children()
+        .filter(|child| child.is_word("tab"))
+        .map(|child| (child.attribute("pos"), child.attribute("val")))
+        .collect();
+    assert_eq!(
+        stops,
+        [
+            (Some("-120"), Some("start")),
+            (Some("600"), Some("bar")),
+            (Some("1200"), Some("clear")),
+            (Some("1500"), Some("center")),
+            (Some("1958"), Some("end")),
+        ]
+    );
+    assert!(
+        result.contains("f:tab f:pos=\"1200\""),
+        "foreign tab must keep its identity"
+    );
+    assert!(
+        result.contains("f:keep=\"yes\""),
+        "extended attributes on an edited stop must survive"
+    );
+    assert!(
+        result.contains("w:pos=\"500\""),
+        "the prior revision must retain its stop"
+    );
+    assert!(
+        result.contains("w:leader=\"middleDot\""),
+        "the public leader must map to its native enum"
+    );
+    assert_eq!(
+        warnings
+            .iter()
+            .map(|warning| warning.code)
+            .collect::<Vec<_>>(),
+        [DEFAULT_WARNING]
+    );
+    assert_eq!(block, before);
+}
+
+#[test]
+fn authored_tabs_reach_the_docx_part_and_only_explicit_settings_enter_the_package() {
+    let block = paragraph(json!([{ "offset": 96, "alignment": 3, "leader": 2 }]));
+    let input = json!({ "kind": "document", "name": "Public tab author", "blocks": [block, {
+        "id": "another", "type": "paragraph", "level": 0,
+        "metadata": { "univerBodyParagraphSource": { "version": 1, "paragraph": {
+            "paragraphStyle": { "defaultTabStop": 40 }
+        } } }, "runs": [{ "id": "another-run", "text": "C" }]
+    }], "metadata": { "source": { "defaultTabStopTwips": 720 } } });
+    let (bytes, warnings) =
+        crate::export_docx_bytes(&input.to_string()).expect("a native package must be generated");
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| warning.code == DEFAULT_WARNING)
+            .count(),
+        1
+    );
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("writing must produce a ZIP");
+    let mut document = String::new();
+    archive
+        .by_name("word/document.xml")
+        .expect("document part must exist")
+        .read_to_string(&mut document)
+        .expect("document part must be UTF-8");
+    assert!(
+        document.contains("w:pos=\"1440\""),
+        "the public offset must reach a native stop"
+    );
+    assert!(
+        document.contains("w:val=\"end\""),
+        "the public alignment must reach a native stop"
+    );
+    assert!(
+        document.contains("<w:tab/>"),
+        "the editable logical tab must remain a Word inline tab"
+    );
+    let mut settings = String::new();
+    archive
+        .by_name("word/settings.xml")
+        .expect("settings part must exist")
+        .read_to_string(&mut settings)
+        .expect("settings part must be UTF-8");
+    assert!(
+        settings.contains("<w:defaultTabStop w:val=\"720\""),
+        "paragraph overrides must not replace the document default"
+    );
+}
+
+#[test]
+fn competing_offsets_that_map_to_the_same_twip_are_rejected() {
+    let block = paragraph(json!([
+        { "offset": 100.01, "alignment": 2 },
+        { "offset": 100.03, "alignment": 3 }
+    ]));
+    let xml = format!("<w:pPr xmlns:w=\"{}\"/>", source_xml::WORD_NAMESPACE);
+    let rejected = properties(xml, &block, &mut Vec::new())
+        .expect_err("twip collisions must reject ambiguous output");
+    assert!(
+        rejected.message.contains("same native twip"),
+        "the format error must identify the collision"
+    );
+}

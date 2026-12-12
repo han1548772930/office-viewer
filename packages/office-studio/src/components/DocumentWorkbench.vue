@@ -465,11 +465,13 @@ let tablePropertiesClosingTarget: StructureDialogTarget | undefined
 const notice = ref('')
 interface DocumentContextTarget {
   structuredTarget?: DocumentStructuredCanvasTarget
+  tableId?: string
   spellingPoint?: DocumentPoint
   noteMarker?: Extract<DocumentNoteMutationRequest, { type: 'edit-body-marker' }>
   fieldRequest: { source: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; bodySelection?: DocumentSelection; requestScope: number }
 }
 const documentContextMenu = shallowRef<DocumentContextTarget & { left: number; top: number }>()
+const documentContextPopup = ref<HTMLElement>()
 const featureSearchTarget = shallowRef<DocumentContextTarget>()
 const contentControlPanelOpen = ref(false)
 const contentControlPropertiesTarget = shallowRef<{ controlId: string; target: StructureDialogTarget }>()
@@ -899,32 +901,35 @@ const tableRibbonContext = computed<DocumentTableRibbonContext>(() => {
     disabledCommands: DOCUMENT_TABLE_COMMAND_IDS.filter(id => documentCommandLocked(id)),
     ...(table && heights?.length === table.rows.length ? { measuredRowHeights: heights } : {}) }
 })
-const tableContextActions = computed<RibbonItem[]>(() => {
-  if (!toolbarState.value.table) return []
-  const context = tableRibbonContext.value, tab = createDocumentTableRibbon(context)
-  const tableItemState = (item: RibbonItem): RibbonItem => {
-    const command = documentCommandFromRibbon(item.commandId ?? '', item.params)
-    const state = command && isDocumentTableCommand(command) ? documentTableCommandState(editingModel.value, selection.value, command, permissionContext.value) : { available: false, reason: '表格命令无效' }
-    return { ...item, disabled: context.composing || !state.available || !!item.commandId && context.disabledCommands?.includes(item.commandId), disabledReason: state.reason }
-  }
-  // Univer TableInsert/TableDeleteMenuItemFactory: submenu disabled only by edit permission; each child checks table selection.
-  const basic = documentTableContextMenuItems(createRibbonTranslator(officeLocale.value, 'doc')).map(menu => {
-    const children = (menu.children ?? []).map(tableItemState)
-    return { ...menu, children, disabled: context.composing || children.every(child => child.disabled) }
+const tableContextActions = computed(() => {
+  const table = toolbarState.value.table
+  if (!table) return []
+  const context = tableRibbonContext.value
+  const { blockId: tableId, startRow, endRow, startColumn, endColumn } = table
+  const target = { tableId, range: { startRow, endRow, startColumn, endColumn } }
+  const structure = documentTableContextMenuItems(createRibbonTranslator(officeLocale.value, 'doc')).map(menu => {
+    const children = (menu.children ?? []).map(item => {
+      const params = { ...target, ...(item.params as object) }
+      const command = documentCommandFromRibbon(item.commandId ?? '', params)
+      const state = command && isDocumentTableCommand(command) ? documentTableCommandState(context.model, context.selection, command, context.permission)
+        : { available: false, reason: '表格命令无效' }
+      return { ...item, params, disabled: !!context.composing || !state.available || !!item.commandId && context.disabledCommands?.includes(item.commandId), disabledReason: state.reason }
+    })
+    return { ...menu, children, disabled: children.every(child => child.disabled), group: 'table-structure' as const }
   })
-  const extra = tab?.groups.flatMap(group => group.items).filter(item => !['doc-table-insert', 'doc-table-delete'].includes(item.id) && !item.hidden).map(item => {
-    if (item.inlineComponent) return { ...item, type: 'button' as const, inlineComponent: undefined, commandId: 'doc.operation.open-table-properties',
-      disabled: item.disabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
-      children: undefined, params: { tableId: toolbarState.value.table!.blockId, range: { startRow: toolbarState.value.table!.startRow, endRow: toolbarState.value.table!.endRow,
-        startColumn: toolbarState.value.table!.startColumn, endColumn: toolbarState.value.table!.endColumn }, kind: item.id === 'doc-table-background' ? 'background' : 'border' } }
-    // Width/style selectors are represented by the same complete border form in a menu.
-    if (item.type === 'select') return { ...item, type: 'button' as const, commandId: 'doc.operation.open-table-properties',
-      disabled: item.disabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
-      params: { tableId: toolbarState.value.table!.blockId, range: { startRow: toolbarState.value.table!.startRow, endRow: toolbarState.value.table!.endRow,
-        startColumn: toolbarState.value.table!.startColumn, endColumn: toolbarState.value.table!.endColumn }, kind: 'border' } }
-    return item
-  }) ?? []
-  return [...basic, ...extra, ...documentTableExtraContextItems(context)]
+  const ribbon = createDocumentTableRibbon(context)?.groups.flatMap(group => group.items) ?? []
+  const options = ribbon.filter(item => (item.id === 'doc-table-title' || item.id === 'doc-table-header') && !item.hidden)
+    .map(item => ({ ...item, group: 'table-options' as const }))
+  const extra = ribbon.filter(item => !['doc-table-insert', 'doc-table-delete', 'doc-table-title', 'doc-table-header'].includes(item.id) && !item.hidden)
+    .map(item => {
+      if (!item.inlineComponent && item.type !== 'select') return item
+      // A standard Menu entry opens the existing Ant properties form for cell styling.
+      return { ...item, type: 'button' as const, inlineComponent: undefined, children: undefined, commandId: DOCUMENT_TABLE_UI_COMMANDS.properties,
+        disabled: item.disabled || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
+        params: { ...target, kind: item.id === 'doc-table-background' ? 'background' : 'border' } }
+    })
+  const tools = [...extra, ...documentTableExtraContextItems(context)].map(item => ({ ...item, group: 'table-tools' as const }))
+  return [...structure, ...options, ...tools]
 })
 const selectedTocId = computed(() => !editingHost.value && !legacyStoryActive.value && supportsDocumentTableOfContents(model.value)
   ? documentTocIdForSelection(model.value, selection.value)
@@ -1082,26 +1087,29 @@ const baseContextMenuActions = computed(() => {
     disabled: !clipboardRibbonState.value.paste,
     group: 'paste-special' as const,
   }))
+  const structuralTableSelection = selection.value.tableSelection
+  const clearTable = structuralTableSelection && documentTableCommandState(editingModel.value, selection.value,
+    { id: 'doc.command.table-set-range-text', tableId: structuralTableSelection.tableId, range: structuralTableSelection.range, mode: 'clear' }, permissionContext.value)
   const quickActions = [
     { id: 'doc-context-copy', title: translate('doc.context.copy', '复制'), commandId: 'doc.command.copy', params: undefined, disabled: !clipboardRibbonState.value.copy, group: 'quick' as const },
     { id: 'doc-context-cut', title: translate('doc.context.cut', '剪切'), commandId: 'doc.command.cut', params: undefined, disabled: !clipboardRibbonState.value.cut, group: 'quick' as const },
     { id: 'doc-context-paste', title: translate('doc.context.paste', '粘贴'), commandId: 'doc.command.paste', params: undefined, disabled: !clipboardRibbonState.value.paste, group: 'quick' as const },
-    { id: 'doc-context-delete', title: translate('doc.context.delete', '删除'), commandId: 'doc.command.delete', params: { direction: -1 }, disabled: !toolbarState.value.hasSelection || !canEditContextSelection.value, group: 'format' as const },
+    { id: 'doc-context-delete', title: toolbarState.value.table ? translate('doc.context.table-clear-content', '清除文本内容') : translate('doc.context.delete', '删除'),
+      commandId: 'doc.command.delete', params: { direction: -1 }, disabled: !inputStateActive.value || documentInputComposing.value || !canEditContextSelection.value
+        || documentCommandLocked('doc.command.delete') || (clearTable ? !clearTable.available || documentCommandLocked('doc.command.table-set-range-text') : !toolbarState.value.hasSelection),
+      group: 'format' as const },
   ]
   const paragraphSettings = {
     id: 'doc-context-paragraph-settings', title: translate('doc.context.paragraph-settings', 'Paragraph settings'),
     commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined,
     disabled: paragraphFormattingDisabled.value || documentCommandLocked(DOCUMENT_WORKBENCH_UI_COMMANDS.paragraphSettings), group: 'layout' as const,
   }
-  const layoutActions = [paragraphSettings]
+  const layoutActions = toolbarState.value.table ? [] : [paragraphSettings]
   if (sectionSettingsVisible.value) layoutActions.push({
     id: 'doc-context-section-settings', title: translate('doc.context.section-settings', 'Section settings'),
     commandId: 'sidebar.operation.doc-section-setting-panel', params: undefined,
     disabled: !sectionSettingsEditable.value || documentCommandLocked('sidebar.operation.doc-section-setting-panel'), group: 'layout' as const,
   })
-  const tableActions = toolbarState.value.table
-    ? tableContextActions.value.map(action => ({ ...action, group: action.id.startsWith('doc.menu.table-') ? 'layout' as const : 'table' as const }))
-    : []
   const tocActions = selectedTocId.value
     ? documentTocContextMenuItems(selectedTocId.value, tocContextActionStates.value, translate).map(action => ({ ...action, group: 'layout' as const }))
     : []
@@ -1163,8 +1171,7 @@ const baseContextMenuActions = computed(() => {
     id: 'doc-context-open-spelling', title: translate('doc.context.open-spelling', '拼写建议'),
     commandId: DOCUMENT_SPELLING_COMMANDS.open, disabled: documentInputComposing.value, group: 'quick' as const,
   }] : []
-  // Univer docs-ui menu/schema.ts LAYOUT order: paragraph setting(0), section setting(1), insert below / table insert(1), table delete(2).
-  return [...spellingActions, ...quickActions, ...pasteSpecialActions, ...markerActions, ...fieldActions, ...latexActions, ...structuredActions, ...layoutActions, ...paragraphActions, ...tableActions, ...emptyLatexActions, ...tocActions, ...noteActions]
+  return [...spellingActions, ...quickActions, ...pasteSpecialActions, ...markerActions, ...fieldActions, ...latexActions, ...structuredActions, ...layoutActions, ...paragraphActions, ...tableContextActions.value, ...emptyLatexActions, ...tocActions, ...noteActions]
 })
 const extensionContextGroups = computed(() => menuExtensions.value?.contextGroups('contextMenu.paragraph') ?? [])
 const extensionContextMenu = computed(() => createRibbonMenuModel(extensionContextGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
@@ -1175,7 +1182,9 @@ const documentContextMenuItems = computed<MenuItemType[]>(() => {
   const pasteSpecialActions = actions.filter(item => item.group === 'paste-special')
   const formatItems = actions.filter(item => item.group === 'format')
   const layoutItems = actions.filter(item => item.group === 'layout')
-  const tableItems = actions.filter(item => item.group === 'table')
+  const tableStructure = actions.filter(item => item.group === 'table-structure')
+  const tableOptions = actions.filter(item => item.group === 'table-options')
+  const tableTools = actions.filter(item => item.group === 'table-tools')
   return [
     ...quickItems.map(action => ({ key: action.id, label: action.title, disabled: action.disabled })),
     ...(pasteSpecialActions.length || formatItems.length ? [
@@ -1189,7 +1198,8 @@ const documentContextMenuItems = computed<MenuItemType[]>(() => {
       ...formatItems.map(action => ({ key: action.id, label: action.title, disabled: action.disabled })),
     ] : []),
     ...(layoutItems.length ? [{ type: 'divider' as const }, ...layoutItems.map(action => documentContextMenuItem(action))] : []),
-    ...(tableItems.length ? [{ type: 'divider' as const }, ...tableItems.map(action => documentContextMenuItem(action))] : []),
+    ...[tableStructure, tableOptions, tableTools].flatMap(group => group.length
+      ? [{ type: 'divider' as const }, ...group.map(documentContextMenuItem)] : []),
     ...(extensionContextMenu.value.items.length ? [{ type: 'divider' as const }, ...extensionContextMenu.value.items] : []),
   ]
 })
@@ -1506,10 +1516,10 @@ onActivated(() => {
   refreshDocumentFieldsOnOpen()
   refreshContentSearch()
 })
-onUnmounted(() => { inputStateActive.value = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; clipboardMediaAbort?.abort(); if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
+onUnmounted(() => { inputStateActive.value = false; dismissRecentPaste(); cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; clipboardMediaAbort?.abort(); if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
 onDeactivated(() => {
   inputStateActive.value = false
-  recentPaste.value = undefined
+  dismissRecentPaste()
   tableInsertOpen.value = false
   clipboardMediaAbort?.abort()
   openEmbeddingTarget.value = undefined
@@ -1941,6 +1951,9 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     const state = documentTableCommandState(editingModel.value, selection.value, command, permissionContext.value)
     if (!state.available) { if (state.reason) notify(state.reason); return false }
   }
+  const topLeftParagraphStyle = command.id === 'doc.command.set-paragraph-named-style' && command.tableScope === 'top-left'
+  if (topLeftParagraphStyle && (!inputStateActive.value || documentInputComposing.value
+    || !documentNamedParagraphStyleState(editingModel.value, selection.value, permissionContext.value, 'top-left').available)) return false
   if (command.id === 'doc.command.clear-formatting' && (applyingPainter || !clearFormattingState.value.available)) return false
   if (command.id === 'doc.command.change-font-size' && !fontSizeFormattingState.value.available) return false
   const documentApi = liveDocumentApi.value
@@ -1952,7 +1965,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
-  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
+  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !topLeftParagraphStyle && !canDocumentPermission('edit', targets)) return false
   // Clear exits the local painter session even if the content command is later cancelled.
   const clearing = command.id === 'doc.command.clear-formatting'
   if (clearing) applyingPainter = true
@@ -3071,6 +3084,7 @@ function navigateOutline(item: DocumentOutlineItem) {
 function captureDocumentContextTarget(story = currentStoryRange.value): DocumentContextTarget {
   return {
     ...(!story ? { structuredTarget: captureDocumentStructuredCanvasTarget(model.value, selection.value, editingHost.value, liveDocumentApi.value ? captureInputSession(model.value) : undefined, permissionContext.value.userId) } : {}),
+    tableId: !story ? toolbarState.value.table?.blockId : undefined,
     fieldRequest: { source: model.value, requestScope: storyActionVersion.value,
       ...(editingHost.value ? { host: { ...editingHost.value } } : {}),
       ...(story ? { story: { ...story } } : { bodySelection: cloneDocumentSelection(selection.value) }) },
@@ -3104,6 +3118,7 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
   }
 }
 function runContextMenuAction(action: { id: string; commandId?: string; params?: unknown }, context: DocumentContextTarget | undefined = documentContextMenu.value) {
+  if (context?.tableId && !tableContextTargetCurrent(context)) { documentContextMenu.value = undefined; return }
   if (action.commandId && isDocumentChartUiCommand(action.commandId)) {
     const target = context?.structuredTarget; documentContextMenu.value = undefined
     if (!target || !structuredCanvasTargetCurrent(target)) return
@@ -3175,6 +3190,7 @@ function selectDocumentContextMenuItem(info: { key: string | number; commandId?:
   const extensions = menuExtensions.value, invocation = ribbonMenuInvocation(extensionContextMenu.value, String(info.key))
   if (extensions && invocation?.commandId === INVOKE_WORKBENCH_MENU) {
     documentContextMenu.value = undefined
+    if (context?.tableId && !tableContextTargetCurrent(context)) return
     void extensions.execute(invocation.params).catch(error => extensions.reportError(error))
     return
   }
@@ -3193,6 +3209,9 @@ function selectDocumentContextMenuItem(info: { key: string | number; commandId?:
   if (action) runContextMenuAction(config ? { ...action, commandId: config.commandId ?? info.commandId ?? action.commandId,
     params: typeof config.params === 'function' ? config.params() : config.params ?? info.params ?? action.params }
     : info.commandId ? { ...action, commandId: info.commandId, params: info.params } : action, context)
+}
+function tableContextTargetCurrent(context: DocumentContextTarget) {
+  return context.tableId === toolbarState.value.table?.blockId && !!context.structuredTarget && structuredCanvasTargetCurrent(context.structuredTarget)
 }
 function acceptTableUiRequest(api: FDocument, request: DocumentTableUiRequest): boolean {
   request.assertCurrent()
@@ -3333,9 +3352,19 @@ function applyTocDialog(payload: { options: DocumentTocOptions; updateMode?: Doc
   tocDialogTarget.value = undefined
 }
 function dismissTableContextMenu(event?: Event) {
-  if (event?.target instanceof HTMLElement && event.target.closest('.document-context-menu')) return
+  if (event && documentContextPopup.value && event.composedPath().includes(documentContextPopup.value)) return
   documentContextMenu.value = undefined
 }
+function documentContextPopupContainer(trigger: HTMLElement): HTMLElement {
+  return documentContextPopup.value ?? trigger.ownerDocument.body
+}
+watch([model, selection, editingHost, inputStateActive, () => permissionContext.value.userId], () => {
+  const menu = documentContextMenu.value, target = menu?.structuredTarget
+  if (!menu) return
+  if (!inputStateActive.value || menu.fieldRequest.source !== model.value || !sameDocumentBlockHost(menu.fieldRequest.host, editingHost.value)
+    || target && (target.userId !== permissionContext.value.userId
+      || !sameDocumentInputLocation({ kind: 'body', selection: target.selection }, { kind: 'body', selection: selection.value }))) dismissTableContextMenu()
+}, { flush: 'post' })
 function documentShortcutsEnabled() { return menuExtensions.value?.shortcuts.isEnabled() !== false }
 function scheduleSearchFocus(open: boolean) {
   const root = workbenchRef.value, doc = root?.ownerDocument, previous = doc?.activeElement
@@ -3992,6 +4021,7 @@ const clipboardRibbonState = computed(() => {
 
 function captureClipboardTarget() {
   clipboardMediaAbort?.abort()
+  recentPasteChange.value?.controller.abort()
   const request = ++clipboardRequest, scope = storyActionVersion.value, epoch = inputStateEpoch
   const api = liveDocumentApi.value, source = api?.getModel(), historyGeneration = api?.getHistoryGeneration()
   const permission = permissionContext.value, images = selectedImageIds.value,shapeId=selectedShapeId.value, drawings = selectedDrawingRefs.value
@@ -4076,27 +4106,59 @@ interface RecentDocumentPaste {
   host?: DocumentAuxiliaryBlockHost
   selection: DocumentSelection
   mode: DocumentPasteMode
-  build(mode: DocumentPasteMode): DocumentClipboardCommand | undefined
+  data: DocumentClipboardData
+  build(mode: DocumentPasteMode, data: DocumentClipboardData): DocumentClipboardCommand | undefined
 }
 const recentPaste = shallowRef<RecentDocumentPaste>()
+const recentPasteChange = shallowRef<{ paste: RecentDocumentPaste; controller: AbortController }>()
 const visiblePasteOptions = computed(() => {
   const paste = recentPaste.value
-  return paste && inputStateActive.value && canPasteSelection.value && !legacyStoryActive.value && paste.api === liveDocumentApi.value
+  return paste && inputStateActive.value && canPasteSelection.value && !legacyStoryActive.value && !paste.api.isDisposed && paste.api === liveDocumentApi.value
     && paste.api.id === model.value.id && paste.revision === paste.api.getModelRevision() && paste.permission === permissionContext.value
     && sameDocumentInputLocation({ kind: 'body', selection: paste.selection, host: paste.host },
       { kind: 'body', selection: selection.value, host: editingHost.value }) ? paste : undefined
 })
-watch(visiblePasteOptions, current => { if (!current) recentPaste.value = undefined })
+const pasteOptionsBusy = computed(() => !!recentPasteChange.value && recentPasteChange.value.paste === visiblePasteOptions.value)
+watch(visiblePasteOptions, current => { if (!current) dismissRecentPaste() })
 
-function changeRecentPasteMode(mode: DocumentPasteMode): void {
+function focusAfterPaste(origin = workbenchRef.value?.ownerDocument.activeElement) {
+  const scope = storyActionVersion.value, permission = permissionContext.value, ownerDocument = workbenchRef.value?.ownerDocument
+  scheduleInputFocus(() => {
+    const active = ownerDocument?.activeElement
+    if (scope === storyActionVersion.value && permission === permissionContext.value && canPasteSelection.value
+      && (!active || active === origin || active === ownerDocument?.body)) canvasRef.value?.focus()
+  })
+}
+
+function dismissRecentPaste(restoreFocus = false) {
+  const paste = recentPaste.value
+  if (!paste) return
+  const shouldFocus = restoreFocus && visiblePasteOptions.value === paste
+  if (recentPasteChange.value?.paste === paste) recentPasteChange.value.controller.abort()
+  recentPaste.value = undefined
+  if (shouldFocus) focusAfterPaste()
+}
+
+async function changeRecentPasteMode(mode: DocumentPasteMode): Promise<void> {
   const paste = visiblePasteOptions.value
-  if (!paste || paste.mode === mode) return
+  if (!paste || pasteOptionsBusy.value) return
+  if (paste.mode === mode) { focusAfterPaste(); return }
+  const focusOrigin = workbenchRef.value?.ownerDocument.activeElement, targetCurrent = captureClipboardTarget()
+  const controller = new AbortController()
+  const task = { paste, controller }
+  recentPasteChange.value = task
+  const current = () => !controller.signal.aborted && targetCurrent() && visiblePasteOptions.value === paste
   try {
-    const command = paste.build(mode)
-    if (!command) return
+    const data = mode !== 'text' && paste.data.files?.length
+      ? await prepareDocumentClipboardMedia(paste.data, controller.signal, current)
+      : paste.data
+    if (!current()) return
+    const command = paste.build(mode, data)
+    if (!command) { focusAfterPaste(focusOrigin); return }
     const result = paste.api.changePasteMode(paste.receipt, command)
+    if (recentPaste.value !== paste) return
     if (result.selectionCurrent === false || liveDocumentApi.value !== paste.api || !inputStateActive.value) {
-      recentPaste.value = undefined; syncCurrentInput(paste.api); return
+      dismissRecentPaste(); syncCurrentInput(paste.api); return
     }
     if (result.changed) {
       const next = paste.api.getModel()
@@ -4106,19 +4168,25 @@ function changeRecentPasteMode(mode: DocumentPasteMode): void {
       emit('update:modelValue', next)
       emit('document-change', next)
     }
-    recentPaste.value = { ...paste, revision: result.modelRevision ?? paste.revision, mode, selection: cloneDocumentSelection(selection.value) }
+    if (recentPaste.value === paste) {
+      recentPaste.value = { ...paste, data, revision: result.modelRevision ?? paste.revision, mode, selection: cloneDocumentSelection(selection.value) }
+      focusAfterPaste(focusOrigin)
+    }
   } catch (error) {
     // Dismiss the failed choice, not a replacement receipt published by a command observer.
-    if (recentPaste.value === paste) recentPaste.value = undefined
-    notify(error instanceof Error ? error.message : String(error))
+    if (recentPaste.value === paste && !controller.signal.aborted) {
+      dismissRecentPaste()
+      focusAfterPaste(focusOrigin)
+      notify(error instanceof Error ? error.message : String(error))
+    }
   } finally {
-    scheduleInputFocus(() => canvasRef.value?.focus())
+    if (recentPasteChange.value === task) recentPasteChange.value = undefined
   }
 }
 
 function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMode) {
   if (!canStartPaste.value) return
-  recentPaste.value = undefined
+  dismissRecentPaste()
   try {
     if (legacyStoryActive.value) {
       const source = model.value, api = liveDocumentApi.value
@@ -4129,13 +4197,13 @@ function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMod
     const paragraph = target.tableSelection || code ? undefined : blockAtPoint(destination, target.focus)
     const destinationStyle = paragraph && { paragraphStyle: { ...paragraph.style },
       textStyle: { ...marksAtPoint(destination, target.focus), ...pendingMarks.value } }
-    const build = (choice: DocumentPasteMode) => {
-      const command = target.tableSelection ? documentTablePasteCommand(destination, target, data, choice === 'text', choice === 'destination' ? 'destination' : 'source')
-        : code ? documentPasteCommand(data, true)
-        : choice === 'source' || destinationStyle ? documentPasteSpecialCommand(data, choice, destinationStyle) : undefined
+    const build = (choice: DocumentPasteMode, payload: DocumentClipboardData) => {
+      const command = target.tableSelection ? documentTablePasteCommand(destination, target, payload, choice === 'text', choice === 'destination' ? 'destination' : 'source')
+        : code ? documentPasteCommand(payload, true)
+        : choice === 'source' || destinationStyle ? documentPasteSpecialCommand(payload, choice, destinationStyle) : undefined
       return isDocumentClipboardCommand(command) ? command : undefined
     }
-    const command = build(mode)
+    const command = build(mode, data)
     if (!command) { scheduleInputFocus(() => canvasRef.value?.focus()); return }
     if (selectedImageIds.value.length) {
       const current = captureClipboardTarget()
@@ -4146,7 +4214,7 @@ function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMod
     const api = liveDocumentApi.value
     if (execute(command, true, feedback, undefined, !code) && api === liveDocumentApi.value && api && feedback.pasteReceipt
       && feedback.selectionCurrent && feedback.modelRevision !== undefined) {
-      recentPaste.value = { api, receipt: feedback.pasteReceipt, revision: feedback.modelRevision, permission: permissionContext.value, mode, build,
+      recentPaste.value = { api, receipt: feedback.pasteReceipt, revision: feedback.modelRevision, permission: permissionContext.value, mode, data, build,
         selection: cloneDocumentSelection(selection.value), host: editingHost.value ? { ...editingHost.value } : undefined }
     }
   } catch (error) {
@@ -4184,11 +4252,10 @@ function pasteFromCanvas(data: DocumentClipboardData, mode: DocumentPasteMode) {
 }
 async function publishClipboardData(data: DocumentClipboardData, mode: DocumentPasteMode, current: () => boolean): Promise<void> {
   if (!data.files?.length || activeCodeBlockData.value || mode === 'text') {
-    const { files: _files, ...payload } = data
-    if (current()) applyClipboardPaste(payload, mode)
+    if (current()) applyClipboardPaste(data, mode)
     return
   }
-  recentPaste.value = undefined
+  dismissRecentPaste()
   const controller = new AbortController()
   clipboardMediaAbort = controller
   try {
@@ -5237,9 +5304,9 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             @content-control-signature="onContentControlSignature"
             @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"
             @structured-command="onStructuredCanvasCommand" @structured-operation="onStructuredCanvasOperation" @latex-edit="onLatexCanvasEdit"
-            :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" @operation="onRibbonExecute"
+            :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" :table-command-locked="documentCommandLocked" @operation="onRibbonExecute"
             @clipboard-copy="onNativeClipboardCopy" @clipboard-paste="pasteFromCanvas"
-            :paste-options-mode="visiblePasteOptions?.mode" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="recentPaste = undefined"
+            :paste-options-mode="visiblePasteOptions?.mode" :paste-options-busy="pasteOptionsBusy" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="dismissRecentPaste"
             @selection-committed="applyPainter"
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
             @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
@@ -5299,9 +5366,9 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <span class="document-context-anchor" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }" aria-hidden="true"
         tabindex="-1" @focus="canvasRef?.focus()" />
       <template #popupRender>
-        <div class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')" @pointerdown.stop @contextmenu.prevent>
-          <Menu class="office-command-menu" mode="vertical" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem"
-            @keydown.esc.stop.prevent="documentContextMenu = undefined; canvasRef?.focus()" />
+        <div ref="documentContextPopup" class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')"
+          @pointerdown.stop @contextmenu.prevent @keydown.esc.stop.prevent="documentContextMenu = undefined; canvasRef?.focus()">
+          <Menu class="office-command-menu" mode="vertical" :get-popup-container="documentContextPopupContainer" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" />
         </div>
       </template>
     </Dropdown>
@@ -5421,7 +5488,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
 .document-notice { position: absolute; z-index: 40; bottom: 44px; inset-inline: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--document-info-border); border-radius: 4px; color: var(--document-info-text); background: var(--document-info-background); font-size: 12px; box-shadow: var(--document-shadow); }
 .document-notice :deep(.ant-btn) { display: grid; place-items: center; padding: 0; color: inherit; }
 .document-context-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
-.document-context-menu { width: max-content; min-width: min(230px, calc(100vw - 32px)); max-width: calc(100vw - 32px); border-radius: 4px; }
+.document-context-menu { position: relative; width: max-content; min-width: min(230px, calc(100vw - 32px)); max-width: calc(100vw - 32px); border-radius: 4px; }
 .document-note-editing { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; border-block-end: 1px solid var(--document-border); color: var(--document-text); background: var(--document-surface); }
 .insert-form { display: flex; flex-direction: column; gap: 16px; padding: 12px 0; }
 .insert-form :deep(.ant-form-item) { margin-bottom: 0; }

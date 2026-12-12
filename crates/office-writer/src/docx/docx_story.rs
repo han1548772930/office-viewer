@@ -930,6 +930,11 @@ pub(super) fn write_story(
             .story_paragraph_properties(&generated, paragraph.style, paragraph.provenance)
             .map_err(ExportError::invalid)?;
         let properties = super::heading_writer::properties(properties, paragraph.provenance)?;
+        let properties = super::paragraph_tabs::properties(
+            properties,
+            paragraph.provenance,
+            &mut context.warnings,
+        )?;
         body.push_str(&format!("<w:p>{properties}{runs}</w:p>"));
     }
     context.package.add_xml(path, content_type, format!("{}<w:{root} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{body}</w:{root}>", xml::DECL))

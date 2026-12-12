@@ -25,7 +25,7 @@ import { projectDocumentPagePresentation } from '../../features/document/layout/
 import { calcDocumentFitToWidthScale, documentFitHorizontalScrollbarEnabled, documentHorizontalSceneExtent, normalizeDocumentFitToWidthOptions,
   resolveDocumentFitBaseWidth, resolveDocumentFitContainer, resolveDocumentFitPaddingX, resolveDocumentViewScale,
   type DocumentFitToWidthOptions } from '../../features/document/layout/document-view-scale'
-import type { DocumentPageLayoutType } from '../../features/document/layout/document-layout-types'
+import type { DocumentPageLayoutType, LayoutRect } from '../../features/document/layout/document-layout-types'
 import { codeBlockData } from '../../features/document/code-blocks/code-blocks.ts'
 import { documentStructuredBlockAtSelection } from '../../features/document/commands/document-structure-commands'
 import { clampDocumentCodeScrollOffsets, documentCodeCaretScrollOffset, documentCodeScrollRegions, projectDocumentCodeScroll } from '../../features/document/layout/document-code-scroll'
@@ -130,7 +130,7 @@ import type { OfficeLocale } from '../../i18n/regional-settings'
 import type { OfficeTranslator } from '../../i18n/office-i18n'
 import { useDocumentScrollbar } from './use-document-scrollbar'
 
-const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean }>()
+const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
 const contentControlReadOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'fillForm'))
@@ -139,7 +139,7 @@ const emit = defineEmits<{
   'clipboard-copy': [transfer: DataTransfer, cut: boolean]
   'clipboard-paste': [data: DocumentClipboardData, mode: DocumentPasteMode]
   'change-paste-mode': [mode: DocumentPasteMode]
-  'dismiss-paste-options': []
+  'dismiss-paste-options': [restoreFocus?: boolean]
   'structured-command': [request: DocumentStructuredCanvasCommandRequest]
   'structured-operation': [request: DocumentStructuredCanvasOperationRequest]
   'latex-edit': [request: DocumentLatexCanvasEditRequest]
@@ -246,6 +246,7 @@ let hyperlinkHoverTimer: ReturnType<typeof setTimeout> | undefined
 let hyperlinkHoverKey: string | undefined
 let noteHoverHide: ReturnType<typeof setTimeout> | undefined
 const tablePreview = shallowRef<DocumentTableGesturePreview>()
+const tableDeleteHeaders = shallowRef<readonly LayoutRect[]>()
 const storyRef = ref<DocumentTextAreaBridgeRef>()
 function storyElement() { return bridgeTextArea(storyRef.value) ?? undefined }
 function storyBeforeInput(event: InputEvent) {
@@ -1039,7 +1040,7 @@ const pasteOptionsPosition = computed(() => {
   const offset = sceneOffset(layout.value, view), scale = viewZoom.value / 100
   const x = offset.x + rectangle.x * scale, y = offset.y + (rectangle.y + rectangle.height) * scale
   if (x < 0 || x >= view.width || y < 0 || y >= view.height) return
-  return { x: Math.min(x, Math.max(0, view.width - 30)), y: y + 30 < view.height ? y + 6 : Math.max(0, y - 30) }
+  return { x, y: y + 30 < view.height ? y + 6 : Math.max(0, y - 30) }
 })
 const hyperlinkInfoPosition = computed(() => {
   const info = props.hyperlinkInfo
@@ -1133,7 +1134,7 @@ watch(() => props.activeContentControlId, () => {
   if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(false)
   requestDraw()
 }, { flush: 'sync' })
-watch(tablePreview, requestDraw)
+watch([tablePreview, tableDeleteHeaders], requestDraw)
 watch(watermarkCanvas.sceneOptions, requestDraw)
 watch(authorWatermarkCanvas.sources, requestDraw)
 watch(shapeRaster.sources, requestDraw)
@@ -1565,6 +1566,7 @@ function prepareScene() {
         rectangle: imageGesturePreview.value.rectangle, wrappingStyle: imageGesturePreview.value.patch.wrappingStyle }] } : {}),
     searchMatches: props.searchMatches,
     spellingMatches: !preview.value && !composing.value && !storyComposing.value ? props.spellingMatches : undefined, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
+    tableDeleteHeaders: tableDeleteHeaders.value,
     host: props.host, selectionModel: displayEditingModel.value, selectionLayout: editingLayout.value,
     ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
   if (!legacyStoryActive.value) {
@@ -1898,6 +1900,16 @@ function pointerDown(event: PointerEvent) {
       if (source === props.model && selectionCollapsed(props.selection) && sameTarget(props.selection.focus, linkPoint) && props.selection.focus.offset === linkPoint.offset) emitHyperlinkInfo(linkPoint, false, source)
     })
   }
+}
+
+function tableHeaderContextMenu(selection: DocumentSelection, event: MouseEvent) {
+  if (!active || disposed || composing.value || storyComposing.value || legacyStoryActive.value || freehandMode.value) return
+  const source = props.model, host = props.host
+  clearObjectSelection()
+  if (source !== props.model || !sameDocumentBlockHost(host, props.host)) return
+  if (selection !== props.selection) select(selection)
+  if (source === props.model && sameDocumentBlockHost(host, props.host))
+    emit('context-menu', { x: event.clientX, y: event.clientY, point: selection.focus, source, host })
 }
 
 function contextMenu(event: MouseEvent) {
@@ -2785,7 +2797,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @remove="removeCanvasImages" @reset="resetCanvasImage"
       @arrange="arrangeCanvasImages" @align="alignCanvasImages" />
     <DocumentTableOverlay ref="tableOverlay" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable"
-      :floating-toolbar="tableFloatingToolbar" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive" @selection="select" @command="command => dispatchCommand(command)" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @preview="value => tablePreview = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
+      :floating-toolbar="tableFloatingToolbar" :command-locked="tableCommandLocked" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive" @selection="select" @command="command => dispatchCommand(command)" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @context-menu="tableHeaderContextMenu" @preview="value => tablePreview = value" @delete-preview="value => tableDeleteHeaders = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
     <DocumentHeadingCollapseOverlay v-if="!host && !inspectionActive && !legacyStoryActive" :model="model" :layout="layout" :viewport="viewport"
       :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="readOnly || !contentControlActive || composing || storyComposing"
       @command="dispatchCommand" />
@@ -2806,7 +2818,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <DocumentHyperlinkInfoPopup v-if="hyperlinkInfo && hyperlinkInfoPosition" :info="hyperlinkInfo" :position="hyperlinkInfoPosition"
       @action="action => emit('hyperlink-popup-action', action)" @hold="emit('hyperlink-popup-hold')" @leave="emit('hyperlink-hover-end')" />
     <DocumentPasteOptions v-if="pasteOptionsMode && pasteOptionsPosition" :mode="pasteOptionsMode" :position="pasteOptionsPosition"
-      @change="mode => emit('change-paste-mode', mode)" @dismiss="emit('dismiss-paste-options')" />
+      :busy="pasteOptionsBusy" :translate="translate" @change="mode => emit('change-paste-mode', mode)" @dismiss="emit('dismiss-paste-options', true)" />
     <DocumentAccessibilityMirror :id="accessibilityId" :state="accessibilityState" :active="focused && !legacyStoryActive" :composing="composing || storyComposing" />
     <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :aria-describedby="legacyStoryActive ? undefined : accessibilityId" :aria-description="readOnly ? undefined : '按 Esc 再按 Tab 可将焦点移出编辑器'" aria-keyshortcuts="Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
     <TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend.capture="captureStoryCompositionEnd" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />

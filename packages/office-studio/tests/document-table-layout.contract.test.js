@@ -4,7 +4,8 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { layoutDocument, caretRect, hitTestDocument } from '../src/features/document/layout/document-layout.ts'
 import { measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
-import { hitTestDocumentTable, documentTableSelectionAtHit, documentTableFragmentRows } from '../src/features/document/layout/document-table-interaction.ts'
+import { documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder,
+  documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
 import { documentTableAnchorOffsets } from '../src/features/document/layout/document-floating-table.ts'
 
 // DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
@@ -30,6 +31,76 @@ function documentWith(blocks, page = {}) {
     page: { width: 300, height: 160, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20, ...page } }
 }
 const rendered = lines => lines.flatMap(line => line.glyphs.map(glyph => glyph.text)).join('')
+
+test('table floating placement uses a clipped selection, physical affinity and measured popup size', () => {
+  const fragment = { tableId: 'table', page: 1, x: 20, y: 50, width: 120, height: 90, columnWidths: [60, 60],
+    rows: [{ row: 0, id: 'r0', y: 50, height: 30 }, { row: 1, id: 'r1', y: 80, height: 30 }, { row: 2, id: 'r2', y: 110, height: 30 }] }
+  const viewport = { x: 40, y: 65, width: 80, height: 100 }
+  const view = { tableId: 'table', pageAffinity: 1, kind: 'range', range: { startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 } }
+  const anchor = documentTableFloatingAnchor([fragment], view, viewport)
+  assert.deepEqual(anchor, { x: 80, y: 80, width: 40, height: 30 })
+  assert.deepEqual(documentTableFloatingPopupAnchor(anchor), { x: 80, y: 52, width: 40, height: 46 })
+  assert.deepEqual(documentTableFloatingAnchor([fragment], { ...view, kind: 'column' }, viewport), { x: 80, y: 50, width: 40, height: 0 })
+  assert.equal(documentTableFloatingAnchor([fragment], { ...view, pageAffinity: 2 }, viewport), undefined)
+  assert.equal(documentTableFloatingAnchor([fragment], view, { ...viewport, x: 141 }), undefined)
+  assert.equal(documentTableFloatingAnchor([fragment], undefined, viewport), undefined)
+  assert.deepEqual(documentTableFloatingPosition(anchor, { width: 72, height: 40 }, { width: 180, height: 150 }), { left: 64, top: 12 })
+  assert.deepEqual(documentTableFloatingPosition({ ...anchor, x: 170, y: 40 }, { width: 72, height: 40 }, { width: 180, height: 100 }), { left: 100, top: 8 })
+})
+
+test('table header hit testing keeps the logical row and physical fragment when the pointer stays outside the cell area', () => {
+  const block = tableBlock('table', 12, 2), table = tableForBlock(block)
+  table.rows.forEach(row => { row.height = 32; row.heightRule = 'exact'; row.allowSplit = false })
+  table.headerRowCount = 1
+  const layout = layoutDocument(documentWith([block]), measurer)
+  const fragments = layout.tableFragments.filter(fragment => fragment.tableId === 'table')
+  const terminal = fragments.find(fragment => !fragment.continuedAfter && !fragment.repeatedHeader && fragment.rows.some(row => row.row === 11))
+  assert.ok(terminal && terminal.page > 0)
+  const row = documentTableFragmentRows(terminal).find(item => item.row === 11)
+  const gutter = documentTableHeaderHit(fragments, 'row', terminal.x - 12, (row.visibleTop + row.visibleBottom) / 2)
+  assert.equal(gutter.fragment, terminal); assert.equal(gutter.index, 11)
+  const column = documentTableHeaderHit(fragments, 'column', terminal.x + terminal.columnWidths[0] + 1, terminal.y - 5)
+  assert.equal(column.index, 1)
+  assert.equal(documentTableFragmentOwnsLastRow(terminal, row, 12), true)
+  assert.equal(documentTableFragmentOwnsLastRow({ ...terminal, continuedAfter: true }, row, 12), false)
+  assert.equal(documentTableFragmentOwnsLastRow({ ...terminal, repeatedHeader: true }, row, 12), false)
+  assert.equal(documentTableFragmentOwnsLastRow(terminal, { ...row, ownsBottom: false }, 12), false)
+  const first = fragments.find(fragment => fragment.page === 0 && !fragment.repeatedHeader)
+  assert.ok(documentTableFragmentRows(first).every(item => !documentTableFragmentOwnsLastRow(first, item, 12)))
+})
+
+test('only an already selected single header can start reordering at four document units', () => {
+  const block = tableBlock('table', 3, 3), doc = documentWith([block])
+  const initial = { anchor: { blockId: 'table', offset: 0 }, focus: { blockId: 'table', offset: 0 } }
+  const row = documentTableAxisSelection(doc, 'table', 'row', 0, 0, initial)
+  assert.equal(documentTableHeaderCanReorder(row.tableSelection, 'table', 'row', 0), true)
+  assert.equal(documentTableHeaderCanReorder(row.tableSelection, 'other', 'row', 0), false)
+  assert.equal(documentTableHeaderCanReorder(row.tableSelection, 'table', 'column', 0), false)
+  const extended = documentTableAxisSelection(doc, 'table', 'row', 2, 1, row, true)
+  assert.deepEqual(extended.tableSelection.range, { startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 })
+  assert.equal(extended.tableSelection.pageAffinity, 1)
+  assert.equal(documentTableHeaderCanReorder(extended.tableSelection, 'table', 'row', 0), false)
+  const column = documentTableAxisSelection(doc, 'table', 'column', 1, 0, initial)
+  assert.equal(documentTableHeaderCanReorder(column.tableSelection, 'table', 'column', 1), true)
+  assert.equal(documentTableHeaderDragStarted({ x: 3, y: 4 }, { x: 3, y: 7.99 }), false)
+  assert.equal(documentTableHeaderDragStarted({ x: 3, y: 4 }, { x: 3, y: 8 }), true)
+})
+
+test('right-clicking a selected table header preserves its range and replacing it uses the clicked fragment', () => {
+  const doc = documentWith([tableBlock('table', 4, 3), tableBlock('other', 4, 3)])
+  const point = { blockId: 'table', offset: 0 }, initial = { anchor: point, focus: point }
+  const first = documentTableAxisSelection(doc, 'table', 'row', 0, 0, initial)
+  const rows = documentTableAxisSelection(doc, 'table', 'row', 1, 0, first, true)
+  assert.equal(documentTableHeaderContextSelection(doc, 'table', 'row', 1, 1, rows), rows)
+  const next = documentTableHeaderContextSelection(doc, 'table', 'row', 2, 1, rows)
+  assert.deepEqual(next.tableSelection, { tableId: 'table', kind: 'row', pageAffinity: 1,
+    range: { startRow: 2, endRow: 2, startColumn: 0, endColumn: 2 } })
+  const column = documentTableHeaderContextSelection(doc, 'other', 'column', 1, 2, rows)
+  assert.deepEqual(column.tableSelection, { tableId: 'other', kind: 'column', pageAffinity: 2,
+    range: { startRow: 0, endRow: 3, startColumn: 1, endColumn: 1 } })
+  const all = documentTableAxisSelection(doc, 'table', 'table', undefined, 0, initial)
+  assert.equal(documentTableHeaderContextSelection(doc, 'table', 'column', 2, 2, all), all)
+})
 
 test('fixed column widths, table alignment and cell margins affect one shared layout geometry', () => {
   const block = tableBlock('table', 1, 2), table = tableForBlock(block)

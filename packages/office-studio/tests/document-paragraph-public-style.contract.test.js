@@ -137,3 +137,38 @@ test('empty styled paragraphs stay editable and public paragraph extensions surv
   const reopened = codec.decodeDocumentBody(body).content.blocks[0]
   assert.equal(reopened.type, 'paragraph'); assert.equal(reopened.metadata.univerBodyParagraphSource.paragraph.paragraphStyle.borderRight.width, 0.5)
 })
+
+function tabGeometry(model, id) {
+  const line = layout.layoutDocument(model, { measure: text => [...text].length * 8 }).lines.find(item => item.target.blockId === id)
+  return line.glyphs.filter(glyph => glyph.text === '\t').map(glyph => ({ positionPx: glyph.tab.positionPx,
+    width: glyph.width, alignment: glyph.tab.alignment, leader: glyph.tab.leader }))
+}
+
+test('public setStyle applies a paragraph tab destination and a paragraph-specific grid through history and snapshot reopen', () => {
+  const value = { ...domain.createBlankDocument(), id: 'public-tab-grid', blocks: [paragraph('a', 'A\tB\tC'), paragraph('b', 'A\tB')] }
+  value.metadata.documentStyle = { defaultTabStop: 48 }
+  const { document, studio } = open(value)
+  const style = { defaultTabStop: 30, tabStops: [{ offset: 72, alignment: 3, leader: 2 }] }
+  assert.equal(document.getParagraph('a').setStyle(style), true)
+  assert.equal(history(studio, document.id), 1)
+  const expected = [{ positionPx: 72, width: 56, alignment: 'right', leader: 'dots' }, { positionPx: 90, width: 18, alignment: 'left', leader: 'none' }]
+  assert.deepEqual(tabGeometry(document.getModel(), 'a'), expected)
+  assert.equal(tabGeometry(document.getModel(), 'b')[0].positionPx, 48)
+  assert.equal(document.undo(), true)
+  assert.deepEqual(tabGeometry(document.getModel(), 'a').map(tab => tab.positionPx), [48, 96])
+  assert.equal(document.redo(), true)
+  const reopened = open(document.save()).document
+  assert.deepEqual(reopened.getBody().paragraphs.find(item => item.paragraphId === 'a').paragraphStyle.tabStops, style.tabStops)
+  assert.deepEqual(tabGeometry(reopened.getModel(), 'a'), expected)
+})
+
+test('inherited public tab declarations merge by offset before direct clear and default-step overrides', () => {
+  const styles = { parent: { paragraphStyle: { defaultTabStop: 35, tabStops: [{ offset: 50, alignment: 3, leader: 2 }, { offset: 80, alignment: 1 }] } },
+    child: { basedOn: 'parent', paragraphStyle: { tabStops: [{ offset: 50, alignment: 1, clear: true }, { offset: 110, alignment: 1 }] } } }
+  const { content } = codec.decodeDocumentBody({ dataStream: 'A\tB\tC\tD\r\n', paragraphs: [
+    { startIndex: 7, paragraphId: 'a', styleId: 'child', paragraphStyle: { defaultTabStop: 0 } },
+  ] }, {}, { styles })
+  const model = { ...domain.createBlankDocument(), blocks: content.blocks }
+  assert.deepEqual(tabGeometry(model, 'a'), [{ positionPx: 80, width: 72, alignment: 'left', leader: 'none' },
+    { positionPx: 110, width: 22, alignment: 'left', leader: 'none' }, { positionPx: 118, width: 0, alignment: 'left', leader: 'none' }])
+})

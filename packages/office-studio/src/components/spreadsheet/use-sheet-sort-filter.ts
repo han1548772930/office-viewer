@@ -2,6 +2,9 @@ import { computed, nextTick, onBeforeUnmount, shallowRef, watch, type Ref } from
 import { FOffice } from '../../api/facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { CellRange } from '../../domain/model.ts'
+import { nativeSheetRestriction } from '../../domain/sheet-native-protection.ts'
+import { bindWorkbookCommandGuard, workbookCommandParamsSignature } from '../../api/workbook-command-guards.ts'
+import { readChartSheet } from '../../features/charts/chart-sheet-model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
 import { assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesEqual } from '../../features/sheet-workbench/sheet-range-command.ts'
 import { prepareSmartSheetFilterRange } from '../../features/sheet-sort-filter/sheet-data-range.ts'
@@ -121,6 +124,23 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       && source.startCol >= table.range.startCol && source.endCol <= table.range.endCol) : undefined
   })
   const canSort = computed(() => canUseDataRange.value && (!activeTable.value || !!sheetTableDataRange(activeTable.value)))
+  const filterToolbar = computed(() => {
+    const state = options.state(), studio = state.studio, unitId = state.unitId
+    const model = studio && unitId ? studio.getWorkbookModel(unitId) : undefined
+    const sheet = model?.sheets.find(item => item.id === state.sheetId), table = activeTable.value
+    const filter = table ? table.autoFilter : sheet?.autoFilter, range = table?.range ?? filter?.range
+    const ranges = sheet && range ? sheetFilterPermissionRanges(sheet, range) : []
+    const ready = !!(studio && !studio.isReadOnly && !studio.isDisposed && sheet && state.active && !state.blocked
+      && !options.open.value && !options.busy.value && studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook'
+      && model?.activeSheetId === state.sheetId && !readChartSheet(sheet) && !nativeSheetRestriction(sheet.nativeProtection, 'autoFilter'))
+    const rangeEditable = !!(ready && sheet && range && canEditWorksheetProtection(sheet, state.userId)
+      && canViewWorksheetProtection(sheet, state.userId) && canEditProtectedRanges(sheet, ranges, state.userId)
+      && canViewProtectedRanges(sheet, ranges, state.userId))
+    const hasCriteria = Object.keys(filter?.columns ?? {}).length > 0
+    return { range, enabled: table ? table.showAutoFilter !== false : !!filter, hasCriteria,
+      canToggle: range ? rangeEditable : ready && canUseDataRange.value,
+      canEditCriteria: rangeEditable && hasCriteria, rangeEditable }
+  })
   const panelEditable = computed(() => !!pending.value && options.open.value && current(pending.value))
   const quickSortEditable = computed(() => !!quickSortRequest.value && !!quickSortOwner && current(quickSortOwner, true))
 
@@ -179,7 +199,8 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
     owner.signature = signature(owner.studio, owner.unitId, owner.sheetId)
   }
   function openDataPanel(mode: 'sort' | 'filter', column?: number, tableId?: string): boolean {
-    if (column === undefined && !canUseDataRange.value) return false
+    const existingRange = mode === 'filter' ? filterToolbar.value.range : undefined
+    if (column === undefined && !(existingRange ? filterToolbar.value.rangeEditable : canUseDataRange.value)) return false
     try {
       const state = options.state(), filter = state.studio && state.unitId
         ? state.studio.getWorkbookModel(state.unitId)?.sheets.find(sheet => sheet.id === state.sheetId)?.autoFilter : undefined
@@ -189,8 +210,10 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       if (table && (column !== undefined && !sheetTableHeaderFilterVisible(table, column) || options.open.value || options.busy.value)) return false
       if (!table && column !== undefined && (mode !== 'filter' || !filter || !Number.isSafeInteger(column)
         || column < filter.range.startCol || column > filter.range.endCol || options.open.value || options.busy.value)) return false
-      const owner = capture(table ? { range: table.range, primary: { row: table.range.startRow, column: column ?? state.primary?.column ?? table.range.startCol }, tableId: table.id }
-        : column === undefined ? undefined : { range: filter!.range, primary: { row: filter!.range.startRow, column } })
+      const range = table?.range ?? (column === undefined ? existingRange : filter?.range)
+      const selectedColumn = state.primary?.column
+      const owner = capture(range ? { range, tableId: table?.id, primary: { row: range.startRow,
+        column: column ?? (selectedColumn !== undefined && selectedColumn >= range.startCol && selectedColumn <= range.endCol ? selectedColumn : range.startCol) } } : undefined)
       options.mode.value = mode; options.sourceRange.value = dataPanelAddress(owner.sourceRange)
       options.tableId.value = owner.tableId
       options.sourcePrimary.value = { ...owner.primary }; pending.value = owner; options.open.value = true
@@ -296,28 +319,32 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
     finally { if (version === sortGeneration) { options.busy.value = false; controller = undefined } }
   }
   function runAutoFilterCommand(commandId: 'sheet.command.toggle-auto-filter' | 'sheet.command.clear-filter' | 'sheet.command.reapply-filter'): void {
-    if (!canUseDataRange.value) return
+    const toolbar = filterToolbar.value, toggling = commandId === 'sheet.command.toggle-auto-filter'
+    if (toggling ? !toolbar.canToggle : !toolbar.canEditCriteria) return
     try {
-      const table = activeTable.value
-      if (table) {
-        const owner = capture({ range: table.range, primary: options.state().primary!, tableId: table.id })
-        const id = commandId === 'sheet.command.toggle-auto-filter' ? SHEET_TABLE_FILTER_COMMANDS.toggle
-          : commandId === 'sheet.command.clear-filter' ? SHEET_TABLE_FILTER_COMMANDS.clear : SHEET_TABLE_FILTER_COMMANDS.reapply
-        owner.studio.executeCommandSync(id, { unitId: owner.unitId, sheetId: owner.sheetId, tableId: table.id, expectedRevision: owner.revision,
-          expectedHistoryGeneration: owner.historyGeneration, expectedUserId: owner.userId, host: 'workbench' })
-        if (current(owner)) options.refresh(owner.studio, owner.unitId, () => current(owner))
-        return
+      const table = activeTable.value, filterRange = toolbar.range
+      const owner = capture(filterRange ? { range: filterRange, tableId: table?.id,
+        primary: { row: filterRange.startRow, column: filterRange.startCol } } : undefined)
+      const sheet = owner.studio.getWorkbookModel(owner.unitId)!.sheets.find(item => item.id === owner.sheetId)!
+      const range = filterRange ?? prepareSmartSheetFilterRange(sheet, owner.sourceRange)
+      const ranges = sheetFilterPermissionRanges(sheet, range)
+      const id = table ? toggling ? SHEET_TABLE_FILTER_COMMANDS.toggle
+        : commandId === 'sheet.command.clear-filter' ? SHEET_TABLE_FILTER_COMMANDS.clear : SHEET_TABLE_FILTER_COMMANDS.reapply : commandId
+      const request = { unitId: owner.unitId, sheetId: owner.sheetId, expectedRevision: owner.revision,
+        ...(table ? { tableId: table.id, expectedHistoryGeneration: owner.historyGeneration, expectedUserId: owner.userId, host: 'workbench' as const }
+          : toggling ? { range: { ...range } } : {}) }
+      const requestSignature = workbookCommandParamsSignature(request)
+      const assertCurrent = () => {
+        if (!current(owner, true) || workbookCommandParamsSignature(request) !== requestSignature
+          || nativeSheetRestriction(sheet.nativeProtection, 'autoFilter')
+          || [commandId, id].some(command => owner.studio.getCommandDisabledReasons(command, owner.unitId).length)
+          || !canViewProtectedRanges(sheet, ranges, owner.userId)) throw new Error('筛选目标、权限或命令状态已更改。')
+        assertSheetRangesEditable(sheet, ranges, owner.userId)
       }
-      const owner = capture(), sheet = owner.studio.getWorkbookModel(owner.unitId)!.sheets.find(sheet => sheet.id === owner.sheetId)!
-      const range = sheet.autoFilter?.range ?? (commandId === 'sheet.command.toggle-auto-filter' ? prepareSmartSheetFilterRange(sheet, owner.sourceRange) : undefined)
-      if (!range) return
-      assertSheetRangesEditable(sheet, [owner.sourceRange, ...sheetFilterPermissionRanges(sheet, range)], owner.userId)
-      if (!current(owner, true)) return
-      owner.studio.executeCommandSync(commandId, { unitId: owner.unitId, sheetId: owner.sheetId,
-        expectedRevision: owner.revision, ...(commandId === 'sheet.command.toggle-auto-filter' ? { range } : {}) })
-      if (current(owner)) options.refresh(owner.studio, owner.unitId, () => current(owner))
+      const changed = owner.studio.executeCommandSync(id, bindWorkbookCommandGuard(request, assertCurrent))
+      if (changed && current(owner)) options.refresh(owner.studio, owner.unitId, () => current(owner))
     } catch (failure) { options.notify('error', failure instanceof Error ? failure.message : String(failure)) }
   }
-  return { canUseDataRange, canSort, activeTable, panelEditable, quickSortRequest, quickSortEditable, chooseQuickSortRange, openDataPanel, selectDataPanelSortRange,
+  return { canUseDataRange, canSort, activeTable, filterToolbar, panelEditable, quickSortRequest, quickSortEditable, chooseQuickSortRange, openDataPanel, selectDataPanelSortRange,
     assertDataPanelCurrent, receiveDataPanelChange, sortSelection, runAutoFilterCommand, cancelSort }
 }
