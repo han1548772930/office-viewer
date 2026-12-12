@@ -155,10 +155,21 @@ export function useDocumentChartEditor(environment: DocumentChartEditorEnvironme
     return true
   }
   function close(): void { open.value = false; dataPreparation.cancel(); preparingData.value = false }
-  function release(): void { token = undefined; route.value = undefined; requestKey = undefined; requestText = undefined; preparationTask.value = undefined; close() }
+  function release(): void {
+    token = undefined; requestKey = undefined; requestText = undefined
+    close()
+    draft.value = undefined; route.value = undefined; preparationTask.value = undefined
+    selectedId.value = undefined; inserting.value = false; dataReady.value = false; error.value = ''
+  }
   function closed(): void {
+    if (open.value || !token) return
     const captured = token
-    if (current()) void nextTick(() => { if (token === captured && current() && !open.value) environment.focus() })
+    void nextTick(() => {
+      if (token !== captured || open.value) return
+      const restore = current()
+      release()
+      if (restore && !disposed && !open.value && !environment.inactive()) environment.focus()
+    })
   }
   function apply(value: DocumentDrawingChartDTO): void {
     if (!open.value || !dataReady.value || preparingData.value || !current()) { error.value = '图表或输入位置已变化，请重新打开。'; return }
@@ -183,9 +194,16 @@ export function useDocumentChartEditor(environment: DocumentChartEditorEnvironme
     finally { applying = false }
   }
   function remove(): void {
-    if (selectedId.value && current() && environment.execute({ id: 'doc.command.remove-chart', chartId: selectedId.value })) {
-      selectedId.value = undefined; token = capture(); open.value = false
-    }
+    if (!open.value || inserting.value || !selectedId.value || applying || !current()) return
+    applying = true
+    try {
+      if (!environment.execute({ id: 'doc.command.remove-chart', chartId: selectedId.value }, false)) {
+        error.value = '图表删除未应用。'
+        return
+      }
+      selectedId.value = undefined; token = capture(); close()
+    } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
+    finally { applying = false }
   }
   watch(() => [environment.source(), environment.session()?.generation, environment.permission().userId,
     environment.owner?.(), environment.root?.(), environment.historyGeneration?.(), environment.inactive()], () => {

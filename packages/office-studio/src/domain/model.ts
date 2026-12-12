@@ -1661,6 +1661,8 @@ export interface DocumentPageField {
   offset?: number
   instruction?: string
   cachedResult?: string
+  /** Absent, explicitly current and pending refresh are distinct in OOXML. */
+  dirty?: boolean
   /** Native field lock prevents automatic refresh; it is separate from an SDT content lock. */
   locked?: boolean
   /** An outer field containing another custom range retains its imported result. */

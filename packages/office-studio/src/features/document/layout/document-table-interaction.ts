@@ -242,10 +242,18 @@ export function documentTableKeyboardDestination(layout: DocumentLayout, selecti
   const local = active && documentTableSelectionFocusCell(layout, selection, focus, active)
   const cell = local ?? documentTableSelectionFocusCell(layout, selection, focus)
   if (!cell) return
-  const fragment = local ? active : layout.tableFragments?.find(item => item.tableId === cell.tableId
+  // The repeated strip and the following body share flow coordinates. The
+  // target strip can change without changing the page, column or logical table.
+  const owns = (item: LayoutTableFragment) => item.tableId === cell.tableId
     && item.page === cell.page && item.sectionId === cell.sectionId && item.sectionFragment === cell.sectionFragment
     && item.column === cell.column && item.depth === (cell.depth ?? 0) && sameDocumentBlockHost(item.host, cell.host)
-    && !!item.repeatedHeader === !!cell.repeatedHeader)
+    && !!item.repeatedHeader === !!cell.repeatedHeader
+    && item.rows.some(row => row.row === focus.row)
+  const fragment = active && owns(active) ? active : layout.tableFragments?.find(owns)
+    ?? layout.tableFragments?.find(item => item.tableId === cell.tableId && item.page === cell.page
+      && item.sectionId === cell.sectionId && item.sectionFragment === cell.sectionFragment && item.column === cell.column
+      && item.depth === (cell.depth ?? 0) && sameDocumentBlockHost(item.host, cell.host)
+      && !!item.repeatedHeader === !!cell.repeatedHeader && item.rows.some(row => row.row === cell.row))
   return { cell, fragment }
 }
 

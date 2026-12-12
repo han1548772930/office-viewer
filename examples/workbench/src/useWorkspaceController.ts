@@ -154,6 +154,7 @@ export function useWorkspaceController() {
       snapshot.format === 'pdf' ? OFFICE_EXPORT_COMMANDS.pdf : OFFICE_EXPORT_COMMANDS.model, { model: snapshot.model, options: {
       ...options,
       format: snapshot.format,
+      ...(snapshot.searchablePdf ? { pdf: { searchableText: true, hyperlinks: true } } : {}),
       chartThemes: studio.chartThemes,
       userId: studio.currentUserId,
       locale: studio.regionalSettings.region.value,

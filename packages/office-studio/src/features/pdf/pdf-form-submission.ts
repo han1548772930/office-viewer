@@ -82,6 +82,8 @@ export interface PdfFormSubmissionRequest {
 }
 
 export interface PdfFormSubmissionService {
+  /** Explicit host transport capability. Web Fetch cannot carry this payload. */
+  readonly supportsPdfGetBody?: boolean
   readonly formats: readonly PdfFormSubmissionFormat[]
   submit(request: Readonly<PdfFormSubmissionRequest>, options?: PdfFormSubmissionOptions): Promise<PdfFormSubmissionResult>
 }
@@ -211,7 +213,7 @@ const XFDF_FORMAT = 1 << 5
 const PDF_FORMAT = 1 << 8
 const KNOWN_FLAGS = EXCLUDE_FIELDS | INCLUDE_EMPTY | HTML_FORMAT | GET_METHOD | SUBMIT_COORDINATES | XFDF_FORMAT | PDF_FORMAT
 
-function presentation(action: NativePdfFormAction, page: PdfPage): PdfFormAction {
+function presentation(action: NativePdfFormAction, page: PdfPage, supportsPdfGetBody = false): PdfFormAction {
   const { flags } = action
   const submit = action.actionType === 'SubmitForm'
   const format = !submit ? null : flags & PDF_FORMAT ? 'pdf' : flags & XFDF_FORMAT ? 'xfdf' : flags & HTML_FORMAT ? 'urlEncoded' : 'fdf'
@@ -223,7 +225,7 @@ function presentation(action: NativePdfFormAction, page: PdfPage): PdfFormAction
   const diagnostic = action.diagnostic ?? (action.actionType === 'ResetForm'
     ? (flags & ~EXCLUDE_FIELDS) ? 'unsupportedFlags' : !['activate', 'mouseDown', 'mouseUp'].includes(action.event) ? 'passiveTrigger' : null
     : !submit ? 'unsupportedAction' : !target ? 'invalidTarget'
-    : format === 'pdf' ? method === 'GET' ? 'unsupportedFlags' : null
+    : format === 'pdf' ? method === 'GET' && supportsPdfGetBody !== true ? 'unsupportedFlags' : null
     : (flags & ~KNOWN_FLAGS) || requiresCoordinates && action.coordinateName === undefined ? 'unsupportedFlags' : null)
   return Object.freeze({
     ...(requiresCoordinates ? { requiresCoordinates: true } : {}),
@@ -232,12 +234,18 @@ function presentation(action: NativePdfFormAction, page: PdfPage): PdfFormAction
   })
 }
 
-export function displayedPdfFormActions(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[]): readonly PdfFormAction[] {
+export function displayedPdfFormActions(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[], supportsPdfGetBody = false,
+  formats?: readonly PdfFormSubmissionFormat[]): readonly PdfFormAction[] {
   if (!submission?.actions.length) return []
   const retained = new Map(pages.map(page => [page.sourceIndex, page]))
   return submission.actions.flatMap(action => {
     const page = retained.get(action.sourceIndex)
-    return page ? [presentation(action, page)] : []
+    if (!page) return []
+    const result = presentation(action, page, supportsPdfGetBody)
+    if (result.format && formats && !formats.includes(result.format) && !result.diagnostic) {
+      return [Object.freeze({ ...result, diagnostic: 'unsupportedFormat' as const })]
+    }
+    return [result]
   })
 }
 
@@ -283,6 +291,7 @@ function failure(code: PdfFormSubmissionDiagnosticCode, fields: readonly Pick<Pd
 }
 
 export interface PdfFormSubmissionPreparationOptions {
+  readonly supportsPdfGetBody?: boolean
   /** CSS pixel offsets from the displayed Widget's upper-left corner. */
   readonly widgetPoint?: readonly [number, number]
   readonly formats?: readonly PdfFormSubmissionFormat[]
@@ -298,7 +307,7 @@ export function preparePdfFormSubmission(
   const page = action && pages.find(page => page.sourceIndex === action.sourceIndex)
   if (!submission || !action || !page) return failure('missingAction')
   if (action.actionType !== 'SubmitForm') return failure('unsupportedAction')
-  const { target, format, method, diagnostic, requiresCoordinates } = presentation(action, page)
+  const { target, format, method, diagnostic, requiresCoordinates } = presentation(action, page, options.supportsPdfGetBody)
   if (diagnostic) return failure(diagnostic)
   if (!target || !format || !method || options.formats && !options.formats.includes(format)) return failure('unsupportedFormat')
   const point = options.widgetPoint

@@ -1,4 +1,4 @@
-import { fixedArrayAt } from './sheet-fixed-array-index.ts'
+import { activeSpillAnchor, dynamicArrayRange, fixedArrayAt } from './sheet-fixed-array-index.ts'
 import type { CellRange } from '../../domain/model.ts'
 import { protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
@@ -16,11 +16,17 @@ function position(cell: SpillCell, key: string): { row: number; col: number } | 
 }
 const contains = (range: CellRange, row: number, column: number) => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol
 const modelKey = (row: number, col: number): string => `${row}:${col}`
-function activeOwner(sheet: FormulaViewSheet, cell: SpillCell | undefined, key = modelKey): FormulaSpillOwner | undefined {
+function activeOwner(sheet: FormulaViewSheet, cell: SpillCell, address: string): FormulaSpillOwner | undefined {
   const owner = readFormulaSpillOwner(cell)
   if (!owner || owner.sheetId !== sheet.id) return undefined
-  const anchor = sheet.cells[key(owner.row, owner.column)] ?? sheet.cells[cellKey(owner.row, owner.column)]
-  return typeof anchor?.formula === 'string' && anchor.formula.trim().length > 0 ? owner : undefined
+  const anchor = sheet.cells[modelKey(owner.row, owner.column)] ?? sheet.cells[cellKey(owner.row, owner.column)]
+  const location = position(cell, address)
+  if (!location || !anchor || !activeSpillAnchor(anchor) || owner.row + owner.rowOffset !== location.row
+    || owner.column + owner.columnOffset !== location.col || location.row >= 1_048_576 || location.col >= 16_384) return
+  const fixed = protectedFormulaArrayRange(anchor, owner.row, owner.column)
+  const range = fixed ?? dynamicArrayRange(anchor, owner.row, owner.column)
+  if (range ? !contains(range, location.row, location.col) : readFormulaSpill(anchor)) return
+  return owner
 }
 
 /** Fixed arrays may be removed or moved as a whole, including unmaterialized child cells. */
@@ -53,8 +59,20 @@ function fixedArrayConflict(sheet: SpillSheet, ranges: readonly CellRange[]): Ce
 
 /** Cell formats are independent author data. This guard is only for content writes/clears, never style updates. */
 export function formulaSpillContentConflict(sheet: SpillSheet, ranges: readonly CellRange[]): FormulaSpillOwner | undefined {
-  for (const cell of Object.values(sheet.cells)) {
-    const owner = activeOwner(sheet, cell)
+  for (const [key, cell] of Object.entries(sheet.cells)) {
+    // A sparse result may carry only the anchor. Intersect the cached footprint
+    // without visiting every output coordinate, including on headless commands.
+    if (cell.formula && cell.metadata?.formulaSpill) {
+      const location = position(cell, key)
+      const spill = location && !protectedFormulaArrayRange(cell, location.row, location.col)
+        ? dynamicArrayRange(cell, location.row, location.col) : undefined
+      if (spill && !ranges.some(range => contains(range, spill.startRow, spill.startCol))) {
+        const hit = ranges.find(range => formulaSpillRangesIntersect(spill, range))
+        if (hit) return { version: 1, sheetId: sheet.id, row: spill.startRow, column: spill.startCol,
+          rowOffset: Math.max(hit.startRow - spill.startRow, 0), columnOffset: Math.max(hit.startCol - spill.startCol, 0) }
+      }
+    }
+    const owner = activeOwner(sheet, cell, key)
     if (!owner || !ranges.some(range => contains(range, owner.row + owner.rowOffset, owner.column + owner.columnOffset))) continue
     // Replacing/removing the anchor releases its entire calculated footprint in the next recalculation.
     if (!ranges.some(range => contains(range, owner.row, owner.column))) return owner
@@ -79,12 +97,11 @@ function activeArrayFormula(sheet: FormulaViewSheet, key: string): { key: string
   const row = owner?.row ?? indexed?.startRow ?? selected.row, column = owner?.column ?? indexed?.startCol ?? selected.col
   const anchorKey = owner || indexed ? cellKey(row, column) : key
   const anchor = sheet.cells[anchorKey]
-  if (!anchor?.formula?.trim() || anchor.metadata?.formulaSpillBlocked === anchor.formula
-    || anchor.metadata?.formulaError === '#SPILL!' || anchor.value === '#SPILL!') return
+  if (!anchor || !activeSpillAnchor(anchor)) return
   const spill = readFormulaSpill(anchor)
   const fixed = protectedFormulaArrayRange(anchor, row, column)
-  if (indexed && (!fixed || fixed.endRow !== indexed.endRow || fixed.endCol !== indexed.endCol)) return
   const range = fixed ?? (spill && formulaSpillRange({ row, column }, spill))
+  if (indexed && (!range || range.endRow !== indexed.endRow || range.endCol !== indexed.endCol)) return
   // Older calculated views can carry owner links without a cached footprint.
   if (!range) return owner ? { key: anchorKey } : undefined
   if (range.endRow >= 1_048_576 || range.endCol >= 16_384 || !contains(range, selected.row, selected.col)
@@ -105,14 +122,14 @@ export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
     const location = position(cell, key)
     if (!location) continue
     if (cell.formula) {
-      const footprint = readFormulaSpill(cell)
+      const footprint = dynamicArrayRange(cell, location.row, location.col)
       const fixed = protectedFormulaArrayRange(cell, location.row, location.col)
       if (fixed) ranges.set(modelKey(location.row, location.col), fixed)
-      else if (footprint && (footprint.rows > 1 || footprint.columns > 1)) {
-        ranges.set(modelKey(location.row, location.col), formulaSpillRange({ row: location.row, column: location.col }, footprint))
+      else if (footprint) {
+        ranges.set(modelKey(location.row, location.col), footprint)
       }
     }
-    const owner = activeOwner(sheet, cell)
+    const owner = activeOwner(sheet, cell, key)
     if (!owner) continue
     const anchorKey = modelKey(owner.row, owner.column), previous = ranges.get(anchorKey)
     ranges.set(anchorKey, { startRow: owner.row, startCol: owner.column,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { insertPrintHeaderSymbol, printHeaderFieldInput, printHeaderSymbols } from '../src/features/sheet-print/sheet-print-header-editor.ts'
+import { insertPrintHeaderSymbol, printHeaderFieldInput, printHeaderSelection, printHeaderSymbols } from '../src/features/sheet-print/sheet-print-header-editor.ts'
 import { SHEET_PRINT_HEADER_FOOTER_SYMBOLS } from '../src/domain/sheet-print.ts'
 
 test('the field selector includes every supported token and preserves surrounding text and existing fields', () => {
@@ -29,4 +29,12 @@ test('replace backwards and partial selections, and remove adjacent tokens as un
   assert.equal(printHeaderFieldInput(pair, 3, 4, 'insertText', '年').text, '年@TotalPage')
   assert.equal(printHeaderFieldInput(pair, 2, 2, 'insertCompositionText', '中'), undefined)
   assert.equal(printHeaderFieldInput('abc', 1, 1, 'deleteContentBackward', null), undefined)
+})
+
+test('clipboard expands partial fields, never splits emoji and leaves exact boundaries intact', () => {
+  assert.deepEqual(printHeaderSelection('第@Page页', 2, 4), { start: 1, end: 6 })
+  assert.deepEqual(printHeaderSelection('第@Page页', 2, 2), { start: 6, end: 6 })
+  assert.deepEqual(printHeaderSelection('第@Page页', 1, 1), { start: 1, end: 1 })
+  assert.deepEqual(printHeaderSelection('✨😀@Page', 2, 4), { start: 1, end: 8 })
+  assert.equal(printHeaderSelection('@Page', 6, 6), undefined)
 })

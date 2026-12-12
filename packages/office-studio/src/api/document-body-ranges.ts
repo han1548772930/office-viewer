@@ -66,11 +66,13 @@ export function applyDocumentBodyRanges(value: unknown, positions: readonly Docu
         continue
       }
       if (typeof properties.instruction !== 'string' || !properties.instruction.trim()) throw new TypeError('文档字段必须包含指令。')
+      if (properties.dirty !== undefined && typeof properties.dirty !== 'boolean') throw new TypeError('文档字段 dirty 必须为布尔值。')
       const field = typeof properties.fieldType === 'string' ? properties.fieldType.toUpperCase() : properties.instruction.trim().split(/\s+/)[0]!.toUpperCase()
       const retainedMetadata = documentBodySourceMetadata(documentBodyOfficeSource(raw, '字段').metadata, '字段', ['univerBodyFieldSource'])
       setDocumentTextFields(first.block, [...documentTextFields(first.block), { id, field, instruction: properties.instruction, startOffset, endOffset,
         ...(startNoteReferenceCount === undefined ? {} : { startNoteReferenceCount }), ...(endNoteReferenceCount === undefined ? {} : { endNoteReferenceCount }),
         ...(first !== last ? { endBlockId: last!.block.id } : {}),
+        ...(typeof properties.dirty === 'boolean' ? { dirty: properties.dirty } : {}),
         ...(typeof properties.cachedResult === 'string' ? { cachedResult: properties.cachedResult } : {}), locked: bodyBoolean(properties.locked),
         containsNestedFields: documentBodyArray(body.customRanges, 'customRanges').some(other => other.rangeType === 1 && other.rangeId !== id
           && typeof other.startIndex === 'number' && typeof other.endIndex === 'number' && other.startIndex > start && other.endIndex < inclusiveEnd),

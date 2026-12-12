@@ -292,3 +292,31 @@ test('review projects only changed edges, diagonal strokes and fill fields, omit
   assert.deepEqual(revisionStyleChanges(second, second), [])
   assert.equal(JSON.stringify(revisionStyleChanges({}, { border: { raw: 'private' } })).includes('private'), false)
 })
+
+
+test('review rejects no partial sparse array, keeps the decision available after a shrink', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  const read = { canView: () => true, canEdit: () => true }
+  sheet.cells['0:0'] = { ...createCell(0, 0, 1), formula: '=SEQUENCE(3)', metadata: { formulaSpill: { version: 1, rows: 3, columns: 1 } } }
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
+    { logId: 'session', revisionId: 1, kind: 'rcc', nativeSheetId: 1, address: 'A3', canReject: true,
+      before: { value: 3, dataType: 'number' }, after: { value: null, dataType: 'blank' } },
+    { logId: 'session', revisionId: 2, kind: 'rrc', nativeSheetId: 1, rowColumn: { action: 'insertRow', start: 2, end: 2 }, canReject: true },
+  ] } }
+  const rows = workbookReviewRows(workbook, read)
+  assert.deepEqual(rows.map(row => [row.canAccept, row.canReject]), [[true, false], [true, false]])
+  sheet.cells['0:0'].metadata.formulaSpill.rows = 2
+  assert.deepEqual(workbookReviewRows(workbook, read).map(row => row.canReject), [true, true])
+})
+
+test('a revision with a lost sheet binding only reveals cached values, including deleted formulas', () => {
+  const workbook = createBlankWorkbook(), cell = { formula: '=A1', value: 2, dataType: 'number' }
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [], entries: [
+    { logId: 'missing', revisionId: 1, nativeSheetId: 8, kind: 'rrc', canReject: true, rowColumn: {
+      action: 'deleteRow', start: 1, end: 1, removedCells: [{ row: 1, column: 0, cell }] } },
+  ] } }
+  const [row] = workbookReviewRows(workbook, { canView: () => true, canEdit: () => true })
+  assert.equal(row.canReject, false)
+  assert.deepEqual(row.rowColumn.removedCells[0].cell, { value: 2, dataType: 'number' })
+  assert.equal(cell.formula, '=A1')
+})

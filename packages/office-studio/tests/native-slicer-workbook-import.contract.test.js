@@ -116,3 +116,29 @@ test('native slicer retains a value instance while adding a distinct hidden filt
   const sheet = book.sheets.find(sheet => sheet.id === pivot.anchor.subUnitId)
   assert.deepEqual(pivot.generatedCellKeys.map(key => sheet.cells[key]?.value).filter(value => typeof value === 'number'), [20, 20])
 })
+
+test('native control flags retain missing and explicit states independently from position locking', () => {
+  const { book, input } = fixture()
+  Object.assign(input.drawings[0], { visible: false, selectable: true })
+  Object.assign(input.drawings[2], { visible: true, selectable: false })
+  input.views[0].attributes.lockedPosition = '1'
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(book.slicers.map(view => [view.visible, view.selectable]), [[false, true], [undefined, undefined], [true, false]])
+  assert.equal(book.slicers[0].lockedPosition, true)
+  assert.deepEqual(normalizeSlicerCaches(book), [])
+})
+
+test('a transformed control uses its local center and a grouped control uses its composed frame once', () => {
+  const { book, input } = fixture()
+  input.drawings[0].frame = { x: 80 * 9525, y: 220 * 9525, width: 80 * 9525, height: 40 * 9525, rotation: 5400000, flipV: true }
+  input.drawings[0].keepRatio = true
+  const geometry = { width: 80, height: 60, matrix: { a: 1, b: 0, c: 0.5, d: -1, e: 20, f: 90 } }
+  input.drawings[2].drawingGeometry = geometry
+  importNativeSlicerControls(book, input)
+  const [region, , timeline] = book.slicers
+  assert.equal(region.drawing.keepRatio, true)
+  assert.ok(Math.abs(region.drawingGeometry.matrix.e - 100) < 1e-8)
+  assert.ok(Math.abs(region.drawingGeometry.matrix.f - 200) < 1e-8)
+  assert.deepEqual(timeline.drawingGeometry, geometry)
+  assert.equal(timeline.layout.width, 110)
+})

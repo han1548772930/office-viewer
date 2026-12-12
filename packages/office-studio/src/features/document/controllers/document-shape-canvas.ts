@@ -13,7 +13,16 @@ import { sheetShapeCanvasPath } from '../../sheet-shapes/sheet-shape-geometry'
 import { placeRotationHandle, type IRotationHandleObstacle, type IRotationHandlePlacement } from '../../../rendering/drawing-transformer-rotation'
 import { documentViewZoomScale } from '../layout/document-view-scale'
 
-export interface DocumentShapeCanvasTarget { source: DocumentModel; shapeId: string; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession }
+export interface DocumentShapeInstancePreference { page: number; key?: string }
+/** View-only geometry preference. Never store the physical page on the shape. */
+export function documentShapeProjectionForInstance(shapes: readonly DocumentLayoutShape[], id: string,
+  host?: DocumentAuxiliaryBlockHost, preferred?: DocumentShapeInstancePreference): DocumentLayoutShape | undefined {
+  const candidates = shapes.filter(item => item.shape.id === id && sameDocumentBlockHost(item.host, host))
+  if (!preferred) return candidates[0]
+  return candidates.find(item => item.page === preferred.page && item.key === preferred.key)
+    ?? candidates.find(item => item.page === preferred.page) ?? candidates[0]
+}
+export interface DocumentShapeCanvasTarget { instance?: DocumentShapeInstancePreference; source: DocumentModel; shapeId: string; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession }
 export interface DocumentShapeCanvasCommandRequest { target: DocumentShapeCanvasTarget; command: DocumentShapeCommand }
 export interface DocumentShapeCanvasOperationRequest { target: DocumentShapeCanvasTarget; mode: 'format' | 'text' | 'context' }
 export type DocumentShapeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'rotate'

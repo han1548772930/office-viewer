@@ -1369,3 +1369,70 @@ test('returning to a previous clipboard host does not revive a pending system re
     }
   }
 })
+
+
+test('external HTML links retain exact run coverage through Facade paste and HTML-only copy', async t => {
+  const h = host(t), api = sdk.FOffice.newAPI(h.owner.value)
+  const html = '<table><tr><td><a href="#A1">甲<br><b>乙</b></a> / <a href="https://example.org/">丙</a></td>'
+    + '<td><a href="#C3">A<i>B</i></a></td><td><a href="javascript:void(0)">plain</a><a href="#E5">link</a></td></tr></table>'
+  h.select(range(5, 4))
+  assert.equal(await api.pasteIntoSheet(html, ''), true)
+  const links = cell => cell.richText.map(run => [run.text, run.hyperlink ?? null])
+  assert.equal(h.cell(5, 4).hyperlink ?? null, null)
+  assert.deepEqual(links(h.cell(5, 4)), [['甲', '#A1'], ['\n', '#A1'], ['乙', '#A1'], [' / ', null], ['丙', 'https://example.org/']])
+  assert.equal(h.cell(5, 5).hyperlink, '#C3')
+  assert.equal(h.cell(5, 6).hyperlink ?? null, null)
+  assert.deepEqual(links(h.cell(5, 6)), [['plain', null], ['link', '#E5']])
+  const exported = api.getActiveWorkbook().getActiveSheet().getRange('E6:G6').generateHTML()
+  const table = new DOMParser().parseFromString(exported, 'text/html').querySelector('table')
+  table.removeAttribute('data-office-clipboard-model')
+  assert.equal(table.querySelectorAll('td')[1].querySelectorAll('a').length, 2)
+  assert.equal(table.querySelectorAll('a[href^="javascript:"]').length, 0)
+  const copy = clipboardContent.parseSheetClipboardHtml(table.outerHTML)
+  assert.deepEqual(links(copy.cells['0:0']), links(h.cell(5, 4)))
+  assert.equal(copy.cells['0:1'].hyperlink, '#C3')
+  assert.deepEqual(links(copy.cells['0:2']), links(h.cell(5, 6)))
+})
+
+test('external Excel class borders survive inline overrides and zero rowspans end with the row group', () => {
+  const data = clipboardContent.parseSheetClipboardHtml('<style>.xl1 {border:.5pt solid windowtext;background:yellow}</style>'
+    + '<table><col span="2" style="width:30pt"><thead><tr><td class="xl1" rowspan="0" '
+    + 'style="border-right:rgb(20, 30, 40) dashed 2px;border-left:none">A</td><td>B</td></tr>'
+    + '<tr><td>C</td></tr></thead><tbody><tr><td>D</td></tr></tbody></table>')
+  const style = data.cells['0:0'].style
+  assert.equal(style.fill, 'yellow')
+  assert.deepEqual(style.border.top, { style: 'thin', color: 'windowtext' })
+  assert.deepEqual(style.border.bottom, style.border.top)
+  assert.deepEqual(style.border.right, { style: 'medium-dashed', color: 'rgb(20, 30, 40)' })
+  assert.equal(style.border.left, null)
+  assert.deepEqual(data.columnWidths, [40, 40])
+  assert.deepEqual(data.merges, [{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 }])
+  assert.equal(data.cells['2:0'].value, 'D')
+  assert.match(clipboardContent.sheetClipboardContent(data).html, /border-right:2px dashed rgb\(20, 30, 40\)/)
+})
+
+test('identical destinations keep distinct range IDs and tooltip text around an embedded image', () => {
+  const html = `<table><tr><td><a href="#A1" title="&quot;甲&quot;" data-rangeid="one"><b>🌐</b>一</a>`
+    + `<img src="${sheetImagePng}" alt="middle"><a href="#A1" data-rangeid="two" title="乙">B</a></td></tr></table>`
+  const snapshot = clipboardContent.parseSheetClipboardHtml(html), cell = snapshot.cells['0:0']
+  assert.equal(cell.hyperlink ?? null, null)
+  const body = cell.metadata.publicBody.body
+  assert.equal(body.dataStream, '🌐一\u0008B\r\n')
+  assert.deepEqual(body.customRanges.map(r => [r.startIndex, r.endIndex, r.rangeId, r.properties.tooltip]),
+    [[0, 2, 'one', '"甲"'], [4, 4, 'two', '乙']])
+  assert.equal(body.textRuns[1].ed, 3)
+  assert.equal(cell.richText[0].font.bold, true)
+  const table = new DOMParser().parseFromString(clipboardContent.sheetClipboardContent(snapshot).html, 'text/html').querySelector('table')
+  table.removeAttribute('data-office-clipboard-model')
+  const pasted = clipboardContent.parseSheetClipboardHtml(table.outerHTML).cells['0:0']
+  assert.deepEqual(pasted.richText.map(run => [run.text, run.hyperlinkId, run.hyperlinkTooltip]),
+    [['🌐', 'one', '"甲"'], ['一', 'one', '"甲"'], ['B', 'two', '乙']])
+})
+
+test('two author anchors to the same address remain independently editable even without data-rangeid', () => {
+  const data = clipboardContent.parseSheetClipboardHtml('<table><tr><td><a href="#A1">a<b>b</b></a><a href="#A1">c</a></td></tr></table>')
+  const cell = data.cells['0:0'], [a, b, c] = cell.richText
+  assert.equal(a.hyperlinkId, b.hyperlinkId)
+  assert.notEqual(a.hyperlinkId, c.hyperlinkId)
+  assert.equal(cell.hyperlink ?? null, null)
+})

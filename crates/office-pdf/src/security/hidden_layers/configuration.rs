@@ -53,6 +53,42 @@ impl Projection<'_> {
         Ok(output)
     }
 
+    fn validate_context(&mut self, name: &[u8], entry: &Dictionary) -> Result<(), PdfError> {
+        let document = self.document;
+        let invalid = || PdfError::Invalid("Invalid PDF contextual usage");
+        match name {
+            b"Zoom" => {
+                if !entry.has(b"min") && !entry.has(b"max") { return Err(invalid()); }
+                let min = if entry.has(b"min") { entry.get_deref(b"min", document)?.as_float()? } else { 0.0 };
+                if !min.is_finite() || min < 0.0 { return Err(invalid()); }
+                if entry.has(b"max") {
+                    let max = entry.get_deref(b"max", document)?.as_float()?;
+                    if !max.is_finite() || max <= min { return Err(invalid()); }
+                }
+            }
+            b"Language" => {
+                if entry.get_deref(b"Lang", document)?.as_str()?.is_empty()
+                    || entry.has(b"Preferred") && !matches!(entry.get_deref(b"Preferred", document)?.as_name()?, b"ON" | b"OFF")
+                { return Err(invalid()); }
+            }
+            b"User" => {
+                if !matches!(entry.get_deref(b"Type", document)?.as_name()?, b"Ind" | b"Ttl" | b"Org") { return Err(invalid()); }
+                match entry.get_deref(b"Name", document)? {
+                    Object::String(value, _) if !value.is_empty() => {}
+                    Object::Array(values) if !values.is_empty() && values.len() <= MAX_GROUPS => {
+                        self.reserve(values.len())?;
+                        for value in values {
+                            if document.dereference(value)?.1.as_str()?.is_empty() { return Err(invalid()); }
+                        }
+                    }
+                    _ => return Err(invalid()),
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+
     // ISO 32000-1 tables 102–103. Apply the category, which can differ from the
     // event. Never infer a hidden state from the current screen or locale.
     fn applications(&mut self, rules: &[Object], potentially_on: &mut BTreeSet<ObjectId>) -> Result<Vec<Object>, PdfError> {
@@ -66,7 +102,7 @@ impl Projection<'_> {
                 return Err(PdfError::Invalid("Unknown PDF usage event"));
             }
             let categories = rule.get_deref(b"Category", document)?.as_array()?;
-            if categories.is_empty() || categories.len() > 3 {
+            if categories.is_empty() || categories.len() > 6 {
                 return Err(PdfError::Invalid("Unsupported PDF usage categories"));
             }
             self.reserve(categories.len() + 4)?;
@@ -77,7 +113,8 @@ impl Projection<'_> {
                     b"View" => b"ViewState".as_slice(),
                     b"Print" => b"PrintState",
                     b"Export" => b"ExportState",
-                    _ => return Err(PdfError::Invalid("Context-dependent PDF usage category")),
+                    b"Zoom" | b"User" | b"Language" => b"",
+                    _ => return Err(PdfError::Invalid("Unsupported PDF usage category")),
                 };
                 if keys.contains(&(name, state_key)) { return Err(PdfError::Invalid("Repeated PDF usage category")); }
                 keys.push((name, state_key));
@@ -85,8 +122,16 @@ impl Projection<'_> {
             if !rule.has(b"OCGs") { continue; }
             let groups = rule.get_deref(b"OCGs", document)?.as_array()?;
             let kept = self.members(groups, &mut BTreeSet::new())?;
+            // Language matching is relative to all OCGs in this application.
+            // Removing even an OFF entry may change exact/partial matches.
+            if groups.len() != kept.len() && keys.iter().any(|(name, _)| *name == b"Language") {
+                return Err(PdfError::Invalid("Cannot change PDF language matching population"));
+            }
             for group in groups {
                 let id = group.as_reference()?;
+                if !self.visible(id)? && keys.iter().any(|(_, state)| state.is_empty()) {
+                    return Err(PdfError::Invalid("Dynamic PDF usage references a hidden layer"));
+                }
                 let layer = document.get_dictionary(id)?;
                 if !layer.has(b"Usage") { continue; }
                 let usage = layer.get_deref(b"Usage", document)?.as_dict()?;
@@ -94,6 +139,14 @@ impl Projection<'_> {
                 for &(name, state_key) in &keys {
                     if !usage.has(name) { continue; }
                     let entry = usage.get_deref(name, document)?.as_dict()?;
+                    if state_key.is_empty() {
+                        self.validate_context(name, entry)?;
+                        // Keep the usage dictionary on its original surviving group.
+                        // Test radio conflicts against the possibility of ON, without
+                        // permanently evaluating a viewer-dependent predicate.
+                        recommendation = Some(recommendation.unwrap_or(true));
+                        continue;
+                    }
                     if name == b"Print" && !entry.has(state_key) { continue; }
                     let on = match entry.get_deref(state_key, document)?.as_name()? {
                         b"ON" => true,

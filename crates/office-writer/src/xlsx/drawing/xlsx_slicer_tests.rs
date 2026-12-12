@@ -191,3 +191,45 @@ fn scalar_selection_and_timeline_keep_valid_author_configuration() {
         assert_eq!(author["fields"][1]["area"], "hidden");
     }
 }
+
+#[test]
+fn slicer_and_timeline_write_independent_frame_locks_and_visibility() {
+    let mut value = workbook();
+    for (index, visible) in [false, true].into_iter().enumerate() {
+        value["slicers"][index]["visible"] = json!(visible);
+        value["slicers"][index]["selectable"] = json!(!visible);
+        value["slicers"][index]["lockedPosition"] = json!(!visible);
+    }
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    let drawing = part(&package, "xl/drawings/drawing2.xml").unwrap();
+    let frames = drawing.descendants("graphicFrame");
+    assert_eq!(frames.len(), 2);
+    for frame in frames {
+        let identity = frame.descendants("cNvPr")[0];
+        let locks = frame.descendants("graphicFrameLocks")[0];
+        let regions = identity.attrs["name"] == "Regions";
+        assert_eq!(identity.attrs["hidden"], if regions { "1" } else { "0" });
+        assert_eq!(locks.attrs["noSelect"], if regions { "0" } else { "1" });
+        assert!(!locks.attrs.contains_key("noMove"));
+    }
+}
+
+#[test]
+fn timeline_local_frame_keeps_its_rotation_reflection_and_center() {
+    let mut value = workbook();
+    value["slicers"][1]["drawingGeometry"] = json!({"width":80,"height":40,
+        "matrix":{"a":0,"b":1,"c":1,"d":0,"e":100,"f":200}});
+    value["slicers"][1]["drawing"] = json!({"keepRatio":true});
+    let mut package = Package::new();
+    super::super::write(&value.to_string(), &mut package).unwrap();
+    let drawing = part(&package, "xl/drawings/drawing2.xml").unwrap();
+    let frame = drawing.descendants("graphicFrame").into_iter()
+        .find(|frame| !frame.descendants("timeslicer").is_empty()).unwrap();
+    let transform = frame.descendants("xfrm")[0];
+    assert_eq!(transform.attrs["rot"], "5400000");
+    assert_eq!(transform.attrs["flipV"], "1");
+    assert_eq!(transform.descendants("off")[0].attrs["x"], (80 * 9525).to_string());
+    assert_eq!(transform.descendants("off")[0].attrs["y"], (220 * 9525).to_string());
+    assert_eq!(frame.descendants("graphicFrameLocks")[0].attrs["noChangeAspect"], "1");
+}

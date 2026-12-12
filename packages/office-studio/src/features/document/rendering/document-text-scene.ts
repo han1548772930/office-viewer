@@ -11,20 +11,22 @@ interface NativeTextGroup {
  * outlines use individual glyph tiles with the same scene/clip ownership. */
 export class DocumentTextScenePainter {
   private group?: NativeTextGroup
+  private printedCluster?: { box: NonNullable<DrawCommand['printedRun']>; run: string; end: number; baseline: number; rtl: boolean }
   private readonly commands: DrawCommand[];
   private readonly options: {
-    x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner
+    x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner; printing?: boolean
   };
   constructor(commands: DrawCommand[], options: {
-    x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner
+    x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner; printing?: boolean
   }) {
     this.commands = commands; this.options = options;
     }
   flush(): void {
+    this.printedCluster = undefined
     if (!this.group) return
     const { text, x, y, font, color, direction } = this.group
     this.commands.push({ kind: 'text', text, x, y, font, color, direction, baseline: 'alphabetic', clip: this.options.clip,
-      printedRun: { text, href: this.group.href, x, y: this.group.top, width: (this.group.right - this.group.left) * this.options.scale, height: this.group.height } })
+      ...(this.options.printing ? { printedRun: { text, href: this.group.href, x, y: this.group.top, width: (this.group.right - this.group.left) * this.options.scale, height: this.group.height } } : {}) })
     this.group = undefined
   }
   append(glyph: LayoutGlyph, baseline: number, color: string): void {
@@ -61,19 +63,38 @@ export class DocumentTextScenePainter {
     // either side is not broken merely by its zero-width source character.
     if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom || glyph.latex || displayed !== '\u00ad' && documentBidiInvisible(displayed)) { this.flush(); return }
     if (glyph.shaped && !glyph.shaped.native) {
-      this.flush()
+      if (this.group) this.flush()
       if (!raster) throw new Error('DOC_GLYPH_RASTER_MISSING: 字体塑形场景缺少字形纹理宿主。')
       const start = this.commands.length
       for (const path of glyph.shaped.paths) {
         const tile = raster.get(path.outline, color, scale)
-        if (tile) this.commands.push({ kind: 'image', source: tile.canvas,
+        if (tile) this.commands.push({ kind: 'image', source: tile.canvas, ...(this.options.printing ? { printedGlyph: true } : {}),
           x: x(glyph.x + path.x + tile.bounds.x), y: y(baseline + path.y + tile.bounds.y),
           width: tile.bounds.width * scale, height: tile.bounds.height * scale, clip })
       }
       const first = this.commands[start]
-      if (first) first.printedRun = { text: displayed, href: glyph.run.href, x: x(glyph.x), y: y(glyph.y), width: glyph.width * scale, height: glyph.height * scale }
+      if (!this.options.printing) return
+      // A space can have a logical advance with no outline. Attach it only to
+      // the preceding run in this painter (one line and one clipping region).
+      const previous = this.printedCluster, rtl = glyph.direction === 'rtl'
+      const left = x(glyph.x), top = y(glyph.y), width = glyph.width * scale, height = glyph.height * scale
+      this.printedCluster = undefined
+      if (!first && displayed.trim()) return
+      if (previous && previous.run === glyph.run.id && previous.end === glyph.offset && previous.baseline === baseline
+        && previous.rtl === rtl && previous.box.href === glyph.run.href && previous.box.y === top && previous.box.height === height
+        && Math.abs(rtl ? left + width - previous.box.x : previous.box.x + previous.box.width - left) < 1e-5) {
+        previous.box.text += displayed
+        previous.box.width += width
+        if (rtl) previous.box.x = left
+        previous.end = glyph.end
+        this.printedCluster = previous
+      } else if (first) {
+        first.printedRun = { text: displayed, href: glyph.run.href, x: left, y: top, width, height }
+        this.printedCluster = { box: first.printedRun, run: glyph.run.id, end: glyph.end, baseline, rtl }
+      }
       return
     }
+    this.printedCluster = undefined
     if (glyph.tab) {
       this.flush()
       if (glyph.tab.leaderText) this.commands.push({ kind: 'text', x: x(glyph.x), y: y(baseline), text: glyph.tab.leaderText,

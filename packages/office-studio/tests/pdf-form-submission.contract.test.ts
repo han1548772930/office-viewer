@@ -202,3 +202,34 @@ test('SubmitCoordinates uses the native button key, including suppressed prefix,
   expect(sent[1]!.get('x')).toBe('0')
   expect(sent[1]!.get('y')).toBe('12')
 })
+
+
+test('GET + SubmitPDF requires a capable host and never degrades to POST or an encoded URL', async () => {
+  const source = normalizeNativePdfFormSubmission({ actions: [{ ...action, flags: 256 | 8 }],
+    fields: [field('entry', { kind: 'text', text: 'value' })] }, 1)
+  expect(displayedPdfFormActions(source, [page])[0]?.diagnostic).toBe('unsupportedFlags')
+  expect(displayedPdfFormActions(source, [page], true)[0]).toMatchObject({ method: 'GET', format: 'pdf', diagnostic: null })
+  expect(preparePdfFormSubmission(source, [page], 'submit', { supportsPdfGetBody: true, allowField: () => false }))
+    .toMatchObject({ issue: { code: 'unavailableField' } })
+  const prepared = preparePdfFormSubmission(source, [page], 'submit', { supportsPdfGetBody: true, formats: ['pdf'] })
+  if (!prepared.ok) throw new Error(prepared.issue.message)
+  expect(prepared.request).toMatchObject({ method: 'GET', format: 'pdf' })
+  let calls = 0
+  const browser = createBrowserPdfFormSubmissionService(async () => { calls++; return new Response(null) })
+  await expect(browser.submit({ ...prepared.request, pdf: new Blob(['%PDF-'], { type: 'application/pdf' }) })).rejects.toThrow()
+  expect(calls).toBe(0)
+})
+
+
+import { assertOfficePlatformService, OFFICE_PLATFORM_SERVICES } from '../src/api/office-platform-services.ts'
+
+test('registered PDF submission formats and displayed actions share the same capability boundary', () => {
+  const source = normalizeNativePdfFormSubmission({ actions: [{ ...action, flags: 256 }], fields: [] }, 1)
+  const service = { formats: ['pdf'], submit: async () => ({}), supportsPdfGetBody: true }
+  const register = (value: unknown) => assertOfficePlatformService(OFFICE_PLATFORM_SERVICES.pdfFormSubmission, value)
+  expect(() => register(service)).not.toThrow()
+  expect(() => register({ ...service, formats: ['xfdf'] })).toThrow()
+  expect(() => register({ ...service, supportsPdfGetBody: 'yes' })).toThrow()
+  expect(displayedPdfFormActions(source, [page], false, ['xfdf'])[0]?.diagnostic).toBe('unsupportedFormat')
+  expect(displayedPdfFormActions(source, [page], false, ['pdf'])[0]?.diagnostic).toBeNull()
+})

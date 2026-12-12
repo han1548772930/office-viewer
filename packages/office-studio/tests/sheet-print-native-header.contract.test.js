@@ -130,3 +130,24 @@ test('custom edits replace only the selected ordinary portions, leaving first/ev
   settings.render.isCustomHeaderFooter = false
   assert.equal(sheetPrintNativeHeader(workbook, 's', settings, true), undefined)
 })
+
+test('native header rejects coerced run tags, sparse crops and missing source data', () => {
+  for (const overrides of [{ kind: ['text'] }, { underline: null }, { underline: '2' }, { underline: true }]) {
+    const { header, native } = nativeHeaderSample()
+    Object.assign(header.sections.oddHeader[1][0], overrides)
+    assert.equal(readNativePrintHeader(header, native), undefined)
+  }
+  const { header, native } = nativeHeaderSample()
+  delete header.pictures.LH.crop[0]
+  assert.equal(readNativePrintHeader(header, native), undefined)
+})
+test('native header overflow keeps combining marks and emoji sequences on the same line', () => {
+  const { header, native, settings } = nativeHeaderSample(), ctx = context(settings)
+  const graphemes = ['e\u0301', '👩‍💻']
+  ctx.page.size.w = 101
+  header.sections.firstHeader = [[{ ...header.sections.oddHeader[1][0], text: graphemes.join('\r') }], [], []]
+  header.sections.firstFooter = [[], [], []]
+  const text = nativePrintHeaderCommands(ctx, nativePrintHeaderResources(header, native), 0, () => ({})).filter(c => c.kind === 'text')
+  assert.deepEqual(text.map(c => c.text), graphemes)
+  assert.ok(text[1].y > text[0].y)
+})

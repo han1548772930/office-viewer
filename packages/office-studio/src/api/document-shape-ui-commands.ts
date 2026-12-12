@@ -81,8 +81,9 @@ export function registerDocumentShapeUiCommands(api: OfficeStudio): Disposable {
     const mutation=planDocumentShapeUiMutation(scoped,target.selection,id,input,api.currentUserId)
     if(mutation){if(mutation.id!=='doc.command.insert-shape')edit();return execute(mutation)}
     const kind:DocumentShapeUiRequest['kind']=id===UI.insert?'picker':id===UI.objects?'objects':id===UI.text?'text':id===UI.floating?'toggle-toolbar':id===UI.smartArt?'smart-art':'format'
-    if(kind!=='picker'&&kind!=='objects') edit()
-    return current()&&requestDocumentShapeEditor(api,{...target,kind,...(id===UI.closeFormat||input.close||input.value==='close'?{close:true}:{})})
+    const close = id === UI.closeFormat || input.close === true || input.value === 'close'
+    if (kind !== 'picker' && kind !== 'objects' && !(kind === 'format' && close && !shape)) edit()
+    return current() && requestDocumentShapeEditor(api, { ...target, kind, ...(close ? { close: true } : {}) })
   }))
   return {dispose(){for(const owner of owners)owner.dispose()}}
 }

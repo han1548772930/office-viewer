@@ -64,6 +64,8 @@ export interface WasmTaskMetrics {
   /** String encoding is separate from JS↔WASM copies and Worker transfers. */
   encoding?: { utf8Conversions: number; utf8Bytes: number }
   imagePreparation?: WasmImagePreparationMetrics
+  /** Explicit intermediate Blob snapshots in a multi-stage export. */
+  intermediateBlobs?: { copies: number; bytes: number }
   totalMs?: number
 }
 export interface WasmErrorData { code: string; message: string; details?: string | null }

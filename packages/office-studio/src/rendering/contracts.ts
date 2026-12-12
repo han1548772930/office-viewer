@@ -32,6 +32,8 @@ export interface LineCommand extends DrawingCommandOwner, DashedStroke { kind: '
 export interface PolygonCommand extends DrawingCommandOwner { kind: 'polygon'; points: Array<{ x: number; y: number }>; fill: string; clip?: RenderRect }
 export interface TextCommand extends DrawingCommandOwner { kind: 'text'; x: number; y: number; text: string; font: string; color: string; direction?: 'ltr' | 'rtl'; align?: 'left' | 'center' | 'right'; baseline?: 'top' | 'middle' | 'alphabetic' | 'bottom'; maxWidth?: number; rotation?: number; clip?: RenderRect }
 export interface ImageCommand extends RenderRect, DrawingCommandOwner {
+  /** Glyph tiles are ink, not opaque image overlays. */
+  printedGlyph?: boolean
   kind: 'image'; source: CanvasImageSource; sourceVersion?: number; opacity?: number; clip?: RenderRect
   /** Fractions of the complete source bitmap; out-of-bounds portions leave empty destination space. */
   sourceRect?: RenderRect

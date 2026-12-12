@@ -202,3 +202,23 @@ test('parent selection rejects duplicate identities, self links and longer equal
   delete outer.parentId
   assert.equal(parent(source, child.id, undefined, 3).selection.focus.pageAffinity, 3)
 })
+
+test('selection and value recovery resolve duplicate IDs inside the active story only', () => {
+  const source = fixture(), header = modelUtils.createParagraph('HEAD'); header.id = 'header-p'
+  source.sectionHeaderFooters = { first: { header: 'HEAD', footer: '', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
+    differentFirstPage: false, differentOddEven: false, linkToPrevious: false,
+    storyContent: { header: { blocks: [header], runs: copy(header.runs), paragraphs: [{ startOffset: 0, endOffset: 4, style: {} }] } } } }
+  source.contentControls.unshift(...source.contentControls.map(item => ({ ...copy(item), blockId: header.id })))
+  const host = { kind: 'story', sectionId: 'first', story: 'header' }, controlId = 'z-inner'
+  assert.equal(parent(source, controlId).selection.focus.blockId, 'p')
+  assert.equal(parent(source, controlId, host, 3).selection.anchor.pageAffinity, 3)
+  for (const active of [undefined, host]) {
+    const range = interaction.documentContentControlSelectionForId(source, controlId, active)
+    assert.equal(range.anchor.blockId, active ? 'header-p' : 'p')
+    assert.deepEqual(interaction.documentContentControlSelectionAfterValueEdit({ source, controlId, host: active }, copy(source)), range)
+  }
+  source.contentControls.push(copy(source.contentControls.find(item => item.blockId === 'p' && item.id === controlId)))
+  assert.equal(interaction.documentContentControlSelectionForId(source, controlId), undefined)
+  assert.equal(interaction.documentContentControlSelectionAfterValueEdit({ source, controlId }, copy(source)), undefined)
+  assert.equal(interaction.documentContentControlSelectionForId(source, controlId, host).anchor.blockId, 'header-p')
+})

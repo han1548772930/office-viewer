@@ -20,7 +20,7 @@ import { captureSheetAxisCommandHost, type SheetAxisHostChangeOptions } from './
 interface Context {
   studio(): OfficeStudio | undefined; workbook(): ExcelWorkbookView; sheetId(): string; userId(): string; active(): boolean; finishEdit(): boolean
   ranges(): CellRange[]; locale(): string; user(): SheetWatermarkUser; canCopy(sheetId: string, range: CellRange): boolean
-  captureScreenshot(range: CellRange, includeHeaders: boolean): string | false
+  captureScreenshot(range: CellRange, includeHeaders: boolean, presentationType?: SheetPrintScreenshotOptions['presentationType']): string | false
   prepareScreenshot?(range: CellRange): Promise<void>
   applyView(next: ExcelWorkbookView): void; changed(options?: SheetAxisHostChangeOptions): void; focus(): void; notify(message: string): void
 }
@@ -244,7 +244,7 @@ export function useSheetPrint(context: Context) {
       if (options.sheetId !== state.host.sheetId) return false
       const range = options.range ?? context.ranges()[0]
       if (!range || !context.canCopy(options.sheetId, range)) throw new Error('没有复制截图区域的权限。')
-      const source = context.captureScreenshot(range, options.includeHeaders === true)
+      const source = context.captureScreenshot(range, options.includeHeaders === true, options.presentationType)
       assertCurrent(state); return source
     } catch (reason) { report(reason); return false }
   }

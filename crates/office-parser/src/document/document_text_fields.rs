@@ -92,7 +92,13 @@ pub(crate) fn read_identities(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result
 }
 
 impl Reader {
-    fn begin(&mut self, at: Position, node: &Element, simple: Option<&str>) {
+    fn begin(&mut self, at: Position, node: &Element, simple: Option<&str>) -> Result<(), String> {
+        let dirty = match node.attribute("dirty") {
+            None => None,
+            Some("1" | "true" | "on") => Some(true),
+            Some("0" | "false" | "off") => Some(false),
+            Some(_) => return Err("Invalid native field dirty attribute.".into()),
+        };
         self.next_id += 1;
         for ancestor in &mut self.pending { ancestor.nested = true; }
         let id = self.tagged_identity.take().filter(|(offset, _)| *offset == at.offset).map(|(_, id)| id)
@@ -100,10 +106,11 @@ impl Reader {
         self.pending.push(Pending { id, begin_sequence: self.next_id, instruction: simple.unwrap_or_default().to_owned(), code: Vec::new(),
             begin: at, result: simple.map(|_| at),
             locked: node.attribute("fldLock").is_some_and(on_off),
-            dirty: node.attribute("dirty").map(on_off),
+            dirty,
             nested: false,
             in_instruction: self.pending.iter().any(|field| field.result.is_none()), language: None,
             parent_id: self.pending.last().map(|field| field.id.clone()), namespaces: BTreeMap::new(), has_instruction_text: false });
+        Ok(())
     }
 
     fn code(&mut self, xml: &str, properties: &str, except_last: bool, at: Position, run: bool) {
@@ -164,7 +171,7 @@ impl Reader {
                     self.capture_paused -= 1;
                     return Ok(());
                 }
-                self.begin(at, node, Some(instruction));
+                self.begin(at, node, Some(instruction))?;
                 for child in &node.children { self.visit(child, xml, paragraph, projection, &scope, paragraph_style, properties)?; }
                 self.end(Position { paragraph, offset: projection.offset, note_reference_count: projection.note_reference_count })?;
                 return Ok(());
@@ -173,7 +180,7 @@ impl Reader {
                 match node.attribute("fldCharType") {
                     Some("begin") => {
                         self.code(&xml[node.start..node.end], properties, false, at, true);
-                        self.begin(at, node, None);
+                        self.begin(at, node, None)?;
                     }
                     Some("separate") => {
                         self.code(&xml[node.start..node.end], properties, true, at, true);
@@ -586,6 +593,28 @@ mod tests {
             let bytes = writer.finish().unwrap().into_inner();
             let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
             assert_eq!(read_identities(&mut archive).is_ok(), valid);
+        }
+    }
+}
+
+#[cfg(test)]
+mod field_cache_flag_tests {
+    use super::*;
+
+    #[test]
+    fn malformed_dirty_flags_do_not_mutate_the_parent_or_consume_an_id() {
+        let at = Position { paragraph: 0, offset: 0, note_reference_count: 0 };
+        let mut reader = Reader::default();
+        let parent = parse_xml("<fldChar dirty=\"off\"/>").unwrap();
+        reader.begin(at, &parent, None).unwrap();
+        for tag in ["fldSimple", "fldChar"] {
+            let xml = format!(r#"<{tag} dirty="invalid"/>"#);
+            let invalid = parse_xml(&xml).unwrap();
+            assert!(reader.begin(at, &invalid, (tag == "fldSimple").then_some("PAGE")).is_err());
+            assert_eq!(reader.next_id, 1);
+            assert_eq!(reader.pending.len(), 1);
+            assert!(!reader.pending[0].nested);
+            assert_eq!(reader.pending[0].dirty, Some(false));
         }
     }
 }

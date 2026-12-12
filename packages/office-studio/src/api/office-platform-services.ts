@@ -38,7 +38,9 @@ export function assertOfficePlatformService(key: OfficeServiceKey, value: unknow
   if (key === OFFICE_PLATFORM_SERVICES.pdfFormSubmission) {
     const service = value as PdfFormSubmissionService | undefined
     if (!service || typeof service.submit !== 'function' || !Array.isArray(service.formats)
-      || service.formats.some(format => !['urlEncoded', 'xfdf', 'fdf'].includes(format))) {
+      || service.supportsPdfGetBody !== undefined && typeof service.supportsPdfGetBody !== 'boolean'
+      || service.supportsPdfGetBody === true && !service.formats.includes('pdf')
+      || Array.from(service.formats).some(format => !['urlEncoded', 'xfdf', 'fdf', 'pdf'].includes(format))) {
       throw new TypeError('Invalid PDF form submission service.')
     }
   }

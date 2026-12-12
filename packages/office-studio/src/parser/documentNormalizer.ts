@@ -426,9 +426,10 @@ function readStory(section: DocumentSectionHeaderFooter, story: DocumentPageFiel
     const textStyle = detail.textStyle && typeof detail.textStyle === 'object'
       ? documentStoryTextStyle(normalizeRun({ text: '', style: detail.textStyle }, story+'-field'), documentStoryDefaultStyle(model).text) : undefined
     const cachedRuns = detail.cachedRuns === undefined ? undefined : normalizeStoryFieldCachedRuns(detail.cachedRuns, story+'-field-'+fieldIndex+'-cache', model)
-    for (const key of ['locked', 'containsNestedFields'] as const) if (detail[key] !== undefined && typeof detail[key] !== 'boolean') throw new TypeError(`页眉页脚字段 ${key} 必须为布尔值。`)
+    for (const key of ['locked', 'dirty', 'containsNestedFields'] as const) if (detail[key] !== undefined && typeof detail[key] !== 'boolean') throw new TypeError(`页眉页脚字段 ${key} 必须为布尔值。`)
     const normalizedField: DocumentPageField = positioned ? { story, field, offset: finite(detail.offset), instruction: text(detail.instruction), cachedResult: text(detail.cachedResult),
       ...(textStyle ? { textStyle } : {}),
+      ...(typeof detail.dirty === 'boolean' ? { dirty: detail.dirty } : {}),
       ...(typeof detail.locked === 'boolean' ? { locked: detail.locked } : {}), ...(typeof detail.containsNestedFields === 'boolean' ? { containsNestedFields: detail.containsNestedFields } : {}),
       ...(detail.sourceFormat !== undefined || cachedRuns !== undefined ? { metadata: { source: detail,
         ...(textStyle ? { officeStoryStyleBaseline: { ...textStyle } } : {}), ...(cachedRuns ? { officeStoryFieldCache: { version: 1, runs: cachedRuns } } : {}) } } : {}) } : { story, field }

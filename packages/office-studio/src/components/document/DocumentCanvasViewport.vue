@@ -474,7 +474,7 @@ function drawingHit(point: { x: number; y: number } | undefined, behind: boolean
   if (shapeHandle && selectedShape) return { object: {...selectedShape,ref:{kind:'shape' as const,id:selectedShape.shape.id},placement:selectedShape.shape.placement,groupId:selectedShape.drawingGroupId}, handle:shapeHandle }
   const handle = selected && drawingsEditable() ? documentShapeCanvasControlAt(drawingControls.value.get(drawingRefKey(selected.ref))?.controls??[],point.x,point.y,viewport.value.zoom,pointerType)?.kind : undefined
   const shape = documentShapeAtPoint(shapeRaster.sources.value, point.x, point.y, props.host, behind, content)
-  const objects = (content ? contentDrawingObjects.value : drawingObjects.value).filter(object => object.ref.kind !== 'shape' || object.ref.id === shape?.shape.id)
+  const objects = (content ? contentDrawingObjects.value : drawingObjects.value).filter(object => object.ref.kind !== 'shape' || !!shape && object.ref.id === shape.shape.id && object.key === shape.key)
   const object = handle ? selected : documentDrawingAtPoint(objects, point.x, point.y, behind)
   if (object) return { object, handle }
 }
@@ -516,7 +516,13 @@ const canvasShape = computed(() => {
   const preferred = drawingAffinity.value.get('shape:' + props.selectedShapeId)
   return shapes.find(shape => shape.key === preferred?.key) ?? shapes.find(shape => shape.page === preferred?.page) ?? shapes[0]
 })
-function shapeTarget(shapeId = props.selectedShapeId) { return shapeId ? captureDocumentShapeCanvasTarget(props.model,shapeId,props.selection,props.host,props.captureInputSession?.(props.model)) : undefined }
+function shapeTarget(shapeId = props.selectedShapeId) {
+  if (!shapeId) return undefined
+  const target = captureDocumentShapeCanvasTarget(props.model, shapeId, props.selection, props.host, props.captureInputSession?.(props.model))
+  const instance = drawingAffinity.value.get('shape:' + shapeId)
+  if (instance) target.instance = { page: instance.page, key: instance.key }
+  return target
+}
 function shapeOperation(mode:'format'|'text',ui?:DocumentDrawingUiTarget){if(ui&&!drawingUiCurrent(ui))return;const target=shapeTarget();if(target&&shapeTargetCurrent(target)&&shapeEditable())emit('shape-operation',{target,mode})}
 function shapeCommand(command:DocumentShapeCommand,ui?:DocumentDrawingUiTarget){if(ui&&!drawingUiCurrent(ui))return;const target=shapeTarget();if(target&&shapeTargetCurrent(target)&&shapeEditable())emit('shape-command',{target,command})}
 function shapeTargetCurrent(target: DocumentShapeCanvasTarget) { return documentShapeCanvasTargetCurrent(target,{source:props.model,model:editingModel.value,host:props.host,
@@ -1282,7 +1288,7 @@ const chartContentHover = useDocumentChartHover({ model: () => props.model, owne
   host: () => props.host, layout: () => layout.value, viewport: () => viewport.value, root: () => scrollRef.value,
   objects: point => {
     const shape = documentShapeAtPoint(shapeRaster.sources.value, point.x, point.y, props.host, true, true)
-    return contentDrawingObjects.value.filter(object => object.ref.kind !== 'shape' || object.ref.id === shape?.shape.id)
+    return contentDrawingObjects.value.filter(object => object.ref.kind !== 'shape' || !!shape && object.ref.id === shape.shape.id && object.key === shape.key)
   }, sources: () => chartRender.sources.value, contentAt: chartRender.contentAt,
   blocked: () => !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value || !!props.freehandTool
     || !!drawingGesture.value || !!shapeGesture.value || !!imageGesture.value || selectionPointerId.value !== undefined })
@@ -2643,7 +2649,7 @@ function doubleClick(event: MouseEvent) {
     return
   }
   const shapePoint=coordinatesFromEvent(event),shapeHit=shapePoint&&documentShapeAtPoint(shapeRaster.sources.value,shapePoint.x,shapePoint.y,props.host,event.altKey)
-  if(shapeHit&&shapeEditable(shapeHit.shape.id)){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'text'});return}
+  if(shapeHit&&shapeEditable(shapeHit.shape.id)){event.preventDefault();rememberDrawingInstance({ kind: 'shape', id: shapeHit.shape.id }, shapeHit);const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'text'});return}
   if (!active || disposed) return
   const coordinates = coordinatesFromEvent(event), location = storyAt(coordinates)
   if (composing.value || storyComposing.value) {

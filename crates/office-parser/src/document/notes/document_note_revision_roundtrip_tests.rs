@@ -1018,3 +1018,27 @@ fn a_deleted_symbol_on_a_surviving_note_paragraph_reopens_before_its_retained_ti
         "rejection restores the old symbol before its retained tied neighbor"
     );
 }
+
+#[test]
+fn reopened_settings_keep_native_selector_attributes_after_a_numbering_edit() {
+    let mut model = fixture();
+    for kind in ["footnote", "endnote"] {
+        let xml = format!(r#"<w:{kind}Pr xmlns:w="{WORD}" xmlns:ext="urn:note-selector"><w:{kind} w:id="-1" ext:owner="{kind}-divider"/><w:{kind} w:id="0" ext:owner="{kind}-continuation"/></w:{kind}Pr>"#);
+        model["noteSettings"][kind] = json!({"startNumber": 4, "metadata": {"officeNoteProperties": {
+            "version": 1, "kind": kind, "xml": xml, "baseline": {}
+        }}});
+    }
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).expect("edit numbering");
+    let settings = part(&bytes, "word/settings.xml");
+    let dto = crate::parser::parse_document_bytes(&bytes, "selectors.docx").expect("reopen notes");
+    let data = serde_json::to_value(dto).expect("native payload");
+    for kind in ["footnote", "endnote"] {
+        let reopened = &data["payload"]["data"]["noteSettings"][kind];
+        assert_eq!(reopened["startNumber"], 4);
+        let source = reopened["metadata"]["officeNoteProperties"]["xml"].as_str().expect("source properties");
+        for suffix in ["divider", "continuation"] {
+            let owner = format!("{kind}-{suffix}");
+            assert!(settings.contains(&owner) && source.contains(&owner));
+        }
+    }
+}

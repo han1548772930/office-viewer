@@ -139,3 +139,15 @@ test('invalid or mixed geometry patches reject atomically, and repeated presenta
   assert.throws(() => updateSlicerPresentation(slicer, { layout: { left: 200, top: 200, width: 100, height: 100 }, lockedPosition: false }, workbook), /锁定/)
   assert.deepEqual(workbook, before)
 })
+
+test('keepRatio alone captures a legacy control placement without losing its affine frame', () => {
+  const workbook = slicerDrawingWorkbook(), slicer = workbook.slicers[0]
+  delete slicer.drawing
+  const before = structuredClone(slicer)
+  assert.throws(() => updateSlicerPresentation(slicer, { keepRatio: true }), /workbook/)
+  assert.deepEqual(slicer, before)
+  updateSlicerPresentation(slicer, { keepRatio: true }, workbook)
+  assert.equal(slicer.drawing.keepRatio, true)
+  assert.deepEqual(slicer.drawingGeometry, before.drawingGeometry)
+  assert.deepEqual(slicer.layout, before.layout)
+})

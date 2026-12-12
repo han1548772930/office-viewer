@@ -14,7 +14,7 @@ import { sameDocumentInputLocation, type DocumentInputSession } from '../../feat
 import { documentShapePermissionTargets } from '../../features/document/shapes/document-shape-permissions'
 import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { assertDocumentTextSelectionEditable } from '../../features/document/services/document-text-formatting'
-import { captureDocumentShapeCanvasTarget, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, type DocumentShapeCanvasTarget } from '../../features/document/controllers/document-shape-canvas'
+import { documentShapeProjectionForInstance, type DocumentShapeInstancePreference, captureDocumentShapeCanvasTarget, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, type DocumentShapeCanvasTarget } from '../../features/document/controllers/document-shape-canvas'
 import { documentLayoutShapes } from '../../features/document/layout/document-shape-layout'
 import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
 import { DOCUMENT_SHAPE_UI_COMMANDS as UI, type DocumentShapeUiRequest } from '../../api/document-shape-editors'
@@ -39,20 +39,28 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   let disposed=false,applying=false,actor='',controller:AbortController|undefined,closing:DocumentShapeCanvasTarget|undefined
   let panelFocus: (() => void) | undefined, closingPanelFocus: (() => void) | undefined
   const smartArtComputer=new SheetSmartArtComputeService(() => environment.api()?.createAuxiliaryWorker('smartArt') ?? new Worker(new URL('../../features/sheet-shapes/sheet-smart-art.worker.ts', import.meta.url), { type: 'module' }))
+  const instance = shallowRef<DocumentShapeInstancePreference>()
   const selected=computed(()=>environment.source().shapes?.find(shape=>shape.id===selectedId.value)),
     userId=computed(()=>environment.permission().userId),
     viewable=computed(()=> (environment.source().shapes??[]).filter(shape=>resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'view',documentShapePermissionTargets(environment.source(),shape.id)).allowed)),
-    projection=computed(()=>selected.value&&environment.layout()?documentLayoutShapes(environment.layout()!).find(item=>item.shape.id===selectedId.value):undefined),
+    projection=computed(()=>{
+      const layout = environment.layout(), shape = selected.value
+      if (!shape || !layout) return undefined
+      const page = environment.selection().focus.pageAffinity
+      return documentShapeProjectionForInstance(documentLayoutShapes(layout), shape.id, environment.host(),
+        instance.value ?? (page === undefined ? undefined : { page }))
+    }),
     graphics=computed<ShapeRenderInput|undefined>(()=>{if(!selected.value)return undefined;const {placement:_placement,...core}=selected.value;return {...core,geometry:projection.value?.geometry??core.geometry}})
   function capture(shapeId=selectedId.value):DocumentShapeCanvasTarget|undefined{return shapeId?captureDocumentShapeCanvasTarget(environment.source(),shapeId,environment.selection(),environment.host(),environment.session()):undefined}
   function current(value=target.value):boolean{return !!value&&!disposed&&actor===environment.permission().userId&&documentShapeCanvasTargetCurrent(value,{source:environment.source(),model:environment.model(),selection:environment.selection(),host:environment.host(),
     session:environment.session(),requireSession:!!environment.api(),disabled:environment.inactive()})}
   function editable(id=selectedId.value):boolean{if(environment.inactive()||!id)return false;try{assertDocumentShapeEditable(environment.model(),id,environment.permission());return true}catch{return false}}
   const canInsert=computed(()=>{if(environment.inactive())return false;try{assertDocumentTextSelectionEditable(environment.model(),environment.selection());return resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'edit',permissionTargetsForSelection(environment.model(),environment.selection())).allowed}catch{return false}})
-  function select(shapeId?:string):boolean{
-    if(!shapeId){selectedId.value=undefined;return true}
+  function select(shapeId?:string, preferred?:DocumentShapeInstancePreference):boolean{
+    if(!shapeId){instance.value=undefined;selectedId.value=undefined;return true}
     const shape=viewable.value.find(shape=>shape.id===shapeId);if(!shape)return false
     if(!sameDocumentBlockHost(shape.placement.host,environment.host())&&!environment.navigate(shape))return false
+    if (preferred || selectedId.value !== shapeId) instance.value = preferred && { ...preferred }
     selectedId.value=shapeId;target.value=capture(shapeId);actor=environment.permission().userId;error.value='';return true
   }
   // ONLYOFFICE web-apps f79972a4, Toolbar.onInsertShapeHide completes editing
@@ -72,6 +80,24 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     }
   }
   function close(){controller?.abort();busy.value=false;closing=target.value;closingPanelFocus=target.value?undefined:panelFocus;panelFocus=undefined;formatOpen.value=objectsOpen.value=pickerOpen.value=textOpen.value=smartArtOpen.value=false}
+  function closeObjects(): boolean {
+    if (!objectsOpen.value) return true
+    objectsOpen.value = false
+    // Closing this drawer must not cancel another editor or a later input session.
+    if (formatOpen.value || textOpen.value || pickerOpen.value || smartArtOpen.value) return true
+    closing = target.value
+    closingPanelFocus = closing ? undefined : panelFocus
+    panelFocus = undefined
+    target.value = undefined
+    selectedId.value = undefined
+    return true
+  }
+  function closeFormat(): boolean {
+    if (!formatOpen.value) return true
+    formatOpen.value = false
+    if (!objectsOpen.value && !pickerOpen.value && !textOpen.value && !smartArtOpen.value) close()
+    return true
+  }
   function closed(){
     const value=closing,restore=closingPanelFocus;closing=undefined;closingPanelFocus=undefined
     void nextTick(()=>{
@@ -135,17 +161,20 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   function convert(){const smart=selected.value?.shapeData?.smartArt;if(!smart||!selected.value)return false;const ids=smart.presentationOrder.map(()=>documentId('shape'));return commit({id:'doc.command.convert-smart-art',shapeId:selected.value.id,shapeIds:ids})}
   function dispatch(id:string,params?:unknown):boolean{
     try{assertDocumentShapeRequestData(params??{});const input=params&&typeof params==='object'&&!Array.isArray(params)?{...params}:{}
+      if ('unitId' in input && input.unitId !== undefined && input.unitId !== environment.source().id) return false
+      const closingPanel = 'value' in input && input.value === 'close' || 'close' in input && input.close === true
+      if (id === UI.objects && closingPanel) return closeObjects()
+      if (id === UI.closeFormat || id === UI.format && closingPanel) return closeFormat()
       const shapeId='shapeId'in input&&typeof input.shapeId==='string'?input.shapeId:selectedId.value
       if(shapeId&&!select(shapeId))return false
       if(isDocumentShapeCommand({id})){const command={...input,id} as DocumentCommand;return commit(command,id!=='doc.command.insert-shape')}
       const mutation=planDocumentShapeUiMutation(environment.model(),environment.selection(),id,{...input,...(shapeId?{shapeId}:{})},environment.permission().userId)
-      if(mutation){const changed=commit(mutation,mutation.id!=='doc.command.insert-shape');if(changed&&mutation.id==='doc.command.insert-shape'){selectedId.value=mutation.shapeId;target.value=capture();pickerOpen.value=false}return changed}
+      if(mutation){const changed=commit(mutation,mutation.id!=='doc.command.insert-shape');if(changed&&mutation.id==='doc.command.insert-shape'){instance.value=undefined;selectedId.value=mutation.shapeId;target.value=capture();pickerOpen.value=false}return changed}
       if(id===UI.format)return show('format',shapeId)
       if(id===UI.text)return show('text',shapeId)
       if(id===UI.objects)return show('objects')
       if(id===UI.insert)return show('picker')
       if(id===UI.smartArt)return show('smart-art',shapeId)
-      if(id===UI.closeFormat){close();return true}
       if(id===UI.floating){toolbarVisible.value=!toolbarVisible.value;return true}
       return false
     }catch(reason){error.value=reason instanceof Error?reason.message:String(reason);return false}
@@ -153,7 +182,11 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   function accept(request:DocumentShapeUiRequest):boolean{
     const api=environment.api();if(!api||request.source!==environment.source()||request.unitId!==api.id||request.revision!==api.getModelRevision()||request.historyGeneration!==api.getHistoryGeneration()
       ||!sameDocumentBlockHost(request.host,environment.host())||JSON.stringify(request.selection)!==JSON.stringify(environment.selection()))return false
-    if(request.close){close();return true}
+    if (request.close) {
+      if (request.kind === 'objects') return closeObjects()
+      if (request.kind === 'format') return closeFormat()
+      close(); return true
+    }
     if(request.kind==='toggle-toolbar'){toolbarVisible.value=!toolbarVisible.value;return true}
     return show(request.kind==='smart-art'?'smart-art':request.kind,request.shapeId)
   }
@@ -162,7 +195,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     if(selectedId.value&&!environment.source().shapes?.some(shape=>shape.id===selectedId.value))selectedId.value=undefined
     if((formatOpen.value||textOpen.value||smartArtOpen.value)&&!current()){controller?.abort();busy.value=false;error.value='形状或输入位置已变化，请重新打开。'}
   })
-  watch(()=>[environment.source().id,environment.host()],(value,previous)=>{if(value[0]!==previous[0]||!sameDocumentBlockHost(value[1] as DocumentAuxiliaryBlockHost|undefined,previous[1] as DocumentAuxiliaryBlockHost|undefined)){close();selectedId.value=undefined}})
-  onDeactivated(()=>{close();selectedId.value=undefined});onUnmounted(()=>{disposed=true;close();smartArtComputer.dispose()})
-  return {selectedId,selected,userId,viewable,graphics,formatOpen,objectsOpen,pickerOpen,textOpen,smartArtOpen,toolbarVisible,error,textValue,busy,current,editable,canInsert,select,show,close,closed,commit,patch,placement,textPatch,textConfirm,rotate,picture,smartArt,convert,dispatch,accept}
+  watch(()=>[environment.source().id,environment.host()],(value,previous)=>{if(value[0]!==previous[0]||!sameDocumentBlockHost(value[1] as DocumentAuxiliaryBlockHost|undefined,previous[1] as DocumentAuxiliaryBlockHost|undefined)){close();select()}})
+  onDeactivated(()=>{close();select()});onUnmounted(()=>{disposed=true;close();smartArtComputer.dispose()})
+  return {selectedId,selected,userId,viewable,graphics,formatOpen,objectsOpen,pickerOpen,textOpen,smartArtOpen,toolbarVisible,error,textValue,busy,current,editable,canInsert,select,show,close,closeObjects,closeFormat,closed,commit,patch,placement,textPatch,textConfirm,rotate,picture,smartArt,convert,dispatch,accept}
 }

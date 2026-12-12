@@ -69,12 +69,23 @@ export function createStudioAuxiliaryWorker(studio: OfficeStudio, request: Offic
   const registry = officePluginsFor(studio.authority), key = OFFICE_PLATFORM_SERVICES.auxiliaryWorker
   const serviceOwner = registry.serviceOwner(key), factory = registry.findService(key)
   let released = false, stopping = false, subscription: Disposable | undefined
-  const worker = factory ? factory({ ...request, url: new URL(request.url.href), options: { ...request.options } })
-    : new Worker(request.url, request.options)
-  if (!worker || typeof worker !== 'object' || ownedWorkers.has(worker)) throw new WasmProtocolError('WORKER_OWNER_REUSED', '功能 Worker 工厂必须返回独立且未使用的 Worker。')
-  ownedWorkers.add(worker)
-  const authority = studio.authority
+  const authority = studio.authority, unitId = request.unitId
   const owners = instances.get(authority) ?? new Set<Owner>()
+  // A host-provided factory may synchronously close or replace its unit.
+  // Reserve ownership before calling it, including pre-open snapshot jobs.
+  let cancelled = false
+  const creating: Owner = { studio, unitId, stop: () => { cancelled = true } }
+  owners.add(creating); instances.set(authority, owners)
+  let worker: Worker
+  try {
+    worker = factory ? factory({ ...request, url: new URL(request.url.href), options: { ...request.options } })
+      : new Worker(request.url, request.options)
+    if (!worker || typeof worker !== 'object' || ownedWorkers.has(worker)) throw new WasmProtocolError('WORKER_OWNER_REUSED', '功能 Worker 工厂必须返回独立且未使用的 Worker。')
+    ownedWorkers.add(worker)
+  } finally {
+    owners.delete(creating)
+    if (!owners.size && instances.get(authority) === owners) instances.delete(authority)
+  }
   const release = () => {
     if (released) return
     released = true; subscription?.dispose(); owners.delete(owner)
@@ -82,7 +93,7 @@ export function createStudioAuxiliaryWorker(studio: OfficeStudio, request: Offic
     try { if (typeof worker.terminate === 'function') worker.terminate() }
     catch (error) { studio.reportObserverError('LifeCycleChanged', error) }
   }
-  const owner: Owner = { studio, unitId: request.unitId, stop(message) {
+  const owner: Owner = { studio, unitId, stop(message) {
     if (released || stopping) return
     stopping = true
     try {
@@ -93,15 +104,17 @@ export function createStudioAuxiliaryWorker(studio: OfficeStudio, request: Offic
     finally { release() }
   } }
   const check = () => {
-    if (released || stopping || studio.isDisposed || registry.serviceOwner(key) !== serviceOwner) {
+    if (cancelled || released || stopping || studio.isDisposed || registry.serviceOwner(key) !== serviceOwner) {
       owner.stop('功能 Worker 的工作台或服务所有者已改变。')
       throw new WasmProtocolError('WORKER_SERVICE_CHANGED', '功能 Worker 的工作台或服务所有者已改变。')
     }
   }
   try {
+    owners.add(owner); instances.set(authority, owners)
+    check()
     if (['postMessage', 'terminate', 'addEventListener', 'removeEventListener', 'dispatchEvent'].some(method => typeof Reflect.get(worker, method) !== 'function'))
       throw new WasmProtocolError('WORKER_API_MISSING', '功能 Worker 缺少消息或生命周期接口。')
-    owners.add(owner); instances.set(authority, owners)
+    check()
     subscription = registry.onServiceChanged(key, () => {
       if (registry.serviceOwner(key) !== serviceOwner) owner.stop('功能 Worker 服务已替换或卸载。')
     })

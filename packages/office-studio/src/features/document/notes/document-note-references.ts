@@ -115,8 +115,8 @@ export function documentNoteReferenceLocation(model: DocumentModel, kind: Docume
 
 /** Public order follows main-body references; detached data cannot mutate the document. */
 export function getDocumentNotesInReferenceOrder(model: DocumentModel, kind: DocumentNoteKind): DocumentNote[] {
-  const order = paragraphs([{ blocks: model.blocks }]).map(entry => entry.block.id)
+  const order = new Map(paragraphs([{ blocks: model.blocks }]).map((entry, index) => [entry.block.id, index]))
   return documentNoteReferenceRecords(model).filter(reference => reference.kind === kind && !reference.host)
-    .sort((left, right) => order.indexOf(left.block.id) - order.indexOf(right.block.id) || left.offset - right.offset)
+    .sort((left, right) => order.get(left.block.id)! - order.get(right.block.id)! || left.offset - right.offset || left.runIndex - right.runIndex)
     .map(reference => cloneModel(reference.note))
 }

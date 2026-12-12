@@ -201,3 +201,14 @@ test('print semantics only includes complete printed fragments after pane projec
   assert.deepEqual(output.plan[1].links[0].bounds, [0.25, 0.7, 0.45, 0.8])
   assert.throws(() => normalizeOfficePdfOptions({ searchableText: 'yes' }, 'document'))
 })
+
+
+test('later clipped overlays suppress both searchable data and links, even across retained layers', () => {
+  const run = (text, x) => ({ kind: 'text', printedRun: { x, y: 5, width: 20, height: 10, text, href: 'https://example.org/' + text } })
+  const mask = { kind: 'rect', fill: '#fff', x: 0, y: 0, width: 100, height: 20, clip: { x: 20, y: 2, width: 20, height: 15 } }
+  const output = new PdfPrintSemantics()
+  output.collect({ retainedBackground: { commands: [run('hidden', 5), run('visible', 40)] }, commands: [mask, run('above', 15)] },
+    100, 100, { searchableText: true, hyperlinks: true })
+  assert.deepEqual(output.pages[0].spans.map(value => value.text), ['visible', 'above'])
+  assert.deepEqual(output.plan[0].links.map(link => link.target.url), ['https://example.org/visible', 'https://example.org/above'])
+})

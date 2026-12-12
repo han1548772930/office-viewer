@@ -122,3 +122,15 @@ test('invalid transports preserve the interface error and factory reentry cannot
   assert.throws(() => studio.createAuxiliaryWorker('pdfWriter'), error => error.code === 'WORKER_SERVICE_CHANGED')
   assert.equal(raw.terminated, 1); registration.dispose()
 })
+
+
+test('a unit closed synchronously by a Worker factory cannot publish a late transport', t => {
+  const raw = new ControlledWorker()
+  const studio = runtime(t, ({ unitId }) => { studio.disposeUnit(unitId); return raw })
+  const unitId = studio.activeWorkbookId
+  assert.throws(() => studio.createAuxiliaryWorker('pdfWriter', unitId), error => error.code === 'WORKER_SERVICE_CHANGED')
+  assert.equal(raw.terminated, 1)
+  assert.deepEqual(raw.packets, [])
+  studio.dispose()
+  assert.equal(raw.terminated, 1)
+})

@@ -26,7 +26,8 @@ function fieldAt(text: string, index: number) {
   if (field && index < start + field.value.length) return { start, end: start + field.value.length }
 }
 /** TextArea uses UTF-16 offsets. Only expand boundaries inside a field or a surrogate pair. */
-function replace(text: string, start: number, end: number, value: string): Edit {
+export function printHeaderSelection(text: string, start: number, end: number) {
+  if (!validSelection(text, start, end)) return
   const inside = (offset: number) => offset > 0 && (text.codePointAt(offset - 1) ?? 0) > 0xffff
   if (start === end) {
     end = fieldAt(text, end - 1)?.end ?? (inside(end) ? end + 1 : end)
@@ -35,6 +36,10 @@ function replace(text: string, start: number, end: number, value: string): Edit 
     start = fieldAt(text, start)?.start ?? (inside(start) ? start - 1 : start)
     end = fieldAt(text, end - 1)?.end ?? (inside(end) ? end + 1 : end)
   }
+  return { start, end }
+}
+function replace(text: string, from: number, to: number, value: string): Edit {
+  const { start, end } = printHeaderSelection(text, from, to)!
   return { text: text.slice(0, start) + value + text.slice(end), caret: start + value.length }
 }
 export function insertPrintHeaderSymbol(text: string, offset: number, value: unknown, end = offset): Edit | undefined {

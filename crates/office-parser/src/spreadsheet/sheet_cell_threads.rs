@@ -311,6 +311,32 @@ mod tests {
     use crate::parse_office_bytes;
 
     #[test]
+    fn unbraced_discussion_ids_share_one_canonical_directory_and_carrier() {
+        let author = json!({"id":"abcdefab-1234-4000-8000-000000000001","displayName":"Li"});
+        let root = "abcdefab-1234-4000-8000-000000000002";
+        let record = json!({"row":0,"col":0,"root":{"id":root,"author":author,"text":"@Li",
+            "mentions":[{"id":"abcdefab-1234-4000-8000-000000000003","person":author,"start":0,"length":3}]},
+            "replies":[{"id":"abcdefab-1234-4000-8000-000000000004","text":"ok","author":author}]});
+        let book = json!({"kind":"workbook","sheets":[{"id":"data","name":"Data","cells":{},"cellThreads":[record]}]});
+        let (bytes, _) = office_writer::export_xlsx_bytes(&book.to_string()).unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        for name in ["xl/persons/person.xml", "xl/threadedComments/threadedComment1.xml", "xl/comments1.xml"] {
+            let mut xml = String::new();
+            zip.by_name(name).unwrap().read_to_string(&mut xml).unwrap();
+            assert!(!xml.contains("abcdefab-"));
+            assert!(xml.contains("{ABCDEFAB-1234-4000-8000-"));
+            if name.contains("threadedComment") {
+                assert!(xml.contains(r#"parentId="{ABCDEFAB-1234-4000-8000-000000000002}""#));
+                assert!(xml.contains(r#"mentionId="{ABCDEFAB-1234-4000-8000-000000000003}""#));
+            }
+        }
+        let opened = serde_json::to_value(parse_office_bytes(&bytes, "ids.xlsx").unwrap()).unwrap();
+        let thread = &opened["payload"]["data"]["sheets"][0]["cellThreads"][0];
+        assert_eq!(thread["root"]["id"], "{ABCDEFAB-1234-4000-8000-000000000002}");
+        assert_eq!(thread["replies"][0]["author"], thread["root"]["mentions"][0]["person"]);
+    }
+
+    #[test]
     fn spreadsheetml_note_and_modern_thread_reopen_together_through_xlsx() {
         let source = r#"<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Data"><Table><Row><Cell><Data ss:Type="String">unchanged</Data><Comment ss:Author="Legacy"><Data>Legacy text</Data></Comment></Cell></Row></Table></Worksheet></Workbook>"#;
         let old = serde_json::to_value(

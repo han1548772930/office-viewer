@@ -223,7 +223,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
           if (!visibleTextLine(line)) continue
           appendTabBars(line, rect(page))
           const textCommands: DrawCommand[] = [], decorationCommands: DrawCommand[] = [],
-            painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip: rect(page), raster: options.glyphRaster })
+            painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip: rect(page), raster: options.glyphRaster, printing: options.printing })
           for (const glyph of line.glyphs) {
             const color = documentTextColor(glyph.run.color)
             const baseline = line.baseline + (glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0)
@@ -404,7 +404,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
     appendTabBars(line, clip)
     const textCommands: DrawCommand[] = [], decorationCommands: DrawCommand[] = [],
-      painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip, raster: options.glyphRaster })
+      painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing })
     for (const glyph of line.glyphs) {
       const textColor = documentTextColor(glyph.run.color)
       const hyperlink = glyph.run.metadata?.link as { textStyleMode?: string; textColorMode?: string } | undefined

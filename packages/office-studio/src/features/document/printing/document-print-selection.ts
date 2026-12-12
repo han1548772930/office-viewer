@@ -11,6 +11,7 @@ import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model
 import { documentStoryDisplayToInputOffset, projectDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { documentModelForBlockHost, resolveDocumentBlockHost } from '../services/document-block-host'
+import { documentDrawingInstanceKey } from '../layout/document-drawing-group-layout'
 import type { DocumentShapeLayoutGroup } from '../layout/document-shape-layout'
 import { DocumentPrintError } from './document-print-task'
 
@@ -142,16 +143,26 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   }
   const projectContent = (content: Pick<LayoutPageContent, 'lines' | 'images' | 'cells'>) => {
     const lines = content.lines.flatMap(projectLine)
-    const groups = new Set<string>()
+    // A logical group may span paragraphs. Its bitmap copies belong to the
+    // physical primary glyph, even when several copies share a printed page.
+    const groups = new Map<string, Set<string>>()
     for (const line of lines) for (const glyph of line.glyphs) {
       const group = glyph.imageAtom?.group ?? glyph.shapeAtom?.group ?? glyph.chartAtom?.group
       if (group && (group.primaryRef.kind === 'image' && group.primaryId === glyph.imageAtom?.imageId
         || group.primaryRef.kind === 'shape' && group.primaryId === glyph.shapeAtom?.shapeId
-        || group.primaryRef.kind === 'chart' && group.primaryId === glyph.chartAtom?.chartId)) groups.add(group.id)
+        || group.primaryRef.kind === 'chart' && group.primaryId === glyph.chartAtom?.chartId)) {
+        const instances = groups.get(group.id) ?? new Set<string>()
+        instances.add(documentDrawingInstanceKey(line, glyph))
+        groups.set(group.id, instances)
+      }
     }
     const images = content.images.filter(image => {
-      if (plan.drawings) return plan.drawings.image(image.blockId, image.drawingGroupId)
-      if (image.drawingGroupId) return groups.has(image.drawingGroupId)
+      if (plan.drawings && !plan.drawings.image(image.blockId, image.drawingGroupId)) return false
+      if (image.drawingGroupId) {
+        const instances = groups.get(image.drawingGroupId)
+        return !!instances && (image.groupInstanceKey === undefined || instances.has(image.groupInstanceKey))
+      }
+      if (plan.drawings) return true
       if (plan.blocks.has(image.blockId)) return true
       if (!image.anchor) return false
       const range = plan.span(image.anchor.target)

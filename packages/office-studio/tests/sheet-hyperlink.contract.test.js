@@ -241,3 +241,14 @@ test('editing a repeated label updates only its ID and permits explicit tooltip 
   assert.equal(cell().value, 'LinkNew')
   assert.throws(edit, /选区/)
 })
+
+test('removing a whole imported link also clears run-level copies while preserving font and metadata', () => {
+  const sheet = createBlankWorkbook().sheets[0]
+  sheet.cells['0:0'] = { ...createCell(0, 0, 'ab'), hyperlink: '#A2', metadata: { source: 'clipboard', hyperlinkTooltip: 'tip' },
+    richText: [{ text: 'a', bold: true, hyperlink: '#A2', hyperlinkId: 'part', hyperlinkTooltip: 'tip' }, { text: 'b', hyperlink: '#A2' }] }
+  removeSheetCellHyperlink(sheet, 0, 0)
+  const cell = sheet.cells['0:0']
+  assert.equal(cell.hyperlink, null)
+  assert.deepEqual(cell.richText, [{ text: 'a', bold: true }, { text: 'b' }])
+  assert.deepEqual(cell.metadata, { source: 'clipboard' })
+})

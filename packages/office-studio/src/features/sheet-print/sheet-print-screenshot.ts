@@ -8,6 +8,7 @@ import { sheetImageDrawCommands, sheetImagePaneLayouts } from '../sheet-images/s
 import { normalizeSheetPrintRange, SheetPrintError } from './sheet-print-model.ts'
 
 export interface SheetScreenshotContext {
+  presentationType?: 'image/png' | 'image/jpeg'
   sheet: SpreadsheetRenderSheet; range: CellRange; includeHeaders?: boolean; locale?: string
   imageSource(resource: SheetImageResource): CanvasImageSource | undefined
   overlayCommands?: readonly DrawCommand[]; drawingOrder?: Parameters<typeof createSpreadsheetScene>[2]['drawingOrder']
@@ -53,8 +54,9 @@ export function captureSheetScreenshot(context: SheetScreenshotContext): string 
       commands.push({ kind: 'image', x: 0, y: 0, width: resultWidth, height: resultHeight, source: watermark })
     }
     driver.resize(resultWidth, resultHeight, 1.5); driver.render({ width: resultWidth, height: resultHeight, background: '#ffffff', commands })
-    const url = canvas.toDataURL('image/png')
-    if (!url.startsWith('data:image/png;base64,')) throw new SheetPrintError('SHEET_SCREENSHOT_ENCODING', '无法编码选区截图。')
+    const mimeType = context.presentationType === 'image/jpeg' ? 'image/jpeg' : 'image/png'
+    const url = canvas.toDataURL(mimeType)
+    if (!url.startsWith(`data:${mimeType};base64,`)) throw new SheetPrintError('SHEET_SCREENSHOT_ENCODING', '无法编码选区截图。')
     return url
   } finally { driver.dispose(); if (watermark) watermark.width = watermark.height = 1 }
 }

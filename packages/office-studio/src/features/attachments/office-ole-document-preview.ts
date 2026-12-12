@@ -11,7 +11,7 @@ const MAX_WORKING_BYTES = 64 * 1024 * 1024
 const MAX_PRESENTATION_BYTES = 3 * 1024 * 1024
 
 export async function documentOlePngPresentation(child: OfficeStudio, model: DocumentModel, signal: AbortSignal,
-  isCurrent: () => boolean): Promise<OfficeOleFile | undefined> {
+  isCurrent: () => boolean, mimeType: 'image/png' | 'image/jpeg' = 'image/png'): Promise<OfficeOleFile | undefined> {
   const unitId = model.id
   if (!unitId || typeof document === 'undefined') return undefined
   child.assertCanExportDocument(unitId)
@@ -43,12 +43,12 @@ export async function documentOlePngPresentation(child: OfficeStudio, model: Doc
     surface = await waitForDocumentPrint(initializing, prepared.options)
     surface.resize(page.width, page.height, 1)
     surface.render(scene)
-    const blob = await waitForDocumentPrint(new Promise<Blob | null>(resolve => surface!.canvas.toBlob(resolve, 'image/png')), prepared.options)
-    if (!blob || !blob.size || blob.size > MAX_PRESENTATION_BYTES) return undefined
+    const blob = await waitForDocumentPrint(new Promise<Blob | null>(resolve => surface!.canvas.toBlob(resolve, mimeType)), prepared.options)
+    if (!blob || blob.type !== mimeType || !blob.size || blob.size > MAX_PRESENTATION_BYTES) return undefined
     const bytes = new Uint8Array(await waitForDocumentPrint(blob.arrayBuffer(), prepared.options))
     const sha256 = await officeOleDigest(bytes)
     signal.throwIfAborted()
-    return normalizeOfficeOleFile({ name: 'document-preview.png', mimeType: 'image/png', size: bytes.byteLength, sha256,
+    return normalizeOfficeOleFile({ name: mimeType === 'image/jpeg' ? 'document-preview.jpg' : 'document-preview.png', mimeType, size: bytes.byteLength, sha256,
       dataBase64: officeOleBase64(bytes) })
   } finally {
     released = true

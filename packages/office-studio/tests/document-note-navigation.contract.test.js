@@ -1,3 +1,5 @@
+import { adjacentDocumentNote, DocumentNoteNavigationMemory } from '../src/features/document/controllers/document-note-navigation.ts'
+import { getDocumentNotesInReferenceOrder } from '../src/features/document/notes/document-note-references.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
@@ -22,4 +24,22 @@ for (const kind of ['footnote', 'endnote']) test(`navigate-footnote resolves ${k
   model.metadata = {}; model.blocks[0].runs = []
   assert.equal(request(model, explicit), undefined)
   assert.deepEqual(position(model, kind, noteId).host, host)
+})
+
+for (const kind of ['footnote', 'endnote']) test(`${kind} navigation retains native run order at a shared zero-width boundary`, () => {
+  const model = createBlankDocument(), paragraph = model.blocks[0], template = paragraph.runs[0]
+  const notes = {}, memory = new DocumentNoteNavigationMemory()
+  model[kind + 's'] = notes
+  const marker = id => ({ ...template, text: '', id: `ref-${id}`, metadata: { noteReference: { kind, noteId: id } } })
+  paragraph.runs = [{ ...template, text: 'A' }, marker('9'), marker('2'), marker('4'), { ...template, id: 'tail', text: 'B' }]
+  for (const id of ['4', '2', '9']) notes[id] = { id, text: id, referenceRunId: `ref-${id}` }
+  const at = offset => ({ anchor: { blockId: paragraph.id, offset }, focus: { blockId: paragraph.id, offset } })
+  const jump = (noteId, direction) => adjacentDocumentNote(model, kind, direction,
+    { selection: at(0), host: { kind: 'note', noteKind: kind, noteId } }, memory)
+  assert.deepEqual(getDocumentNotesInReferenceOrder(model, kind).map(item => item.id), ['9', '2', '4'])
+  assert.equal(jump('2', 'previous'), '9'); assert.equal(jump('2', 'next'), '4')
+  assert.equal(jump('9', 'previous'), undefined); assert.equal(jump('4', 'next'), undefined)
+  assert.equal(adjacentDocumentNote(model, kind, 'previous', { selection: at(2) }, memory), '4')
+  assert.equal(adjacentDocumentNote(model, kind, 'next', { selection: at(1) }, memory), undefined)
+  assert.equal(adjacentDocumentNote(model, kind, 'next', { selection: at(0) }, memory), '9')
 })

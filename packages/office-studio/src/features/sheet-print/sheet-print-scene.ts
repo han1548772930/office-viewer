@@ -70,7 +70,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
       viewport = { width: from.x + from.width, height: from.y + from.height, zoom: page.scale, scrollLeft: fragment.sourceX * page.scale, scrollTop: fragment.sourceY * page.scale },
       imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => effectiveSheetDrawingProperties(drawings, {kind:'image',id:layout.image.id}).visible !== false), resources.imageSource),
       scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, gridlinesColor: '#d6d8db',
-        printErrorText: resources.nativeErrorText?.get(page.sheetId),
+        printing: true, printErrorText: resources.nativeErrorText?.get(page.sheetId),
         region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
         conditionalFormatScopes: resources.conditionalStatistics?.get(page.sheetId)?.read,
         conditionalFormatFormulas: options.conditionalFormatFormulas,

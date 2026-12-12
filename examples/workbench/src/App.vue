@@ -127,7 +127,7 @@ function onHeaderAction(action: WorkspaceHeaderAction): void {
   else if (action === 'open') requestImport()
   else if (action === 'save' && activeKind.value === 'pdf') pdfRef.value?.save()
   else if (action === 'export' && activeKind.value === 'pdf') pdfRef.value?.saveCopy()
-  else if (action === 'save' || action === 'export' || action === 'export-pdf') requestExport(action)
+  else if (action === 'save' || action === 'export' || action === 'export-pdf' || action === 'export-pdf-searchable') requestExport(action)
   else if (action === 'rename') requestRename()
   else if (action === 'diagnostics') diagnosticsOpen.value = true
   else if (action === 'service') serviceOpen.value = true

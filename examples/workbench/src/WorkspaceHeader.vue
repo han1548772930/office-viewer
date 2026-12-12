@@ -8,7 +8,7 @@ import WorkspaceLegalNotices from './WorkspaceLegalNotices.vue'
 import type { ExportTask, WorkspaceKind } from './workspace-file-operations'
 import { isRibbonVariant, RIBBON_VARIANTS, supportedOfficeLocales, WORKBENCH_ACCENTS, WORKBENCH_CHROME, WORKBENCH_ZOOMS, type OfficeLocale, type RibbonVariant, type WorkbenchAccent, type WorkbenchChrome, type WorkbenchZoom } from '@office-studio/office-studio'
 
-export type WorkspaceHeaderAction = 'new-workbook' | 'new-document' | 'new-pdf' | 'close-pdf' | 'open' | 'save' | 'export' | 'export-pdf' | 'rename' | 'diagnostics' | 'cancel-import' | 'cancel-export' | 'service'
+export type WorkspaceHeaderAction = 'new-workbook' | 'new-document' | 'new-pdf' | 'close-pdf' | 'open' | 'save' | 'export' | 'export-pdf' | 'export-pdf-searchable' | 'rename' | 'diagnostics' | 'cancel-import' | 'cancel-export' | 'service'
 const props = defineProps<{
   activeKind: WorkspaceKind
   fileName: string
@@ -128,6 +128,7 @@ const menuItems = computed<MenuProps['items']>(() => [
     { key: 'save', label: t('workspace.save-office-file'), disabled: saveDisabled.value },
     { key: 'export', label: t('workspace.export-office-file'), disabled: saveDisabled.value },
     { key: 'export-pdf', label: `${t('workspace.export-office-file')} (PDF)`, disabled: saveDisabled.value },
+    { key: 'export-pdf-searchable', label: t('workspace.export-searchable-pdf', '导出可搜索 PDF（含外部链接）'), disabled: saveDisabled.value },
   ]),
   ...(props.parserStatus === 'loading' ? [{ key: 'cancel-import', label: t('workspace.cancel-import') }] : []),
   ...(props.exportTask ? [{ key: 'cancel-export', label: t('workspace.cancel-export') }] : []),
@@ -142,7 +143,7 @@ function onMenuClick(info: { key: string | number }): void {
   if (key.startsWith('pdf-unit:')) {
     fileMenuOpen.value = false
     emit('selectPdf', key.slice('pdf-unit:'.length))
-  } else if (key === 'new-workbook' || key === 'new-document' || key === 'new-pdf' || key === 'close-pdf' || key === 'open' || key === 'save' || key === 'export' || key === 'export-pdf' || key === 'rename' || key === 'diagnostics' || key === 'cancel-import' || key === 'cancel-export' || key === 'service') {
+  } else if (key === 'new-workbook' || key === 'new-document' || key === 'new-pdf' || key === 'close-pdf' || key === 'open' || key === 'save' || key === 'export' || key === 'export-pdf' || key === 'export-pdf-searchable' || key === 'rename' || key === 'diagnostics' || key === 'cancel-import' || key === 'cancel-export' || key === 'service') {
     fileMenuOpen.value = false
     emit('action', key)
   }

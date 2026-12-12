@@ -307,7 +307,8 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         ranges.push({ id: field.id, type: 1, startBlockId: block.id, endBlockId: field.endBlockId ?? block.id, start: field.startOffset, end: field.endOffset,
           startNoteReferenceCount: field.startNoteReferenceCount, endNoteReferenceCount: field.endNoteReferenceCount,
           properties: { ...bodyRecord(raw.properties), ...bodyRecord(bodyRecord(field.metadata?.source).properties), instruction: field.instruction ?? field.field,
-            fieldType: field.field, cachedResult: field.cachedResult, locked: field.locked },
+            fieldType: field.field, cachedResult: field.cachedResult, locked: field.locked,
+            ...(field.dirty === undefined ? {} : { dirty: field.dirty }) },
           source: { ...raw, officeStudio: { version: 1, metadata: documentBodySourceMetadata(field.metadata, '字段', ['univerBodyFieldSource']) } } })
       }
     }

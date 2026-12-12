@@ -463,11 +463,23 @@ fn property_xml(
         if let Some(count) = properties.column_count {
             extension_attribute(&mut root, "columnCount", &count.to_string());
         }
-        root.content.retain(|content| !matches!(content, Content::Element(element) if element.is_word(native_kind(kind).name())));
+        // Preserve extension attributes on surviving selectors at their original
+        // positions. A new active identity must never inherit the old XML.
+        let mut pending = ids.iter().copied().collect::<BTreeSet<_>>();
+        let tag = native_kind(kind).name();
+        root.content.retain(|content| match content {
+            Content::Element(element) if element.is_word(tag) => element
+                .attribute("id")
+                .and_then(|value| value.parse::<i64>().ok())
+                .is_some_and(|id| pending.remove(&id)),
+            _ => true,
+        });
         for id in ids {
-            let mut element = Element::word(native_kind(kind).name());
-            element.set_word_attribute("id", id.to_string());
-            root.content.push(Content::Element(element));
+            if pending.remove(id) {
+                let mut element = Element::word(tag);
+                element.set_word_attribute("id", id.to_string());
+                root.content.push(Content::Element(element));
+            }
         }
     } else if DECORATIONS.iter().any(|key| settings.get(key).is_some()) {
         return Err(ExportError::invalid(
@@ -545,5 +557,30 @@ pub(super) fn endnote_suppression(setup: &Value) -> Result<String, ExportError> 
         .into())
     } else {
         Ok(String::new())
+    }
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use super::*;
+
+    #[test]
+    fn surviving_native_selectors_keep_only_their_own_extensions() {
+        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+            let name = native_kind(kind).name();
+            let word = source_xml::WORD_NAMESPACE;
+            let source = format!(r#"<w:{name}Pr xmlns:w="{word}" xmlns:ext="urn:selector"><w:{name} w:id="0" ext:opaque="kept"/><ext:between/><w:{name} w:id="-1" ext:opaque="inactive"/></w:{name}Pr>"#);
+            let settings = json!({"startNumber": 3, "metadata": {"officeNoteProperties": {
+                "version": 1, "kind": name, "xml": source, "baseline": {}
+            }}});
+            let written = property_xml(&settings, kind, Some(&[-2, 0])).expect("update selectors");
+            let parsed = source_xml::parse_xml(&written, false).expect("read selectors");
+            let ids = parsed.children().filter(|item| item.is_word(name))
+                .map(|item| item.attribute("id")).collect::<Vec<_>>();
+            assert_eq!(ids, [Some("0"), Some("-2")]);
+            assert!(written.contains("kept") && !written.contains("inactive"));
+            assert!(written.find("kept") < written.find("between"));
+            assert_eq!(parsed.child("numStart").and_then(|item| item.attribute("val")), Some("3"));
+        }
     }
 }

@@ -288,3 +288,25 @@ test('standalone insertion reuses an empty paragraph without creating extra empt
   assert.equal(state.current().blocks.length, 1); assert.equal(runText(state.current().blocks[0].runs), '\uFFFC')
   assert.equal(state.history(), 1)
 })
+
+import { effectScope, nextTick } from 'vue'
+import { useDocumentChartEditor } from '../src/components/document/use-document-chart-editor.ts'
+
+test('closed chart dialogs reject delayed deletes, release their draft and cannot steal a reopened session', async () => {
+  const state = fixture({ chart: true }), scope = effectScope()
+  onTestFinished(() => scope.stop())
+  let focused = 0, deletes = 0
+  const point = { blockId: 'chart-paragraph', offset: 1 }, model = state.current()
+  const editor = scope.run(() => useDocumentChartEditor({
+    source: () => model, model: () => model, selection: () => ({ anchor: point, focus: point }),
+    permission: () => ({ documentId: model.id, userId: 'member' }), inactive: () => false,
+    host: () => undefined, session: () => undefined, focus: () => focused++, execute: () => { deletes++; return false },
+  }))
+  assert.equal(editor.show('drawing-one'), true)
+  editor.remove(); assert.equal(deletes, 1); assert.equal(editor.open.value, true); assert.ok(editor.error.value)
+  editor.close(); editor.remove(); assert.equal(deletes, 1)
+  editor.closed(); assert.equal(editor.show('drawing-one'), true)
+  await nextTick(); assert.equal(focused, 0); assert.ok(editor.draft.value)
+  editor.close(); editor.closed(); await nextTick()
+  assert.equal(focused, 1); assert.equal(editor.draft.value, undefined); assert.equal(editor.current(), false)
+})

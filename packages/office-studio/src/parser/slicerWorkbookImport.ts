@@ -1,4 +1,4 @@
-import { drawingAffineBounds, drawingAffineFromFrame } from '../domain/drawing-affine.ts'
+import { drawingAffineBounds, drawingAffineFromFrame, normalizeDrawingAffineGeometry } from '../domain/drawing-affine.ts'
 import type { PivotTableModel, SheetSlicerCacheOptions, SlicerCacheModel, SlicerModel, SlicerType, TimelineLevel, WorkbookModel } from '../domain/model.ts'
 import type { RecordValue } from '../domain/record-value.ts'
 import { captureSlicerDrawing } from '../features/slicer/slicer-drawing.ts'
@@ -76,8 +76,9 @@ function setViewGeometry(workbook: WorkbookModel, view: SlicerModel, native: Sou
   const frameX = nativeX === undefined ? undefined : nativeX / EMU_PER_CSS_PIXEL
   const frameY = nativeY === undefined ? undefined : nativeY / EMU_PER_CSS_PIXEL
   const anchorType = native.anchorType === 'none' || native.anchorType === 'position' ? native.anchorType : 'both'
-  const left = anchorType === 'none' ? frameX ?? markerX : markerX ?? frameX
-  const top = anchorType === 'none' ? frameY ?? markerY : markerY ?? frameY
+  const useFrame = anchorType === 'none' || !!frame.rotation && (frameX !== 0 || frameY !== 0)
+  const left = useFrame ? frameX ?? markerX : markerX ?? frameX
+  const top = useFrame ? frameY ?? markerY : markerY ?? frameY
   if (left === undefined || top === undefined) return false
   const endX = to ? axes.columns.offset(to.column) + to.offsetX : undefined
   const endY = to ? axes.rows.offset(to.row) + to.offsetY : undefined
@@ -85,7 +86,10 @@ function setViewGeometry(workbook: WorkbookModel, view: SlicerModel, native: Sou
   const height = (integer(frame.height, 1) ?? 0) / EMU_PER_CSS_PIXEL || (endY === undefined ? 0 : endY - top)
   if (!(width > 0 && height > 0 && width <= 100_000 && height <= 100_000)) return false
   const rotation = (integer(frame.rotation, -21_600_000, 21_600_000) ?? 0) / 60_000
-  if (rotation || frame.flipH === true || frame.flipV === true) {
+  if (native.drawingGeometry !== undefined) {
+    try { view.drawingGeometry = normalizeDrawingAffineGeometry(native.drawingGeometry) }
+    catch { return false }
+  } else if (rotation || frame.flipH === true || frame.flipV === true) {
     const geometry = drawingAffineFromFrame({ left, top, width, height }, rotation)
     const basis = geometry.matrix
     if (frame.flipH === true) { basis.e += basis.a * width; basis.f += basis.b * width; basis.a *= -1; basis.b *= -1 }
@@ -95,7 +99,7 @@ function setViewGeometry(workbook: WorkbookModel, view: SlicerModel, native: Sou
   const bounds = view.drawingGeometry ? drawingAffineBounds(view.drawingGeometry) : { left, top, width, height }
   view.layout = { ...bounds, left: bounds.left + GRID_HEADER_WIDTH, top: bounds.top + GRID_HEADER_HEIGHT }
   const placement = captureSlicerDrawing(workbook, view, view.layout, anchorType)
-  view.drawing = { ...placement, from: from ?? placement.from, to: to ?? placement.to, zIndex: integer(native.order) }
+  view.drawing = { ...placement, keepRatio: typeof native.keepRatio === 'boolean' ? native.keepRatio : placement.keepRatio, from: from ?? placement.from, to: to ?? placement.to, zIndex: integer(native.order) }
   view.position = { row: view.drawing.from.row, column: view.drawing.from.column }
   view.size = { rows: Math.max(1, view.drawing.to.row - view.position.row), columns: Math.max(1, view.drawing.to.column - view.position.column) }
   return true
@@ -226,6 +230,8 @@ export function importNativeSlicerControls(workbook: WorkbookModel, value: unkno
       ...(source.kind === 'table' ? { tableId: source.tableId } : { pivotTableId: cache.connections?.pivotTables[0]?.pivotTableId }),
       position: { row: 0, column: 0 }, size: { rows: 1, columns: 1 }, revision: 0 }
     if (typeof drawing.description === 'string') view.description = drawing.description
+    if (typeof drawing.visible === 'boolean') view.visible = drawing.visible
+    if (typeof drawing.selectable === 'boolean') view.selectable = drawing.selectable
     if (!setViewGeometry(workbook, view, drawing)) { diagnostics.push('Office 控件绘图边界无效 ' + name); continue }
     setViewProperties(view, item, workbook.date1904)
     views.push(view)

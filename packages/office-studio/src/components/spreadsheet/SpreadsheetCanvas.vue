@@ -3540,7 +3540,7 @@ function ensureVisible(address: string, range?: GridRange) {
 }
 function focus() { root.value?.focus({ preventScroll: true }) }
 const screenshotError = ref('')
-function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
+function getScreenshot(raw: CellRange, includeHeaders = false, presentationType?: 'image/png' | 'image/jpeg'): string | false {
   if (!active || disposed || !root.value?.isConnected || !surface) return false
   const shapeCanvases: HTMLCanvasElement[] = []; let shapeBytes = 0
   try {
@@ -3598,7 +3598,7 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
     if (slicers.some(layout => layout.dataStatus?.pending || layout.dataStatus?.error)) throw new Error('截图切片器数据尚未准备完成。')
     overlays.push(...slicerObjectDrawCommands(slicers, { theme: slicerTheme.value, styleProfiles: slicerStyleProfiles.value }))
     assertCurrent()
-    const result = captureSheetScreenshot({ sheet: props.sheet, range, includeHeaders, locale: region.value, imageSource: imageCanvas.sceneOptions.value.imageSource,
+    const result = captureSheetScreenshot({ sheet: props.sheet, range, includeHeaders, presentationType, locale: region.value, imageSource: imageCanvas.sceneOptions.value.imageSource,
       overlayCommands: overlays, drawingOrder: drawingOrder.value, conditionalFormatScopes: conditionalStatistics.read.value,
       conditionalFormatFormulas: conditionalExpressions.read.value,
       canViewCell: (row, column) => canRead(props.sheet, { startRow: row, endRow: row, startCol: column, endCol: column }),

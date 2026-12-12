@@ -67,10 +67,14 @@ pub(super) fn write_people(people: BTreeMap<String, &Person>, package: &mut Pack
     package.add_relationship(Some("xl/workbook.xml"), "rIdCommentPeople", threads::PERSON_REL, "persons/person.xml", false)
 }
 
-fn write_message(xml: &mut String, message: &Message, cell: &str, parent: Option<&str>, resolved: bool) {
-    let _ = write!(xml, "<threadedComment ref=\"{cell}\" personId=\"{}\" id=\"{}\"", attr(&message.author.id), attr(&message.id));
+fn canonical_id(value: &str) -> Result<String, ExportError> {
+    threads::normalize_id(value).ok_or_else(|| ExportError::invalid("Invalid XLSX discussion GUID"))
+}
+
+fn write_message(xml: &mut String, message: &Message, cell: &str, parent: Option<&str>, resolved: bool) -> Result<(), ExportError> {
+    let _ = write!(xml, "<threadedComment ref=\"{cell}\" personId=\"{}\" id=\"{}\"", canonical_id(&message.author.id)?, canonical_id(&message.id)?);
     if let Some(date) = &message.date { let _ = write!(xml, " dT=\"{}\"", attr(date)); }
-    if let Some(parent) = parent { let _ = write!(xml, " parentId=\"{}\"", attr(parent)); }
+    if let Some(parent) = parent { let _ = write!(xml, " parentId=\"{}\"", canonical_id(parent)?); }
     if resolved && parent.is_none() { xml.push_str(" done=\"1\""); }
     // The single trailing newline is a producer compatibility sentinel, not a text edit.
     let _ = writeln!(xml, "><text xml:space=\"preserve\">{}", notes::encode_text(&message.text));
@@ -79,11 +83,12 @@ fn write_message(xml: &mut String, message: &Message, cell: &str, parent: Option
         xml.push_str("<mentions>");
         for mention in &message.mentions {
             let _ = write!(xml, "<mention mentionpersonId=\"{}\" mentionId=\"{}\" startIndex=\"{}\" length=\"{}\"/>",
-                attr(&mention.person.id), attr(&mention.id), mention.start, mention.length);
+                canonical_id(&mention.person.id)?, canonical_id(&mention.id)?, mention.start, mention.length);
         }
         xml.push_str("</mentions>");
     }
     xml.push_str("</threadedComment>");
+    Ok(())
 }
 
 fn append_bounded(target: &mut String, input: &str, remaining: &mut usize) {
@@ -95,7 +100,7 @@ fn append_bounded(target: &mut String, input: &str, remaining: &mut usize) {
     }
 }
 
-fn compatibility_note(thread: &CellThread) -> CellNote {
+fn compatibility_note(thread: &CellThread, root_id: &str) -> CellNote {
     let mut text = String::new();
     let mut remaining = threads::MAX_TEXT_UNITS;
     for (index, message) in thread.messages().enumerate() {
@@ -108,7 +113,7 @@ fn compatibility_note(thread: &CellThread) -> CellNote {
         }
         if remaining == 0 { break; }
     }
-    CellNote { row: thread.row, col: thread.col, author: format!("tc={}", thread.root.id), text, ..Default::default() }
+    CellNote { row: thread.row, col: thread.col, author: format!("tc={root_id}"), text, ..Default::default() }
 }
 
 /// Write the modern relationship, then hand the compatibility records to the
@@ -123,10 +128,10 @@ pub(super) fn write_sheet(records: &[CellThread], index: usize, package: &mut Pa
     for thread in sorted {
         let cell = cell_ref(thread.row, u32::from(thread.col));
         for (index, message) in thread.messages().enumerate() {
-            write_message(&mut xml, message, &cell, (index != 0).then_some(thread.root.id.as_str()), thread.resolved);
+            write_message(&mut xml, message, &cell, (index != 0).then_some(thread.root.id.as_str()), thread.resolved)?;
             if xml.len() > XML_LIMIT { return Err(ExportError::invalid("XLSX discussion XML exceeds the part budget")); }
         }
-        placeholders.push(compatibility_note(thread));
+        placeholders.push(compatibility_note(thread, &canonical_id(&thread.root.id)?));
     }
     xml.push_str("</ThreadedComments>");
     let filename = format!("threadedComment{}.xml", index + 1);

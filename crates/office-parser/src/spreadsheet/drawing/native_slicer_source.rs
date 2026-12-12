@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Cursor};
 
 use office_io_common::conditional_format_xml::{self as xml, Element, XmlName, XmlSelectionLimits};
+use office_io_common::sheet_shape::{Affine, native_groups};
 use serde::Serialize;
 use zip::ZipArchive;
 
@@ -244,6 +245,14 @@ struct NativeDrawing {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selectable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_ratio: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drawing_geometry: Option<Affine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     from: Option<NativeMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -735,6 +744,25 @@ impl NativeSlicerSource {
     }
 }
 
+// The group and frame already own their world offset. Applying the outer
+// two-cell anchor as a translation here would move the control twice.
+fn grouped_control(node: &Element, target: &Element, grouped: bool) -> Result<Option<Affine>, String> {
+    if std::ptr::eq(node, target) {
+        return if grouped { native_groups::ink_frame(node).map(Some) } else { Ok(None) };
+    }
+    for child in &node.children {
+        if let Some(mut geometry) = grouped_control(child, target, grouped || xdr(node, "grpSp"))? {
+            if xdr(node, "grpSp") {
+                let (matrix, _) = native_groups::transform(node)?;
+                geometry.matrix = native_groups::multiply(&matrix, &geometry.matrix);
+                geometry.validate()?;
+            }
+            return Ok(Some(geometry));
+        }
+    }
+    Ok(None)
+}
+
 fn drawing_anchors(
     archive: &mut Archive<'_>,
     budget: &mut Budget,
@@ -802,9 +830,14 @@ fn drawing_anchors(
             _ => "both",
         };
         let properties = descendant(frame, &|node| xdr(node, "cNvPr"));
+        let locks = descendant(frame, &|node| xdr(node, "cNvGraphicFramePr"))
+            .and_then(|node| node.children.iter().find(|child| drawing(child, "graphicFrameLocks")));
+        let drawing_geometry = grouped_control(anchor, frame, false)?;
         let xml = outer.render();
         budget.include(xml.len())?;
         result.push(NativeDrawing {
+            drawing_geometry,
+            keep_ratio: locks.and_then(|node| boolean(node, "noChangeAspect")),
             kind,
             office_sheet_id,
             name: required_attribute(control, "name")?,
@@ -813,6 +846,12 @@ fn drawing_anchors(
             anchor_type,
             title: properties.and_then(|node| string(node, "title")),
             description: properties.and_then(|node| string(node, "descr")),
+            visible: properties
+                .and_then(|node| boolean(node, "hidden"))
+                .map(|hidden| !hidden),
+            selectable: locks
+                .and_then(|locks| boolean(locks, "noSelect"))
+                .map(|locked| !locked),
             from: marker("from"),
             to: marker("to"),
             frame: NativeFrame {

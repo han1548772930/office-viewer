@@ -266,7 +266,11 @@ export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, c
     const next = editSheetRichTextHyperlink(cell.value, cell.richText, span, undefined, undefined,
       cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
     sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
-  } else if (cell.hyperlink) sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, metadata: Object.keys(metadata).length ? metadata : undefined }
+  } else if (cell.hyperlink || cell.richText?.some(run => run.hyperlink)) {
+    sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null,
+      ...(cell.richText ? { richText: cell.richText.map(withoutSheetRichTextHyperlink) } : {}),
+      metadata: Object.keys(metadata).length ? metadata : undefined }
+  }
 }
 
 function assertHyperlinkPosition(sheet: Pick<SpreadsheetSheet, 'rowCount' | 'columnCount'>, row: number, col: number): void {

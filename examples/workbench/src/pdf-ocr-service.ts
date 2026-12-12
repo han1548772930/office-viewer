@@ -29,43 +29,56 @@ export const createWorkbenchPdfOcr: PdfOcrServiceFactory = ({ languages, dpi }) 
   const assetRoot = new URL(import.meta.env.BASE_URL + 'pdf-ocr', window.location.href).href
   const lifetime = new AbortController()
   let worker: Worker | undefined
-  let admitted = false
+  let admitted = false, busy = false
+  const retire = () => {
+    const transport = worker
+    worker = undefined
+    try { transport?.terminate() }
+    finally { if (admitted) { admitted = false; release() } }
+  }
   return {
     async recognize(png, signal) {
-      const deadline = AbortSignal.timeout(120_000)
-      const task = AbortSignal.any([signal, lifetime.signal, deadline])
-      if (!worker) {
-        await admit(task)
-        admitted = true
-        task.throwIfAborted()
-        worker = new Worker(new URL('./pdf-ocr.worker.ts', import.meta.url), { type: 'module', name: 'pdf-ocr' })
-      }
-      const transport = worker
-      return new Promise<readonly PdfOcrSpan[]>((resolve, reject) => {
-        const finish = () => {
-          task.removeEventListener('abort', abort)
-          transport.onmessage = transport.onerror = transport.onmessageerror = null
+      if (busy) throw new Error('PDF recognition is already running for this job.')
+      busy = true
+      try {
+        const deadline = AbortSignal.timeout(120_000)
+        const task = AbortSignal.any([signal, lifetime.signal, deadline])
+        if (!worker) {
+          await admit(task)
+          admitted = true
+          task.throwIfAborted()
+          worker = new Worker(new URL('./pdf-ocr.worker.ts', import.meta.url), { type: 'module', name: 'pdf-ocr' })
         }
-        const abort = () => { finish(); reject(task.reason) }
-        if (task.aborted) { abort(); return }
-        task.addEventListener('abort', abort, { once: true })
-        transport.onmessage = ({ data }) => {
-          finish()
-          if (typeof data?.error === 'string') reject(new Error(data.error))
-          else if (Array.isArray(data?.spans)) resolve(data.spans)
-          else reject(new Error('Invalid PDF recognition response.'))
-        }
-        transport.onerror = event => { finish(); reject(new Error(event.message || 'PDF recognition worker failed.')) }
-        transport.onmessageerror = () => { finish(); reject(new Error('PDF recognition response could not be read.')) }
-        try { transport.postMessage({ png, languages, dpi, assetRoot }) }
-        catch (error) { finish(); reject(error) }
-      })
+        const transport = worker
+        return await new Promise<readonly PdfOcrSpan[]>((resolve, reject) => {
+          const finish = () => {
+            task.removeEventListener('abort', abort)
+            transport.onmessage = transport.onerror = transport.onmessageerror = null
+          }
+          const abort = () => { finish(); reject(task.reason) }
+          if (task.aborted) { abort(); return }
+          task.addEventListener('abort', abort, { once: true })
+          transport.onmessage = ({ data }) => {
+            finish()
+            if (typeof data?.error === 'string') reject(new Error(data.error))
+            else if (Array.isArray(data?.spans)) resolve(data.spans)
+            else reject(new Error('Invalid PDF recognition response.'))
+          }
+          transport.onerror = event => { finish(); reject(new Error(event.message || 'PDF recognition worker failed.')) }
+          transport.onmessageerror = () => { finish(); reject(new Error('PDF recognition response could not be read.')) }
+          try { transport.postMessage({ png, languages, dpi, assetRoot }) }
+          catch (error) { finish(); reject(error) }
+        })
+      } catch (error) {
+        // A cancelled worker may still deliver a previous page. Never install
+        // another page's message handlers on that transport.
+        retire()
+        throw error
+      } finally { busy = false }
     },
     dispose() {
       lifetime.abort()
-      worker?.terminate()
-      worker = undefined
-      if (admitted) { admitted = false; release() }
+      retire()
     },
   }
 }

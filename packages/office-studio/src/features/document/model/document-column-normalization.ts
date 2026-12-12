@@ -6,7 +6,7 @@ import { DOCUMENT_COLUMN_GROUP_MAX_COLUMNS, DOCUMENT_COLUMN_GROUP_MIN_COLUMNS } 
 const groupOpen = '\x12', columnOpen = '\x13', columnClose = '\x14', groupClose = '\x15'
 const markers = new Set([groupOpen, columnOpen, columnClose, groupClose])
 export function documentColumnCountValid(count: number): boolean {
-  return count >= DOCUMENT_COLUMN_GROUP_MIN_COLUMNS && count <= DOCUMENT_COLUMN_GROUP_MAX_COLUMNS
+  return Number.isSafeInteger(count) && count >= DOCUMENT_COLUMN_GROUP_MIN_COLUMNS && count <= DOCUMENT_COLUMN_GROUP_MAX_COLUMNS
 }
 export function normalizedDocumentColumnRatio(width: unknown): number {
   return typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : 1
@@ -38,6 +38,8 @@ function repairMetadata(group: UniverDocumentColumnGroup, count: number): boolea
   const authored = group.columns ?? []
   if (!Array.isArray(authored)) throw new TypeError('多栏组的栏描述必须是数组。')
   let changed = authored.length !== count
+  if (group.layout == null) { group.layout = 'fixed'; changed = true }
+  if (group.responsive == null) { group.responsive = 'stack'; changed = true }
   const gap = group.gap, width = typeof gap === 'object' && gap !== null ? Reflect.get(gap, 'v') : gap
   if (normalizedDocumentColumnGap(width) !== width || typeof gap === 'number') {
     group.gap = { v: normalizedDocumentColumnGap(width) }
@@ -105,6 +107,7 @@ export function normalizeDocumentColumnGroupBody(input: UniverDocumentBody): Doc
     removedGroupIds.push(group.columnGroupId)
     return false
   })
+  if (removedOffsets.length || repairedGroupIds.length) body.columnGroups.sort((left, right) => left.startIndex - right.startIndex)
   if (!removedOffsets.length) return result
   const at = (offset: number) => rebaseDocumentColumnOffset(offset, removedOffsets)
   const chunks: string[] = []
@@ -144,6 +147,10 @@ export function normalizeDocumentColumnGroupBody(input: UniverDocumentBody): Doc
       }
     }
   }
+  // Keep ties stable for equal-range nesting and run precedence.
+  body.textRuns?.sort((left, right) => left.st - right.st)
+  for (const items of [body.paragraphs, body.tables, body.customBlocks, body.docxRawCustomBlocks,
+    body.blockRanges, body.customRanges]) items?.sort((left, right) => left.startIndex - right.startIndex)
   if (body.renderedPageBreaks) body.renderedPageBreaks = body.renderedPageBreaks.map(at)
   const office = body.officeStudio
   const breaks = office && typeof office === 'object' ? Reflect.get(office, 'flowBreaks') : undefined

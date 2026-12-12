@@ -10,7 +10,7 @@ const { createRenderSurface } = await vite.ssrLoadModule('/packages/office-studi
 const originalDocument = globalThis.document
 const originalWindow = globalThis.window
 
-class FakeCanvas {
+class FakeCanvas extends EventTarget {
   width = 300
   height = 150
   style = {}
@@ -423,4 +423,26 @@ test('failed fallback disposes the old GPU driver exactly once and removes the r
   surface.dispose()
   loseWebGPU('late device lost notification')
   assert.equal(gpuDisposals, 1)
+})
+
+
+test('restored Canvas2D uses only the latest scene and dimensions and detaches on disposal', async () => {
+  installFakeDom()
+  const frames = [], sizes = [], closed = []
+  let serial = 0
+  const surface = await createRenderSurface(createHost(), { preferredBackend: 'canvas2d' }, {
+    canvas2d() {
+      const id = ++serial
+      return { backend: 'canvas2d', resize: (...args) => sizes.push(args), render: scene => frames.push([id, scene]), dispose: () => closed.push(id) }
+    },
+  })
+  const canvas = surface.canvas, scene = { width: 300, height: 100, commands: [] }
+  canvas.dispatchEvent(new Event('contextlost'))
+  surface.resize(300, 100, 2); surface.render({ ...scene, background: 'red' }); surface.render(scene)
+  assert.equal(frames.length, 0)
+  canvas.dispatchEvent(new Event('contextrestored'))
+  assert.deepEqual(sizes.at(-1), [300, 100, 2]); assert.deepEqual(frames, [[2, scene]])
+  surface.dispose()
+  canvas.dispatchEvent(new Event('contextlost')); canvas.dispatchEvent(new Event('contextrestored'))
+  assert.deepEqual(closed, [1, 2]); assert.equal(serial, 2)
 })

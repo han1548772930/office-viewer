@@ -13,10 +13,10 @@ const {selected,selectedId,viewable,graphics,formatOpen,objectsOpen,pickerOpen,t
 </script>
 <template>
   <SheetShapeFormatPanel :open="formatOpen" :shape="graphics" :show-placement="false" :disabled="!editor.editable()||!editor.current()" :busy="busy" :error="error"
-    @patch="editor.patch" @text-patch="editor.textPatch" @rotate="editor.rotate" @picture="editor.picture" @text="editor.show('text')" @close="editor.close" @closed="editor.closed">
+    @patch="editor.patch" @text-patch="editor.textPatch" @rotate="editor.rotate" @picture="editor.picture" @text="editor.show('text')" @close="editor.closeFormat" @closed="editor.closed">
     <template #placement><DocumentShapePlacementControl v-if="selected" :placement="selected.placement" :disabled="!editor.editable()||!editor.current()" @change="editor.placement" /><Button v-if="selected?.shapeData?.smartArt" :disabled="!editor.editable()||!editor.current()" @click="editor.show('smart-art')">编辑 SmartArt</Button></template>
   </SheetShapeFormatPanel>
-  <DocumentShapeObjectList :open="objectsOpen" :shapes="viewable" :selected-id="selectedId" :editable="editor.editable" @select="editor.select" @close="editor.close" @closed="editor.closed"
+  <DocumentShapeObjectList :open="objectsOpen" :shapes="viewable" :selected-id="selectedId" :editable="editor.editable" @select="editor.select" @close="editor.closeObjects" @closed="editor.closed"
     @patch="(id,patch)=>{if(editor.select(id))editor.patch(patch)}" @arrange="(id,arrange)=>{if(editor.select(id))editor.dispatch('doc.command.arrange-shapes',{shapeIds:[id],arrange})}" />
   <Modal :closable="{ afterClose: editor.closed }" :open="pickerOpen" title="插入形状" :footer="null" :width="450" @cancel="editor.close">
     <Alert v-if="error" :message="error" type="error" show-icon /><SheetShapePicker allow-smart-art :disabled="!editor.canInsert.value" @insert="input=>editor.dispatch(UI.insert,input)" />

@@ -248,7 +248,13 @@ export function updateSlicerPresentation(slicer: SlicerModel, input: SlicerPrese
     next.layout = { ...bounds }
     next.drawing = captureSlicerDrawing(workbook, next, bounds, anchorType ?? next.drawing?.anchorType ?? 'position')
   }
-  if (keepRatio !== undefined && next.drawing) next.drawing.keepRatio = keepRatio
+  if (keepRatio !== undefined) {
+    if (!next.drawing) {
+      if (!workbook || !bounds) throw new Error('Slicer drawing changes require a workbook')
+      next.drawing = captureSlicerDrawing(workbook, next, bounds, anchorType ?? 'position')
+    }
+    next.drawing.keepRatio = keepRatio
+  }
   validateSlicerPresentation(next)
   const arrangedWorkbook = arrange && workbook ? { ...workbook, sheets: workbook.sheets.map(sheet => ({ ...sheet })),
     slicers: workbook.slicers?.map(control => control.id === slicer.id ? next : control) } : undefined

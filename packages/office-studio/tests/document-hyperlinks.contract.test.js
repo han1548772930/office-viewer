@@ -48,6 +48,22 @@ function linkedBody(properties = { url: 'https://old.example' }) {
       { rangeType: 1, rangeId: 'nested-field', startIndex: 0, endIndex: 0, properties: { fieldType: 'AUTHOR', instruction: 'AUTHOR', cachedResult: 'A' } }] }
 }
 
+test('nested public fields retain explicit dirty=false and reject coerced cache flags', () => {
+  const body = linkedBody(), properties = body.customRanges[1].properties
+  for (const dirty of [undefined, false, true]) {
+    if (dirty !== undefined) properties.dirty = dirty
+    const { content } = codec.decodeDocumentBody(body)
+    assert.equal(fields.documentTextFields(content.blocks[0])[0].dirty, dirty)
+    const output = codec.encodeDocumentBody(content).body.customRanges.find(item => item.rangeId === 'nested-field')
+    assert.equal(output.properties.dirty, dirty)
+    assert.equal(Object.hasOwn(output.properties, 'dirty'), dirty !== undefined)
+  }
+  for (const invalid of [null, 0, 'false']) {
+    properties.dirty = invalid
+    assert.throws(() => codec.decodeDocumentBody(body), /dirty/)
+  }
+})
+
 test('one command boundary normalizes bare websites, mailboxes and internal targets and rejects unsupported protocols', () => {
   assert.equal(hyperlinks.normalizeDocumentHyperlinkTarget(' example.org/path '), 'https://example.org/path')
   assert.equal(hyperlinks.normalizeDocumentHyperlinkTarget('person@example.org'), 'mailto:person@example.org')

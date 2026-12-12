@@ -5,7 +5,7 @@ import type { SheetPrintSettings } from '../domain/sheet-print.ts'
 import { sheetPrintSettingsForCommand } from '../features/sheet-print/sheet-print-commands.ts'
 import { createSheetPrintSettings, normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
 
-export interface SheetPrintScreenshotOptions { sheetId: string; range?: CellRange; includeHeaders?: boolean }
+export interface SheetPrintScreenshotOptions { sheetId: string; range?: CellRange; includeHeaders?: boolean; presentationType?: 'image/png' | 'image/jpeg' }
 export interface SheetPrintEditorHost {
   execute(action: SheetPrintAction, input: SheetPrintCommandInput): boolean | Promise<boolean>
   getScreenshot?(options: SheetPrintScreenshotOptions): string | false

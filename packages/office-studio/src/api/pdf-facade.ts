@@ -684,7 +684,8 @@ export class FPdf {
   getFormFields(pageId?: string): readonly PdfFormField[] { return this.owner.formFields(this.unit, pageId) }
   getFormActions(pageId?: string): readonly PdfFormAction[] {
     this.owner.assert(this.unit, 'view')
-    const actions = displayedPdfFormActions(this.unit.formSubmission, this.unit.pages)
+    const transport = officePluginsFor(this.owner.commands).findService(OFFICE_PLATFORM_SERVICES.pdfFormSubmission)
+    const actions = displayedPdfFormActions(this.unit.formSubmission, this.unit.pages, transport?.supportsPdfGetBody === true, transport?.formats)
     return pageId === undefined ? actions : actions.filter(action => action.pageId === pageId)
   }
   submitFormAsync(actionId: string, options?: PdfSubmitFormOptions): Promise<PdfFormSubmissionResult | null> {
@@ -1856,7 +1857,7 @@ export class PdfUnits {
     const service = services.findService(key) ?? defaultFormSubmission
     const fieldAllowed = this.formFieldPermission(unit)
     const widgetPoint = options?.widgetPoint && [...options.widgetPoint] as const
-    const result = preparePdfFormSubmission(unit.formSubmission, unit.pages, actionId, { formats: service.formats, allowField: fieldAllowed, widgetPoint })
+    const result = preparePdfFormSubmission(unit.formSubmission, unit.pages, actionId, { formats: service.formats, supportsPdfGetBody: service.supportsPdfGetBody, allowField: fieldAllowed, widgetPoint })
     if (!result.ok) {
       const fields = result.issue.fields.map(field => field.label || field.name).join('、')
       throw new Error(fields ? `${result.issue.message} ${fields}` : result.issue.message)
@@ -1878,7 +1879,7 @@ export class PdfUnits {
       check()
       // Re-evaluate field guards after the asynchronous native write.
       const ready = preparePdfFormSubmission(unit.formSubmission, unit.pages, actionId,
-        { formats: service.formats, allowField: this.formFieldPermission(unit), widgetPoint })
+        { formats: service.formats, supportsPdfGetBody: service.supportsPdfGetBody, allowField: this.formFieldPermission(unit), widgetPoint })
       if (!ready.ok) throw new Error(ready.issue.message)
       check()
       const response = await service.submit(pdf ? Object.freeze({ ...ready.request, pdf }) : ready.request, { signal, unitId: unit.id })
@@ -3632,12 +3633,16 @@ export class PdfUnits {
           const usesSource = target.sourceIndex !== null || target.blankFrameSourceIndex !== undefined
           const plan = pagePlan([target], base.links, base.annotations)
           // The temporary native plan contains one page. OCR results still use the document index below.
+          let rasterMetrics: Parameters<NonNullable<PdfOcrOptions['onMetrics']>>[0] | undefined
           const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
             { type: 'download', source: usesSource ? base.source : null, sourcePassword: usesSource ? this.credentials.get(unit) : undefined,
               plan, images: contentImageAssets([target], base.imageAssets),
-              output: { format: 'png', pages: [{ ...page, sourceIndex: 0, pageNumber: 1 }], dpi, includeAnnotations: false } }, { ...options, signal })
+              output: { format: 'png', pages: [{ ...page, sourceIndex: 0, pageNumber: 1 }], dpi, includeAnnotations: false } }, { ...options, signal, onMetrics: value => { rasterMetrics = value } })
           check()
-          const spans = await service.recognize(new Blob([bytes], { type: 'image/png' }), signal)
+          const image = new Blob([bytes], { type: 'image/png' })
+          if (rasterMetrics) options.onMetrics?.({ ...rasterMetrics, intermediateBlobs: { copies: 1, bytes: image.size } })
+          check()
+          const spans = await service.recognize(image, signal)
           check()
           const result = preparePdfOcrPage(spans, page.sourceIndex, page.rotation, usage)
           if (result.spans.length || previous.has(target.sourceIndex ?? -1)) recognized.push(result)

@@ -34,6 +34,7 @@ export const coreZhCN: Record<string, string> = {
   'workspace.new-document': '新建文档', 'workspace.open-office-file': '打开 Office 文件', 'workspace.rename': '重命名',
   'workspace.save-office-file': '保存 Office 文件', 'workspace.export-office-file': '导出 Office 文件',
   'workspace.new-pdf': '新建 PDF', 'workspace.opened-pdfs': '已打开的 PDF', 'workspace.save-pdf': '保存 PDF',
+  'workspace.export-searchable-pdf': '导出可搜索 PDF（含外部链接）',
   'workspace.download-pdf': '下载 PDF 副本', 'workspace.close-pdf': '关闭 PDF', 'workspace.close-without-saving': '关闭并放弃修改',
   'workspace.pdf-area': 'PDF 工作台',
   'workspace.cancel-import': '取消文件导入', 'workspace.cancel-export': '取消文件导出', 'workspace.diagnostics': '解析诊断',

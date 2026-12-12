@@ -188,6 +188,7 @@ import { prepareDocumentNoteMutation } from '../features/document/notes/document
 import type { DocumentNoteKind, DocumentNoteMutationRequest } from '../features/document/notes/document-note-types'
 import { DOCUMENT_NOTE_COMMANDS, mapDocumentNoteSelection } from '../api/document-note-commands'
 import { documentNoteEditState, documentNoteInsertState, documentNoteSettingsState } from '../features/document/commands/document-note-command-state'
+import { resolveHeaderFooterFieldAction, type DocumentHeaderFooterFieldInput } from '../features/document/controllers/document-header-footer-field'
 import { adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
@@ -3601,9 +3602,9 @@ function navigateShapeOwner(shape:DocumentDrawingShapeDTO):boolean{
 }
 function shapeCanvasCurrent(target:DocumentShapeCanvasTarget):boolean{return documentShapeCanvasTargetCurrent(target,{source:model.value,model:editingModel.value,selection:selection.value,host:editingHost.value,
   session:captureInputSession(),requireSession:!!liveDocumentApi.value,disabled:!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value})}
-function onShapeSelection(target?:DocumentShapeCanvasTarget){if(!target){shapeEditor.select();return}if(shapeCanvasCurrent(target)){selectedImageId.value=undefined;shapeEditor.select(target.shapeId);documentContextMenu.value=undefined}}
-function onShapeCommand(request:DocumentShapeCanvasCommandRequest){if(shapeCanvasCurrent(request.target)&&documentShapeCanvasCommandMatchesTarget(request)&&shapeEditor.select(request.target.shapeId))shapeEditor.commit(request.command)}
-function onShapeOperation(request:DocumentShapeCanvasOperationRequest){if(shapeCanvasCurrent(request.target)&&shapeEditor.select(request.target.shapeId))shapeEditor.show(request.mode==='text'?'text':'format')}
+function onShapeSelection(target?:DocumentShapeCanvasTarget){if(!target){shapeEditor.select();return}if(shapeCanvasCurrent(target)){selectedImageId.value=undefined;shapeEditor.select(target.shapeId,target.instance);documentContextMenu.value=undefined}}
+function onShapeCommand(request:DocumentShapeCanvasCommandRequest){if(shapeCanvasCurrent(request.target)&&documentShapeCanvasCommandMatchesTarget(request)&&shapeEditor.select(request.target.shapeId,request.target.instance))shapeEditor.commit(request.command)}
+function onShapeOperation(request:DocumentShapeCanvasOperationRequest){if(shapeCanvasCurrent(request.target)&&shapeEditor.select(request.target.shapeId,request.target.instance))shapeEditor.show(request.mode==='text'?'text':'format')}
 watch(selectedShapeId,id=>{if(id){selectedImageId.value=undefined;activeTab.value='docs-shape-ui.ribbon.shape-format'}})
 watch(selectedImageId,id=>{if(id)shapeEditor.select()})
 watch(imagePanelOpen, open => { imageOverlayActive.value = open; if (open) inputStateEpoch++ }, { flush: 'sync' })
@@ -4436,6 +4437,22 @@ function acceptWorkbenchUiRequest(api: FDocument | undefined, request: DocumentW
   request.assertCurrent()
   if (!workbenchUiRequestCurrent(api, request)) return false
   switch (request.commandId) {
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.insertHeaderFooterField: {
+      const location = storyLocation.value, story = storyKey.value, sectionId = headerFooterSectionId.value
+      if (!location || !story || !request.headerFooterField || !canEditStory.value || storyLinkedToPrevious.value
+        || documentCommandLocked('doc.command.insert-page-field') || !layout.value.pages[location.page]) return false
+      const host = { kind: 'story' as const, story, sectionId }
+      const range = currentStorySelection.value, native = canvasRef.value?.storyRange()
+      if (legacyStoryActive.value && native && (native.start !== range.start || native.end !== range.end)) return false
+      const selected = legacyStoryActive.value ? documentBlockHostSelectionFromLegacyRange(model.value, sectionId, story, range.start, range.end)
+        : sameDocumentBlockHost(host, editingHost.value) ? selection.value : undefined
+      if (!selected) return false
+      const action = resolveHeaderFooterFieldAction(model.value, host, location.page, selected, request.headerFooterField)
+      if (!action || !workbenchUiRequestCurrent(api, request)) return false
+      const feedback = { accepted: false }
+      handleStoryAction(JSON.stringify({ ...action, requestScope: storyActionVersion.value }), feedback)
+      return feedback.accepted
+    }
     case DOCUMENT_WORKBENCH_UI_COMMANDS.selectList:
       return replaceListSelection(api, request)
     case DOCUMENT_WORKBENCH_UI_COMMANDS.outline:
@@ -4524,7 +4541,8 @@ function requestWorkbenchUiCommand(id: DocumentWorkbenchUiCommandId, params?: un
       || input.expectedUserId !== undefined && input.expectedUserId !== userId) return
     if (id === DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen && input.value !== undefined) return
     const epoch = inputStateEpoch, host = editingHost.value && cloneModel(editingHost.value), selected = cloneDocumentSelection(selection.value)
-    const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: source.id, source, userId, value: input.value, action: input.action, markerBlockId: input.markerBlockId, mode: input.mode, revision: 0, historyGeneration: 0,
+    const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: source.id, source, userId, value: input.value, action: input.action,
+        ...(id === DOCUMENT_WORKBENCH_UI_COMMANDS.insertHeaderFooterField ? { headerFooterField: input as DocumentHeaderFooterFieldInput } : {}), markerBlockId: input.markerBlockId, mode: input.mode, revision: 0, historyGeneration: 0,
       assertCurrent() {
         assertParams()
         if (liveDocumentApi.value || source !== model.value || userId !== permissionContext.value.userId || epoch !== inputStateEpoch

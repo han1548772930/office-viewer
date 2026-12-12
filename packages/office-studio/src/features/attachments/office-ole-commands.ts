@@ -62,7 +62,7 @@ function commit(studio: OfficeStudio, target: OfficeOleTarget, label: string, up
   return model.kind === 'workbook' ? studio.commitWorkbook(target.unitId, label, change, false) : studio.commitDocument(target.unitId, label, change)
 }
 export function commitOfficeOleEditable(studio: OfficeStudio, target: OfficeOleTarget, attachmentId: string,
-  part: OfficeOleEditablePart, replacement: OfficeOleFile, preview?: OfficeOleFile): boolean {
+  part: OfficeOleEditablePart, replacement: OfficeOleFile, previews: OfficeOleFile | readonly OfficeOleFile[] = []): boolean {
   return commit(studio, target, part.kind === 'workbook' ? '保存嵌入工作簿' : '保存嵌入文档', (model, carrier) => {
     const resource = readOfficeOleResource(model), original = resource.files[attachmentId]
     const current = original && officeOleEditablePart(carrier, original)
@@ -72,8 +72,12 @@ export function commitOfficeOleEditable(studio: OfficeStudio, target: OfficeOleT
       throw new OfficeOleError('OLE_SOURCE_CHANGED', '附件的原生来源已更换。')
     resource.files[replacement.sha256] = replacement
     replaceOfficeOleEditablePart(carrier, current, attachmentId, replacement.sha256)
-    const obsolete = preview ? replaceOfficeOlePresentation(carrier, preview) : []
-    if (preview && obsolete.length) resource.files[preview.sha256] = preview
+    const obsolete = new Set<string>()
+    for (const preview of Array.isArray(previews) ? previews : [previews]) {
+      const replaced = replaceOfficeOlePresentation(carrier, preview)
+      if (replaced.length) resource.files[preview.sha256] = preview
+      for (const id of replaced) obsolete.add(id)
+    }
     for (const id of [attachmentId, ...obsolete]) if (!officeOleUsesFile(model, id)) delete resource.files[id]
     writeOfficeOleResource(model, resource)
   })

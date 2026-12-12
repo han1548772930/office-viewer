@@ -27,8 +27,9 @@ export function printHeaderDrawingFingerprint(source: string): string {
 }
 /** A stale/unsupported projection never clears the retained native diagnostic. */
 export function readNativePrintHeader(value: unknown, native: WorkbookNativePrintSource): NativePrintHeader | undefined {
-  if (!record(value) || value.version !== 1 || !record(native.nodes) || value.sourceHeader !== native.nodes.headerFooter
-    || value.sourceMargins !== (native.nodes.pageMargins ?? null) || native.headerFooterDrawingml
+  if (!record(value) || value.version !== 1 || !record(native.nodes) || typeof value.sourceHeader !== 'string' || value.sourceHeader !== native.nodes.headerFooter
+    || value.sourceMargins !== null && typeof value.sourceMargins !== 'string' || value.sourceMargins !== (native.nodes.pageMargins ?? null) || native.headerFooterDrawingml
+    || native.headerFooterDrawing && (typeof native.headerFooterDrawing.drawingXml !== 'string' || !Array.isArray(native.headerFooterDrawing.images))
     || value.drawingFingerprint !== (native.headerFooterDrawing ? printHeaderDrawingFingerprint(native.headerFooterDrawing.drawingXml) : null)
     || !['differentFirst', 'differentOddEven', 'scaleWithDoc', 'alignWithMargins'].every(key => typeof value[key] === 'boolean')
     || !finite(value.headerMargin, 0, 100000) || !finite(value.footerMargin, 0, 100000) || !record(value.sections) || !record(value.pictures)
@@ -36,8 +37,8 @@ export function readNativePrintHeader(value: unknown, native: WorkbookNativePrin
   for (const [slot, picture] of Object.entries(value.pictures)) {
     if (!/^[LCR](?:H|F)(?:EVEN|FIRST)?$/.test(slot) || !record(picture) || !finite(picture.width, 0.001, 100000) || !finite(picture.height, 0.001, 100000)
       || typeof picture.relationshipId !== 'string' || typeof picture.fingerprint !== 'string' || !Array.isArray(picture.crop) || picture.crop.length !== 4
-      || !picture.crop.every(value => finite(value, -10, 1 - Number.EPSILON)) || picture.crop[0] + picture.crop[2] >= 1 || picture.crop[1] + picture.crop[3] >= 1) return undefined
-    const resource = native.headerFooterDrawing?.images.find(image => image.relationshipId === picture.relationshipId)
+      || ![0, 1, 2, 3].every(index => finite((picture.crop as unknown[])[index], -10, 1 - Number.EPSILON)) || picture.crop[0] + picture.crop[2] >= 1 || picture.crop[1] + picture.crop[3] >= 1) return undefined
+    const resource = native.headerFooterDrawing?.images.find(image => image?.relationshipId === picture.relationshipId)
     if (!resource || resource.externalTarget || resource.fingerprint !== picture.fingerprint
       || !['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp'].includes(resource.contentType)) return undefined
   }
@@ -48,10 +49,10 @@ export function readNativePrintHeader(value: unknown, native: WorkbookNativePrin
     for (const [index, runs] of sections.entries()) {
       if (!Array.isArray(runs) || (count += runs.length) > 24576) return undefined
       for (const run of runs) {
-        if (!record(run) || !['text', 'field', 'picture'].includes(String(run.kind)) || typeof run.text !== 'string'
+        if (!record(run) || typeof run.kind !== 'string' || !['text', 'field', 'picture'].includes(run.kind) || typeof run.text !== 'string'
           || (characters += run.text.length) > 65536 || typeof run.fontFamily !== 'string' || !run.fontFamily || run.fontFamily.length > 256
           || !finite(run.fontSize, 1, 546) || !['bold', 'italic', 'strike'].every(key => typeof run[key] === 'boolean')
-          || ![0, 1, 2].includes(Number(run.underline)) || typeof run.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(run.color)
+          || typeof run.underline !== 'number' || ![0, 1, 2].includes(run.underline) || typeof run.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(run.color)
           || run.kind === 'field' && !/^[PNFADT]$/.test(run.text)) return undefined
         const suffix = name.endsWith('Header') ? 'H' : 'F', variant = name.startsWith('first') ? 'FIRST' : name.startsWith('even') ? 'EVEN' : ''
         if (run.kind === 'picture' && !value.pictures[`${['L', 'C', 'R'][index]}${suffix}${variant}`]) return undefined

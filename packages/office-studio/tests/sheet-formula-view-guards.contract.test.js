@@ -4,7 +4,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { applySheetViewClearCommand } from '../src/features/sheet-workbench/sheet-clear-command.ts'
 import { applySheetViewMergeCommand } from '../src/features/sheet-workbench/sheet-merge-command.ts'
-import { activeArrayFormulaRange, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { activeArrayFormulaRange, formulaSpillContentConflict, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
 
 import { fixedArrayLayoutIndex } from '../src/features/sheet-workbench/sheet-fixed-array-index.ts'
 
@@ -104,4 +104,33 @@ test('ambiguous fixed footprints and a subsequent empty layout discard prior red
   view.cells.C2.metadata.nativeFormula.fixed.rows = 3
   second.add(view.cells.C2, 1, 2); second.add(view.cells.C3, 2, 2); second.publish(view.cells)
   assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
+})
+
+
+test('sparse dynamic output protects commands before first paint and redirects after layout', () => {
+  const view = fixture('dynamic')
+  delete view.cells.C4
+  const original = structuredClone(view)
+  assert.deepEqual(formulaSpillContentConflict(view, [child]), { version: 1, sheetId: view.id, row: 2, column: 2, rowOffset: 1, columnOffset: 0 })
+  assert.throws(() => applySheetViewClearCommand(view, [child], 'content'), /动态数组/)
+  assert.deepEqual(view, original)
+  const layout = fixedArrayLayoutIndex()
+  layout.add(view.cells.C3, 2, 2); layout.publish(view.cells)
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+  assert.deepEqual(activeArrayFormulaRange(view, 'C4'), entire)
+  assert.equal(formulaSpillContentConflict(view, [child, anchor]), undefined)
+  view.cells.C3.metadata.formulaSpill.rows = 3
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+  assert.equal(view.cells.C4, undefined)
+})
+
+test('blocked and shrunk arrays do not keep stale owners in the command footprint', () => {
+  for (const update of [cell => { cell.metadata.formulaSpill.rows = 1 }, cell => { cell.value = '#SPILL!' },
+    cell => { cell.metadata.formulaSpillBlocked = cell.formula }, cell => { cell.metadata.formulaError = '#SPILL!' }]) {
+    const view = fixture('dynamic')
+    update(view.cells.C3)
+    assert.deepEqual(sheetFormulaSpillRanges(view), [])
+    assert.equal(formulaSpillContentConflict(view, [child]), undefined)
+    assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+  }
 })

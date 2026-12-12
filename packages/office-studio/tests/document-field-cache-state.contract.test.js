@@ -20,3 +20,12 @@ test('native dirty state survives a story projection independently of lock and c
   assert.throws(() => setDocumentTextFields(block, [{ ...field, dirty: 'false' }]), TypeError)
   assert.equal(documentTextFields(block)[0].dirty, false)
 })
+
+test('public source properties preserve explicit false and lower priority cache flags cannot override an edit', () => {
+  const metadata = { source: { properties: { dirty: false } } }
+  assert.deepEqual(documentFieldCacheState({ metadata }), { dirty: false })
+  metadata.source.dirty = true
+  assert.deepEqual(documentFieldCacheState({ metadata }), { dirty: true })
+  assert.deepEqual(documentFieldCacheState({ dirty: false, metadata }), { dirty: false })
+  assert.throws(() => documentFieldCacheState({ dirty: null, metadata }), TypeError)
+})

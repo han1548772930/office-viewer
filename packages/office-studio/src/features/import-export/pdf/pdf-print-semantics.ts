@@ -1,3 +1,4 @@
+import { coveredPrintRuns } from './pdf-print-coverage.ts'
 import type { RenderScene } from '../../../rendering/contracts.ts'
 import type { ExportOutcome } from '../../../parser/export-contracts.ts'
 import { WasmProtocolError, type WasmTaskMetrics } from '../../../platform/wasm/task-protocol.ts'
@@ -21,6 +22,7 @@ export class PdfPrintSemantics {
     if (!options.searchableText && !options.hyperlinks) return
     const sourceIndex = this.plan.length, spans: PdfOcrSpan[] = [], links: NonNullable<NativePdfWritePage['links']>[number][] = []
     if (sourceIndex >= 4000) throw new RangeError('含文字层或链接的 PDF 最多支持 4000 页。')
+    const covered = coveredPrintRuns(scene, width, height)
     for (const commands of [scene.retainedBackground?.commands ?? [], scene.commands]) for (const command of commands) {
       const run = command.printedRun
       if (!run || !run.text.trim() || !options.searchableText && !run.href) continue
@@ -28,7 +30,7 @@ export class PdfPrintSemantics {
       const x = run.x + (m?.e ?? 0), y = run.y + (m?.f ?? 0), right = x + run.width, bottom = y + run.height
       // A clipped run can contain text outside the exported area. Only include
       // complete, upright runs, including translated frozen/print panes.
-      if (command.localClip || m && (m.a !== 1 || m.d !== 1 || m.b !== 0 || m.c !== 0)
+      if (covered.has(command) || command.localClip || m && (m.a !== 1 || m.d !== 1 || m.b !== 0 || m.c !== 0)
         || ![x, y, right, bottom].every(Number.isFinite) || run.width <= 0 || run.height <= 0
         || x < 0 || y < 0 || right > width || bottom > height
         || clip && (x < clip.x || y < clip.y || right > clip.x + clip.width || bottom > clip.y + clip.height)
@@ -57,6 +59,7 @@ export class PdfPrintSemantics {
     if (remaining <= 0) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF 文字层与原始页面超过共同内存预算。')
     check()
     const source = new Blob([outcome.bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
+    metrics.intermediateBlobs = { copies: 1, bytes: source.size }
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), Math.max(0, deadline - performance.now()))
     const started = performance.now()
     const onMetrics = (extra: WasmTaskMetrics) => {

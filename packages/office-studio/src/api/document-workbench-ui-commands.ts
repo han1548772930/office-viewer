@@ -1,3 +1,4 @@
+import { DOCUMENT_INSERT_HEADER_FOOTER_FIELD, assertHeaderFooterFieldInput, type DocumentHeaderFooterFieldInput } from '../features/document/controllers/document-header-footer-field.ts'
 import { DOCUMENT_LIST_SELECT_COMMAND, type DocumentListRangeRequest } from '../features/document/commands/document-list-marker.ts'
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
 import type { DocumentSelection } from '../features/document/model/document-model.ts'
@@ -16,6 +17,7 @@ import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook
 /** Existing Docs view extensions follow Univer's unit-owned operation contract.
  * Fullscreen uses the root/ownerDocument behavior of 1.6.3 ToggleFullscreenOperation. */
 export const DOCUMENT_WORKBENCH_UI_COMMANDS = Object.freeze({
+  insertHeaderFooterField: DOCUMENT_INSERT_HEADER_FOOTER_FIELD,
   selectList: DOCUMENT_LIST_SELECT_COMMAND,
   outline: 'doc.operation.toggle-outline',
   focus: 'doc.operation.toggle-focus',
@@ -36,7 +38,7 @@ export interface DocumentListSelectionSnapshot extends DocumentListRangeRequest 
   ranges: DocumentSelection[]
   activeIndex: number
 }
-export interface DocumentWorkbenchUiInput extends Partial<DocumentListRangeRequest> {
+export interface DocumentWorkbenchUiInput extends Partial<DocumentListRangeRequest>, Partial<DocumentHeaderFooterFieldInput> {
   unitId?: string
   value?: boolean
   action?: DocumentReviewPanelAction
@@ -47,6 +49,7 @@ export interface DocumentWorkbenchUiInput extends Partial<DocumentListRangeReque
 }
 export interface DocumentWorkbenchUiRequest extends Partial<DocumentListRangeRequest> {
   commandId: DocumentWorkbenchUiCommandId
+  headerFooterField?: DocumentHeaderFooterFieldInput
   unitId: string
   value?: boolean
   action?: DocumentReviewPanelAction
@@ -102,7 +105,10 @@ export function documentWorkbenchUiInput(raw: unknown, commandId?: DocumentWorkb
   catch (cause) { throw new TypeError('文档工作台命令必须是有限、无环的普通数据，不能包含访问器或隐藏字段。', { cause }) }
   if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new TypeError('文档工作台命令参数必须是普通对象。')
   const input = cloneModel(raw ?? {}) as DocumentWorkbenchUiInput
-  if (Object.keys(input).some(key => !['unitId', 'value', 'action', 'mode', 'markerBlockId', 'expectedRevision', 'expectedHistoryGeneration', 'inputGeneration', 'expectedUserId'].includes(key))) {
+  const specific = commandId === DOCUMENT_INSERT_HEADER_FOOTER_FIELD
+    ? ['fieldType', 'selection', 'segmentId', 'segmentPage', 'expectedDataStream', 'automatic', 'format']
+    : ['value', 'action', 'mode', 'markerBlockId']
+  if (Object.keys(input).some(key => !['unitId', ...specific, 'expectedRevision', 'expectedHistoryGeneration', 'inputGeneration', 'expectedUserId'].includes(key))) {
     throw new TypeError('文档工作台命令包含未知参数。')
   }
   for (const key of ['unitId', 'expectedUserId'] as const) {
@@ -111,6 +117,7 @@ export function documentWorkbenchUiInput(raw: unknown, commandId?: DocumentWorkb
   for (const key of ['expectedRevision', 'expectedHistoryGeneration', 'inputGeneration'] as const) {
     if (input[key] !== undefined && (!Number.isSafeInteger(input[key]) || input[key]! < 0)) throw new TypeError(`文档工作台 ${key} 参数无效。`)
   }
+  if (commandId === DOCUMENT_INSERT_HEADER_FOOTER_FIELD) assertHeaderFooterFieldInput(input)
   if (commandId === DOCUMENT_LIST_SELECT_COMMAND || input.markerBlockId !== undefined || input.mode !== undefined) {
     if (commandId !== undefined && commandId !== DOCUMENT_LIST_SELECT_COMMAND || typeof input.markerBlockId !== 'string'
       || !input.markerBlockId.trim() || input.mode !== undefined && !['item', 'level', 'list'].includes(input.mode)
@@ -171,6 +178,11 @@ function workbenchUiRequest(api: OfficeStudio, id: DocumentWorkbenchUiCommandId,
   target.assertCurrent()
   api.assertContentReadAllowed(target.unitId)
   assertDocumentPermission(target.source.permissionRules ?? [], { documentId: target.unitId, userId: target.userId }, 'view')
+  if (id === DOCUMENT_INSERT_HEADER_FOOTER_FIELD) {
+    if (api.isReadOnly || api.getCommandDisabledReasons('doc.command.insert-page-field', target.unitId).length) return undefined
+    assertDocumentPermission(target.source.permissionRules ?? [], { documentId: target.unitId, userId: target.userId }, 'edit')
+    assertDocumentReviewUnlocked(target.source)
+  }
   if ((id === DOCUMENT_WORKBENCH_UI_COMMANDS.fontAssets || id === DOCUMENT_WORKBENCH_UI_COMMANDS.mailMerge) && target.input.value !== false) {
     assertDocumentPermission(target.source.permissionRules ?? [], { documentId: target.unitId, userId: target.userId }, 'edit')
   }
@@ -182,6 +194,7 @@ function workbenchUiRequest(api: OfficeStudio, id: DocumentWorkbenchUiCommandId,
   }
   target.assertCurrent()
   const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: target.unitId, value: target.input.value, action: target.input.action, source: target.source,
+    ...(id === DOCUMENT_INSERT_HEADER_FOOTER_FIELD ? { headerFooterField: target.input as DocumentHeaderFooterFieldInput } : {}),
     ...(id === DOCUMENT_LIST_SELECT_COMMAND ? { markerBlockId: target.input.markerBlockId, mode: target.input.mode ?? 'item' } : {}),
     revision: target.revision, historyGeneration: target.historyGeneration, userId: target.userId,
     inputSession: target.session && cloneDocumentInputSession(target.session), assertCurrent: target.assertCurrent }

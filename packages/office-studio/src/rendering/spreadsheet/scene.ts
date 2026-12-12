@@ -68,6 +68,7 @@ export interface SpreadsheetSceneOptions {
   interactionTheme?: Partial<SpreadsheetInteractionTheme>
   hoveredOutlineId?: string
   /** Page-only error replacement. An empty string intentionally prints a blank. */
+  printing?: boolean
   printErrorText?: string
   /** Default when the worksheet has no custom color (e.g. printing). */
   gridlinesColor?: string
@@ -137,7 +138,7 @@ export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTex
 export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
 export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground }
 type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'cellAt' | 'cellControlInsets' | 'interactionTheme' | 'gridlinesColor' | 'sparklineContext' | 'region'
-  | 'searchMatchAt' | 'printErrorText' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
+  | 'searchMatchAt' | 'printing' | 'printErrorText' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
   | 'backgroundImageVersion' | 'validationTagTheme' | 'validationTagOptions' | 'checkboxRenderable' | 'checkboxStaticState'
   | 'validationInvalid' | 'validationInvalidColor' | 'cellNoteAt' | 'cellNoteColor' | 'cellThreadStateAt' | 'cellThreadColor'
   | 'cellThreadResolvedColor' | 'canViewCell' | 'conditionalFormatScopes' | 'conditionalFormatFormulas'>
@@ -365,7 +366,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
         }
       }
       const textClip = intersectRect(clip, { x: start, y: rect.y + z, width: Math.max(0, end - start), height: Math.max(0, rect.height - 2 * z) })
-      foreground.push(...createSheetCellTextCommands({ cell, presentation: { ...presentation, text }, rect: textRect, clip: textClip, zoom: z, iconPadding,
+      foreground.push(...createSheetCellTextCommands({ printing: options.printing, cell, presentation: { ...presentation, text }, rect: textRect, clip: textClip, zoom: z, iconPadding,
         color: conditionalStyle.fontColor, underline: conditionalStyle.underline, strike: conditionalStyle.strike,
         hyperlinkHit: cell?.richText?.length ? hit => hyperlinkHits.push({ ...hit, key }) : undefined,
         fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic } }))

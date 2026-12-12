@@ -10,7 +10,7 @@ import { officeServerPluginForUnit } from '../collaboration/office-server-plugin
 import { captureOfficeEmbedSnapshot } from '../embedding/office-embed-runtime'
 import { requestSheetPrintScreenshot } from '../../api/sheet-print-editors'
 import { officeOleBase64, officeOleDigest, readOfficeOleFile, type OfficeOleAttachmentIo } from './office-ole-io'
-import { officeOleEditablePart, officeOleHasPngPresentation, type OfficeOleEditableKind, type OfficeOleEditablePart } from './office-ole-native'
+import { officeOleEditablePart, officeOlePresentationTypes, type OfficeOlePresentationType, type OfficeOleEditableKind, type OfficeOleEditablePart } from './office-ole-native'
 import { readOfficeOleResource } from './office-ole-resource'
 import { assertOfficeOleAccess, commitOfficeOleEditable, requireOfficeOleCarrier, OFFICE_OLE_COMMANDS } from './office-ole-commands'
 import type { OfficeOleTarget } from './office-ole-carriers'
@@ -41,17 +41,17 @@ const key = (target: OfficeOleTarget): string => JSON.stringify([target.unitId, 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'])
 const MAX_EMBEDDED_OFFICE_BYTES = 16 * 1024 * 1024 // Rust native drawing part and embedded child budgets.
 
-async function workbookPresentation(child: OfficeStudio, model: WorkbookModel): Promise<OfficeOleFile | undefined> {
+async function workbookPresentation(child: OfficeStudio, model: WorkbookModel, mimeType: OfficeOlePresentationType): Promise<OfficeOleFile | undefined> {
   const sheet = model.sheets.find(item => item.id === model.activeSheetId)
   if (!model.id || !sheet) return
-  const url = requestSheetPrintScreenshot(child, model.id, { sheetId: sheet.id, includeHeaders: false, range: {
+  const url = requestSheetPrintScreenshot(child, model.id, { sheetId: sheet.id, presentationType: mimeType, includeHeaders: false, range: {
     startRow: 0, endRow: Math.min(11, (sheet.rowCount ?? 12) - 1),
     startCol: 0, endCol: Math.min(7, (sheet.columnCount ?? 8) - 1),
   } })
-  const prefix = 'data:image/png;base64,'
+  const prefix = `data:${mimeType};base64,`
   if (!url || !url.startsWith(prefix) || url.length > 4 * 1024 * 1024) return
   const dataBase64 = url.slice(prefix.length), bytes = Uint8Array.from(atob(dataBase64), value => value.charCodeAt(0))
-  return normalizeOfficeOleFile({ name: 'workbook-preview.png', mimeType: 'image/png', size: bytes.byteLength,
+  return normalizeOfficeOleFile({ name: mimeType === 'image/jpeg' ? 'workbook-preview.jpg' : 'workbook-preview.png', mimeType, size: bytes.byteLength,
     sha256: await officeOleDigest(bytes), dataBase64 })
 }
 export function officeOleFor(studio: OfficeStudio): OfficeOleRuntime {
@@ -223,14 +223,17 @@ export class OfficeOleRuntime implements Disposable {
       const model = kind === 'workbook' ? child.getWorkbookModel(unitId) : child.getDocumentModel(unitId)
       if (!model) throw new OfficeOleError('OLE_PREVIEW_HOST_MISSING', '附件编辑器已关闭。')
       const current = this.source(target, 'edit')
-      let preview: OfficeOleFile | undefined
-      if (officeOleHasPngPresentation(current.carrier)) {
+      const previews: OfficeOleFile[] = []
+      for (const mimeType of officeOlePresentationTypes(current.carrier)) {
+        owner.assertCurrent()
         try {
-          if (model.kind === 'workbook') preview = await workbookPresentation(child, model)
+          let preview: OfficeOleFile | undefined
+          if (model.kind === 'workbook') preview = await workbookPresentation(child, model, mimeType)
           else {
             const { documentOlePngPresentation } = await import('./office-ole-document-preview')
-            preview = await documentOlePngPresentation(child, model, signal, () => this.isCurrent(owner))
+            preview = await documentOlePngPresentation(child, model, signal, () => this.isCurrent(owner), mimeType)
           }
+          if (preview) previews.push(preview)
         } catch { owner.assertCurrent() }
       }
       owner.assertCurrent()
@@ -250,7 +253,7 @@ export class OfficeOleRuntime implements Disposable {
       if (sha256 === owner.attachmentId) { this.closePreview(); return false }
       const replacement = normalizeOfficeOleFile({ name: original.name, mimeType: original.mimeType, size: bytes.length,
         sha256, dataBase64: officeOleBase64(bytes) })
-      const committed = commitOfficeOleEditable(this.studio, target, owner.attachmentId, editor.part, replacement, preview)
+      const committed = commitOfficeOleEditable(this.studio, target, owner.attachmentId, editor.part, replacement, previews)
       if (!committed) throw new OfficeOleError('OLE_SAVE_FAILED', '编辑后的附件尚未保存。')
       if (this.previewOwner === owner) this.closePreview()
       return true

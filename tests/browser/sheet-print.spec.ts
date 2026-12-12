@@ -208,6 +208,16 @@ test('custom print header fields insert at the individual caret and commit toget
   await header.getByRole('combobox', { name: '动态字段' }).click()
   await page.locator('.ant-select-dropdown:visible').getByText('总页数 (@TotalPage)', { exact: true }).click()
   await expect(left).toHaveValue('第@TotalPage页'); await expect(left).toBeFocused()
+  const selected = await left.evaluate(node => {
+    const input = node as HTMLTextAreaElement
+    input.setSelectionRange(2, 4, 'backward')
+    input.dispatchEvent(new ClipboardEvent('cut', { bubbles: true, cancelable: true }))
+    const cut = input.value.slice(input.selectionStart, input.selectionEnd)
+    input.setSelectionRange(3, 3)
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }))
+    return { cut, caret: input.selectionStart }
+  })
+  expect(selected).toEqual({ cut: '@TotalPage', caret: 11 })
   await left.press('Backspace'); await expect(left).toHaveValue('第页')
   await header.getByRole('button', { name: /^取\s*消$/ }).click()
   await edit.click(); await expect(left).toHaveValue(original)

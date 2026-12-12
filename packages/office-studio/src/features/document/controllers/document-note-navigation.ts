@@ -1,7 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { cloneDocumentSelection } from '../model/document-table-selection'
-import { collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
+import { collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, targetKey, textTargets, type DocumentSelection } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { documentSupportsNotes } from '../notes/document-note-editing'
@@ -50,14 +50,6 @@ export class DocumentNoteNavigationMemory {
   clear(): void { this.positions.clear() }
 }
 
-function comparePoint(model: DocumentModel, left: DocumentPoint, right: DocumentPoint): number {
-  if (sameTarget(left, right)) return left.offset - right.offset
-  const targets = textTargets(model)
-  const a = targets.findIndex(target => sameTarget(target, left)), b = targets.findIndex(target => sameTarget(target, right))
-  if (a < 0 || b < 0) throw new RangeError('注释导航的正文位置已失效。')
-  return a - b
-}
-
 function bodySelectionExists(model: DocumentModel, selection: DocumentSelection): boolean {
   const targets = textTargets(model)
   return [selection.anchor, selection.focus].every(point => {
@@ -72,6 +64,11 @@ export function adjacentDocumentNote(model: DocumentModel, kind: DocumentNoteKin
   position: DocumentNoteNavigationPosition, memory: DocumentNoteNavigationMemory): string | undefined {
   if (!documentSupportsNotes(model) || position.selection.tableSelection || position.host && position.host.kind !== 'note') return undefined
   const references = documentNoteReferenceRecords(model).filter(reference => reference.kind === kind && !reference.host && reference.point)
+  if (position.host?.kind === 'note') {
+    const { noteId, noteKind } = position.host
+    const notes = noteKind === 'footnote' ? model.footnotes : model.endnotes
+    if (notes?.[noteId]?.id !== noteId) return undefined
+  }
   const remembered = memory.get(model)
   let selection = position.selection
   let noteId = position.host?.kind === 'note' ? position.host.noteId : undefined
@@ -83,12 +80,29 @@ export function adjacentDocumentNote(model: DocumentModel, kind: DocumentNoteKin
     selection = remembered.body && bodySelectionExists(model, remembered.body) ? remembered.body : collapsedSelection({ ...first, offset: 0 })
   }
   if (!noteId && !bodySelectionExists(model, selection)) return undefined
-  const origin = noteId ? references.find(reference => reference.note.id === noteId)?.point
+  const active = noteId ? references.find(reference => reference.note.id === noteId) : undefined
+  const origin = noteId ? active?.point
     : direction === 'next' ? orderedSelection(model, selection).end : orderedSelection(model, selection).start
   if (!origin) return undefined
-  const ordered = references.sort((a, b) => comparePoint(model, a.point!, b.point!))
-  return (direction === 'next' ? ordered : [...ordered].reverse())
-    .find(reference => (direction === 'next' ? 1 : -1) * comparePoint(model, reference.point!, origin) > 0)?.note.id
+  const order = new Map(textTargets(model).map((target, index) => [targetKey(target), index]))
+  const start = order.get(targetKey(origin))
+  if (start === undefined) return undefined
+  const sign = direction === 'next' ? 1 : -1
+  let best: typeof active
+  let bestIndex = 0
+  for (const reference of references) {
+    const point = reference.point!, index = order.get(targetKey(point))
+    if (index === undefined) continue
+    // Native references can occupy distinct stream positions at a single UTF-16
+    // boundary. Only an active note identifies a particular run at that offset.
+    const delta = index - start || point.offset - origin.offset || (active ? reference.runIndex - active.runIndex : 0)
+    if (sign * delta <= 0) continue
+    if (!best || sign * (index - bestIndex || point.offset - best.point!.offset || reference.runIndex - best.runIndex) < 0) {
+      best = reference
+      bestIndex = index
+    }
+  }
+  return best?.note.id
 }
 
 /** The upstream navigate operation defaults to the note body when an ID is supplied. */

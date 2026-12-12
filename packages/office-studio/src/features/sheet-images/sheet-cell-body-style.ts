@@ -51,8 +51,11 @@ export function sheetCellRichTextFromPublicBody(value: unknown): Record<string, 
     }
     const normalized = normalizeSheetStyleInput(style)
     if (!normalized || typeof normalized === 'string') throw new TypeError('单元格正文文字样式无效。')
+    const link = object(linkSource?.properties)
     runs.push({ text, ...(normalized.font ? { font: cloneModel(normalized.font) } : {}),
-      ...(linkSource ? { hyperlink: object(linkSource.properties).url } : {}), metadata: {
+      ...(linkSource ? { hyperlink: link.url,
+        ...(typeof linkSource.rangeId === 'string' ? { hyperlinkId: linkSource.rangeId } : {}),
+        ...(typeof link.tooltip === 'string' ? { hyperlinkTooltip: link.tooltip } : {}) } : {}), metadata: {
         ...(runSource ? { sheetCellBodyTextRun: cloneModel(runSource) } : {}),
         ...(linkSource ? { sheetCellBodyHyperlinkRange: cloneModel(linkSource) } : {}) } })
   }
@@ -77,13 +80,19 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
       const current = sheetCellRichTextFontValue(run, field)
       if (current !== undefined && current !== null) Object.assign(font, { [field]: current })
     }
-    textRuns.push({ ...cloneModel(source), st: at(start), ed: at(offset),
+    textRuns.push({ ...cloneModel(source), st: at(start), ed: at(offset - 1) + 1,
       ts: sheetStyleToPublicData({ font, metadata: { sourceStyle: object(source.ts) } }) })
     if (typeof run.hyperlink === 'string' && run.hyperlink) {
       const saved = object(metadata.sheetCellBodyHyperlinkRange)
-      links.push({ ...cloneModel(saved), startIndex: at(start), endIndex: at(offset - 1),
-        rangeId: typeof saved.rangeId === 'string' ? saved.rangeId : `cell-link-${start}-${offset}`, rangeType: 0,
-        properties: { ...cloneModel(object(saved.properties)), url: run.hyperlink } })
+      const rangeId = typeof run.hyperlinkId === 'string' ? run.hyperlinkId
+        : typeof saved.rangeId === 'string' ? saved.rangeId : `cell-link-${start}-${offset}`
+      const properties: Record<string, unknown> = { ...cloneModel(object(saved.properties)), url: run.hyperlink }
+      if (typeof run.hyperlinkTooltip === 'string') properties.tooltip = run.hyperlinkTooltip
+      else if (typeof properties.tooltip === 'string') delete properties.tooltip
+      const previous = links.at(-1), prior = object(previous?.properties)
+      if (previous && previous.rangeId === rangeId && previous.endIndex === at(start) - 1
+        && prior.url === properties.url && prior.tooltip === properties.tooltip) previous.endIndex = at(offset - 1)
+      else links.push({ ...cloneModel(saved), startIndex: at(start), endIndex: at(offset - 1), rangeId, rangeType: 0, properties })
     }
   }
   body.textRuns = textRuns

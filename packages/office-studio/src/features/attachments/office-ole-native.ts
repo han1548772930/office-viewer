@@ -200,7 +200,8 @@ export function replaceOfficeOleEditablePart(carrier: OfficeOleCarrier, part: Of
   carrier.metadata[OFFICE_OLE_DRAWING] = { ...carrier.occurrence, attachmentId: afterId }
 }
 
-function* officeOlePngPresentations(carrier: OfficeOleCarrier) {
+export type OfficeOlePresentationType = 'image/png' | 'image/jpeg'
+function* officeOlePresentations(carrier: OfficeOleCarrier) {
   const source = carrier.nativeSource
   if (!source || typeof source.objectXml !== 'string') return
   const document = parseOfficeOleXml(source.objectXml)
@@ -215,22 +216,26 @@ function* officeOlePngPresentations(carrier: OfficeOleCarrier) {
       .filter(link => !link.external && link.relationshipType.endsWith('/image')).map(link => resolveTarget(owner, link.target)))
     for (const raw of closure.parts) {
       const part = oleRecord(raw)
-      if (!part || part.contentType !== 'image/png') continue
+      if (!part || part.contentType !== 'image/png' && part.contentType !== 'image/jpeg') continue
       const path = partName(part.partName), id = refs[path]
       if (!imagePaths.has(path) || typeof id !== 'string') continue
-      yield { id, part, refs, path }
+      yield { id, part, refs, path, mimeType: part.contentType as OfficeOlePresentationType }
     }
   }
 }
 
 export function officeOleHasPngPresentation(carrier: OfficeOleCarrier): boolean {
-  return !officeOlePngPresentations(carrier).next().done
+  return officeOlePresentationTypes(carrier).includes('image/png')
+}
+export function officeOlePresentationTypes(carrier: OfficeOleCarrier): OfficeOlePresentationType[] {
+  return [...new Set(Array.from(officeOlePresentations(carrier), entry => entry.mimeType))]
 }
 
 /** Update existing image relationships for objects displayed as content. */
 export function replaceOfficeOlePresentation(carrier: OfficeOleCarrier, preview: OfficeOleFile): string[] {
   const replaced = new Set<string>()
-  for (const { id, part, refs, path } of officeOlePngPresentations(carrier)) {
+  for (const { id, part, refs, path, mimeType } of officeOlePresentations(carrier)) {
+    if (mimeType !== (preview.mimeType ?? 'image/png')) continue
     replaced.add(id)
     delete part.dataBase64
     refs[path] = preview.sha256

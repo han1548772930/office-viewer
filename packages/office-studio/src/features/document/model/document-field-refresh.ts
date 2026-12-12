@@ -1,5 +1,6 @@
 /** Native field locks govern cached-result refresh; SDT content locks are separate. */
 export interface DocumentRefreshField {
+  dirty?: boolean
   locked?: boolean
   containsNestedFields?: boolean
   metadata?: Record<string, unknown>
@@ -10,7 +11,9 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 /** For native round trips, preserve the difference between absent and explicitly clean. */
 export function documentFieldCacheState(field: DocumentRefreshField): { dirty?: boolean } {
   const source = field.metadata?.source
-  const dirty = Reflect.get(field, 'dirty') ?? (record(source) ? source.dirty : undefined)
+  const properties = record(source) && record(source.properties) ? source.properties : undefined
+  const dirty = field.dirty !== undefined ? field.dirty
+    : record(source) && source.dirty !== undefined ? source.dirty : properties?.dirty
   if (dirty === undefined) return {}
   if (typeof dirty !== 'boolean') throw new TypeError('原生字段缓存状态必须为布尔值。')
   return { dirty }

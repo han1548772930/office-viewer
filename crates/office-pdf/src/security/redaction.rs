@@ -2081,6 +2081,26 @@ mod tests {
             assert!(cleanup(doc, &settings).is_err(), "{key}");
             settings.set(key, original);
         }
+        let dynamic = |id| Object::Dictionary(dictionary! {
+            "Event" => "View", "OCGs" => vec![reference(id)],
+            "Category" => ["Zoom", "User", "Language"].map(|name| Object::Name(name.as_bytes().to_vec())).to_vec(),
+        });
+        let context = |max: i64| dictionary! {
+            "Zoom" => dictionary! { "min" => 1, "max" => max },
+            "Language" => dictionary! { "Lang" => Object::string_literal("zh-CN"), "Preferred" => "ON" },
+            "User" => dictionary! { "Type" => "Org", "Name" => vec![Object::string_literal("Example")] },
+        };
+        settings.set("AS", vec![dynamic(a)]);
+        doc.get_dictionary_mut(a).unwrap().set("Usage", context(4));
+        let cleaned = Document::load_mem(&cleanup(doc, &settings).unwrap()).unwrap();
+        assert_eq!(cleaned.get_dictionary(a).unwrap().get(b"Usage").unwrap().as_dict().unwrap(), &context(4));
+        let props = cleaned.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap();
+        assert_eq!(props.get(b"D").unwrap().as_dict().unwrap().get(b"AS").unwrap().as_array().unwrap(), &vec![dynamic(a)]);
+        doc.get_dictionary_mut(a).unwrap().set("Usage", context(1));
+        assert!(cleanup(doc, &settings).is_err());
+        settings.set("AS", vec![dynamic(hidden)]);
+        doc.get_dictionary_mut(hidden).unwrap().set("Usage", context(4));
+        assert!(cleanup(doc, &settings).is_err());
     }
 
     fn rotated_region() -> PdfRedactionPage {

@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, useId } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal, Select, theme } from 'antdv-next'
 import type { SheetPrintHeaderFooter } from '../../domain/sheet-print.ts'
-import { insertPrintHeaderSymbol, printHeaderFieldInput, printHeaderPositions, printHeaderSymbols } from '../../features/sheet-print/sheet-print-header-editor.ts'
+import { insertPrintHeaderSymbol, printHeaderFieldInput, printHeaderSelection, printHeaderPositions, printHeaderSymbols } from '../../features/sheet-print/sheet-print-header-editor.ts'
 import { normalizeSheetPrintRender } from '../../features/sheet-print/sheet-print-model.ts'
 
 const props = defineProps<{ initial: SheetPrintHeaderFooter; disabled?: boolean }>()
@@ -29,6 +29,17 @@ function insert(value: unknown) {
   if (saved && saved.text !== text) return
   const next = insertPrintHeaderSymbol(text, saved?.start ?? text.length, value, saved?.end)
   if (next) applyEdit(key, next)
+}
+// Expand before the browser reads the cut selection or inserts clipboard text.
+// Keep the native clipboard operation and its undo entry together.
+function prepareClipboard(event: Event) {
+  const node = event.target, key = target.value
+  if (ended || props.disabled || composing.value || event.defaultPrevented || !(node instanceof HTMLTextAreaElement)
+    || nodes.get(key) !== node || draft.value[key] !== node.value || event.type === 'cut' && node.selectionStart === node.selectionEnd) return
+  const range = printHeaderSelection(node.value, node.selectionStart, node.selectionEnd)
+  if (!range || range.start === node.selectionStart && range.end === node.selectionEnd) return
+  node.setSelectionRange(range.start, range.end, node.selectionDirection)
+  capture(key, event)
 }
 function beforeInput(event: Event) {
   const node = event.target, input = event as InputEvent
@@ -73,7 +84,7 @@ function submit() {
   <Modal open title="编辑自定义页眉页脚" :width="761" :mask="{ closable: false }" :keyboard="!composing" :closable="!composing" @cancel="cancel">
     <Form layout="vertical" :model="draft" :disabled="disabled" @compositionstart.capture="composing = true" @compositionend.capture="composing = false">
       <Alert v-if="error" :title="error" type="error" show-icon />
-      <div class="sheet-print-header-fields" @beforeinput.capture="beforeInput">
+      <div class="sheet-print-header-fields" @beforeinput.capture="beforeInput" @cut.capture="prepareClipboard" @paste.capture="prepareClipboard">
         <FormItem v-for="field in printHeaderPositions" :key="field.value" :name="field.value" :label="field.label" :html-for="`${id}-${field.value}`">
           <Input.TextArea :id="`${id}-${field.value}`" v-model:value="draft[field.value]" :rows="2" placeholder="点击可添加文本"
             @focus="capture(field.value, $event)" @blur="capture(field.value, $event)" @keyup="capture(field.value, $event)"

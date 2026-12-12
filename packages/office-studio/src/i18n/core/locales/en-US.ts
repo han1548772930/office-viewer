@@ -34,6 +34,7 @@ export const coreEnUS: Record<string, string> = {
   'workspace.new-document': 'New document', 'workspace.open-office-file': 'Open Office file', 'workspace.rename': 'Rename',
   'workspace.save-office-file': 'Save Office file', 'workspace.export-office-file': 'Export Office file',
   'workspace.new-pdf': 'New PDF', 'workspace.opened-pdfs': 'Open PDFs', 'workspace.save-pdf': 'Save PDF',
+  'workspace.export-searchable-pdf': 'Export searchable PDF with external links',
   'workspace.download-pdf': 'Download PDF copy', 'workspace.close-pdf': 'Close PDF', 'workspace.close-without-saving': 'Close and discard changes',
   'workspace.pdf-area': 'PDF workspace',
   'workspace.cancel-import': 'Cancel file import', 'workspace.cancel-export': 'Cancel file export', 'workspace.diagnostics': 'Parsing diagnostics',

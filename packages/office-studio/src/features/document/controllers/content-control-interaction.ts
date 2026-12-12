@@ -97,13 +97,21 @@ export function documentContentControlParentSelection(model: DocumentModel, cont
 }
 
 function contentControlScopedModel(model: DocumentModel, host?: DocumentAuxiliaryBlockHost): DocumentModel | undefined {
-  if (!host) return model
+  // The root collection also contains controls from stored auxiliary stories.
+  // Scope the collection before resolving identities or comparing mutation sets.
+  if (!host) {
+    if (!model.contentControls?.length) return model
+    const ids = new Set(textTargets(model).map(target => target.cellBlockId ?? target.blockId))
+    const controls = model.contentControls.filter(control => ids.has(control.blockId))
+    return controls.length === model.contentControls.length ? model : { ...model, contentControls: controls }
+  }
   try { return documentModelForBlockHost(model, host) }
   catch (error) { if (error instanceof RangeError || error instanceof TypeError) return undefined; throw error }
 }
 
 function contentControlSelectionInModel(model: DocumentModel, controlId: string): DocumentSelection | undefined {
-  const control = model.contentControls?.find(control => control.id === controlId)
+  const matches = model.contentControls?.filter(control => control.id === controlId)
+  const control = matches?.length === 1 ? matches[0] : undefined
   const target = control && textTargets(model).find(target => (target.cellBlockId ?? target.blockId) === control.blockId)
   if (!control || control.metadata?.officeStoryLockSource || !target) return undefined
   const text = runText(runsForTarget(model, target))
@@ -128,7 +136,8 @@ export function documentContentControlSelectionAfterRepeatingItemEdit(
   if (request.source.id !== current.id || request.command.params.controlId !== request.controlId) return undefined
   const before = contentControlScopedModel(request.source, request.host), after = contentControlScopedModel(current, request.host)
   const previous = before?.contentControls?.find(control => control.id === request.controlId)
-  if (!before || !after || previous?.type !== 'repeatingSectionItem') return undefined
+  if (!before || !after || previous?.type !== 'repeatingSectionItem'
+    || !contentControlSelectionInModel(before, request.controlId)) return undefined
   if (previous.placement === 'row') return documentContentControlTableRowsMutationSelection(before, after, previous.id,
     request.command.id === 'doc.command.duplicate-repeating-section-item' ? 'duplicate' : 'delete')
   if (previous.blockRange) return documentContentControlBlocksMutationSelection(before, after, previous.id,
@@ -165,11 +174,8 @@ export function documentContentControlSelectionAfterRepeatingItemEdit(
 export function documentContentControlSelectionAfterValueEdit(request: DocumentContentControlSelectionRequest & { command?: DocumentContentControlValueCommand },
   current: DocumentModel): DocumentSelection | undefined {
   if (request.source.id !== current.id) return undefined
-  let before = request.source, after = current
-  if (request.host) {
-    try { before = documentModelForBlockHost(before, request.host); after = documentModelForBlockHost(after, request.host) }
-    catch (error) { if (error instanceof RangeError || error instanceof TypeError) return undefined; throw error }
-  }
+  const before = contentControlScopedModel(request.source, request.host), after = contentControlScopedModel(current, request.host)
+  if (!before || !after || !contentControlSelectionInModel(before, request.controlId)) return undefined
   const previous = before.contentControls?.find(control => control.id === request.controlId)
   if (!previous) return undefined
   const control = after.contentControls?.find(control => control.id === request.controlId)

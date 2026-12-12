@@ -23,7 +23,7 @@ test('peeling nested markers rebases inclusive ranges and exclusive text spans i
   assert.deepEqual(removedGroupIds, ['inner'])
   assert.deepEqual(repairedGroupIds, ['outer'])
   assert.equal(body.dataStream, group('A😀\rB\rC\r', 'D\r') + '\n')
-  assert.deepEqual(body.columnGroups, [{ ...range('outer', body.dataStream, body.dataStream.slice(0, -1)), gap: { v: 12 },
+  assert.deepEqual(body.columnGroups, [{ ...range('outer', body.dataStream, body.dataStream.slice(0, -1)), gap: { v: 12 }, layout: 'fixed', responsive: 'stack',
     columns: [{ columnId: 'existing', widthRatio: 1, vendor: true }, { columnId: 'outer-column-2', widthRatio: 1 }] }])
   const from = body.dataStream.indexOf('😀'), to = body.dataStream.indexOf('B') + 1
   assert.deepEqual(body.textRuns, [{ st: from, ed: to }])
@@ -87,4 +87,27 @@ test('raw DOCX blocks, exclusions and decorations follow a stripped one-column g
   assert.deepEqual(body.docxExportExcludedRanges, [{ start: 1, end: 4 }])
   assert.equal(source.customDecorations[0].startIndex, startIndex)
   assert.throws(() => normalize({ ...source, customDecorations: [{ startIndex: 0, endIndex: 0 }] }), RangeError)
+})
+
+test('metadata-only column repair materializes fixed and stack defaults once and preserves authored alternatives', () => {
+  const dataStream = group('a\r', 'b\r'), base = { ...range('g', dataStream, dataStream), gap: { v: 0 },
+    columns: ['left', 'right'].map(columnId => ({ columnId, widthRatio: 1 })) }
+  const result = normalize({ dataStream, columnGroups: [base] })
+  assert.deepEqual(result.repairedGroupIds, ['g'])
+  assert.deepEqual(result.body.columnGroups, [{ ...base, layout: 'fixed', responsive: 'stack' }])
+  assert.deepEqual(normalize(result.body).repairedGroupIds, [])
+  const explicit = { ...base, layout: 'auto', responsive: 'shrink' }
+  assert.deepEqual(normalize({ dataStream, columnGroups: [explicit] }).body.columnGroups, [explicit])
+})
+
+test('flattening retains standalone DOCX XML offsets and stable equal-range order', () => {
+  const dataStream = group('AB\r') + '\n', offset = dataStream.indexOf('A')
+  const item = (rangeId, startIndex) => ({ rangeId, startIndex, endIndex: offset + 1 })
+  const { body } = normalize({ dataStream, columnGroups: [range('g', dataStream, dataStream.slice(0, -1))],
+    docxRawBlocks: [{ startIndex: offset + 1, xml: '<w:customXml/>' }],
+    customRanges: [item('last', offset + 1), item('inner', offset), item('outer', offset)],
+    textRuns: [{ st: offset + 1, ed: offset + 2 }, { st: offset, ed: offset + 1 }] })
+  assert.deepEqual(body.docxRawBlocks, [{ startIndex: 1, xml: '<w:customXml/>' }])
+  assert.deepEqual(body.customRanges.map(item => item.rangeId), ['inner', 'outer', 'last'])
+  assert.deepEqual(body.textRuns, [{ st: 0, ed: 1 }, { st: 1, ed: 2 }])
 })

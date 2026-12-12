@@ -1,5 +1,6 @@
 use super::{Element, Package, REL, Value, WorkbookInput, cache, invalid, node, part, update};
 use crate::ExportError;
+use office_io_common::{conditional_format_xml as xml, sheet_shape::{Affine, geometry}};
 
 const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
 const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -204,20 +205,58 @@ pub(super) fn write(
     if let Some(description) = view["description"].as_str() {
         identity.set_attr("descr", description);
     }
+    if let Some(visible) = view["visible"].as_bool() {
+        identity.set_attr("hidden", u8::from(!visible).to_string());
+    }
     properties.push(identity);
-    properties.push(Element::new(XDR, "cNvGraphicFramePr"));
+    // Drawing selection and the slicer's lockedPosition setting are independent.
+    let mut non_visual = Element::new(XDR, "cNvGraphicFramePr");
+    let selectable = view["selectable"].as_bool();
+    let keep_ratio = drawing["keepRatio"].as_bool();
+    if selectable.is_some() || keep_ratio.is_some() {
+        let mut locks = Element::new(DRAWING, "graphicFrameLocks");
+        if let Some(value) = selectable {
+            locks.set_attr("noSelect", u8::from(!value).to_string());
+        }
+        if let Some(value) = keep_ratio {
+            locks.set_attr("noChangeAspect", u8::from(value).to_string());
+        }
+        non_visual.push(locks);
+    }
+    properties.push(non_visual);
     frame.push(properties);
-    let mut transform = Element::new(XDR, "xfrm");
-    transform.push(node(
-        DRAWING,
-        "off",
-        &[("x", &emu(left)?), ("y", &emu(top)?)],
-    ));
-    transform.push(node(
-        DRAWING,
-        "ext",
-        &[("cx", &emu(width)?), ("cy", &emu(height)?)],
-    ));
+    // Cell markers are world bounds. The local frame retains the authored basis,
+    // including reflections. A shear needs the same two transforms as a chart.
+    let (transform, parent) = if let Some(value) = view.get("drawingGeometry").filter(|v| !v.is_null()) {
+        let geometry: Affine = serde_json::from_value(value.clone()).map_err(|e| invalid(e.to_string()))?;
+        let (child, parent) = geometry::split_affine(&geometry).map_err(invalid)?;
+        let source = geometry::transform(&child).map_err(invalid)?;
+        let local = xml::parse(&format!(r#"<a:root xmlns:a="{DRAWING}">{source}</a:root>"#))
+            .map_err(invalid)?.children.remove(0);
+        let mut transform = Element::new(XDR, "xfrm");
+        for key in ["rot", "flipH", "flipV"] {
+            if let Some(value) = local.attribute_ns("", key) {
+                transform.set_attr(key, value);
+            }
+        }
+        for item in local.children {
+            if parent.is_none() && anchor.name == "absoluteAnchor" {
+                let name = if item.name == "off" { "pos" } else { "ext" };
+                if let Some(target) = anchor.children.iter_mut().find(|node| node.name == name) {
+                    for (key, value) in &item.attrs {
+                        target.set_attr(key, value.clone());
+                    }
+                }
+            }
+            transform.push(item);
+        }
+        (transform, parent)
+    } else {
+        let mut transform = Element::new(XDR, "xfrm");
+        transform.push(node(DRAWING, "off", &[("x", &emu(left)?), ("y", &emu(top)?)]));
+        transform.push(node(DRAWING, "ext", &[("cx", &emu(width)?), ("cy", &emu(height)?)]));
+        (transform, None)
+    };
     frame.push(transform);
     let mut graphic = Element::new(DRAWING, "graphic");
     let mut data = node(DRAWING, "graphicData", &[("uri", control_ns)]);
@@ -234,7 +273,15 @@ pub(super) fn write(
         "Choice",
         &[("Requires", "control"), ("xmlns:control", control_ns)],
     );
-    choice.push(frame);
+    if let Some(parent) = parent {
+        let group_id = id.checked_add(1).ok_or_else(|| invalid("drawing ID overflow"))?;
+        let source = geometry::affine_group(&parent, group_id, "").map_err(invalid)?;
+        let mut group = xml::parse(&source).map_err(invalid)?;
+        group.push(frame);
+        choice.push(group);
+    } else {
+        choice.push(frame);
+    }
     alternate.push(choice);
     alternate.push(Element::new(MC, "Fallback"));
     anchor.push(alternate);

@@ -24,10 +24,34 @@ export async function createRenderSurface(host: HTMLElement, options: RenderSurf
     target.style.width = `${cssWidth}px`
     target.style.height = `${cssHeight}px`
   }
+  let contextLost = false
+  const onContextLost = (event: Event) => {
+    if (!disposed && event.currentTarget === canvas && driver.backend === 'canvas2d') contextLost = true
+  }
+  const onContextRestored = (event: Event) => {
+    if (disposed || !contextLost || event.currentTarget !== canvas || driver.backend !== 'canvas2d') return
+    contextLost = false
+    try {
+      // Pattern and retained background caches belonged to the lost context.
+      disposeDriver()
+      driver = factories.canvas2d(canvas); driverLive = true
+      if (width && height) {
+        driver.resize(width, height, dpr)
+        if (lastScene) driver.render(lastScene)
+      }
+    } catch (error) { release(); throw error }
+  }
+  const watchContext = () => {
+    if (driver.backend !== 'canvas2d') return
+    canvas.addEventListener?.('contextlost', onContextLost)
+    canvas.addEventListener?.('contextrestored', onContextRestored)
+  }
   const disposeDriver = () => { if (driverLive) { driverLive = false; driver.dispose() } }
   const release = () => {
     disposed = true
     lastScene = undefined
+    canvas.removeEventListener?.('contextlost', onContextLost)
+    canvas.removeEventListener?.('contextrestored', onContextRestored)
     try { disposeDriver() } finally { canvas.remove() }
   }
   const fallback = (reason: string) => {
@@ -41,9 +65,10 @@ export async function createRenderSurface(host: HTMLElement, options: RenderSurf
       if (width && height) driver.resize(width, height, dpr)
       canvas.dataset.renderBackend = driver.backend
       canvas.dataset.renderBackendReason = reason
+      watchContext()
       backendAnnounced = true
       options.onBackendChange?.('canvas2d', reason)
-      if (lastScene && width && height) driver.render(lastScene)
+      if (!disposed && !contextLost && lastScene && width && height) driver.render(lastScene)
     } catch (error) {
       release()
       throw error
@@ -70,6 +95,7 @@ export async function createRenderSurface(host: HTMLElement, options: RenderSurf
     if (pendingLoss) fallback(pendingLoss)
     canvas.dataset.renderBackend = driver.backend
     if (initialReason) canvas.dataset.renderBackendReason = initialReason
+    if (!backendAnnounced) watchContext()
     if (!backendAnnounced) options.onBackendChange?.(driver.backend, initialReason)
   } catch (error) {
     if (!disposed) release()
@@ -83,13 +109,13 @@ export async function createRenderSurface(host: HTMLElement, options: RenderSurf
       if (width === nextWidth && height === nextHeight && dpr === nextDpr) return
       width = nextWidth; height = nextHeight; dpr = nextDpr
       setCanvasCssSize(canvas, width, height)
-      if (!width || !height) return
+      if (contextLost || !width || !height) return
       try { driver.resize(width, height, dpr) } catch (error) { if (driver.backend === 'canvas2d') throw error; fallback(String(error)) }
     },
     render(scene) {
       if (disposed) return
       lastScene = scene
-      if (!width || !height) return
+      if (contextLost || !width || !height) return
       try { driver.render(scene) } catch (error) { if (driver.backend === 'canvas2d') throw error; fallback(String(error)) }
     },
     dispose() { if (!disposed) release() },

@@ -1,5 +1,6 @@
 ﻿import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { patchSheetDrawingProperties } from '../src/features/sheet-drawings/sheet-drawing-properties.ts'
 import { layerKey, sheetLayerPanel, sheetLayerTextPatch } from '../src/features/sheet-drawings/sheet-layer-panel.ts'
 
 const entry = (kind, id, options = {}) => ({ ref: { kind, id }, label: kind, name: id, depth: 0, available: true, ...options })
@@ -66,4 +67,24 @@ test('default layer labels use unfiltered order across sections and never materi
   assert.deepEqual(sheetLayerTextPatch(first, 'description', ' ', 'shared'), { description: null })
   assert.deepEqual(sheetLayerTextPatch(first, 'description', ' x ', 'shared'), { description: 'x' })
   assert.deepEqual(sheetLayerTextPatch(entry('slicer', 'control'), 'name', '', 'control'), { name: '' })
+})
+
+
+test('mixed drawing changes preflight both explicit and caption-fallback control names', () => {
+  const workbook = { sheets: [{ id: 's', images: [{ id: 'picture', name: 'old', revision: 4 }] }], slicers: [
+    { hostSheetId: 's', type: 'slicer', id: 'a', name: 'Region', caption: 'Dates', revision: 2 },
+    { hostSheetId: 's', type: 'timeline', id: 'b', name: 'Dates', revision: 3 },
+  ] }
+  const image = { kind: 'image', id: 'picture' }, control = { kind: 'slicer', id: 'a' }, timeline = { kind: 'timeline', id: 'b' }
+  const before = structuredClone(workbook)
+  for (const [refs, name] of [[[image, control], ' dates '], [[image, control], null], [[image, control, timeline], 'Shared']]) {
+    assert.throws(() => patchSheetDrawingProperties(workbook, 's', refs, { name, visible: false }), /同名/)
+    assert.deepEqual(workbook, before)
+  }
+  patchSheetDrawingProperties(workbook, 's', [image, control, timeline], { visible: false, selectable: false })
+  const items = [...workbook.sheets[0].images, ...workbook.slicers]
+  assert.deepEqual(items.map(item => item.revision), [5, 3, 4])
+  assert.ok(items.every(item => !item.visible && !item.selectable))
+  patchSheetDrawingProperties(workbook, 's', [image, control, timeline], { visible: false, selectable: false })
+  assert.deepEqual(items.map(item => item.revision), [5, 3, 4])
 })

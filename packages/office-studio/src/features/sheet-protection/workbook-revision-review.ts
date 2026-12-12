@@ -9,6 +9,9 @@ import { sheetAxisStructureAffectedRange } from '../sheet-workbench/sheet-axis-s
 import { revisionStyleChanges, revisionStyleMatches, type RevisionStyleChange } from './workbook-revision-style.ts'
 import { resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritance.ts'
 import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
+import { sheetFormulaSpillRanges } from '../sheet-workbench/sheet-formula-spill-protection.ts'
+import { indexFixedFormulaRanges } from '../formula/formula-fixed-array.ts'
+import { sheetCommandRangeIndexIntersections, type SheetRangeIndexNode } from '../sheet-workbench/sheet-range-command.ts'
 import { revisionCellHasContent, workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
 
 export type WorkbookRevisionAction = 'accept' | 'reject'
@@ -188,6 +191,27 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
   const locked = workbook.nativeProtection?.flags.revisions === true
   const rows: WorkbookRevisionRow[] = []
+  // Query once per sheet in this review pass. A cell can be reserved by an
+  // array even when its own XML element was omitted from the workbook.
+  const footprints = new Map<SpreadsheetSheet, { ranges: CellRange[]; index?: SheetRangeIndexNode }>()
+  function overlapsArray(sheet: SpreadsheetSheet, range: CellRange, allowAnchor = false) {
+    let data = footprints.get(sheet)
+    if (!data) {
+      const ranges = sheetFormulaSpillRanges(sheet)
+      data = { ranges }
+      try { data.index = indexFixedFormulaRanges(ranges) }
+      catch (error) { if (!(error instanceof RangeError)) throw error }
+      footprints.set(sheet, data)
+    }
+    // Invalid overlapping caches cannot safely identify a unique owner.
+    if (!data.index) return data.ranges.some(item => item.startRow <= range.endRow && item.endRow >= range.startRow
+      && item.startCol <= range.endCol && item.endCol >= range.startCol)
+    for (const id of sheetCommandRangeIndexIntersections(data.index, range)) {
+      const item = data.ranges[id]!
+      if (!allowAnchor || item.startRow !== range.startRow || item.startCol !== range.startCol) return true
+    }
+    return false
+  }
   const styles = new Map<string, RevisionStyleChange[]>()
   const changesFor = (ids: NonNullable<WorkbookRevisionEntry['cellStyles']>) => {
     const key = `${ids.before}:${ids.after}`
@@ -215,7 +239,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
     const liveRange = cellRange ?? moveDestinationRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, true) : undefined)
     if (sheet ? !access.canView(sheet, scope) : !workbook.sheets.every(sheet => access.canView(sheet))) continue
     if (moved && (movedSource ? !access.canView(movedSource, moveSourceRange) : !workbook.sheets.every(sheet => access.canView(sheet)))) continue
-    const hideFormula = sheet && (cellRange ? nativeFormulaHidden(workbook, sheet, cellRange.startRow, cellRange.startCol)
+    const hideFormula = !sheet || (cellRange ? nativeFormulaHidden(workbook, sheet, cellRange.startRow, cellRange.startCol)
       : !!entry.before?.formula || !!entry.after?.formula || sheet.nativeProtection?.flags.sheet
         && entry.rowColumn?.removedCells?.some(({ cell }) => cell.formula))
     const redact = (cell?: WorkbookRevisionCell) => cell && hideFormula && cell.formula
@@ -229,6 +253,10 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
     const canRestoreMove = canAccept && entry.canReject && !!moveTargets && !!movedSource && !!sheet
       && !movedSource.metadata?.officeAxisIdentity && !sheet.metadata?.officeAxisIdentity
       && workbookRevisionMoveCanReturn(movedSource, moveTargets)
+      && !overlapsArray(movedSource, moveTargets.source)
+    const canReject = canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis
+      ? canRestoreAxis(entry, workbook, sheet, axis, access) && (axis.kind !== 'delete' || !!scope && !overlapsArray(sheet, scope))
+      : !hideFormula && !!target && canRestoreCell(entry, workbook, sheet, target) && !overlapsArray(sheet, target.range, true)))
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
       cellStyles: entry.cellStyles && { ...entry.cellStyles },
       ...(entry.cellStyles ? { styleChanges: changesFor(entry.cellStyles) } : {}),
@@ -240,7 +268,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       sheetId: sheet?.id, sheetName: sheet?.name, sourceSheetName: movedSource?.name, moveTargets, reviewed, canAccept, liveRange,
       canLocate: !!sheet && sheet.visible !== false && !!liveRange && canNativeRangeSelect(workbook, sheet, liveRange),
       ...(moved ? { canLocateSource: !!sourceLocation, sourceLocation } : {}),
-      canReject: canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis ? canRestoreAxis(entry, workbook, sheet, axis, access) : !hideFormula && canRestoreCell(entry, workbook, sheet, target))) })
+      canReject })
   }
   return rows.reverse()
 }

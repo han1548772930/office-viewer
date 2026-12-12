@@ -28,9 +28,20 @@ export function readSheetDrawingAuthor(workbook: WorkbookModel, sheetId: string,
 export function patchSheetDrawingProperties(workbook: WorkbookModel, sheetId: string, refs: readonly SheetDrawingRef[], patch: SheetDrawingPropertiesPatch): void {
   const accepted = normalizeSheetDrawingPropertiesPatch(patch), authors = refs.map(ref => readSheetDrawingAuthor(workbook, sheetId, ref))
   if (authors.some(author => !author)) throw new Error('绘图对象已移除。')
+  // Resolve every effective control name before mutating any author. Clearing a
+  // name can expose an existing caption that collides with another control.
+  if (accepted.name !== undefined) {
+    const controls = new Set(refs.filter(ref => ref.kind === 'slicer' || ref.kind === 'timeline').map(ref => ref.id))
+    const pending = workbook.slicers?.filter(control => controls.has(control.id)) ?? []
+    const others = workbook.slicers?.filter(control => !controls.has(control.id)) ?? []
+    for (const control of pending) {
+      const name = accepted.name ?? control.caption ?? control.id
+      resolveSlicerViewName({ ...workbook, slicers: others }, name, true)
+      others.push({ ...control, name })
+    }
+  }
   for (const [index, author] of authors.entries()) {
     const ref = refs[index]!
-    if ((ref.kind === 'slicer' || ref.kind === 'timeline') && typeof accepted.name === 'string') resolveSlicerViewName({ ...workbook, slicers: workbook.slicers?.filter(control => control.id !== ref.id) }, accepted.name, true)
     let changed = false
     for (const [key, entry] of Object.entries(accepted)) { const property = key as keyof SheetDrawingProperties; if (entry === null) { if (author![property] !== undefined) { delete author![property]; changed = true } } else if (author![property] !== entry) { Object.assign(author!, { [key]: entry }); changed = true } }
     const revision = author && 'revision' in author ? author.revision : undefined; if (changed && typeof revision === 'number') Object.assign(author!, { revision: revision + 1 })

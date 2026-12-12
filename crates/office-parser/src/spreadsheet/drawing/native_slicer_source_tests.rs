@@ -92,3 +92,34 @@ fn native_xlsx_slicer_reads_excel_tables_cache_links_and_real_drawing_anchors() 
         "timeline style resources should remain available with their authored native identifiers"
     );
 }
+
+#[test]
+fn table_slicer_drawing_properties_survive_native_zip_without_a_sidecar_reader() {
+    use serde_json::json;
+    for visible in [None, Some(true), Some(false)] {
+        let value = json!({"kind":"workbook","sheets":[{"id":"s","name":"Data","cells":{
+            "0:0":{"row":0,"col":0,"value":"Region"},"1:0":{"row":1,"col":0,"value":"South"}
+        }}],"tables":[{"id":"table","name":"Sales","sheetId":"s",
+            "range":{"startRow":0,"startCol":0,"endRow":1,"endCol":0},
+            "columns":[{"id":"region","name":"Region"}],"showHeaderRow":true}],
+            "slicerCaches":[{"id":"regions","name":"TableCache","type":"slicer",
+                "source":{"kind":"table","tableId":"table","columnId":"region"}}],
+            "slicers":[{"id":"control","name":"TableRegion","type":"slicer","hostSheetId":"s",
+                "cacheId":"regions","drawing":{"keepRatio":visible},
+                "drawingGeometry":{"width":80,"height":60,"matrix":{"a":1,"b":0,"c":0.5,"d":-1,"e":20,"f":90}},
+                "visible":visible,"selectable":visible.map(|value| !value),"lockedPosition":true}]});
+        let bytes = office_writer::export_xlsx_bytes(&value.to_string()).unwrap().0;
+        let envelope = parser::parse_excel_bytes(&bytes, "slicer-layer.xlsx").unwrap();
+        let DocumentModel::Spreadsheet(workbook) = envelope.payload else { panic!("expected XLSX") };
+        let source = workbook.native_slicers.unwrap();
+        let drawing = source.drawings.iter().find(|item| item.name == "TableRegion").unwrap();
+        assert_eq!(drawing.keep_ratio, visible);
+        let geometry = drawing.drawing_geometry.as_ref().expect("native grouped control");
+        let m = &geometry.matrix;
+        for (actual, expected) in [(m.a, 1.0), (m.b, 0.0), (m.c, 0.5), (m.d, -1.0), (m.e, 20.0), (m.f, 90.0)] {
+            assert!((actual - expected).abs() < 0.001, "{actual} vs {expected}");
+        }
+        assert_eq!(drawing.visible, visible);
+        assert_eq!(drawing.selectable, visible.map(|value| !value));
+    }
+}

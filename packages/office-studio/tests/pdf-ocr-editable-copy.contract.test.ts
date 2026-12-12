@@ -19,3 +19,21 @@ test('editable OCR keeps page order, rotated geometry and text in independently 
   expect(output[0]?.contentObjects?.[0]?.basisRotation).toBe(90)
   expect(output[1]?.contentObjects).toEqual([])
 })
+
+
+import { recognizedPdfLine } from '../../../examples/workbench/src/pdf-ocr-line.ts'
+
+test('OCR respects exact bilingual line spacing and never copies text without corresponding word boxes', () => {
+  const words = ['图', 'A', '，', 'USD', '4', '.', '25'].map((text, order) => ({
+    text, order, line: 0, x: order / 10, y: .1, width: .07, height: .04, confidence: .95,
+  }))
+  const output = recognizedPdfLine('图A， USD  4.25\n', words)
+  expect(output.map(span => span.text)).toEqual(['图A，', ' USD', '  4.25'])
+  expect(output[0]?.width).toBeCloseTo(.27)
+  expect(output[0]?.confidence).toBeUndefined()
+  expect(output[1]?.confidence).toBe(.95)
+  const page = { id: 'ocr', sourceIndex: 0, width: 640, height: 800, rotation: 0 } satisfies PdfPage
+  const data = preparePdfOcrPage(output, 0, 0, { bytes: 0, spans: 0 })
+  expect(editablePdfPagesFromOcr([page], [0], [data])[0]?.contentObjects?.[0]?.text).toBe('图A， USD  4.25')
+  expect(recognizedPdfLine('图A， omitted USD 4.25', words)).toBe(words)
+})

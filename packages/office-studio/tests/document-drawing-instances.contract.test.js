@@ -1,3 +1,6 @@
+import { documentShapeProjectionForInstance } from '../src/features/document/controllers/document-shape-canvas.ts'
+import { documentDrawingInstanceKey } from '../src/features/document/layout/document-drawing-group-layout.ts'
+import { projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { documentLayoutShapes } from '../src/features/document/layout/document-shape-layout.ts'
@@ -32,4 +35,32 @@ test('a repeated group uses the clicked column for bounds, chart hover and neste
   const chart = ordered.find(item => item.ref.kind === 'chart')
   assert.equal(documentChartHoverPlacement(model, objects, charts, chart, { x: 105, y: 3 }).placement, charts[1])
   assert.equal(documentChartHoverPlacement(model, objects, charts, { ...chart, key: undefined }, { x: 105, y: 3 }), undefined)
+})
+
+test('printing uses physical bitmap ownership while accepting group members on another source line', () => {
+  const layout = repeated(), [left, right] = layout.lines
+  const group = left.glyphs[0].shapeAtom.group
+  group.charts = []
+  group.images = [{ id: 'photo' }]
+  const photos = layout.lines.map(line => ({ drawingGroupId: 'g', blockId: 'photo', groupInstanceKey: documentDrawingInstanceKey(line, line.glyphs[0]) }))
+  left.target = { blockId: 'p' }; left.start = 0; left.end = 1; left.glyphs[0].end = 1
+  const secondary = { ...left, page: 2, target: { blockId: 'q' }, glyphs: [{ offset: 0, end: 1, imageAtom: { imageId: 'photo', group } }] }
+  layout.pageContent = [{ lines: [], images: [], cells: [] }, { lines: [left], images: photos, cells: [] }, { lines: [secondary], images: [], cells: [] }]
+  const plan = { cells: new Set(), blocks: new Set(), span: () => ({ start: 0, end: 1 }) }
+  assert.deepEqual(projectDocumentPrintSelection(layout, plan).images, [photos[0]])
+  assert.throws(() => projectDocumentPrintSelection(layout, { ...plan, span: target => target.blockId === 'p' ? plan.span() : undefined }), /组合绘图/)
+  const drawings = { glyph: glyph => !!glyph.shapeAtom, image: () => true, assertPlaced() {} }
+  assert.deepEqual(projectDocumentPrintSelection(layout, { ...plan, drawings }).images, [photos[0]])
+  assert.equal(right.column, 1)
+})
+
+test('shape format geometry follows the clicked instance within its story and page', () => {
+  const [left, right] = documentLayoutShapes(repeated()), host = { kind: 'story', story: 'header', sectionId: 'first' }
+  const header = { ...left, host }, earlier = { ...left, key: 'first', page: 0 }
+  const instances = [header, earlier, left, right]
+  assert.equal(documentShapeProjectionForInstance(instances, 's', undefined, right), right)
+  assert.equal(documentShapeProjectionForInstance(instances, 's', undefined, { page: 1, key: 'old' }), left)
+  assert.equal(documentShapeProjectionForInstance(instances, 's', host, right), header)
+  assert.equal(documentShapeProjectionForInstance(instances, 's', { ...host, story: 'footer' }, right), undefined)
+  assert.equal(documentShapeProjectionForInstance(instances, 's'), earlier)
 })

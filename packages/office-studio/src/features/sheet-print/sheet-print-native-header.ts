@@ -1,6 +1,7 @@
 import type { SheetPrintHeaderFooter } from '../../domain/sheet-print.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
+import { sheetTextGraphemes } from '../sheet-workbench/sheet-cell-text-layout.ts'
 import { measureSpreadsheetText } from '../../rendering/spreadsheet/text-metrics.ts'
 import type { NativePrintHeader, NativePrintHeaderRun } from '../../parser/workbookPrintHeader.ts'
 import type { WorkbookNativePrintSource } from '../../parser/workbookPrintSettings.ts'
@@ -62,7 +63,7 @@ export function nativePrintHeaderCommands(context: SheetPrintFieldContext, prepa
         append({ run, image: resource, width: picture.width * scale, height: picture.height * scale }); continue
       }
       const value = run.kind === 'field' ? sheetPrintFieldText(fields[run.text]!, context) : run.text
-      for (const [index, text] of value.replaceAll('\r\n', '\n').split('\n').entries()) {
+      for (const [index, text] of value.replace(/\r\n?/g, '\n').split('\n').entries()) {
         if (index) nextLine()
         const font = nativePrintHeaderFont(run, scale), height = run.fontSize * scale * 1.2
         // Keep ordinary runs whole (and native fields literal). Only overflow
@@ -72,7 +73,7 @@ export function nativePrintHeaderCommands(context: SheetPrintFieldContext, prepa
         else for (const token of text.match(/\s+|\S+/gu) ?? ['']) {
           const tokenWidth = measureSpreadsheetText(token, font)
           if (tokenWidth <= clip.width) append({ run, text: token, width: tokenWidth, height })
-          else for (const glyph of Array.from(token)) append({ run, text: glyph, width: measureSpreadsheetText(glyph, font), height })
+          else for (const { text: glyph } of sheetTextGraphemes(token)) append({ run, text: glyph, width: measureSpreadsheetText(glyph, font), height })
         }
       }
     }

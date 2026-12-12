@@ -3026,7 +3026,7 @@ const printUi = useSheetPrint({
   finishEdit: () => !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && finishEdit(),
   canCopy: (sheetId, range) => !evaluateSheetClipboardCapabilities({ workbook: workbook.value, sheetId, selection: { ranges: [range] },
     userId: userId.value, systemClipboardAvailable: !!navigator.clipboard?.write, active: workbenchActive.value, permission: props.clipboardPermission }).copy.disabled,
-  captureScreenshot: (range, includeHeaders) => spreadsheetCanvas.value?.getScreenshot(range, includeHeaders) ?? false,
+  captureScreenshot: (range, includeHeaders, presentationType) => spreadsheetCanvas.value?.getScreenshot(range, includeHeaders, presentationType) ?? false,
   prepareScreenshot: range => spreadsheetCanvas.value?.prepareScreenshot(range) ?? Promise.resolve(),
   applyView: applyCommandWorkbook, changed: options => { clearPainterSession(); commitHistory({ ...options, prepared: true }) },
   focus: () => { if (workbenchActive.value && !editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value) spreadsheetCanvas.value?.focus() },
