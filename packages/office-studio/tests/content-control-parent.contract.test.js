@@ -1,3 +1,5 @@
+import { assertDocumentOformFieldRole } from '../src/features/document/permissions/document-oform-field-roles.ts'
+import { contentControlValueCommandState } from '../src/features/document/commands/content-control-command-state.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
@@ -232,4 +234,59 @@ test('property and picture requests retain the selected host object and reject a
   source.contentControls.push(copy(active))
   assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(2), active.id), undefined)
   assert.equal(interaction.documentContentControlInHost(source, active.id), undefined)
+})
+
+
+test('id-only writes require one control in the indicated host even if another host has the first match', () => {
+  const source = fixture(), header = modelUtils.createParagraph('HEAD'); header.id = 'header-p'
+  source.sectionHeaderFooters = { first: { header: 'HEAD', footer: '', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
+    differentFirstPage: false, differentOddEven: false, linkToPrevious: false,
+    storyContent: { header: { blocks: [header], runs: copy(header.runs), paragraphs: [{ startOffset: 0, endOffset: 4, style: {} }] } } } }
+  const host = { kind: 'story', sectionId: 'first', story: 'header' }, controlId = 'z-inner'
+  const command = { id: 'doc.command.set-content-control-value', params: { controlId, value: 'NEXT' } }
+  const body = source.contentControls[1], other = { ...copy(body), blockId: header.id }
+  source.contentControls = [other]
+  assert.equal(contentControlValueCommandState(source, command).available, false)
+  assert.equal(contentControlValueCommandState(source, command, { host }).available, true)
+  for (const ordered of [[other, body], [body, other], [body, copy(body)]]) {
+    source.contentControls = ordered
+    const before = copy(source)
+    assert.equal(controls.getDocumentContentControl(source, controlId), undefined)
+    assert.equal(contentControlValueCommandState(source, command, { host }).available, false)
+    assert.equal(contentControlValueCommandState(source, command).available, false)
+    assert.throws(() => controls.setDocumentContentControlValue(source, controlId, 'NEXT'))
+    assert.deepEqual(source, before)
+  }
+})
+
+
+test('a unique control cannot resolve colliding block owners by the order of stored stories', () => {
+  const source = fixture(), header = copy(source.blocks[0])
+  source.contentControls = [source.contentControls[1]]
+  source.sectionHeaderFooters = { first: { header: 'NAME', footer: '', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
+    differentFirstPage: false, differentOddEven: false, linkToPrevious: false,
+    storyContent: { header: { blocks: [header], runs: copy(header.runs), paragraphs: [{ startOffset: 0, endOffset: 4, style: {} }] } } } }
+  const command = { id: 'doc.command.set-content-control-value', params: { controlId: 'z-inner', value: 'next' } }
+  const before = copy(source)
+  for (const host of [undefined, { kind: 'story', sectionId: 'first', story: 'header' }]) {
+    assert.equal(contentControlValueCommandState(source, command, { host }).available, false)
+  }
+  assert.throws(() => controls.setDocumentContentControlValue(source, 'z-inner', 'next'), /块身份/)
+  assert.deepEqual(source, before)
+  delete source.sectionHeaderFooters
+  source.blocks.push(header)
+  assert.throws(() => controls.removeDocumentContentControl(source, 'z-inner'), /块身份/)
+  assert.equal(source.contentControls.length, 1)
+})
+
+test('OFORM inherited permissions cannot skip a missing or ambiguous role owner', () => {
+  const model = fixture(), [parent, child] = model.contentControls
+  const actor = { documentId: model.id, userId: 'one', oformRoles: ['reviewer'] }
+  parent.metadata.nativeOformRole = { role: 'reviewer' }
+  child.parentId = parent.id
+  assert.doesNotThrow(() => assertDocumentOformFieldRole(model, child, actor))
+  model.contentControls.push({ ...copy(parent), metadata: { nativeOformRole: { role: 'author' } } })
+  assert.throws(() => assertDocumentOformFieldRole(model, child, actor))
+  model.contentControls = [child]
+  assert.throws(() => assertDocumentOformFieldRole(model, child, actor))
 })

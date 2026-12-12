@@ -1,3 +1,4 @@
+import { documentControlBlockOwner } from '../model/content-control-owner'
 import type {
   DocumentBlock,
   DocumentContentControl,
@@ -199,8 +200,21 @@ function editHostedControl<T>(model: DocumentModel, blockId: string, edit: (scop
   return { value }
 }
 
+// Commands and bindings carry an id through the transaction. Ambiguity must
+// fail before choosing a host or mutating a radio peer, even on raw imports.
+function uniqueControl(model: DocumentModel, id: string): DocumentContentControl | undefined {
+  let resolved: DocumentContentControl | undefined
+  for (const candidate of model.contentControls ?? []) {
+    if (candidate.id !== id) continue
+    if (resolved) return undefined
+    resolved = candidate
+  }
+  return resolved
+}
+
 function hostedControlBlock(model: DocumentModel, id: string): string | undefined {
-  const control = model.contentControls?.find(control => control.id === id)
+  const control = uniqueControl(model, id)
+  if (control) documentControlBlockOwner(model, control)
   return control?.blockRange?.blockIds[0] ?? control?.tableRowRange?.tableId ?? control?.blockId
 }
 
@@ -216,7 +230,7 @@ export function getDocumentContentControls(model: DocumentModel): DocumentConten
 }
 
 export function getDocumentContentControl(model: DocumentModel, id: string): DocumentContentControl | undefined {
-  const control = model.contentControls?.find((candidate) => candidate.id === id)
+  const control = uniqueControl(model, id)
   return control ? cloneControl(control) : undefined
 }
 
@@ -1595,7 +1609,7 @@ function assertNoPartialOverlap(model: DocumentModel, controls: DocumentContentC
 }
 
 function requireControl(model: DocumentModel, id: string): DocumentContentControl {
-  const control = model.contentControls?.find((candidate) => candidate.id === id)
+  const control = uniqueControl(model, id)
   if (!control) throw new Error(`Content control not found: ${id}`)
   return control
 }

@@ -1,3 +1,4 @@
+import { documentControlBlockOwner } from '../model/content-control-owner'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -28,11 +29,12 @@ export function assertDocumentProtectedFormControl(model: DocumentModel, id: str
   intent: 'value' | 'signature' = 'value'): DocumentImageEntry | undefined {
   assertNativeDocumentProtectionAllows(model, 'fillForm')
   if (actor.readOnly) throw new Error('当前工作台只读，不能填写表单。')
-  const control = model.contentControls?.find(item => item.id === id)
+  const candidates = model.contentControls?.filter(item => item.id === id)
+  const control = candidates?.length === 1 ? candidates[0] : undefined
   if (!control || control.temporary || control.tableRowRange || control.metadata?.officeStoryLockSource
     || !scalarTypes.has(control.type) && control.type !== 'picture') throw formControlError(id)
   assertDocumentOformFieldRole(model, control, actor)
-  const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.blockId)
+  const host = documentControlBlockOwner(model, control)
   const scoped = host ? documentModelForBlockHost(model, host, true) : model
   const block = findDocumentBlock(scoped, control.blockId)
   if (!block) throw formControlError(id)

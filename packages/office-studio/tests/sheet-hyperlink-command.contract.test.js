@@ -398,12 +398,21 @@ test('crop reopen closes only the captured session and observes synchronous canc
     studio.events.addEvent('BeforeCommandExecute', event => {
       if (event.id !== close) return
       if (mode === 'replace') current = make()
+      if (mode === 'retarget') event.params.imageId = 'different'
+      if (mode === 'alias') event.params.drawingId = 'different'
+      if (mode === 'version') delete event.params.expectedHistoryGeneration
+      if (mode === 'flag') event.params.isCancel = true
       if (mode === 'cancel') event.cancel = true
     })
     const reopen = () => studio.executeCommandSync(open, { unitId, sheetId, imageId })
     assert.equal(reopen(), false); assert.deepEqual(calls, [])
     const replacement = current
-    mode = 'cancel'; assert.equal(reopen(), false); assert.equal(current, replacement)
+    for (const attempt of ['cancel', 'retarget', 'alias', 'version', 'flag']) {
+      mode = attempt
+      assert.equal(reopen(), false)
+      assert.equal(current, replacement)
+      assert.deepEqual(calls, [])
+    }
     mode = 'normal'; assert.equal(reopen(), true); assert.deepEqual(calls, [close, open])
     assert.notEqual(current, replacement)
   } finally { studio.dispose() }

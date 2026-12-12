@@ -53,10 +53,8 @@ function storyPageDisplay(model: DocumentModel, pageNumber: number, total: numbe
   return { model: display, offsets }
 }
 
-function sourceLineOffsets(line: LayoutLine, offsets: ReadonlyMap<string, readonly FieldDisplayMap[]>): LayoutLine {
-  const maps = offsets.get(line.target.cellBlockId ?? line.target.blockId)
-  if (!maps) return line
-  const offset = (value: number, end = false) => {
+function sourceOffsetMapper(maps: readonly FieldDisplayMap[]) {
+  return (value: number, end = false) => {
     let delta = 0
     for (const field of maps) {
       if (value < field.start) break
@@ -66,6 +64,12 @@ function sourceLineOffsets(line: LayoutLine, offsets: ReadonlyMap<string, readon
     }
     return value - delta
   }
+}
+
+function sourceLineOffsets(line: LayoutLine, offsets: ReadonlyMap<string, readonly FieldDisplayMap[]>): LayoutLine {
+  const maps = offsets.get(line.target.cellBlockId ?? line.target.blockId)
+  if (!maps) return line
+  const offset = sourceOffsetMapper(maps)
   return { ...line, start: offset(line.start), end: offset(line.end, true),
     glyphs: line.glyphs.map(glyph => ({ ...glyph, offset: offset(glyph.offset), end: offset(glyph.end, true),
       ...(glyph.comb ? { comb: { ...glyph.comb, carets: glyph.comb.carets.map(caret => ({ ...caret,
@@ -113,7 +117,14 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
     ...translateTableRect(item, bounds.x, top), host: { ...host }, page, sectionId: view.sectionId,
     clip: item.clip ? intersectTableRect(translateTableRect(item.clip, bounds.x, top), clip) : clip })
   output.cells = output.cells.map(positioned)
-  output.images = output.images.map(positioned)
+  output.images = output.images.map(item => {
+    const image = positioned(item), anchor = image.anchor
+    if (!anchor) return image
+    const maps = display.offsets.get(anchor.target.cellBlockId ?? anchor.target.blockId)
+    if (!maps) return image
+    const offset = sourceOffsetMapper(maps)
+    return { ...image, anchor: { ...anchor, startOffset: offset(anchor.startOffset), endOffset: offset(anchor.endOffset, true) } }
+  })
   output.dividers = output.dividers.map(item => {
     const translated = positioned(item)
     if (item.paragraphBorderSide && !item.clip) {
@@ -136,7 +147,9 @@ export function documentLayoutForBlockHost(layout: DocumentLayout, host?: Docume
   const lines = content.flatMap(content => content.lines), cells = content.flatMap(content => content.cells), images = content.flatMap(content => content.images)
   const dividers = content.flatMap(content => content.dividers), tableFragments = content.flatMap(content => content.tableFragments)
   const containers = content.flatMap(content => content.containers ?? [])
-  return { ...layout, lines, cells, images, dividers, columnSeparators: [], tableFragments, containers, headings: [], auxiliaryContent: content, noteDecorations: [],
+  const sourceBreaks = content.flatMap(item => item.sourceBreaks ?? [])
+  const structureFragments = content.flatMap(item => item.structureFragments ?? [])
+  return { ...layout, lines, cells, images, dividers, columnSeparators: [], tableFragments, containers, sourceBreaks, structureFragments, headings: [], auxiliaryContent: content, noteDecorations: [],
     pageContent: layout.pages.map(page => ({ lines: lines.filter(line => line.page === page.index), cells: cells.filter(cell => cell.page === page.index),
       images: images.filter(image => image.page === page.index), dividers: dividers.filter(divider => divider.page === page.index),
       containers: containers.filter(container => container.page === page.index), columnSeparators: [] })) }

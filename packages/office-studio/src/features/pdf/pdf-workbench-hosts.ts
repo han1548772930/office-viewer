@@ -9,6 +9,7 @@ export interface PdfWorkbenchHost {
   focused(): boolean
   capture(): () => boolean
   run(action: PdfWorkbenchAction, params: Readonly<PdfWorkbenchActionParams>): boolean
+  prepareSequence?(): boolean
   prepareOutput?(): boolean
 }
 
@@ -121,6 +122,14 @@ export class PdfWorkbenchHosts {
     // identity so host-only native input is never attached to public params.
     const params = this.explicit.has(input as object) ? input as Readonly<PdfWorkbenchActionParams> : actionParams(input)
     return this.resolve(params.unitId, input as object)?.host.run(action, params) ?? false
+  }
+
+  prepareSequence(unitId: string): (() => boolean) | undefined {
+    const bindings = this.units.get(unitId)
+    if (!bindings?.size) return () => !this.units.get(unitId)?.size
+    const binding = this.resolve(unitId, {})
+    if (!binding || binding.host.prepareSequence?.() === false || binding !== this.resolve(unitId, {})) return undefined
+    return () => binding === this.resolve(unitId, {})
   }
 
   prepareOutput(unitId: string): boolean {

@@ -1,4 +1,6 @@
 import { sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
+import { editSheetPictureLink, synchronizeSheetLinkBody, type SheetPictureLinkSelection } from '../sheet-images/sheet-picture-link.ts'
+export type { SheetPictureLinkSelection } from '../sheet-images/sheet-picture-link.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { clearSheetBodyLinks } from '../sheet-images/sheet-cell-body-style.ts'
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
@@ -78,10 +80,10 @@ export interface SheetHyperlinkDraft {
   target: string
   display: string
   tooltip?: string
-  span?: SheetHyperlinkSpan
+  span?: SheetHyperlinkSpan | SheetPictureLinkSelection
 }
 
-export interface SheetHyperlinkAddress { row: number; col: number; span?: SheetHyperlinkSpan }
+export interface SheetHyperlinkAddress { row: number; col: number; span?: SheetHyperlinkSpan | SheetPictureLinkSelection }
 export type RemoveSheetHyperlinkInput = { unitId: string; sheetId: string } & (SheetHyperlinkAddress | { targets: readonly SheetHyperlinkAddress[] })
 
 export type SheetHyperlinkTarget =
@@ -214,10 +216,15 @@ export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: S
   const previousText = String(cell.value ?? '')
   const metadata = { ...cell.metadata }
   delete metadata.hyperlinkTooltip
+  if (draft.span && 'pictureId' in draft.span) {
+    sheet.cells[`${row}:${col}`] = editSheetPictureLink(cell, draft.span, { target: hyperlink, tooltip })
+    return
+  }
   if (draft.span) {
     if (typeof cell.value !== 'string') throw new Error('局部超链接只能应用于单元格文字。')
     const next = editSheetRichTextHyperlink(previousText, cell.richText, draft.span, draft.display, { target: hyperlink, tooltip },
       cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
+    synchronizeSheetLinkBody(cell, metadata, previousText, next.value, next.runs, draft.span)
     sheet.cells[`${row}:${col}`] = { ...cell, value: next.value, display: next.value, dataType: 'text', cachedDataType: null,
       hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
     return
@@ -229,6 +236,7 @@ export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: S
     ? value === previousText ? plain : spliceSheetCellRichText(plain, previousText,
       { start: 0, end: previousText.length, text: value, deletedText: previousText, origin: 'programmatic' })
     : undefined
+  synchronizeSheetLinkBody(cell, metadata, previousText, value, richText)
   const wholeTooltip = tooltip ?? (cell.hyperlink ? readSheetHyperlinkTooltip(cell) : undefined)
   if (wholeTooltip) metadata.hyperlinkTooltip = wholeTooltip
   sheet.cells[`${row}:${col}`] = { ...cell, value, display: value, dataType: 'text', cachedDataType: null, hyperlink, richText,
@@ -267,10 +275,15 @@ function columnLabel(index: number): string {
   return label
 }
 
-export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, col: number, span?: SheetHyperlinkSpan): void {
+export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, col: number, span?: SheetHyperlinkSpan | SheetPictureLinkSelection): void {
   assertHyperlinkPosition(sheet, row, col)
   const cell = sheet.cells[`${row}:${col}`]
   if (cell?.formula) throw new Error('公式单元格的链接请通过公式编辑。')
+  if (span && 'pictureId' in span) {
+    if (!cell) throw new Error('选中的图片已更改。')
+    sheet.cells[`${row}:${col}`] = editSheetPictureLink(cell, span)
+    return
+  }
   if (!cell) return
   const metadata = { ...cell.metadata }
   delete metadata.hyperlinkTooltip
@@ -279,6 +292,7 @@ export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, c
     if (!cell.hyperlink && !sheetRichTextHyperlinks(cell.richText, cell.value).some(link => link.start < span.end && span.start < link.end)) return
     const next = editSheetRichTextHyperlink(cell.value, cell.richText, span, undefined, undefined,
       cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
+    synchronizeSheetLinkBody(cell, metadata, cell.value, next.value, next.runs, span)
     sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
   } else if (clearSheetBodyLinks(metadata) || cell.hyperlink || cell.richText?.some(run => run.hyperlink)) {
     sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null,

@@ -9,6 +9,47 @@ use crate::document::page_tree::PdfError;
 
 const MAX_PROFILE: usize = 4 * 1024 * 1024;
 
+// ISO 32000-1 Tables 63 and 64. Retain the original parameters, including
+// indirect numeric arrays, without baking a device conversion into the pixels.
+fn calibrated(document: &Document, value: &Object) -> Result<usize, PdfError> {
+    let [kind, params] = value.as_array()?.as_slice() else { return Err(UNSUPPORTED) };
+    let channels = match kind.as_name()? {
+        b"CalGray" => 1,
+        b"CalRGB" => 3,
+        _ => return Err(UNSUPPORTED),
+    };
+    let dict = document.dereference(params)?.1.as_dict()?;
+    if !dict.has(b"WhitePoint") {
+        return Err(UNSUPPORTED);
+    }
+    for (key, field) in dict.iter() {
+        let field = document.dereference(field)?.1;
+        let (length, values): (usize, &[Object]) = match key.as_slice() {
+            b"WhitePoint" | b"BlackPoint" => (3, field.as_array()?),
+            b"Gamma" if channels == 1 => (1, std::slice::from_ref(field)),
+            b"Gamma" => (3, field.as_array()?),
+            b"Matrix" if channels == 3 => (9, field.as_array()?),
+            _ => return Err(UNSUPPORTED),
+        };
+        if values.len() != length {
+            return Err(UNSUPPORTED);
+        }
+        for (index, number) in values.iter().enumerate() {
+            let n = document.dereference(number)?.1.as_float_f64()?;
+            let valid = match key.as_slice() {
+                b"WhitePoint" if index == 1 => n == 1.0,
+                b"WhitePoint" | b"Gamma" => n > 0.0,
+                b"BlackPoint" => n >= 0.0,
+                _ => true,
+            };
+            if !n.is_finite() || !valid {
+                return Err(UNSUPPORTED);
+            }
+        }
+    }
+    Ok(channels)
+}
+
 pub(super) fn resolve(
     document: &Document,
     value: &Object,
@@ -25,7 +66,19 @@ pub(super) fn resolve(
         return Ok((Object::Name(name.clone()), components));
     }
     let [kind, profile] = space.as_array()?.as_slice() else { return Err(UNSUPPORTED) };
-    if kind.as_name()? != b"ICCBased" { return Err(UNSUPPORTED); }
+    if kind.as_name()? != b"ICCBased" {
+        let channels = calibrated(document, space)?;
+        Ok((space.clone(), channels))
+    } else {
+        resolve_profile(document, profile, budget)
+    }
+}
+
+fn resolve_profile(
+    document: &Document,
+    profile: &Object,
+    budget: &mut ImageBudget,
+) -> Result<(Object, usize), PdfError> {
     let id = profile.as_reference()?;
     let stream = document.objects.get(&id).ok_or(UNSUPPORTED)?.as_stream()?;
     if stream.dict.iter().any(|(key, _)| !matches!(key.as_slice(),
@@ -33,23 +86,31 @@ pub(super) fn resolve(
     {
         return Err(UNSUPPORTED);
     }
-    let components = stream.dict.get(b"N")?.as_i64()?;
+    let components = stream.dict.get_deref(b"N", document)?.as_i64()?;
     let (signature, alternate): (&[u8], &[u8]) = match components {
         1 => (b"GRAY", b"DeviceGray"),
         3 => (b"RGB ", b"DeviceRGB"),
         4 => (b"CMYK", b"DeviceCMYK"),
         _ => return Err(UNSUPPORTED),
     };
-    if let Ok(value) = stream.dict.get(b"Alternate")
-        && value.as_name()? != alternate
-    {
-        return Err(UNSUPPORTED);
+    if stream.dict.has(b"Alternate") {
+        let value = stream.dict.get_deref(b"Alternate", document)?;
+        let compatible = match value {
+            Object::Name(name) => name.as_slice() == alternate,
+            Object::Array(_) => calibrated(document, value)? == components as usize,
+            _ => false,
+        };
+        if !compatible {
+            return Err(UNSUPPORTED);
+        }
     }
-    if let Ok(value) = stream.dict.get(b"Range") {
-        let range = value.as_array()?;
+    if stream.dict.has(b"Range") {
+        let range = stream.dict.get_deref(b"Range", document)?.as_array()?;
         if range.len() != 2 * components as usize { return Err(UNSUPPORTED); }
         for pair in range.chunks_exact(2) {
-            if pair[0].as_float_f64()? != 0.0 || pair[1].as_float_f64()? != 1.0 {
+            if document.dereference(&pair[0])?.1.as_float_f64()? != 0.0
+                || document.dereference(&pair[1])?.1.as_float_f64()? != 1.0
+            {
                 return Err(UNSUPPORTED);
             }
         }
@@ -108,6 +169,28 @@ mod tests {
     use lopdf::{Document, Object, Stream, dictionary};
 
     use super::{ImageBudget, resolve};
+
+    #[test]
+    fn calibrated_spaces_require_consistent_numeric_parameters() {
+        let mut document = Document::with_version("1.7");
+        let white = document.add_object(Object::Array(vec![1.into(), 1.into(), 1.into()]));
+        for (name, gamma, valid) in [
+            ("CalGray", Object::Integer(2), true),
+            ("CalGray", Object::Integer(0), false),
+            ("CalRGB", Object::Integer(2), false),
+            ("CalRGB", Object::Array(vec![2.into(), 2.into(), 2.into()]), true),
+            ("CalRGB", Object::Array(vec![2.into(), (-1).into(), 2.into()]), false),
+        ] {
+            let dict = document.add_object(dictionary! { "WhitePoint" => white, "Gamma" => gamma });
+            let space = Object::Array(vec![Object::Name(name.as_bytes().to_vec()), Object::Reference(dict)]);
+            let result = resolve(&document, &space, &mut ImageBudget::new(1 << 20));
+            assert_eq!(result.is_ok(), valid);
+            if let Ok((saved, channels)) = result {
+                assert_eq!(saved, space);
+                assert_eq!(channels, if name == "CalGray" { 1 } else { 3 });
+            }
+        }
+    }
 
     #[test]
     fn inconsistent_profile_metadata_and_invalid_tag_extents_are_rejected() {

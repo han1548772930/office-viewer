@@ -4,7 +4,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { applySheetViewClearCommand } from '../src/features/sheet-workbench/sheet-clear-command.ts'
 import { applySheetViewMergeCommand } from '../src/features/sheet-workbench/sheet-merge-command.ts'
-import { activeArrayFormulaRange, formulaSpillContentConflict, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { activeArrayFormulaRange, assertFormulaSpillAxisEdit, formulaSpillContentConflict, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
 
 import { fixedArrayLayoutIndex } from '../src/features/sheet-workbench/sheet-fixed-array-index.ts'
 
@@ -156,4 +156,42 @@ test('a physical cached scalar inside a native fixed array still belongs to its 
   assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
   assert.deepEqual(sheetFormulaSpillRanges(view), [entire])
   assert.throws(() => applySheetViewClearCommand(view, [child], 'content'), /数组公式/)
+})
+
+
+for (const axis of ['row', 'column']) test(`inserting a ${axis} cannot shift sparse array output off the grid`, () => {
+  const row = axis === 'row' ? 1048574 : 0, col = axis === 'column' ? 16382 : 0
+  const cell = { ...createCell(row, col, 1), formula: '=SEQUENCE(2,2)', metadata: { formulaSpill: { version: 1, rows: 2, columns: 2 } } }
+  const sheet = { id: 's', cells: { [`${row}:${col}`]: cell } }
+  assert.throws(() => assertFormulaSpillAxisEdit(sheet, { axis, kind: 'insert', start: 0, count: 1 }), /移出工作表/)
+  assert.doesNotThrow(() => assertFormulaSpillAxisEdit(sheet, { axis, kind: 'delete', start: 0, count: 1 }))
+})
+
+
+test('layout drops the full cached dynamic guide when another output has an author, without scanning on selection', () => {
+  const view = fixture('dynamic')
+  view.cells.C3.metadata.formulaSpill.rows = 4
+  view.cells.C6 = { value: '', image: { id: 'independent' } }
+  let selecting = false
+  view.cells = new Proxy(view.cells, { ownKeys(target) {
+    if (selecting) throw new Error('unexpected selection scan')
+    return Reflect.ownKeys(target)
+  } })
+  const publish = () => {
+    selecting = false
+    const layout = fixedArrayLayoutIndex()
+    layout.add(view.cells.C3, 2, 2)
+    layout.publish(view.cells, key => ({ row: Number(key.slice(1)) - 1, column: 2 }))
+    selecting = true
+  }
+  publish()
+  for (const address of ['C3', 'C4', 'C5', 'C6']) {
+    assert.equal(activeArrayFormulaRange(view, address), undefined)
+    assert.equal(formulaSpillEditorKey(view, address), address)
+  }
+  view.cells.C6 = { value: '', bold: true }
+  publish()
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+  assert.equal(formulaSpillEditorKey(view, 'C5'), 'C3')
+  assert.deepEqual(activeArrayFormulaRange(view, 'C6'), { ...entire, endRow: 5 })
 })

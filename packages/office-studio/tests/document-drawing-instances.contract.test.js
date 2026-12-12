@@ -1,3 +1,6 @@
+import { projectDocumentPagePresentation } from '../src/features/document/layout/document-page-presentation.ts'
+import { appendDocumentGroupImages } from '../src/features/document/layout/document-drawing-group-layout.ts'
+import { projectDocumentTableViewports } from '../src/features/document/layout/document-table-viewport.ts'
 import { matchesDocumentPrintDrawingInstance as matchesPrint } from '../src/features/document/printing/document-print-drawings.ts'
 import { documentShapeProjectionForInstance } from '../src/features/document/controllers/document-shape-canvas.ts'
 import { documentDrawingInstanceKey } from '../src/features/document/layout/document-drawing-group-layout.ts'
@@ -76,4 +79,51 @@ test('print capture preserves the selected occurrence of shapes, charts and mixe
     assert.equal(matchesPrint(instances, id, { ...right, page: 3 }, right.glyphs[0]), false)
     assert.equal(matchesPrint(undefined, id, left, left.glyphs[0]), true)
   }
+})
+
+
+test('wide nested table scrolling moves group bitmaps with their glyph without changing print identity', () => {
+  const line = repeated().lines[1], atom = line.glyphs[0].shapeAtom
+  Object.assign(line, { x: 100, y: 0, width: 20, height: 12, baseline: 10, sectionId: 'first', sectionFragment: 3,
+    tableRootId: 'outer', tableWindowPath: ['inner'], tableInnerClip: { left: 0, width: 10 } })
+  atom.group.images = [{ id: 'photo', geometry: atom.group.frame, image: { src: 'data:image/png;base64,AA==', alt: '' } }]
+  const content = { lines: [line], cells: [], images: [], dividers: [] }
+  const layout = { ...content, images: [], pageContent: [{ lines: [], cells: [], images: [], dividers: [] }, content] }
+  appendDocumentGroupImages(layout)
+  const key = documentDrawingInstanceKey(line, line.glyphs[0])
+  const regions = new Map(['outer', 'inner'].map((id, depth) => [JSON.stringify([id, 1, 'first', 3, 1]),
+    { tableId: id, depth, scrollLeft: depth ? 12.25 : 8.5, x: 0, y: 0, width: 120, height: 12 }]))
+  const projected = projectDocumentTableViewports(layout, regions), scrolled = projected.lines[0]
+  assert.equal(projected.images[0].x, layout.images[0].x - 20.75)
+  assert.equal(projected.images[0], projected.pageContent[1].images[0])
+  assert.deepEqual(projected.images[0].clip, scrolled.clip)
+  assert.equal(documentDrawingInstanceKey(scrolled, scrolled.glyphs[0]), key)
+  assert.equal(projected.images[0].groupInstanceKey, key)
+  assert.equal(line.glyphs[0].drawingSourceX, undefined)
+  assert.equal(matchesPrint(new Map([['group:g', { page: 1, key }]]), 'group:g', line, line.glyphs[0]), true)
+})
+
+
+test('a physical drawing keeps the original print address through horizontal pages and repeated projections', () => {
+  const source = repeated(), right = source.lines[1], atom = right.glyphs[0].shapeAtom
+  atom.group.images = [{ id: 'photo', geometry: atom.group.frame, image: { src: 'photo', alt: '' } }]
+  const pages = [250, 180].map((width, index) => ({ x: index ? 55 : 20, y: index * 320 + 20, width, height: 300, index,
+    sections: [], content: { x: 65, y: index * 320 + 30, width: 130, height: 280 } }))
+  for (const line of source.lines) Object.assign(line, { x: line.glyphs[0].x, y: 0, width: 20, height: 12, baseline: 10 })
+  Object.assign(source, { pages, cells: [], dividers: [], columnSeparators: [], pageHeaderFooters: [], headings: [],
+    pageContent: [[], source.lines].map(lines => ({ lines, images: [], cells: [], dividers: [], columnSeparators: [] })) })
+  appendDocumentGroupImages(source)
+  const key = documentDrawingInstanceKey(right, right.glyphs[0])
+  const horizontal = projectDocumentPagePresentation(source, { pageLayoutType: 'horizontal', pageMarginLeft: 7.25, pageMarginTop: 0 })
+  const vertical = projectDocumentPagePresentation(horizontal, { pageMarginLeft: 1, pageMarginTop: 2 })
+  for (const projection of [horizontal, vertical]) {
+    const line = projection.lines[1], glyph = line.glyphs[0]
+    assert.notEqual(glyph.x, right.glyphs[0].x)
+    assert.notEqual(glyph.y, right.glyphs[0].y)
+    assert.equal(documentDrawingInstanceKey(line, glyph), key)
+    assert.equal(projection.images[1].groupInstanceKey, key)
+    assert.equal(projection.pageContent[1].lines[1], line)
+    assert.equal(matchesPrint(new Map([['group:g', { page: 1, key }]]), 'group:g', right, right.glyphs[0]), true)
+  }
+  assert.equal(right.glyphs[0].drawingSourceY, undefined)
 })

@@ -997,3 +997,29 @@ test('Mobile PDF pinch previews the strip, commits via the view command and drop
   await expect(input).toHaveValue('300%')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
 })
+
+
+test('PDF ribbon sequence reports a cancelled step without replaying the accepted rotation', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const initial = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPages()[0]!
+    let count = 0
+    studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.command.change-pages' && ++count === 2) event.cancel = true
+    })
+    const turn = { id: 'pdf.command.change-pages', params: { change: { type: 'rotate', pageId: first.id, degrees: 90 } } }
+    officeAPI.createMenu({ id: 'pdf-sequence-turn', title: '连续旋转', action: 'pdf.command.run-sequence',
+      params: { steps: [turn, turn, turn] } }).appendTo('ribbon.start.pdf-test')
+    return first.rotation
+  })
+  if (!await workbench.getByRole('button', { name: '连续旋转', exact: true }).isVisible()) {
+    await workbench.getByRole('button', { name: '更多功能', exact: true }).click()
+  }
+  await page.getByRole('button', { name: '连续旋转', exact: true }).click()
+  await expect(workbench.getByText('PDF 命令序列在第 2 步停止')).toBeVisible()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, rotation = pdf.getPages()[0]!.rotation
+    pdf.undo()
+    return [rotation, pdf.getPages()[0]!.rotation]
+  })).toEqual([(initial + 90) % 360, initial])
+})

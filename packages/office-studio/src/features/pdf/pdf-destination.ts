@@ -31,7 +31,7 @@ export function normalizePdfDestination(value: unknown): PdfDestination {
   if (source.kind === 'fit-width' && coordinate(source.top)) return Object.freeze({ kind: 'fit-width', top: source.top })
   if (source.kind === 'fit-height' && coordinate(source.left)) return Object.freeze({ kind: 'fit-height', left: source.left })
   if (source.kind === 'fit-rectangle' && Array.isArray(source.bounds) && source.bounds.length === 4
-    && source.bounds.every(value => typeof value === 'number' && Number.isFinite(value))
+    && Array.from(source.bounds).every(value => typeof value === 'number' && Number.isFinite(value))
     && source.bounds[0] < source.bounds[2] && source.bounds[1] < source.bounds[3]
     && Number.isFinite(source.bounds[2] - source.bounds[0]) && Number.isFinite(source.bounds[3] - source.bounds[1])) {
     return Object.freeze({ kind: 'fit-rectangle', bounds: Object.freeze([...source.bounds]) as readonly [number, number, number, number] })
@@ -63,7 +63,8 @@ export function pdfDestinationView(destination: PdfDestination, page: PdfPage, v
   const availableWidth = Math.max(1, viewport.width - padding * 2), availableHeight = Math.max(1, viewport.height - padding * 2)
   const clampZoom = (scale: number) => Math.max(10, Math.min(400, scale * 75))
   if (isPaintDestination(destination)) {
-    if (!paint) throw new TypeError('A painted page extent is required.')
+    if (!Array.isArray(paint) || paint.length !== 4 || !Array.from(paint).every(value => Number.isFinite(value) && value >= 0 && value <= 1)
+      || paint[0] >= paint[2] || paint[1] >= paint[3]) throw new TypeError('A valid painted page extent is required.')
     const [x, y, right, bottom] = paint
     const fitX = availableWidth / ((right - x) * width), fitY = availableHeight / ((bottom - y) * height)
     if (destination.kind === 'fit-bounds') return { x, y, zoom: clampZoom(Math.min(fitX, fitY)) }

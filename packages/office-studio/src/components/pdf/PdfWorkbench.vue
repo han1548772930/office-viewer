@@ -313,9 +313,8 @@ const selectedStack = computed(() => {
   return currentId.value && canView.value ? props.pdf.getElementOrder(currentId.value) : []
 })
 const selectedObjectIndex = computed(() => selectedStack.value.findIndex(slot => slot.layer === 'content' && slot.id === selectedObject.value?.id))
-function layerBlocked(index: number) {
-  if (index < 0 || index >= selectedStack.value.length || index === selectedObjectIndex.value) return true
-  const from = selectedObjectIndex.value
+function layerBlocked(index: number, from = selectedObjectIndex.value) {
+  if (from < 0 || index < 0 || index >= selectedStack.value.length || index === from) return true
   return !canCrossLayers.value && selectedStack.value.slice(Math.min(from, index), Math.max(from, index) + 1).some(slot => slot.layer === 'annotation')
 }
 function annotationLayers(pageId: string) { return props.pdf.getElementOrder(pageId) }
@@ -680,9 +679,11 @@ const canvasContextItems = computed(() => extensions.value?.contextGroups(canvas
   .flatMap(group => group.hidden ? [] : group.items) ?? [])
 function objectContextItems(hit: PdfContentObject): RibbonItem[] {
   if (objectMode.value !== 'select-object' || !clipboardVisible()) return []
-  const objects = contentObjects.value, index = objects.findIndex(object => object.id === hit.id)
-  if (index < 0) return []
-  return pdfObjectMenuItems(objects[index]!, { index, count: objects.length, unitId: unitId.value, pageId: currentId.value,
+  const object = contentObjects.value.find(candidate => candidate.id === hit.id)
+  const index = selectedStack.value.findIndex(slot => slot.layer === 'content' && slot.id === hit.id)
+  if (!object || index < 0) return []
+  return pdfObjectMenuItems(object, { index, count: selectedStack.value.length, unitId: unitId.value, pageId: currentId.value,
+    layerBlocked: target => layerBlocked(target, index),
     editable: canEditContent.value, copy: canCopyObject(), imageBusy: imageBusy.value, cropAvailable: cropAvailable.value, locked: actionLocked })
 }
 function visibleObjectMenu(hit: PdfContentObject): RibbonItem[] {
@@ -950,8 +951,9 @@ function navigateThumbnailRegion(id: string, x: number, y: number, scale: number
 
 let paintNavigation: AbortController | undefined
 function cancelPaintNavigation() {
-  paintNavigation?.abort()
+  const pending = paintNavigation
   paintNavigation = undefined
+  pending?.abort()
 }
 onBeforeUnmount(cancelPaintNavigation)
 watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId, revision, zoom, layout, currentId, scrollRequest],
@@ -969,9 +971,10 @@ function navigateDestination(targetPage: PdfPage, destination: PdfDestination, i
   const element = viewport.value
   const page = pages.value.find(entry => entry.id === targetPage.id)
   if (!element || !page) return false
+  if (!paint) cancelPaintNavigation()
   const padding = pageViewport.value.padding
   if (isPaintDestination(destination) && !paint) {
-    if (actionLocked(actions.setZoom)) return false
+    if (actionLocked(actions.setZoom) || actionLocked(PDF_COMMANDS.paintedBounds)) return false
     const task = new AbortController(), validHost = commandHost.capture(), startZoom = zoom.value
     const top = element.scrollTop, left = element.scrollLeft, width = element.clientWidth, height = element.clientHeight
     const formDraft = form.draft.value, field = form.selected.value?.id
@@ -1037,7 +1040,7 @@ function linkFollowDisabled(target: PdfLinkTarget): boolean {
   if (!canView.value || actionLocked(PDF_COMMANDS.followLink)) return true
   if (target.kind !== 'page') return false
   const dest = target.destination
-  return actionLocked(actions.goToPage) || !!dest && (dest.kind !== 'xyz' || dest.zoom !== null) && actionLocked(actions.setZoom)
+  return actionLocked(actions.goToPage) || !!dest && isPaintDestination(dest) && actionLocked(PDF_COMMANDS.paintedBounds) || !!dest && (dest.kind !== 'xyz' || dest.zoom !== null) && actionLocked(actions.setZoom)
 }
 
 function followLink(linkId: string, event: MouseEvent, pageId = currentId.value): void {
@@ -2119,7 +2122,17 @@ function execute(command: string, input?: unknown, gesture?: PdfHostInput): bool
     if (isPdfWorkbenchAction(command)) assertPdfControlData(input)
     const params = { ...(input && typeof input === 'object' ? input : {}), unitId: unitId.value }
     if (command === INVOKE_WORKBENCH_MENU) {
-      void extensions.value?.execute(input, unitId.value).catch(report)
+      const owner = extensions.value, pdf = props.pdf, studio = props.studio, user = studio.currentUserId
+      if (!owner) return false
+      const version = owner.version.value
+      const current = () => owner === extensions.value && version === owner.version.value && pdf === props.pdf
+        && studio === props.studio && !studio.isDisposed && studio.currentUserId === user && commandHost.current()
+      void owner.execute(input, unitId.value).then(result => {
+        if (!current() || !result || typeof result !== 'object' || !('result' in result) || result.result !== false
+          || !('index' in result) || typeof result.index !== 'number') return
+        const detail = 'error' in result && result.error instanceof Error ? `（${result.error.message}）` : ''
+        error.value = result.index < 0 ? `未能启动 PDF 命令序列${detail}` : `PDF 命令序列在第 ${result.index + 1} 步停止${detail}`
+      }).catch(reason => { if (current()) report(reason) })
     } else if (isPdfWorkbenchAction(command)) {
       const owner = pdfUnitsFor(props.studio)
       const request = owner.workbench.forHost(params, commandHost)
@@ -2838,6 +2851,8 @@ const commandHost: PdfWorkbenchHost = {
       && [annotationPanelOpen.value, contentPanelOpen.value, formProperties.value, redactionPanelOpen.value].every((value, index) => value === panels[index])
   },
   run: workbenchAction,
+  prepareSequence: () => !modalOpen.value && !actionLocked(PDF_COMMANDS.runSequence) && prepareCurrentInput()
+    && !modalOpen.value && !actionLocked(PDF_COMMANDS.runSequence),
   prepareOutput: prepareCurrentInput,
 }
 

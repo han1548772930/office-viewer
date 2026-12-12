@@ -65,9 +65,9 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
         startCol: merge?.startColumn ?? item.col, endCol: merge?.endColumn ?? item.col }
       // A merged cell's note is stored at the master. Its upper-right corner
       // can belong to a different fragment or be followed by hidden columns.
-      const col = atEnd ? item.col : geometry.columns.nextVisible(cell.endCol, -1)
-      const row = atEnd ? item.row : geometry.rows.nextVisible(cell.startRow, 1)
-      if (row === undefined || col === undefined || row > cell.endRow || col < cell.startCol) return
+      const col = atEnd ? geometry.columns.nextVisible(cell.startCol, 1) : geometry.columns.nextVisible(cell.endCol, -1)
+      const row = geometry.rows.nextVisible(cell.startRow, 1)
+      if (row === undefined || col === undefined || row > cell.endRow || col < cell.startCol || col > cell.endCol) return
       reserve(128)
       items.push({ item, cell, row, col })
     }
@@ -135,8 +135,14 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
             const native = sheetNativeNoteRect(geometry, item.anchor)
             // Keep the page and permission owner on the note cell. Only the
             // popup origin is transformed from its separate VML marker.
-            const left = native ? rect.x + (native.x - sourceX) * page.scale : x
-            const start = native ? rect.y + (native.y - sourceY) * page.scale : rowY
+            // Repeated titles can be separated from the body by skipped rows or
+            // columns. Map each coordinate through its own slice on this page.
+            const horizontal = native && page.fragments.find(slice => native.x >= slice.sourceX
+              && (native.x - slice.sourceX) * page.scale < slice.rect.width)
+            const vertical = native && page.fragments.find(slice => native.y >= slice.sourceY
+              && (native.y - slice.sourceY) * page.scale < slice.rect.height)
+            const left = native ? (horizontal ?? fragment).rect.x + (native.x - (horizontal ?? fragment).sourceX) * page.scale : x
+            const start = native ? (vertical ?? fragment).rect.y + (native.y - (vertical ?? fragment).sourceY) * page.scale : rowY
             const box = { x: Math.max(body.x, Math.min(left, body.x + body.width - width)),
               y: Math.max(body.y, Math.min(start, body.y + body.height - height)), width, height }
             const clip = { x: box.x + 8, y: box.y + 8, width: width - 16, height: height - 16 }

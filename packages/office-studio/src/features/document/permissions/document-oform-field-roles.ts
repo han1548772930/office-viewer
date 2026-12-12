@@ -23,6 +23,9 @@ export function assertDocumentOformFieldRole(model: DocumentModel, control: Docu
         || actor.documentId !== model.id || first !== binding.role) throw denied()
     }
     const parentId: string | undefined = field.parentId
-    field = parentId === undefined ? undefined : model.contentControls?.find(item => item.id === parentId)
+    if (parentId === undefined) break
+    const parents: DocumentContentControl[] = model.contentControls?.filter(item => item.id === parentId) ?? []
+    if (parents.length !== 1) throw denied()
+    field = parents[0]
   }
 }

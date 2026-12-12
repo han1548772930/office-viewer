@@ -88,3 +88,16 @@ test('native note origin follows its own pane and keeps the authored CSS size', 
   assert.equal(rect({ scrollTop: 30 }).y, geometry.headerHeight + 35)
   assert.equal(sheetNotePreviewRect(geometry, viewport, 'T99', sheetNoteSize(geometry, anchor), anchor), undefined)
 })
+
+
+test('pinned native notes remain on their own pane when the source scrolls offscreen', () => {
+  const anchor = [3, 8, 1, 4, 5, 8, 4, 4]
+  const pinned = extra => sheetNotePreviewRect(geometry, { ...viewport, ...extra }, 'T99', sheetNoteSize(geometry, anchor), anchor, true)
+  assert.deepEqual(pinned({}), { x: geometry.headerWidth + 300, y: geometry.headerHeight + 35, width: 160, height: 72 })
+  assert.equal(pinned({ scrollTop: 1900 }).y, geometry.headerHeight + 35)
+  assert.equal(pinned({ scrollLeft: 280 }), undefined)
+  const hidden = new SpreadsheetGeometry({ id: 's', name: 'S', cells: {}, rowCount: 100, columnCount: 20,
+    defaultColumnWidth: 80, defaultRowHeight: 24, hiddenRows: [98] })
+  assert.equal(sheetNotePreviewRect(hidden, viewport, 'T99', sheetNoteSize(hidden, anchor), anchor, true), undefined)
+  assert.equal(sheetNotePreviewRect(geometry, viewport, 'T99', sheetNoteSize(geometry, anchor), anchor), undefined)
+})

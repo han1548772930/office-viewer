@@ -150,3 +150,33 @@ fn control_group_uses_one_branch_and_preserves_non_control_siblings() {
     assert!(!output.contains("graphicFrame") && !output.contains("AlternateContent"));
     assert_eq!(xml::parse(&output).unwrap().children[0].children[0].children.len(), 2);
 }
+
+#[test]
+fn mixed_control_choice_keeps_real_objects_and_inherits_group_state_locally() {
+    use super::{DRAWING, DRAWING_SLICER, MC, XDR, xml};
+    let frame = |name: &str| format!(r#"<x:graphicFrame><a:graphic><a:graphicData>
+        <s:slicer name="{name}"/></a:graphicData></a:graphic></x:graphicFrame>"#);
+    let grouped = frame("Group" );
+    let single = frame("Single");
+    let mut root = xml::parse(&format!(r#"<x:wsDr xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}" xmlns:s="{DRAWING_SLICER}">
+        <mc:AlternateContent><mc:Choice Requires="s"><x:twoCellAnchor><x:grpSp>
+        <x:nvGrpSpPr><x:cNvPr hidden="1"/><x:cNvGrpSpPr><a:grpSpLocks noSelect="1"/></x:cNvGrpSpPr></x:nvGrpSpPr>
+        <mc:AlternateContent><mc:Choice Requires="s"><x:sp/>{grouped}<x:cxnSp/></mc:Choice>
+          <mc:Fallback><x:pic name="ghost"/></mc:Fallback></mc:AlternateContent>
+        <x:pic name="original"/></x:grpSp></x:twoCellAnchor></mc:Choice>
+        <mc:Fallback><x:oneCellAnchor><x:pic name="fallback"/></x:oneCellAnchor></mc:Fallback></mc:AlternateContent>
+        <x:oneCellAnchor>{single}</x:oneCellAnchor></x:wsDr>"#)).unwrap();
+    let mut frames = Vec::new();
+    super::collect_controls(&root, None, None, &mut frames).unwrap();
+    assert!(frames[0].group_hidden && frames[0].group_no_select);
+    assert!(!frames[1].group_hidden && !frames[1].group_no_select);
+    let names = [("slicer", "Group"), ("slicer", "Single")].into_iter().collect();
+    super::prune_controls(&mut root, &names);
+    let rendered = root.render();
+    assert!(!rendered.contains("AlternateContent") && !rendered.contains("ghost") && !rendered.contains("fallback"));
+    let parsed = xml::parse(&rendered).unwrap();
+    assert_eq!(parsed.children.len(), 1);
+    let group = &parsed.children[0].children[0];
+    assert_eq!(group.children.iter().map(|node| node.name.as_str()).collect::<Vec<_>>(),
+        ["nvGrpSpPr", "sp", "cxnSp", "pic"]);
+}

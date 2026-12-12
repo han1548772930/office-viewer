@@ -1,3 +1,4 @@
+import { pdfObjectMenuItems } from '../src/components/pdf/pdf-object-menu.ts'
 import { pdfAnnotationAboveContent } from '../src/features/pdf/pdf-element-stack.ts'
 import { hitPdfAnnotation } from '../src/components/pdf/pdf-annotation-tools.ts'
 import { hitContentObject } from '../src/components/pdf/pdf-content-interaction.ts'
@@ -425,6 +426,7 @@ for (const layer of ['content', 'annotation'] as const) {
     expect(page.getData().elementStack).toBeUndefined()
     expect(pdf.undo()).toBe(true)
     expect(page.getElementOrder()).toEqual(original)
+    expect(pdf.canUndo()).toBe(false)
     expect(() => pdf.undo()).toThrow()
     expect(page.getElementOrder()).toEqual(original)
     expect(pdf.redo()).toBe(true)
@@ -450,4 +452,24 @@ test('note mention offsets follow UTF-16 edits, retain identity in history and r
   expect(note.getData().mentions).toBeUndefined()
   expect(pdf.undo()).toBe(true)
   expect(note.getData().mentions?.[0]?.userId).toBe('u42')
+})
+
+test('PDF object menu uses the pointer hit slot with annotation crossings and rechecks layer locks at publication', context => {
+  const { page, pdf, studio, units } = fixture(context.onTestFinished)
+  const box = page.insertTextBox({ id: 'box', text: 'a', width: 80, height: 24 })
+  page.insertAnnotation({ id: 'mark', annotationType: 'highlight' })
+  const items = (blocked: boolean) => pdfObjectMenuItems(box.getData(), { unitId: pdf.getId(), pageId: page.getId(), index: 0,
+    count: page.getElementOrder().length, editable: true, copy: true, imageBusy: false, locked: () => false,
+    layerBlocked: index => blocked && page.getElementOrder()[index]?.layer === 'annotation' })
+  expect(items(false).find(item => item.id === 'pdf.context.forward')!.disabled).toBe(false)
+  expect(items(true).find(item => item.id === 'pdf.context.forward')!.disabled).toBe(true)
+  const before = pdf.getRevision()
+  const guard = units.captureSynchronizedUnit(pdf.getId()).guardWrite(() => {
+    const lease = studio.acquireCommandLock([PDF_COMMANDS.moveContentObject], { id: 'hold', message: 'hold' }, { unitId: pdf.getId() })
+    context.onTestFinished(() => lease.dispose())
+  })
+  expect(() => box.bringForward()).toThrow()
+  guard.dispose()
+  expect(pdf.getRevision()).toBe(before)
+  expect(page.getElementOrder().map(slot => slot.id)).toEqual(['box', 'mark'])
 })

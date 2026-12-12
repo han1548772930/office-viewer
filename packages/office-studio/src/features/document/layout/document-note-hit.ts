@@ -1,6 +1,5 @@
 import type { DocumentPoint } from '../model/document-model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentLayoutForBlockHost } from './document-auxiliary-layout'
 import { hitTestDocument } from './document-layout'
 import { intersectTableRect } from './document-table-measurement'
 import { documentPageAtPoint } from './document-viewport'
@@ -30,14 +29,24 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
 
 /** Route a real note column before ordinary body hit-testing can choose a nearby line. */
 export function hitTestDocumentNoteRegion(layout: DocumentLayout, x: number, y: number): DocumentNoteRegionHit | undefined {
+  const page = documentPageAtPoint(layout.pages, x, y)
+  if (!page || page.isParityBlank || !contains(page.content, x, y)) return undefined
   for (const content of layout.auxiliaryContent ?? []) {
-    if (content.host.kind !== 'note') continue
-    const page = layout.pages[content.page]
-    if (!page || page.isParityBlank) continue
-    const column = content.columns?.[0], clip = column ? intersectTableRect(column, page.content) : page.content
-    if (!contains(intersectTableRect(content, clip), x, y)) continue
+    if (content.host.kind !== 'note' || content.page !== page.index || !contains(content, x, y)) continue
+    const column = content.columns?.find(column => contains(column, x, y))
+    if (content.columns?.length && !column) continue
+    // A separator, image or an empty continuation may have no editable line.
+    // Never borrow the nearest caret from another fragment of the same note.
+    const inColumn = <T extends { column?: number }>(items: T[]) => !column || (content.columns?.length ?? 0) <= 1
+      ? items : items.filter(item => (item.column ?? 0) === column.index)
+    const lines = inColumn(content.lines), cells = inColumn(content.cells)
+    const pageContent: DocumentLayout['pageContent'] = []
+    pageContent[page.index] = { lines, cells, images: content.images, dividers: content.dividers, columnSeparators: [] }
+    const fragment: DocumentLayout = { ...layout, ...pageContent[page.index]!, lines, cells, pageContent,
+      auxiliaryContent: [content], noteDecorations: [], tableFragments: inColumn(content.tableFragments),
+      sourceBreaks: content.sourceBreaks, structureFragments: content.structureFragments, containers: content.containers }
     return { host: { ...content.host }, page: content.page,
-      point: hitTestDocument(documentLayoutForBlockHost(layout, content.host), x, y) }
+      point: lines.length ? hitTestDocument(fragment, x, y) : undefined }
   }
   return undefined
 }

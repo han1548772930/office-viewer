@@ -187,9 +187,13 @@ export function documentFlowContentFragments(result: DocumentLayout, flow: Docum
     const column = item.column ?? 0
     groups.set(`${item.page}:${item.sectionFragment}:${column}`, { page: item.page, column, fragment: item.sectionFragment })
   }
-  const entries = [...groups.values()].sort((a, b) => a.page - b.page || a.column - b.column)
+  // A later continuous section restarts column numbering on the same sheet.
+  const byPage = new Map(flow.pages.map(page => [page.index, page]))
+  const position = (entry: { page: number; fragment?: number }) =>
+    byPage.get(entry.page)!.sections.findIndex(section => section.fragment === entry.fragment)
+  const entries = [...groups.values()].sort((a, b) => a.page - b.page || position(a) - position(b) || a.column - b.column)
   return entries.map(({ page: index, column: columnIndex, fragment }, order) => {
-    const page = flow.pages.find(page => page.index === index)!
+    const page = byPage.get(index)!
     const column = (page.sections.find(section => section.fragment === fragment)?.columns ?? page.sections[0]!.columns).find(column => column.index === columnIndex)!
     const belongs = (item: { page: number; column?: number; sectionFragment?: number }) => item.page === index && (item.column ?? 0) === columnIndex && item.sectionFragment === fragment
     const lines = result.lines.filter(belongs), cells = result.cells.filter(belongs), images = result.images.filter(belongs), dividers = result.dividers.filter(belongs)

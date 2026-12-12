@@ -26,31 +26,51 @@ export function matchesDocumentPrintDrawingInstance(instances: DocumentPrintOpti
   return preferred.key === undefined || preferred.key === (root.startsWith('group:') ? key : `${root}:${key}`)
 }
 
+function isIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** Only accept keys issued by the layout. Null is the JSON encoding of an absent flow field. */
+function assertOccurrenceKey(root: string, page: number, key: string): void {
+  const prefix = root.startsWith('group:') ? '' : root + ':'
+  if (typeof key !== 'string' || !key.startsWith(prefix)) invalid()
+  let address: unknown
+  try { address = JSON.parse(key.slice(prefix.length)) } catch { invalid() }
+  if (!Array.isArray(address) || address[0] !== page || prefix + JSON.stringify(address) !== key) invalid()
+  const optionalId = (id: unknown) => id === null || typeof id === 'string'
+  const optionalIndex = (index: unknown) => index === null || isIndex(index)
+  if (!optionalId(address[1]) || !optionalIndex(address[2]) || !optionalIndex(address[3])
+    || !optionalId(address[4]) || typeof address[5] !== 'boolean' || !optionalId(address[6])) invalid()
+  if (root.startsWith('image:')) {
+    const [, , , , , , , table, start, end] = address
+    if (address.length !== 10 || !optionalId(table) || !(start === null && end === null
+      || isIndex(start) && isIndex(end) && end >= start)) invalid()
+  } else if (address.length !== 11 || !optionalIndex(address[7]) || !isIndex(address[8])
+    || !Number.isFinite(address[9]) || !Number.isFinite(address[10])) invalid()
+}
+
 /** Copy before awaiting fonts/layout. Logical roots may omit an occurrence,
  * but an occurrence can only narrow an explicitly selected top-level root. */
 export function snapshotDocumentPrintInstances(roots: ReadonlySet<string>, input: DocumentPrintOptions['drawingInstances'],
   currentPage?: number): DocumentPrintOptions['drawingInstances'] {
   if (input === undefined) return
   if (!input || !Number.isSafeInteger(input.size) || input.size < 0 || input.size > roots.size
-    || typeof input[Symbol.iterator] !== 'function') invalid()
+    || typeof input.get !== 'function' || typeof input.has !== 'function' || typeof input[Symbol.iterator] !== 'function') invalid()
+  const expected = input.size
   const captured = new Map<string, { page: number; key?: string }>()
   for (const entry of input) {
     if (!Array.isArray(entry) || entry.length !== 2) invalid()
     const [root, value] = entry
-    if (!roots.has(root) || captured.has(root) || !value || typeof value !== 'object' || Array.isArray(value)
+    if (!roots.has(root) || captured.has(root) || !input.has(root) || !value || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).some(field => field !== 'key' && field !== 'page')) invalid()
     const { page, key } = value
     if (!Number.isSafeInteger(page) || page < 0 || currentPage !== undefined && page !== currentPage - 1) invalid()
-    if (key !== undefined) {
-      const prefix = root.startsWith('group:') ? '' : root + ':'
-      if (typeof key !== 'string' || !key.startsWith(prefix)) invalid()
-      let address: unknown
-      try { address = JSON.parse(key.slice(prefix.length)) } catch { invalid() }
-      if (!Array.isArray(address) || address[0] !== page || address.length !== (root.startsWith('image:') ? 10 : 11)) invalid()
-    }
+    const indexed = input.get(root)
+    if (!indexed || indexed.page !== page || indexed.key !== key) invalid()
+    if (key !== undefined) assertOccurrenceKey(root, page, key)
     captured.set(root, key === undefined ? { page } : { page, key })
   }
-  if (captured.size !== input.size) invalid()
+  if (captured.size !== expected || input.size !== expected) invalid()
   return captured.size ? captured : undefined
 }
 
@@ -60,7 +80,7 @@ export function documentPrintDrawings(source: DocumentModel, refs: readonly Docu
   const sourceHost = host && resolveDocumentBlockHost(source, host).sourceHost
   const owners = documentDrawingLeafOwners(source), properties = documentDrawingEffectiveProperties(source)
   const graph = source.drawingState && indexDrawingState(readDrawingState(source.drawingState))
-  const roots = new Set<string>(), visibleLeaves = new Set<string>()
+  const roots = new Set<string>(), visibleLeaves = new Map<string, string>()
   for (const ref of refs) {
     if (!ref || !['image', 'shape', 'chart', 'group'].includes(ref.kind) || typeof ref.id !== 'string' || !ref.id.trim()) invalid()
     const key = drawingRefKey(ref)
@@ -71,7 +91,10 @@ export function documentPrintDrawings(source: DocumentModel, refs: readonly Docu
       if (member.kind === 'group') continue
       const id = drawingRefKey(member), owner = owners.get(id)
       if (!owner || !sameDocumentBlockHost(owner.host, sourceHost)) invalid()
-      if (properties.get(id)?.visible) visibleLeaves.add(id)
+      if (properties.get(id)?.visible) {
+        if (visibleLeaves.has(id)) invalid()
+        visibleLeaves.set(id, key)
+      }
     }
     if (visibleLeaves.size === before) invalid()
   }
@@ -88,23 +111,24 @@ export function documentPrintDrawings(source: DocumentModel, refs: readonly Docu
     },
     image(image: LayoutImage): boolean {
       const id = 'image:' + image.blockId, root = image.drawingGroupId ? 'group:' + image.drawingGroupId : id
-      if (!visibleLeaves.has(id) || !roots.has(root)) return false
+      if (visibleLeaves.get(id) !== root) return false
       const preferred = instances?.get(root)
       if (!preferred) return true
       return preferred.page === image.page && (preferred.key === undefined || preferred.key ===
         (image.drawingGroupId ? image.groupInstanceKey : documentImageInstanceKey(image)))
     },
     assertPlaced(layout: DocumentLayout) {
-      const remaining = new Set(visibleLeaves)
-      for (const content of [...layout.pageContent, ...layout.auxiliaryContent ?? [], ...layout.noteDecorations ?? []]) {
-        for (const image of content.images) {
-          const id = 'image:' + image.blockId
-          const root = image.drawingGroupId ? 'group:' + image.drawingGroupId : id
-          if (!remaining.delete(id) && instances?.get(root)?.key !== undefined) invalid()
-        }
+      const remaining = new Set(visibleLeaves.keys())
+      const place = (id: string, group?: string) => {
+        const root = group ? 'group:' + group : id
+        if (visibleLeaves.get(id) !== root) invalid()
+        if (!remaining.delete(id) && instances?.get(root)?.key !== undefined) invalid()
       }
-      for (const { shape } of documentLayoutShapes(layout)) remaining.delete('shape:' + shape.id)
-      for (const { chart } of documentLayoutCharts(layout)) remaining.delete('chart:' + chart.id)
+      for (const content of [...layout.pageContent, ...layout.auxiliaryContent ?? [], ...layout.noteDecorations ?? []]) {
+        for (const image of content.images) place('image:' + image.blockId, image.drawingGroupId)
+      }
+      for (const { shape, drawingGroupId } of documentLayoutShapes(layout)) place('shape:' + shape.id, drawingGroupId)
+      for (const { chart, drawingGroupId } of documentLayoutCharts(layout)) place('chart:' + chart.id, drawingGroupId)
       if (remaining.size) throw new DocumentPrintError('DOC_PRINT_EMPTY_SELECTION', '选中的绘图未完整排入当前打印区域。')
     },
   }

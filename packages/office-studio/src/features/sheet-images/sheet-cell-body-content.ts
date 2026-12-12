@@ -1,4 +1,4 @@
-import { sheetBodyPictureLinks } from './sheet-cell-body-style.ts'
+import { sheetBodyLinkTooltip, sheetBodyPictureLinks } from './sheet-cell-body-style.ts'
 import type { SheetCellImage } from '../../domain/sheet-images.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { sheetCellImageToPublicBody, sheetCellImagesFromPublicBody } from './sheet-image-public.ts'
@@ -54,7 +54,7 @@ export function sheetCellBodyContent(cell: CellBodySource | undefined): SheetCel
       const range = pictureLinks.get(index), properties = record(range?.properties)
       const link = typeof properties.url === 'string' ? { hyperlink: properties.url,
         ...(typeof range?.rangeId === 'string' ? { hyperlinkId: range.rangeId } : {}),
-        ...(typeof properties.tooltip === 'string' ? { hyperlinkTooltip: properties.tooltip } : {}) } : undefined
+        ...(sheetBodyLinkTooltip(properties) !== undefined ? { hyperlinkTooltip: sheetBodyLinkTooltip(properties) } : {}) } : undefined
       atoms.push({ kind: 'image', image, ...(link ? { link } : {}), start: index, end: index + 1, textOffset,
         width: extent(transform.width ?? size.width, image.resource.width), height: extent(transform.height ?? size.height, image.resource.height) })
     }

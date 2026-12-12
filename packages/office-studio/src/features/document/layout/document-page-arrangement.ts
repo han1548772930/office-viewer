@@ -1,4 +1,4 @@
-import type { DocumentLayout, LayoutRect, LayoutStoryLine } from './document-layout-types'
+import type { DocumentLayout, LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
 import { PAGE_INSET } from './document-layout-types'
 
 /** Center mixed physical page sizes without changing their local content geometry. */
@@ -16,11 +16,17 @@ export function arrangeDocumentPages(layout: DocumentLayout): void {
     shiftRect(item, dx)
     if (item.clip) shiftRect(item.clip, dx)
   }
-  const shiftLine = (line: LayoutStoryLine & { clip?: LayoutRect; markerStyle?: { x: number } }, dx: number) => {
+  const shiftLine = (line: LayoutStoryLine & { codeBlock?: LayoutLine['codeBlock']; markerStyle?: { x: number } }, dx: number) => {
     if (!shiftRect(line, dx)) return
     if (line.tabBars) line.tabBars = line.tabBars.map(position => position + dx)
     if (line.clip) shiftRect(line.clip, dx)
     if (line.markerStyle && !moved.has(line.markerStyle)) { moved.add(line.markerStyle); line.markerStyle.x += dx }
+    const code = line.codeBlock
+    if (code && !moved.has(code)) {
+      moved.add(code)
+      if (code.gutterX !== undefined) code.gutterX += dx
+      if (code.gutterClip) shiftRect(code.gutterClip, dx)
+    }
     for (const glyph of line.glyphs) shiftRect(glyph, dx)
   }
   for (const page of layout.pages) {
@@ -39,7 +45,8 @@ export function arrangeDocumentPages(layout: DocumentLayout): void {
     }
   }
   for (const line of layout.lines) shiftLine(line, shifts[line.page]!)
-  for (const item of [...layout.cells, ...layout.images, ...layout.dividers, ...(layout.containers ?? [])]) {
+  for (const item of [...layout.cells, ...layout.images, ...layout.dividers, ...(layout.containers ?? []),
+    ...(layout.sourceBreaks ?? []), ...(layout.structureFragments ?? [])]) {
     shiftClipped(item, shifts[item.page]!)
   }
   for (const table of layout.tableFragments ?? []) shiftClipped(table, shifts[table.page]!)
@@ -48,7 +55,8 @@ export function arrangeDocumentPages(layout: DocumentLayout): void {
     shiftRect(content, dx)
     if ('columns' in content) for (const column of content.columns ?? []) shiftRect(column, dx)
     for (const line of content.lines) shiftLine(line, dx)
-    for (const item of [...content.cells, ...content.images, ...content.dividers, ...content.tableFragments, ...(content.containers ?? [])]) shiftClipped(item, dx)
+    for (const item of [...content.cells, ...content.images, ...content.dividers, ...content.tableFragments, ...(content.containers ?? []),
+      ...(content.sourceBreaks ?? []), ...(content.structureFragments ?? [])]) shiftClipped(item, dx)
   }
   // Block-story lines and headerLayoutLines share objects. Shift each geometry
   // once, including their shared page clips, before publishing page indexes.

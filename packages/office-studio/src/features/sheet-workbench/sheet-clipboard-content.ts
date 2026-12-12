@@ -202,15 +202,22 @@ export function sheetClipboardIdFromHtml(html: string): string | undefined {
   return matched?.[1] ?? matched?.[2]
 }
 
-function cssDeclarations(text: string): Record<string, string> {
+function cssDeclarations(text: string, important = new Set<string>()): Record<string, string> {
   const values: Record<string, string> = Object.create(null)
   let property = '', quote = '', depth = 0
   const append = (): void => {
     const separator = property.indexOf(':')
     if (separator > 0) {
       const key = property.slice(0, separator).trim().toLowerCase()
-      const value = property.slice(separator + 1).trim().replace(/\s*!important\s*$/i, '')
-      if (!key.startsWith('border') || !expandClipboardBorder(values, key, value)) values[key] = value
+      const raw = property.slice(separator + 1).trim(), value = raw.replace(/\s*!important\s*$/i, '')
+      const parts: Record<string, string> = Object.create(null)
+      const field = key === 'background' ? 'background-color' : key === 'text-decoration-line' ? 'text-decoration' : key
+      if (!key.startsWith('border') || !expandClipboardBorder(parts, key, value)) parts[field] = value
+      for (const [name, content] of Object.entries(parts)) {
+        if (value !== raw) important.add(name)
+        else if (important.has(name)) continue
+        values[name] = content
+      }
     }
     property = ''
   }
@@ -326,6 +333,85 @@ function styleView(properties: Record<string, string>, inherited: ExcelCellView 
   }
   return result
 }
+/** Excel literals can contain CSS comment tokens inside the quoted format. */
+function clipboardRuleText(source: string): string {
+  let text = '', from = 0, quote = ''
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!
+    if (ch === '\\') { i++; continue }
+    if (quote) { if (ch === quote) quote = ''; continue }
+    if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (source.startsWith('/*', i)) {
+      const end = source.indexOf('*/', i + 2)
+      text += source.slice(from, i)
+      if (end === -1) return text
+      from = end + 2; i = from - 1
+    } else if (source.startsWith('<!--', i) || source.startsWith('-->', i)) {
+      text += source.slice(from, i)
+      from = i + (ch === '<' ? 4 : 3); i = from - 1
+    }
+  }
+  return text + source.slice(from)
+}
+
+type ClipboardStyles = Map<string, Record<string, string>>
+
+/** Read detached style text so Office number formats survive CSSOM filtering. */
+function clipboardStyles(document: Document): ClipboardStyles {
+  const rules: ClipboardStyles = new Map()
+  const priorities = new Map<string, Set<string>>()
+  for (const node of Array.from(document.querySelectorAll('style'))) {
+    const text = clipboardRuleText(node.textContent ?? '')
+    let start = 0, opening = 0, depth = 0, quote = ''
+    for (let index = 0; index < text.length; index++) {
+      const ch = text[index]!
+      if (ch === '\\') { index++; continue }
+      if (quote) { if (ch === quote) quote = ''; continue }
+      if (ch === '"' || ch === "'") { quote = ch; continue }
+      if (ch === ';' && !depth) { start = index + 1; continue }
+      if (ch === '{') { if (!depth++) opening = index; continue }
+      if (ch !== '}' || !depth || --depth) continue
+      const important = new Set<string>()
+      const declarations = cssDeclarations(text.slice(opening + 1, index), important)
+      for (const item of text.slice(start, opening).split(',')) {
+        const name = item.trim()
+        if (!/^(?:[.#][\w-]+|[a-z][a-z0-9-]*)$/i.test(name)) continue
+        const selector = /^[.#]/.test(name) ? name : name.toLowerCase()
+        // Preserve priority per expanded property across repeated selectors.
+        // The converter still resolves inline, ID, class and tag separately.
+        const prior = priorities.get(selector) ?? new Set<string>()
+        const values = rules.get(selector) ?? Object.create(null) as Record<string, string>
+        for (const [key, value] of Object.entries(declarations)) {
+          if (important.has(key)) prior.add(key)
+          else if (prior.has(key)) continue
+          values[key] = value
+        }
+        if (prior.size) priorities.set(selector, prior)
+        rules.set(selector, values)
+      }
+      start = index + 1
+    }
+  }
+  return rules
+}
+
+/** The fixed converter gives number formats, decoration and background their own precedence. */
+function clipboardElementStyle(styles: ClipboardStyles, element: Element, inherited?: Record<string, string>): Record<string, string> {
+  const tag = styles.get(element.tagName.toLowerCase()), id = element.id ? styles.get(`#${element.id}`) : undefined
+  const classes: Record<string, string> = Object.create(null)
+  let format: string | undefined
+  for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) {
+    const rule = styles.get(`.${name}`)
+    if (!rule) continue
+    format ??= rule['mso-number-format']
+    Object.assign(classes, rule)
+  }
+  const resolved = Object.assign(Object.create(null), inherited, tag, classes, id)
+  if (format) resolved['mso-number-format'] = format
+  for (const key of ['background-color', 'text-decoration']) if (classes[key]) resolved[key] = classes[key]
+  return Object.assign(resolved, cssDeclarations(element.getAttribute('style') ?? ''))
+}
+
 interface ClipboardPicture { image: Element; startIndex: number; link?: { hyperlink: string; hyperlinkId: string; hyperlinkTooltip?: string } }
 function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, Record<string, string>>): {
   text: string; runs: Record<string, unknown>[]; hyperlink: string | null; stream: string; images: ClipboardPicture[]
@@ -347,9 +433,7 @@ function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, 
     if (['script', 'style', 'iframe', 'object', 'embed', 'meta', 'link', 'title', 'base'].includes(tag)) return
     if (tag === 'img') { images.push({ image: element, startIndex: stream.length, link: parentLink }); stream += '\u0008'; return }
     if (tag === 'br') { append({ text: '\n', ...parentLink }); return }
-    let marks = inherited
-    for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) if (styles.has(name)) marks = styleView(styles.get(name)!, marks)
-    marks = styleView(cssDeclarations(element.getAttribute('style') ?? ''), marks)
+    let marks = styleView(clipboardElementStyle(styles, element), inherited)
     if (tag === 'b' || tag === 'strong') marks = { ...marks, bold: true }
     if (tag === 'i' || tag === 'em') marks = { ...marks, italic: true }
     if (tag === 'u') marks = { ...marks, underline: true }
@@ -408,20 +492,13 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
     && (expectedClipboardId === undefined || expectedClipboardId === table.getAttribute('data-office-clipboard-id'))) {
     return parsePortableSheetClipboard(portable, table.getAttribute('data-office-clipboard-id'))
   }
-  const styles = new Map<string, Record<string, string>>()
-  for (const sheet of Array.from(parsed.querySelectorAll('style'))) {
-    for (const match of (sheet.textContent ?? '').matchAll(/\.([\w-]+)\s*\{([^{}]+)\}/g)) styles.set(match[1]!, { ...styles.get(match[1]!), ...cssDeclarations(match[2]!) })
-  }
+  const styles = clipboardStyles(parsed)
   const rows = table ? Array.from((table as HTMLTableElement).rows) : []
   const sectionEnds = new Map<Element, number>()
   rows.forEach((row, index) => { if (row.parentElement) sectionEnds.set(row.parentElement, index + 1) })
   const cells: Record<string, SpreadsheetCell> = Object.create(null), merges: SheetClipboardSnapshot['merges'] = [], occupied = new Map<string, SpreadsheetCell>()
   let rowCount = Math.max(1, rows.length), columnCount = 1
-  function elementStyle(element: Element, parent?: Record<string, string>): Record<string, string> {
-    const style: Record<string, string> = Object.assign(Object.create(null), parent)
-    for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) Object.assign(style, styles.get(name))
-    return Object.assign(style, cssDeclarations(element.getAttribute('style') ?? ''))
-  }
+  const elementStyle = (element: Element, parent?: Record<string, string>) => clipboardElementStyle(styles, element, parent)
   const tableStyle = table ? elementStyle(table) : undefined
   const append = (element: Element, row: number, col: number, rowStyle?: Record<string, string>, rowSpan = 1, colSpan = 1): SpreadsheetCell => {
     const initial = toExcelCellView({ id: cellKey(row, col), row, col, value: null, formula: null, display: '', style: defaultCellStyle() })
@@ -457,7 +534,7 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
         const picture = normalizeSheetCellImage({ id, resource, title: image.getAttribute('title') ?? '', altText: image.getAttribute('alt') ?? '',
           metadata: { clipboardHtmlImage: { width: image.getAttribute('width'), height: image.getAttribute('height'), style: image.getAttribute('style') ?? '',
             originalSource: image.getAttribute('data-office-original-image-source') ?? source } } })
-        const properties = cssDeclarations(image.getAttribute('style') ?? '')
+        const properties = elementStyle(image)
         const requestedWidth = cssPixels(properties.width ?? image.getAttribute('width')), requestedHeight = cssPixels(properties.height ?? image.getAttribute('height'))
         const width = requestedWidth ?? (requestedHeight ? requestedHeight * resource.width / resource.height : resource.width)
         const height = requestedHeight ?? (requestedWidth ? requestedWidth * resource.height / resource.width : resource.height)
@@ -500,7 +577,7 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
   let column = 0
   for (const element of Array.from(table?.querySelectorAll('col') ?? [])) {
     if (element.closest('table') !== table) continue
-    const width = cssPixels(cssDeclarations(element.getAttribute('style') ?? '').width ?? element.getAttribute('width'))
+    const width = cssPixels(elementStyle(element).width ?? element.getAttribute('width'))
     const span = Math.max(1, Number(element.getAttribute('span')) || 1)
     for (let offset = 0; offset < span && column < columnCount; offset++, column++) if (width !== undefined) widths[column] = width
   }

@@ -17,6 +17,7 @@ export type WorkbenchUiPart = typeof BuiltInUIPart[keyof typeof BuiltInUIPart]
 export interface WorkbenchMenuItem {
   id: string; title: string; icon?: string; tooltip?: string; order?: number; gridLayout?: RibbonGridLayout
   action?: string | (() => void); groups?: WorkbenchMenuItem[][]
+  params?: WorkbenchMenuOverride['params']
 }
 export interface WorkbenchMenuOverride {
   title?: string; tooltip?: string; description?: string; icon?: string; commandId?: string; subId?: string;
@@ -249,7 +250,10 @@ export class WorkbenchMenuRegistry {
   }
   execute(params: unknown, unitId?: string): Promise<unknown> {
     this.alive()
-    return this.api.executeCommand(INVOKE_WORKBENCH_MENU, unitId ? { ...invocationInput(params), unitId } : params)
+    if (!unitId) return this.api.executeCommand(INVOKE_WORKBENCH_MENU, params)
+    const request = { ...invocationInput(params), unitId }
+    const target = this.captureInvocation(request), guard = workbookCommandGuard(params)
+    return pdfUnitsFor(this.api).executeMenuCommand(this.api, INVOKE_WORKBENCH_MENU, request, () => { guard?.(); target.assertCurrent() })
   }
   private async invoke(params: unknown): Promise<unknown> {
     this.alive()
@@ -268,9 +272,19 @@ export class WorkbenchMenuRegistry {
     const config = this.itemOverride(selected), action = config.commandId ?? selected.action
     if (typeof action === 'function') { await action(); return true }
     if (typeof action !== 'string') return false
+    const target = unitId && action.startsWith('pdf.') ? this.captureInvocation(params) : undefined
     const configuredParams = typeof config.params === 'function' ? config.params() : config.params
-    const commandParams = unitId && action.startsWith('pdf.') ? { ...configuredParams, unitId } : configuredParams
-    return this.api.executeCommand(action, commandParams)
+    if (target) {
+      const commandParams = { ...configuredParams, unitId }
+      target.assertCurrent()
+      // Capture the same menu owner through the asynchronous command dispatch.
+      const version = this.version.value
+      return pdfUnitsFor(this.api).executeMenuCommand(this.api, action, commandParams, target.assertCurrent, () => {
+        this.alive()
+        if (version !== this.version.value) throw new DOMException('PDF menu changed.', 'AbortError')
+      })
+    }
+    return this.api.executeCommand(action, configuredParams)
   }
   reportError(error: unknown): void { this.error.value = error instanceof Error ? error.message : String(error) }
   captureInvocation(params: unknown): { unitId: string; assertCurrent(): void } {

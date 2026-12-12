@@ -7,7 +7,8 @@ import { cloneModel } from '../domain/serialization'
 import { drawingAffineFromFrame, normalizeDrawingAffineGeometry } from '../domain/drawing-affine'
 import { documentChartPermissionTargets, normalizeDocumentCharts } from '../features/document/charts/document-chart-model'
 import { documentChartDataFromValues, documentChartDataToValues, documentChartResourceIds, type DocumentChartDataEditMode } from '../features/document/charts/document-chart-resources'
-import { canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData } from '../features/document/charts/document-chart-workbook-refresh'
+import { canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData,
+  canRefreshDocumentChartFromEmbeddedWorkbook, loadDocumentChartEmbeddedWorkbookData } from '../features/document/charts/document-chart-workbook-refresh'
 import { encodeDocumentChartPatch, type DocumentChartPatch } from '../features/document/charts/document-chart-patch'
 import { assertDocumentChartEditable } from '../features/document/commands/document-chart-commands'
 import type { OfficeParserClient } from '../services/wasmAdapter'
@@ -162,6 +163,15 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
   /** Refresh the native chart bindings from a user-selected file and embed the resulting data in the document. */
   async refreshDataFromWorkbook(file: Parameters<OfficeParserClient['parse']>[0],
     options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode } = {}): Promise<boolean> {
+    if (!file) throw new TypeError('请选择要刷新的工作簿。')
+    return this.refreshWorkbookSource(file, options)
+  }
+  canRefreshDataFromEmbeddedWorkbook(): boolean { return canRefreshDocumentChartFromEmbeddedWorkbook(this.model()) }
+  async refreshDataFromEmbeddedWorkbook(options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode } = {}): Promise<boolean> {
+    return this.refreshWorkbookSource(undefined, options)
+  }
+  private async refreshWorkbookSource(file: Parameters<OfficeParserClient['parse']>[0] | undefined,
+    options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode }): Promise<boolean> {
     const document = this.document, chart = this.model()
     const baseRevision = document.getModelRevision(), generation = document.getHistoryGeneration(), userId = document.getCurrentUserId()
     const mode = options.mode ?? 'duplicateIfShared'
@@ -171,8 +181,12 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
         || document.getCurrentUserId() !== userId) throw new Error('图表或文档版本已变化。')
       assertDocumentChartEditable(document.getModel(), chart.id, { documentId: document.id, userId })
     }
-    const data = await loadDocumentChartWorkbookData(chart, file, () => document.createParserClient(), document.regionalSettings.region.value,
-      { signal: options.signal, unitId: document.id, baseRevision, assertCurrent })
+    const context = { signal: options.signal, unitId: document.id, baseRevision, assertCurrent }
+    const create = () => document.createParserClient(), region = document.regionalSettings.region.value
+    assertCurrent()
+    const data = file === undefined ? await loadDocumentChartEmbeddedWorkbookData(chart, create, region, context)
+      : await loadDocumentChartWorkbookData(chart, file, create, region, context)
+    context.signal?.throwIfAborted()
     assertCurrent()
     return execute(document, chart, { id: 'doc.command.update-chart', chartId: chart.id, dataEditMode: mode, patch: { data } })
   }

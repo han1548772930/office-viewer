@@ -10,6 +10,14 @@ const page: PdfPage = { id: 'target', sourceIndex: 2, width: 600, height: 800, r
 const viewport = { width: 840, height: 640 }
 
 describe('PDF precise page destinations', () => {
+  it('rejects missing, reversed, out-of-page and non-finite measured edges before deriving zoom', () => {
+    const sparse: [number, number, number, number] = [0, 0, 1, 1]
+    Reflect.deleteProperty(sparse, '1')
+    for (const box of [sparse, [0, 0, Infinity, 1], [0, .5, 1, .5], [.3, .1, .2, 1], [-.1, 0, .8, 1]] as const) {
+      expect(() => pdfDestinationView({ kind: 'fit-bounds' }, page, viewport, 20, box)).toThrow(TypeError)
+    }
+    expect(() => normalizePdfDestination({ kind: 'fit-rectangle', bounds: sparse })).toThrow(TypeError)
+  })
   it.each([
     { rotation: 0, point: { x: .2, y: .3 } }, { rotation: 90, point: { x: .7, y: .2 } },
     { rotation: 180, point: { x: .8, y: .7 } }, { rotation: 270, point: { x: .3, y: .8 } },

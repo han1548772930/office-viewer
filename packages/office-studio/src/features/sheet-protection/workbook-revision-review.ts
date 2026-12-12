@@ -10,7 +10,7 @@ import { revisionStyleChanges, revisionStyleMatches, type RevisionStyleChange } 
 import { resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritance.ts'
 import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
 import { sheetFormulaSpillRanges } from '../sheet-workbench/sheet-formula-spill-protection.ts'
-import { indexFixedFormulaRanges } from '../formula/formula-fixed-array.ts'
+import { indexFixedFormulaRanges, protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { sheetCommandRangeIndexIntersections, subtractSheetCommandRange, type SheetRangeIndexNode } from '../sheet-workbench/sheet-range-command.ts'
 import { revisionCellHasContent, workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
 
@@ -173,7 +173,8 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
 function canRestoreCell(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, target: ReturnType<typeof workbookRevisionTarget>): boolean {
   if (!entry.canReject || !entry.before || !entry.after || !target || sheet.metadata?.officeAxisIdentity) return false
   const cell = sheet.cells[`${target.row}:${target.col}`]
-  if (cell?.richText?.length || cell?.image || cell?.sparkline || cell?.metadata?.nativeFormula || cell?.metadata?.formulaSpillOwner) return false
+  if (cell?.richText?.length || cell?.image || cell?.sparkline || cell?.metadata?.nativeFormula || cell?.metadata?.formulaSpillOwner
+    || protectedFormulaArrayRange(cell, target.row, target.col)) return false
   if (entry.cellStyles) {
     const beforeStyle = restoredWorkbookRevisionStyle(workbook, entry.cellStyles.before)
     const afterStyle = restoredWorkbookRevisionStyle(workbook, entry.cellStyles.after)
@@ -199,7 +200,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
   // Query once per sheet in this review pass. A cell can be reserved by an
   // array even when its own XML element was omitted from the workbook.
   const footprints = new Map<SpreadsheetSheet, { ranges: CellRange[]; index?: SheetRangeIndexNode }>()
-  function overlapsArray(sheet: SpreadsheetSheet, range: CellRange, allow?: 'anchor' | 'whole') {
+  function overlapsArray(sheet: SpreadsheetSheet, range: CellRange, allow?: 'anchor' | 'whole' | 'row' | 'column') {
     let data = footprints.get(sheet)
     if (!data) {
       const ranges = sheetFormulaSpillRanges(sheet)
@@ -213,12 +214,23 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       && item.startCol <= range.endCol && item.endCol >= range.startCol)
     for (const id of sheetCommandRangeIndexIntersections(data.index, range)) {
       const item = data.ranges[id]!
+      if (allow === 'row' && item.startRow === range.startRow || allow === 'column' && item.startCol === range.startCol) continue
       if (allow === 'anchor' && item.startRow === range.startRow && item.startCol === range.startCol) continue
       if (allow === 'whole' && range.startRow <= item.startRow && range.endRow >= item.endRow
         && range.startCol <= item.startCol && range.endCol >= item.endCol) continue
       return true
     }
     return false
+  }
+  // Returning a deleted row or column inserts before its former location. The
+  // array can shift intact, but the cut may not split it or push its tail off-grid.
+  function canInsertAxis(sheet: SpreadsheetSheet, edit: SheetAxisEdit) {
+    const limit = sheetAxisMaximum(edit.axis)
+    const band = (start: number, end: number): CellRange => edit.axis === 'row'
+      ? { startRow: start, endRow: end, startCol: 0, endCol: sheetAxisMaximum('column') - 1 }
+      : { startRow: 0, endRow: sheetAxisMaximum('row') - 1, startCol: start, endCol: end }
+    return !overlapsArray(sheet, band(edit.start, edit.start), edit.axis)
+      && !overlapsArray(sheet, band(limit - edit.count, limit - 1))
   }
   const styles = new Map<string, RevisionStyleChange[]>()
   const changesFor = (ids: NonNullable<WorkbookRevisionEntry['cellStyles']>) => {
@@ -265,7 +277,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       && !(movedSource === sheet ? subtractSheetCommandRange(moveTargets.source, moveTargets.destination) : [moveTargets.source])
         .some(range => overlapsArray(movedSource, range))
     const canReject = canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis
-      ? canRestoreAxis(entry, workbook, sheet, axis, access) && (axis.kind !== 'delete' || !!scope && !overlapsArray(sheet, scope))
+      ? canRestoreAxis(entry, workbook, sheet, axis, access) && (axis.kind === 'insert' ? canInsertAxis(sheet, axis) : !!scope && !overlapsArray(sheet, scope))
       : !hideFormula && !!target && canRestoreCell(entry, workbook, sheet, target) && !overlapsArray(sheet, target.range, 'anchor')))
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
       cellStyles: entry.cellStyles && { ...entry.cellStyles },

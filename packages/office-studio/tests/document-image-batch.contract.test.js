@@ -410,3 +410,19 @@ test('print occurrence validation rejects unrelated, conflicting, duplicate and 
   assert.deepEqual(snapshotDocumentPrintInstances(roots, new Map([entry]), 3), new Map([entry]))
   assert.throws(() => documentPrintSelectionPlan(document(), selection, undefined, 1, undefined, undefined, new Map([entry])))
 })
+
+
+test('physical addresses are canonical and a map must agree with its own iterated entries', () => {
+  const key = documentImageInstanceKey({ page: 1, blockId: 'a', anchor: { startOffset: 2, endOffset: 3 } })
+  const roots = new Set(['image:a', 'image:b']), entry = ['image:a', { page: 1, key }]
+  const single = new Map([entry])
+  assert.deepEqual(snapshotDocumentPrintInstances(roots, single), single)
+  assert.equal(snapshotDocumentPrintInstances(roots, new Map()), undefined)
+  const pairs = { size: 1, *[Symbol.iterator]() { yield entry } }
+  const malformed = [key + ' ', key.replace('false', '0'), key.replace(',2,3]', ',3,2]'), key.replace(',2,3]', ',null,3]')]
+  for (const map of [pairs, new Set([entry]), { ...pairs, get: () => ({ page: 2 }), has: () => true },
+    { ...pairs, get: () => entry[1], has: () => false },
+    ...malformed.map(key => new Map([['image:a', { page: 1, key }]]))]) {
+    assert.throws(() => snapshotDocumentPrintInstances(roots, map), error => error.code === 'DOC_PRINT_INVALID_SELECTION')
+  }
+})

@@ -36,6 +36,10 @@ pub struct PdfTextEdit {
     /// Match only original text outside the page's managed object layer.
     #[serde(default)]
     pub unmanaged_source_only: bool,
+    /// New whole-page edits can match a continuous source text run. Older
+    /// snapshots count each showing operator separately and must replay as is.
+    #[serde(default)]
+    pub join_adjacent_shows: bool,
 }
 
 impl PdfTextEdit {
@@ -48,6 +52,7 @@ impl PdfTextEdit {
             occurrence: None,
             expected_count: None,
             unmanaged_source_only: false,
+            join_adjacent_shows: false,
         }
     }
 
@@ -57,6 +62,7 @@ impl PdfTextEdit {
             || self.replacement.len() > MAX_EDIT_BYTES
             || self.replacement.contains(['\r', '\n', '\0'])
             || self.unmanaged_source_only && self.occurrence.is_some()
+            || self.join_adjacent_shows && !self.unmanaged_source_only
             || self
                 .occurrence
                 .is_some_and(|index| index >= MAX_REPLACEMENTS)
@@ -236,6 +242,63 @@ fn replace_strings(
         keep
     });
     Ok(replacements)
+}
+
+/// A run never contains a state change, a line advance, or a managed draw.
+/// Null is a local delimiter only. It survives kerning removal and is consumed
+/// before writing the individual source operands back to their original slots.
+fn replace_run(
+    run: &mut [Operation],
+    encoding: &Encoding<'_>,
+    pattern: &Regex,
+    edit: &PdfTextEdit,
+    seen: &mut usize,
+    growth_budget: &mut usize,
+    limit: usize,
+) -> Result<usize, PdfError> {
+    let mut slots = run.len();
+    for op in run.iter() {
+        let length = match (op.operator.as_str(), op.operands.as_slice()) {
+            ("Tj", [Object::String(_, _)]) => 1,
+            ("TJ", [Object::Array(items)]) if items.iter().all(|item| {
+                matches!(item, Object::String(_, _) | Object::Integer(_) | Object::Real(_))
+            }) => items.len(),
+            _ => return Err(PdfError::Invalid("Invalid adjacent PDF text operators")),
+        };
+        slots = slots.checked_add(length).ok_or(PdfError::Limit)?;
+    }
+    if slots > limit / std::mem::size_of::<Object>() {
+        return Err(PdfError::Limit);
+    }
+    let mut items = Vec::with_capacity(slots);
+    for op in run.iter_mut() {
+        if let [Object::Array(array)] = op.operands.as_mut_slice() {
+            items.append(array);
+        } else {
+            items.append(&mut op.operands);
+        }
+        items.push(Object::Null);
+    }
+    let count = replace_strings(&mut items, encoding, pattern, edit, seen, growth_budget, None)?;
+    let mut items = items.into_iter();
+    for op in run {
+        let target = if op.operator == "TJ" {
+            let [Object::Array(array)] = op.operands.as_mut_slice() else {
+                return Err(PdfError::Invalid("Missing PDF text array"));
+            };
+            array
+        } else {
+            &mut op.operands
+        };
+        loop {
+            match items.next() {
+                Some(Object::Null) => break,
+                Some(item) => target.push(item),
+                None => return Err(PdfError::Invalid("Missing PDF text run boundary")),
+            }
+        }
+    }
+    Ok(count)
 }
 
 fn replace_operation(
@@ -567,83 +630,107 @@ fn prepare_text_edits(
         let mut stack = Vec::new();
         let mut seen = 0;
         let mut replaced: usize = 0;
-        for (index, operation) in groups
-            .iter_mut()
-            .flat_map(|group| &mut group.operations)
-            .enumerate()
-        {
-            match operation.operator.as_str() {
-                "q" => {
-                    if stack.len() >= 256 {
-                        return Err(PdfError::Limit);
+        let mut offset = 0;
+        for group in &mut groups {
+            let mut cursor = 0;
+            while cursor < group.operations.len() {
+                let start = cursor;
+                let index = offset + start;
+                cursor += 1;
+                if edit.join_adjacent_shows && !managed_operations.contains_key(&index)
+                    && matches!(group.operations[start].operator.as_str(), "Tj" | "TJ")
+                {
+                    while cursor < group.operations.len()
+                        && !managed_operations.contains_key(&(offset + cursor))
+                        && matches!(group.operations[cursor].operator.as_str(), "Tj" | "TJ")
+                    {
+                        cursor += 1;
                     }
-                    stack.push(font.clone());
                 }
-                "Q" => font = stack.pop().flatten(),
-                "Tf" => {
-                    font = Some(
-                        operation
-                            .operands
-                            .first()
-                            .ok_or(PdfError::Invalid("Missing PDF font operand"))?
-                            .as_name()?
-                            .to_vec(),
-                    );
-                }
-                "Tj" | "TJ" | "'" | "\"" => {
-                    if edit.unmanaged_source_only && managed_operations.contains_key(&index) {
-                        continue;
-                    }
-                    let Some(font) = font.as_ref() else { continue };
-                    if !encodings.contains_key(font) {
-                        let Some(dictionary) = fonts.get(font) else {
-                            continue;
-                        };
-                        if encodings.len() >= 16 {
-                            encodings.clear();
+                let run = &mut group.operations[start..cursor];
+                let operation = &mut run[0];
+                match operation.operator.as_str() {
+                    "q" => {
+                        if stack.len() >= 256 {
+                            return Err(PdfError::Limit);
                         }
-                        let Ok(encoding) =
-                            dictionary.get_font_encoding_with_limit(document, limit / 8)
-                        else {
-                            continue;
-                        };
-                        encodings.insert(font.clone(), encoding);
+                        stack.push(font.clone());
                     }
-                    if let Some(encoding) = encodings.get(font) {
-                        // Replay earlier accepted edits unchanged. For the new ordinal,
-                        // scan a protected operation with an unreachable occurrence.
-                        if edit_index + 1 == edits.len() && protected.contains(&index) {
-                            let mut count_only = edit.clone();
-                            count_only.occurrence = Some(usize::MAX);
-                            replace_operation(
-                                operation, encoding, &pattern, &count_only, &mut seen,
-                                &mut growth_budget, None,
-                            )?;
-                            continue;
-                        }
-                        let modeled = modeled.as_mut().zip(target_by_operation.get(&index)).map(
-                            |(modeled, &object)| ModeledTextMatch {
-                                object,
-                                replacement: &mut modeled.replacement,
-                            },
+                    "Q" => font = stack.pop().flatten(),
+                    "Tf" => {
+                        font = Some(
+                            operation
+                                .operands
+                                .first()
+                                .ok_or(PdfError::Invalid("Missing PDF font operand"))?
+                                .as_name()?
+                                .to_vec(),
                         );
-                        let count = replace_operation(
-                            operation,
-                            encoding,
-                            &pattern,
-                            edit,
-                            &mut seen,
-                            &mut growth_budget,
-                            modeled,
-                        )?;
-                        if count != 0 && streams.is_some() {
-                            changed.insert(index);
-                        }
-                        replaced = replaced.saturating_add(count);
                     }
+                    "Tj" | "TJ" | "'" | "\"" => {
+                        if edit.unmanaged_source_only && managed_operations.contains_key(&index) {
+                            continue;
+                        }
+                        let Some(font) = font.as_ref() else { continue };
+                        if !encodings.contains_key(font) {
+                            let Some(dictionary) = fonts.get(font) else {
+                                continue;
+                            };
+                            if encodings.len() >= 16 {
+                                encodings.clear();
+                            }
+                            let Ok(encoding) =
+                                dictionary.get_font_encoding_with_limit(document, limit / 8)
+                            else {
+                                continue;
+                            };
+                            encodings.insert(font.clone(), encoding);
+                        }
+                        if let Some(encoding) = encodings.get(font) {
+                            if cursor > start + 1 {
+                                let count = replace_run(run, encoding, &pattern, edit, &mut seen, &mut growth_budget, limit)?;
+                                if count != 0 && streams.is_some() {
+                                    changed.extend(index..offset + cursor);
+                                }
+                                replaced = replaced.saturating_add(count);
+                                continue;
+                            }
+                            // Replay earlier accepted edits unchanged. For the new ordinal,
+                            // scan a protected operation with an unreachable occurrence.
+                            if edit_index + 1 == edits.len() && protected.contains(&index) {
+                                let mut count_only = edit.clone();
+                                count_only.occurrence = Some(usize::MAX);
+                                replace_operation(
+                                    operation, encoding, &pattern, &count_only, &mut seen,
+                                    &mut growth_budget, None,
+                                )?;
+                                continue;
+                            }
+                            let modeled = modeled.as_mut().zip(target_by_operation.get(&index)).map(
+                                |(modeled, &object)| ModeledTextMatch {
+                                    object,
+                                    replacement: &mut modeled.replacement,
+                                },
+                            );
+                            let count = replace_operation(
+                                operation,
+                                encoding,
+                                &pattern,
+                                edit,
+                                &mut seen,
+                                &mut growth_budget,
+                                modeled,
+                            )?;
+                            if count != 0 && streams.is_some() {
+                                changed.insert(index);
+                            }
+                            replaced = replaced.saturating_add(count);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            offset += group.operations.len();
         }
         if edit
             .expected_count
@@ -1093,6 +1180,40 @@ mod tests {
         let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
         document.trailer.set("Root", catalog);
         (document, first, second)
+    }
+
+    #[test]
+    fn joined_show_edits_reopen_across_streams_but_not_line_advances() {
+        let (mut document, first, second) = fixture();
+        let original = document.get_page_content(second);
+        let streams = [
+            b"BT /F1 12 Tf 20 100 Td (Hel) Tj".as_slice(),
+            b"[-25 (lo) 12 ( world)] TJ T* (Hel) Tj T* (lo) Tj ET".as_slice(),
+        ].map(|bytes| Object::Reference(document.add_object(Stream::new(dictionary! {}, bytes.to_vec()))));
+        document.get_dictionary_mut(first).unwrap().set("Contents", streams.to_vec());
+        let mut edit = PdfTextEdit::new("Hello".into(), "Good".into(), true, true);
+        edit.unmanaged_source_only = true;
+        let legacy = apply_text_edits(&mut document, first, &[edit.clone()], MEMORY).unwrap();
+        assert_eq!(legacy, [0]);
+        edit.join_adjacent_shows = true;
+        edit.expected_count = Some(1);
+        assert_eq!(apply_text_edits(&mut document, first, &[edit], MEMORY).unwrap(), [1]);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let saved = Document::load_mem(&bytes).unwrap();
+        assert_eq!(saved.get_page_content(second), original);
+        assert_eq!(saved.get_page_contents(first).len(), 2);
+        let content = lopdf::content::Content::decode(&saved.get_page_content(first).unwrap()).unwrap();
+        let shows: Vec<_> = content.operations.iter().filter(|op| op.operator == "Tj" || op.operator == "TJ").collect();
+        assert_eq!(shows.len(), 4);
+        assert_eq!(shows[0].operands[0].as_str().unwrap(), b"Good");
+        let parts = shows[1].operands[0].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].as_str().unwrap(), b"");
+        assert_eq!(parts[1].as_i64().unwrap(), 12);
+        assert_eq!(parts[2].as_str().unwrap(), b" world");
+        assert_eq!(shows[2].operands[0].as_str().unwrap(), b"Hel");
+        assert_eq!(shows[3].operands[0].as_str().unwrap(), b"lo");
     }
 
     #[test]

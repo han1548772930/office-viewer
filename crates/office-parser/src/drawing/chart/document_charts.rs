@@ -239,6 +239,74 @@ pub(super) fn read(
     Ok(author)
 }
 
+/// A matching author fingerprint restores editor-only fields. The active OPC
+/// relationship still belongs to the saved drawing, including after a data edit.
+/// A standalone chart may be wrapped by a Word affine group. Actual multi-chart
+/// groups identify each frame through the saved native child ID.
+pub(super) fn rebind_saved_source(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    owner: &str,
+    drawing: &Element,
+    frame_id: Option<u32>,
+    author: &mut Value,
+    theme_xml: Option<&String>,
+) -> Result<(), String> {
+    let frames;
+    let scope = if let Some(id) = frame_id {
+        frames = drawing.descendants("graphicFrame");
+        let mut matching = frames.iter().filter(|frame| {
+            frame.namespace == contract::WPG_NS && frame.children.iter().any(|node| {
+                node.is(contract::WPG_NS, "cNvPr")
+                    && node.attribute_ns("", "id").and_then(|value| value.parse::<u32>().ok()) == Some(id)
+            })
+        });
+        let frame = matching.next().ok_or_else(|| invalid("saved chart frame is missing"))?;
+        if matching.next().is_some() {
+            return Err(invalid("saved chart has competing native frames"));
+        }
+        frame
+    } else {
+        drawing
+    };
+    let graphics = scope.descendants("graphicData");
+    let mut matches = graphics.iter().filter(|graphic| {
+        shapes::native::main(graphic, "graphicData")
+            && graphic.attribute_ns("", "uri").is_some_and(|uri| graphic_uri(uri, "chart"))
+    });
+    let graphic = matches.next().ok_or_else(|| invalid("saved chart has no native graphic"))?;
+    if matches.next().is_some() {
+        return Err(invalid("saved chart has ambiguous native graphics"));
+    }
+    let geometry = serde_json::from_value(author["geometry"].clone())
+        .map_err(|error| invalid(&error.to_string()))?;
+    let mut current = read(archive, owner, graphic, geometry, author["placement"].clone(), None, theme_xml)?;
+    let mut source = current["metadata"]["officeDocumentChartSource"].take();
+    source["baseline"] = contract::semantic(author);
+    author["metadata"]["officeDocumentChartSource"] = source;
+    Ok(())
+}
+
+pub(super) fn restore_saved_source(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    owner: &str,
+    drawing: &Element,
+    frame_id: Option<u32>,
+    author: &mut Value,
+    theme_xml: Option<&String>,
+    warnings: &mut Vec<String>,
+) {
+    if let Err(error) = rebind_saved_source(archive, owner, drawing, frame_id, author, theme_xml) {
+        // Preserve existing replay information but never refresh from obsolete bytes.
+        if let Some(source) = author.get_mut("metadata")
+            .and_then(|metadata| metadata.get_mut("officeDocumentChartSource"))
+            .and_then(Value::as_object_mut)
+        {
+            source.remove("embeddedWorkbookPartName");
+        }
+        warnings.push(format!("DOCUMENT_NATIVE_CHART_SOURCE: {owner}/{}; {error}; embedded refresh unavailable", author["id"]));
+    }
+}
+
 #[cfg(test)]
 #[path = "document_chart_source_tests.rs"]
 mod tests;

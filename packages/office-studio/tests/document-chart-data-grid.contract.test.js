@@ -209,3 +209,120 @@ test('refresh reads only the active embedded package into a draft and releases t
   source.embeddedWorkbookPartName = 'https://example.invalid/Metrics.xlsx'
   assert.equal(canRefreshDocumentChartFromEmbeddedWorkbook(chart), false)
 })
+
+
+function embeddedChartSession({ ambiguous = false } = {}) {
+  const { chart, model, workbook } = refreshFixture()
+  const part = { partName: 'word/embeddings/Metrics.xlsx', dataBase64: 'AQIDBA==',
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+  const older = { ...part, partName: ambiguous ? part.partName : 'word/embeddings/obsolete.xlsx', dataBase64: 'AA==' }
+  Object.assign(chart.metadata.officeDocumentChartSource, { version: 1, embeddedWorkbookPartName: part.partName,
+    package: { version: 1, parts: [older, part] } })
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  const calls = { opened: 0, disposed: 0 }
+  const studio = new OfficeStudio({ document: model, parserFactory: () => {
+    calls.opened++
+    return {
+      async parse(file, context) {
+        const bytes = [...new Uint8Array(await file.arrayBuffer())]
+        started.resolve({ name: file.name, bytes, context })
+        await release.promise
+        // Simulate a late reply even if the caller already cancelled the request.
+        return { kind: 'workbook', model: { ...workbook, id: context.unitId }, fileName: file.name, size: file.size,
+          format: 'xlsx', parserVersion: 'draft', capabilities: [], diagnostics: [], stats: {} }
+      },
+      dispose() { calls.disposed++ },
+    }
+  } })
+  studio.activateDocument(model.id)
+  const document = FOffice.newAPI(studio).getDocument(model.id), native = document.getChart(chart.id)
+  const waitForRead = pending => Promise.race([started.promise, pending.then(() => assert.fail('published before parse completed'))])
+  return { document, native, waitForRead, release: release.resolve, calls,
+    history: () => studio.editor.history.units[model.id]?.undo.length ?? 0,
+    current: () => document.getModel().charts[0], dispose() { release.resolve(); studio.dispose() } }
+}
+
+test('FDocumentChart refreshes the bound embedded workbook in a single undoable edit', async () => {
+  const session = embeddedChartSession(), { native, document, calls, current, history } = session
+  try {
+    const initial = current().data, revision = document.getModelRevision()
+    assert.equal(native.canRefreshDataFromEmbeddedWorkbook(), true)
+    assert.equal(calls.opened, 0)
+    const pending = native.refreshDataFromEmbeddedWorkbook()
+    const { name, bytes, context } = await session.waitForRead(pending)
+    assert.equal(name, 'Metrics.xlsx')
+    assert.deepEqual(bytes, [1, 2, 3, 4])
+    assert.equal(context.unitId, document.id)
+    assert.equal(context.baseRevision, revision)
+    assert.equal(history(), 0)
+    assert.equal(current().data.records[0][1], 0.25)
+    session.release()
+    assert.equal(await pending, true)
+    assert.deepEqual(calls, { opened: 1, disposed: 1 })
+    assert.equal(history(), 1)
+    const refreshed = current().data
+    assert.equal(refreshed.fields[1], 'Current values')
+    assert.deepEqual(refreshed.records, [['East', 0.75, 0.125], ['West', 0.5, null]])
+    assert.equal(refreshed.cells['1:1'].numberFormat, '0.0%')
+    document.undo()
+    assert.equal(history(), 0)
+    assert.deepEqual(current().data, initial)
+    assert.equal(native.canRefreshDataFromEmbeddedWorkbook(), true)
+    document.redo()
+    assert.deepEqual(current().data, refreshed)
+    assert.equal(history(), 1)
+    assert.equal(calls.opened, 1)
+  } finally { session.dispose() }
+})
+
+test('FDocumentChart rejects an ambiguous workbook before starting the parser', async () => {
+  const session = embeddedChartSession({ ambiguous: true })
+  try {
+    assert.equal(session.native.canRefreshDataFromEmbeddedWorkbook(), false)
+    assert.equal(session.native.canRefreshDataFromWorkbook(), true)
+    await assert.rejects(session.native.refreshDataFromEmbeddedWorkbook(), /嵌入工作簿/)
+    assert.equal(session.calls.opened, 0)
+    assert.equal(session.history(), 0)
+  } finally { session.dispose() }
+})
+
+test('FDocumentChart cancels an embedded refresh before dispatch or during parsing without appending history', async () => {
+  const session = embeddedChartSession(), controller = new AbortController()
+  try {
+    const before = session.document.getModelRevision()
+    await assert.rejects(session.native.refreshDataFromEmbeddedWorkbook({ signal: AbortSignal.abort() }))
+    assert.equal(session.calls.opened, 0)
+    const pending = session.native.refreshDataFromEmbeddedWorkbook({ signal: controller.signal })
+    const { context } = await session.waitForRead(pending)
+    const rejection = assert.rejects(pending, error => error.code === 'CANCELLED')
+    controller.abort()
+    await rejection
+    assert.equal(context.signal.aborted, true)
+    session.release()
+    await Promise.resolve()
+    assert.deepEqual(session.calls, { opened: 1, disposed: 1 })
+    assert.equal(session.document.getModelRevision(), before)
+    assert.equal(session.current().data.records[0][1], 0.25)
+    assert.equal(session.history(), 0)
+  } finally { session.dispose() }
+})
+
+test('FDocumentChart discards stale embedded data and preserves the intervening chart command', async () => {
+  const session = embeddedChartSession(), { native, document, current, history } = session
+  try {
+    const pending = native.refreshDataFromEmbeddedWorkbook({ mode: 'duplicateIfShared' })
+    const { context } = await session.waitForRead(pending)
+    await native.setSize(412, 250)
+    assert.notEqual(document.getModelRevision(), context.baseRevision)
+    const rejection = assert.rejects(pending, error => error.code === 'PARSE_STALE_RESULT')
+    session.release()
+    await rejection
+    assert.equal(session.calls.disposed, 1)
+    assert.equal(history(), 1)
+    assert.equal(current().geometry.width, 412)
+    assert.equal(current().data.records[0][1], 0.25)
+    document.undo()
+    assert.equal(current().geometry.width, 360)
+    assert.equal(history(), 0)
+  } finally { session.dispose() }
+})

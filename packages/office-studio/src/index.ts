@@ -1022,3 +1022,6 @@ export type { PdfPaintedBounds } from './features/pdf/pdf-native-client.ts'
 
 export type { PdfSignerCertificate } from './features/pdf/pdf-signature-verification.ts'
 export { resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from './features/document/controllers/document-note-navigation.ts'
+
+export { documentImageInstanceKey } from './features/document/layout/document-image-layout.ts'
+export { snapshotDocumentPrintInstances } from './features/document/printing/document-print-drawings.ts'

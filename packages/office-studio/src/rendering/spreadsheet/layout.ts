@@ -225,7 +225,7 @@ export class SpreadsheetGeometry {
       columns.push(position.column)
       this.contentColumns.set(position.row, columns)
     }
-    arrays?.publish(sheet.cells)
+    arrays?.publish(sheet.cells, parseAddress)
     for (const columns of this.contentColumns.values()) columns.sort((a, b) => a - b)
   }
   mergeAt(row: number, column: number): GridRange | undefined {

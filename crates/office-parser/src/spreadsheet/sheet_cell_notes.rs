@@ -77,8 +77,34 @@ fn comments(root: &Element, remaining: usize) -> Result<BTreeMap<(u32, u16), Cel
     Ok(output)
 }
 
+fn vml_shape_visible(node: &Element) -> Option<bool> {
+    if !node.is("urn:schemas-microsoft-com:vml", "shape") {
+        return None;
+    }
+    node.attribute_ns("", "style")?.split(';').rev().find_map(|entry| {
+        let (name, raw) = entry.split_once(':')?;
+        if !name.trim().eq_ignore_ascii_case("visibility") {
+            return None;
+        }
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "visible" => Some(true),
+            "hidden" => Some(false),
+            _ => None,
+        }
+    })
+}
+
 fn note_geometry(
     node: &Element,
+    notes: &mut BTreeMap<(u32, u16), CellNote>,
+    seen: &mut BTreeSet<(u32, u16)>,
+) {
+    visit_note_geometry(node, None, notes, seen);
+}
+
+fn visit_note_geometry(
+    node: &Element,
+    shape_visible: Option<bool>,
     notes: &mut BTreeMap<(u32, u16), CellNote>,
     seen: &mut BTreeSet<(u32, u16)>,
 ) {
@@ -94,7 +120,7 @@ fn note_geometry(
             && let Some(note) = notes.get_mut(&cell)
             && seen.insert(cell)
         {
-            note.visible = child("Visible").is_some_and(|value| {
+            note.visible = child("Visible").map_or(shape_visible.unwrap_or(false), |value| {
                 matches!(
                     value.text.trim().to_ascii_lowercase().as_str(),
                     "" | "true" | "1" | "t"
@@ -112,8 +138,10 @@ fn note_geometry(
             });
         }
     }
+    // A shape owns only its direct ClientData. Never carry visibility across siblings.
+    let visible = vml_shape_visible(node);
     for child in &node.children {
-        note_geometry(child, notes, seen);
+        visit_note_geometry(child, visible, notes, seen);
     }
 }
 
@@ -231,5 +259,23 @@ mod tests {
                 .is_some_and(|text| text.contains("<b/>")),
             "rich runs are related to the note"
         );
+    }
+    #[test]
+    fn vml_shape_visibility_is_local_and_explicit_client_state_wins() {
+        let xml = r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">
+          <v:shape style="visibility:hidden; VISIBILITY : Visible ;width:50pt">
+            <x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData>
+          </v:shape>
+          <v:shape style="visibility:visible"><x:ClientData ObjectType="Note">
+            <x:Visible>False</x:Visible><x:Row>1</x:Row><x:Column>0</x:Column>
+          </x:ClientData></v:shape>
+          <v:shape><x:ClientData ObjectType="Note"><x:Row>2</x:Row><x:Column>0</x:Column></x:ClientData></v:shape>
+          <v:shape style="visibility:hidden"><x:ClientData ObjectType="Note">
+            <x:Row>3</x:Row><x:Column>0</x:Column><x:Visible/>
+          </x:ClientData></v:shape>
+        </xml>"#;
+        let mut notes = (0..4).map(|row| ((row, 0), CellNote { row, ..Default::default() })).collect();
+        note_geometry(&xml::parse(xml).expect("VML"), &mut notes, &mut BTreeSet::new());
+        assert_eq!(notes.values().map(|note| note.visible).collect::<Vec<_>>(), [true, false, false, true]);
     }
 }

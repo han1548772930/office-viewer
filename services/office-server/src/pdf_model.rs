@@ -523,6 +523,8 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                         || (index as u64) < before
                         || original.is_null()
                         || edit.get("occurrence").is_some()
+                }) || edit.get("joinAdjacentShows").is_some_and(|flag| {
+                    flag.as_bool() != Some(true) || edit["unmanagedSourceOnly"].as_bool() != Some(true)
                 })
             }) {
                 return Err(ApiError::invalid("Invalid PDF source text edit scope."));
@@ -801,13 +803,16 @@ mod tests {
                 "contentObjects":[{"id":source_id,"kind":"image","image":{"assetId":"native-image-6g0"}}],
                 "textEdits":[
                     {"query":"before","replacement":"after","matchCase":true,"wholeWord":false,"expectedCount":1},
-                    {"query":"raw","replacement":"updated","matchCase":true,"wholeWord":false,"expectedCount":1,"unmanagedSourceOnly":true}
+                    {"query":"raw","replacement":"updated","matchCase":true,"wholeWord":false,"expectedCount":1,"unmanagedSourceOnly":true,"joinAdjacentShows":true}
                 ],
                 "textEditsBeforeObjects":1
             }],
         });
         validate(&model, "pdf-native")
             .expect("an imported image reuses this unit's native PDF media");
+        let mut invalid = model.clone();
+        invalid["pages"][0]["textEdits"][0]["joinAdjacentShows"] = json!(true);
+        assert!(validate(&invalid, "pdf-native").is_err());
         let mut invalid = model.clone();
         invalid["pages"][0]["textEditsBeforeObjects"] = json!(2);
         assert!(

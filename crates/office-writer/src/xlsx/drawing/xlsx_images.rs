@@ -9,6 +9,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 #[path = "xlsx_cell_images.rs"]
 mod cell_images;
+#[path = "xlsx_picture_links.rs"]
+mod picture_links;
 pub(super) fn prepare_cells(workbook: &mut WorkbookInput) -> Result<Vec<contract::CellBodyProjection>, ExportError> { cell_images::prepare(workbook) }
 pub(super) fn validate(workbook: &WorkbookInput) -> Result<(), ExportError> {
     let mut count = 0usize;
@@ -124,6 +126,13 @@ pub(super) fn write_sheet(
 ) -> Result<String, ExportError> {
     let mut out = String::new();
     let axes = super::dimensions::prepare(sheet)?;
+    let mut owners = BTreeMap::new();
+    for body in &mut source.cell_bodies {
+        if body.office_sheet_id == (sheet_index + 1) as u32 {
+            owners.insert((body.row as u64, body.col as u64),
+                (&mut body.native_ids, picture_links::picture_links(&body.author)));
+        }
+    }
     for (index, image) in sheet.images.iter().enumerate() {
         let native_id = first_id
             .checked_add(
@@ -195,6 +204,16 @@ pub(super) fn write_sheet(
         }
         let mut native = contract::write(&projected, body_id).map_err(ExportError::invalid)?;
         let mut anchor = xml::parse(&native.anchor).map_err(ExportError::invalid)?;
+        if let Some(owner) = image.get("metadata").and_then(|metadata| metadata.get("officeCellBodyImage")) {
+            let row = owner.get("row").and_then(Value::as_u64).ok_or_else(|| ExportError::invalid("cell image has no row"))?;
+            let col = owner.get("col").and_then(Value::as_u64).ok_or_else(|| ExportError::invalid("cell image has no column"))?;
+            let (ids, links) = owners.get_mut(&(row, col))
+                .ok_or_else(|| ExportError::invalid("cell image has no author body owner"))?;
+            if let Some(link) = owner["drawingId"].as_str().and_then(|id| links.get(id)) {
+                picture_links::attach(&mut anchor, &mut native.resources, link)?;
+            }
+            ids.push(native_id);
+        }
         if let Some(parent) = parent {
             let picture = anchor
                 .children
@@ -230,13 +249,6 @@ pub(super) fn write_sheet(
             author,
             parent_native_id: None,
         });
-        if let Some(owner) = image.get("metadata").and_then(|metadata| metadata.get("officeCellBodyImage")) {
-            let row = owner.get("row").and_then(Value::as_u64).ok_or_else(|| ExportError::invalid("cell image has no row"))?;
-            let col = owner.get("col").and_then(Value::as_u64).ok_or_else(|| ExportError::invalid("cell image has no column"))?;
-            let body = source.cell_bodies.iter_mut().find(|body| body.office_sheet_id == (sheet_index + 1) as u32 && body.row as u64 == row && body.col as u64 == col)
-                .ok_or_else(|| ExportError::invalid("cell image has no author body owner"))?;
-            body.native_ids.push(native_id);
-        }
         out.push_str(&anchor.render());
     }
     Ok(out)

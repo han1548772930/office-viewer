@@ -358,3 +358,25 @@ test('lost and shifted axis intervals never restore deleted cells at their forme
   rowColumn.currentInterval = { start: 3, end: 3 }
   assert.equal(read().canReject, true)
 })
+
+
+for (const action of ['deleteRow', 'deleteCol']) test(`revision ${action} can restore at an array boundary but not inside or beyond the grid`, () => {
+  const book = createBlankWorkbook(), sheet = book.sheets[0]
+  const rowColumn = { action, start: 2, end: 2 }
+  book.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
+    { logId: 'a', revisionId: 1, kind: 'rrc', nativeSheetId: 1, canReject: true, rowColumn },
+  ] } }
+  const read = () => workbookReviewRows(book, { canView: () => true, canEdit: () => true })[0]
+  const formula = '=SEQUENCE(2,2)'
+  const at = (row, col) => ({ ...createCell(row, col, 1), formula,
+    metadata: { unresolvedNativeFormula: { type: 'array', formula, footprint: { rows: 2, columns: 2 } } } })
+  sheet.cells['2:2'] = at(2, 2)
+  assert.equal(read().canReject, true)
+  rowColumn.start = rowColumn.end = 3
+  assert.equal(read().canReject, false)
+  rowColumn.start = rowColumn.end = 4
+  assert.equal(read().canReject, true)
+  sheet.cells['1048574:16382'] = at(1048574, 16382)
+  assert.equal(read().canReject, false)
+  assert.equal(read().canAccept, true)
+})

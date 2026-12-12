@@ -67,21 +67,34 @@ export function sheetNoteResizeAnchor(geometry: SpreadsheetGeometry, key: string
 }
 
 /** The popup uses CSS pixels. Only its anchor follows sheet zoom and frozen pane clipping. */
-export function sheetNotePreviewRect(geometry: SpreadsheetGeometry, viewport: GridViewport, key: string, size = defaultSize, native?: NoteAnchor) {
+export function sheetNotePreviewRect(geometry: SpreadsheetGeometry, viewport: GridViewport, key: string, size = defaultSize, native?: NoteAnchor, pinned = false) {
   const gap = 8, { width, height } = size
   if (viewport.width < width + 2 * gap || viewport.height < height + 2 * gap) return
-  const anchor = sheetValidationCellVisibleRect(geometry, viewport, key)
-  if (!anchor) return
+  if (!Number.isFinite(viewport.zoom) || viewport.zoom <= 0) return
+  const anchor = pinned && native ? undefined : sheetValidationCellVisibleRect(geometry, viewport, key)
+  if (!anchor && !(pinned && native)) return
   if (native && sheetNativeNoteRect(geometry, native)) {
     // A VML note may start in a different pane from its author cell.
     const start = geometry.cellRect(native[2], native[0], viewport, false)
     const x = start.x + native[1] * viewport.zoom, y = start.y + native[3] * viewport.zoom
-    if (x + width > geometry.headerWidth && y + height > geometry.headerHeight && x < viewport.width && y < viewport.height) {
+    const left = geometry.headerWidth + (native[0] < geometry.frozenColumns ? 0 : geometry.frozenWidth * viewport.zoom)
+    const top = geometry.headerHeight + (native[2] < geometry.frozenRows ? 0 : geometry.frozenHeight * viewport.zoom)
+    if (left < viewport.width && top < viewport.height && x + width > left && y + height > top && x < viewport.width && y < viewport.height) {
+      if (pinned) {
+        const author = parseAddress(key)
+        if (!author) return
+        const merge = geometry.mergeAt(author.row, author.column)
+        if (geometry.columns.offset((merge?.endColumn ?? author.column) + 1) <= geometry.columns.offset(merge?.startColumn ?? author.column)
+          || geometry.rows.offset((merge?.endRow ?? author.row) + 1) <= geometry.rows.offset(merge?.startRow ?? author.row)) return
+      }
       return { x: Math.max(gap, Math.min(x, viewport.width - width - gap)),
         y: Math.max(gap, Math.min(y, viewport.height - height - gap)), width, height }
     }
+    if (pinned) return
   }
-  const y = anchor.y + height > viewport.height ? anchor.y + anchor.height - height : anchor.y
-  return { x: Math.max(gap, Math.min(anchor.x + anchor.width, viewport.width - width - gap)),
+  const visible = anchor ?? sheetValidationCellVisibleRect(geometry, viewport, key)
+  if (!visible) return
+  const y = visible.y + height > viewport.height ? visible.y + visible.height - height : visible.y
+  return { x: Math.max(gap, Math.min(visible.x + visible.width, viewport.width - width - gap)),
     y: Math.max(gap, Math.min(y, viewport.height - height - gap)), width, height }
 }

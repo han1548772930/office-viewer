@@ -741,6 +741,8 @@ struct ControlFrame<'a> {
     kind: Kind,
     control: &'a Element,
     fallback: Option<&'a Element>,
+    group_hidden: bool,
+    group_no_select: bool,
 }
 
 fn collect_controls<'a>(
@@ -754,7 +756,8 @@ fn collect_controls<'a>(
         if frames.len() >= MAX_CONTROL_PARTS {
             return Err("XLSX_SLICER_LIMIT: too many controls in one drawing anchor".into());
         }
-        frames.push(ControlFrame { anchor, frame: node, kind, control, fallback });
+        frames.push(ControlFrame { anchor, frame: node, kind, control, fallback,
+            group_hidden: false, group_no_select: false });
     } else if node.is(MC, "AlternateContent") {
         if let Some(branch) = control_branch(node) {
             let sibling = node.children.iter().find(|child| child.is(MC, "Fallback") && !std::ptr::eq(*child, branch));
@@ -771,8 +774,24 @@ fn collect_controls<'a>(
         }
     } else {
         let anchor = if is_anchor(node) { Some(node) } else { anchor };
+        let start = frames.len();
         for child in &node.children {
             collect_controls(child, anchor, fallback, frames)?;
+        }
+        // Flattened controls lose their parent. Preserve constraints from every
+        // enclosing group, without leaking them to the next drawing sibling.
+        if xdr(node, "grpSp") && frames.len() > start
+            && let Some(nv) = node.children.iter().find(|child| xdr(child, "nvGrpSpPr"))
+        {
+            let hidden = nv.children.iter().find(|child| xdr(child, "cNvPr"))
+                .and_then(|props| boolean(props, "hidden")) == Some(true);
+            let no_select = nv.children.iter().find(|child| xdr(child, "cNvGrpSpPr"))
+                .and_then(|props| props.children.iter().find(|child| drawing(child, "grpSpLocks")))
+                .and_then(|locks| boolean(locks, "noSelect")) == Some(true);
+            for frame in &mut frames[start..] {
+                frame.group_hidden |= hidden;
+                frame.group_no_select |= no_select;
+            }
         }
     }
     Ok(())
@@ -794,42 +813,42 @@ fn prune_controls(node: &mut Element, names: &BTreeSet<(&str, &str)>) -> bool {
     if let Some((kind, control)) = control_frame(node) {
         return attribute(control, "name").is_some_and(|name| names.contains(&(kind.record_name(), name)));
     }
-    if node.is(MC, "AlternateContent") {
-        let selected = control_branch(node).and_then(|branch| {
-            node.children.iter().position(|child| std::ptr::eq(child, branch))
-        });
-        return selected.is_some_and(|index| prune_controls(&mut node.children[index], names));
-    }
     if !(is_anchor(node) || xdr(node, "wsDr") || xdr(node, "grpSp") || node.is(MC, "Choice") || node.is(MC, "Fallback")) {
         return false;
     }
+    // Unwrap only a selected control branch. A mixed Choice can leave more
+    // than one real sibling. Passing its Fallback to the ordinary group reader
+    // would bring the removed control back as a picture.
     let mut removed = false;
-    let mut retained = Vec::new();
-    for (index, child) in node.children.iter_mut().enumerate() {
-        if prune_controls(child, names) {
+    let mut children: Vec<_> = std::mem::take(&mut node.children).into_iter().map(Some).collect();
+    for part in std::mem::take(&mut node.content) {
+        let xml::Content::Child(index) = part else {
+            node.content.push(part);
+            continue;
+        };
+        let Some(mut child) = children[index].take() else { continue };
+        if child.is(MC, "AlternateContent")
+            && let Some(branch) = control_branch(&child)
+            && descendant(branch, &|part| control_frame(part).is_some_and(|(kind, control)| {
+                attribute(control, "name").is_some_and(|name| names.contains(&(kind.record_name(), name)))
+            })).is_some()
+        {
+            let mut selected = child.detached_child(branch);
             removed = true;
-            retained.push(None);
+            if !prune_controls(&mut selected, names) {
+                for sibling in &selected.children {
+                    node.push(selected.detached_child(sibling));
+                }
+            }
+        } else if prune_controls(&mut child, names) {
+            removed = true;
         } else {
-            retained.push(Some(index));
+            node.push(child);
         }
     }
     if !removed {
         return false;
     }
-    let mut next = 0;
-    for slot in retained.iter_mut().flatten() {
-        *slot = next;
-        next += 1;
-    }
-    let mut keep = retained.iter();
-    node.children.retain(|_| keep.next().is_some_and(Option::is_some));
-    node.content.retain_mut(|part| match part {
-        xml::Content::Child(index) => match retained[*index] {
-            Some(new) => { *index = new; true }
-            None => false,
-        },
-        _ => true,
-    });
     !node.children.iter().any(|child| is_anchor(child) || child.is(MC, "AlternateContent")
         || ["sp", "cxnSp", "pic", "graphicFrame", "grpSp", "contentPart"].iter().any(|name| xdr(child, name)))
 }
@@ -875,7 +894,7 @@ fn drawing_anchors(
         }
         let xml = outer.render();
         budget.include(xml.len().saturating_mul(frames.len()))?;
-        for ControlFrame { anchor, frame, kind, control, fallback } in frames {
+        for ControlFrame { anchor, frame, kind, control, fallback, group_hidden, group_no_select } in frames {
             let marker = |name| {
                 anchor
                     .children
@@ -933,12 +952,12 @@ fn drawing_anchors(
                 anchor_type,
                 title: properties.and_then(|node| string(node, "title")),
                 description: properties.and_then(|node| string(node, "descr")),
-                visible: properties
-                    .and_then(|node| boolean(node, "hidden"))
-                    .map(|hidden| !hidden),
-                selectable: locks
-                    .and_then(|locks| boolean(locks, "noSelect"))
-                    .map(|locked| !locked),
+                visible: if group_hidden { Some(false) } else {
+                    properties.and_then(|node| boolean(node, "hidden")).map(|hidden| !hidden)
+                },
+                selectable: if group_no_select { Some(false) } else {
+                    locks.and_then(|locks| boolean(locks, "noSelect")).map(|locked| !locked)
+                },
                 from: marker("from"),
                 to: marker("to"),
                 frame: NativeFrame {

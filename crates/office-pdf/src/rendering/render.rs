@@ -1,12 +1,102 @@
 use pdf_oxide::PdfDocument;
 use pdf_oxide::rendering::{self, RenderOptions};
 
+use crate::PdfContentObjectKind;
+use crate::content::content_objects::ELLIPSE_CONTROL;
 use crate::content::search;
 use crate::document::page_tree::{self, PdfError, PdfImageInputs, PdfPageSpec};
 
 const MAX_RASTER_PIXELS: usize = 2_000_000;
 const MAX_RASTER_SIDE: f64 = 8192.0;
 const WORKING_BYTES_PER_PIXEL: usize = 192;
+
+// Support of the cubic quarter arc emitted by paint_shape. Symmetry lets us
+// select the positive quadrant for either projected axis. The derivative's
+// Bernstein coefficients have opposite signs at the two ends.
+fn arc_extent(x: f64, y: f64) -> f64 {
+    if x == 0.0 || y == 0.0 {
+        return x.max(y);
+    }
+    let a = ELLIPSE_CONTROL * y;
+    let b = (1.0 - ELLIPSE_CONTROL) * (y - x);
+    let c = -ELLIPSE_CONTROL * x;
+    let t = a / (a - b + (b * b - a * c).sqrt());
+    let u = 1.0 - t;
+    u * u * (u * x + 3.0 * t * (x + a)) + t * t * (3.0 * u * (y - c) + t * y)
+}
+
+/// Refine a validated render using physical point coordinates. Any unknown
+/// mark or partial page clip requires measuring the entire composited raster.
+pub(crate) fn vector_painted_bounds(page: &PdfPageSpec) -> Option<[f64; 4]> {
+    if page.source_index.is_some() || page.blank_frame_source_index.is_some()
+        || !page.text_edits.is_empty()
+    {
+        return None;
+    }
+    let mut result: Option<[f64; 4]> = None;
+    for object in page.content_objects.as_ref()?.iter().filter(|item| item.visible) {
+        if !object.text.is_empty() || object.body.is_some() || object.image.is_some()
+            || object.chart.is_some() || object.word_art.is_some()
+        {
+            return None;
+        }
+        let basis = object.basis_rotation.unwrap_or(page.rotation);
+        let (width, height) = if basis % 180 == 0 {
+            (page.width, page.height)
+        } else {
+            (page.height, page.width)
+        };
+        let [left, top, right, bottom] = object.bounds;
+        let (cx, cy) = ((left + right) * 0.5, (top + bottom) * 0.5);
+        let (x, y) = ((right - left) * width * 0.5, (bottom - top) * height * 0.5);
+        let (sin, cos) = object.angle.rem_euclid(360.0).to_radians().sin_cos();
+        let (rx, ry) = match object.kind {
+            PdfContentObjectKind::Rectangle => (
+                x * cos.abs() + y * sin.abs(), x * sin.abs() + y * cos.abs(),
+            ),
+            PdfContentObjectKind::Ellipse => (
+                arc_extent(x * cos.abs(), y * sin.abs()),
+                arc_extent(x * sin.abs(), y * cos.abs()),
+            ),
+            PdfContentObjectKind::Line => {
+                let x = if object.flip_x { -x } else { x };
+                let y = if object.flip_y { -y } else { y };
+                ((x * cos - y * sin).abs(), (x * sin + y * cos).abs())
+            }
+            _ => return None,
+        };
+        // Round joins and caps add half the pen width on both axes. A zero
+        // width PDF pen is device-dependent, so leave it to the renderer.
+        let pen = match object.stroke {
+            Some(_) if object.line_width < 0.000001 => return None,
+            Some(_) => object.line_width * 0.5,
+            None if object.fill.is_none() => continue,
+            None => 0.0,
+        };
+        let (dx, dy) = ((rx + pen) / width, (ry + pen) / height);
+        let (l, t, r, b) = (cx - dx, cy - dy, cx + dx, cy + dy);
+        let bounds = match (page.rotation - basis).rem_euclid(360) {
+            0 => [l, t, r, b],
+            90 => [1.0 - b, l, 1.0 - t, r],
+            180 => [1.0 - r, 1.0 - b, 1.0 - l, 1.0 - t],
+            270 => [t, 1.0 - r, b, 1.0 - l],
+            _ => return None,
+        };
+        if !bounds.iter().all(|v| (0.0..=1.0).contains(v))
+            || bounds[0] >= bounds[2] || bounds[1] >= bounds[3]
+        {
+            return None;
+        }
+        result = Some(match result {
+            None => bounds,
+            Some(prev) => [
+                prev[0].min(bounds[0]), prev[1].min(bounds[1]),
+                prev[2].max(bounds[2]), prev[3].max(bounds[3]),
+            ],
+        });
+    }
+    result
+}
 
 #[derive(Debug)]
 #[non_exhaustive]

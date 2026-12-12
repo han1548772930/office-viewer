@@ -81,6 +81,9 @@ export interface DocumentTextLayoutDisplay {
   positionedNoteLabels?: ReadonlyMap<string, readonly LayoutPositionedNoteGlyphDisplay[]>
 }
 export interface LayoutGlyph extends LayoutRect {
+  /** Original layout coordinates before page presentation and table viewport shifts. */
+  drawingSourceX?: number
+  drawingSourceY?: number
   comb?: import('./document-form-comb-layout').DocumentCombGlyph
   /** Transient physical-line substitution (SHY -> hyphen); text/offset/end remain source coordinates. */
   displayText?: string

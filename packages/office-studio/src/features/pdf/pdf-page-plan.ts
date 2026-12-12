@@ -41,6 +41,7 @@ export interface PdfTextEdit {
   readonly occurrence?: number
   readonly expectedCount?: number
   readonly unmanagedSourceOnly?: true
+  readonly joinAdjacentShows?: true
 }
 
 export function normalizePdfTextEdit(input: PdfTextEdit): PdfTextEdit {
@@ -49,6 +50,7 @@ export function normalizePdfTextEdit(input: PdfTextEdit): PdfTextEdit {
     || typeof input.matchCase !== 'boolean' || typeof input.wholeWord !== 'boolean'
     || input.occurrence !== undefined && (!Number.isSafeInteger(input.occurrence) || input.occurrence < 0 || input.occurrence >= 16_000)
     || input.expectedCount !== undefined && (!Number.isSafeInteger(input.expectedCount) || input.expectedCount < 1 || input.expectedCount > 16_000)
+    || input.joinAdjacentShows !== undefined && (input.joinAdjacentShows !== true || input.unmanagedSourceOnly !== true)
     || input.unmanagedSourceOnly !== undefined && (input.unmanagedSourceOnly !== true || input.occurrence !== undefined)) {
     throw new TypeError('Invalid native PDF text replacement.')
   }
@@ -56,9 +58,10 @@ export function normalizePdfTextEdit(input: PdfTextEdit): PdfTextEdit {
   if (encoder.encode(input.query).length > 1024 || encoder.encode(input.replacement).length > 65536) {
     throw new RangeError('PDF text replacement is too long.')
   }
-  const { query, replacement, matchCase, wholeWord, occurrence, expectedCount, unmanagedSourceOnly } = input
+  const { query, replacement, matchCase, wholeWord, occurrence, expectedCount, unmanagedSourceOnly, joinAdjacentShows } = input
   return Object.freeze({ query, replacement, matchCase, wholeWord, ...(occurrence === undefined ? {} : { occurrence }),
-    ...(expectedCount === undefined ? {} : { expectedCount }), ...(unmanagedSourceOnly ? { unmanagedSourceOnly } : {}) })
+    ...(expectedCount === undefined ? {} : { expectedCount }), ...(unmanagedSourceOnly ? { unmanagedSourceOnly } : {}),
+    ...(joinAdjacentShows ? { joinAdjacentShows } : {}) })
 }
 
 export function validatePdfTextEdits(pages: readonly PdfPage[]): void {

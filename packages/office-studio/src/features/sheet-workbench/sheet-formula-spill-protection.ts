@@ -1,9 +1,9 @@
-import { activeSpillAnchor, dynamicArrayRange, fixedArrayAt } from './sheet-fixed-array-index.ts'
+import { activeSpillAnchor, blockedSpillAt, dynamicArrayRange, fixedArrayAt, spillAuthorContent as authorContent } from './sheet-fixed-array-index.ts'
 import type { CellRange } from '../../domain/model.ts'
 import { indexFixedFormulaRanges, protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
 import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
-import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { sheetAxisEditSegments, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import type { SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 
 import { sheetCommandRangeIndexAt } from './sheet-range-command.ts'
@@ -29,10 +29,6 @@ function activeOwner(sheet: FormulaViewSheet, cell: SpillCell, address: string):
   const range = fixed ?? dynamicArrayRange(anchor, owner.row, owner.column)
   if (range ? !contains(range, location.row, location.col) : readFormulaSpill(anchor)) return
   return owner
-}
-
-function authorContent(cell: SpillCell | undefined): boolean {
-  return !!cell && !readFormulaSpillOwner(cell) && Boolean(cell.formula || cell.value != null && cell.value !== '' || cell.image || cell.richText)
 }
 
 /** A cached dynamic rectangle can outlive a write from another client. A physical
@@ -141,6 +137,7 @@ function activeArrayFormula(sheet: FormulaViewSheet, key: string): { key: string
   const spill = readFormulaSpill(anchor)
   const fixed = protectedFormulaArrayRange(anchor, row, column)
   const range = fixed ?? (spill && formulaSpillRange({ row, column }, spill))
+  if (!fixed && range && blockedSpillAt(sheet.cells, row, column, range)) return
   // Avoid a sheet scan on selection. A local author value wins even if a
   // remote edit arrived after the last layout published its cached index.
   if (indexed && !fixed && authorContent(cell)) return
@@ -199,6 +196,9 @@ export function assertFormulaSpillAxisEdit(sheet: SpillSheet, edit: SheetAxisEdi
     for (const segment of segments) {
       const length = Math.min(end, segment.end) - Math.max(start, segment.start) + 1
       if (length <= 0) continue
+      if (Math.min(end, segment.end) + segment.offset >= sheetAxisMaximum(edit.axis)) {
+        throw new Error(`行列操作会将 ${cellKey(spill.startRow, spill.startCol)} 中的数组公式移出工作表。`)
+      }
       covered += length; offsets.add(segment.offset)
     }
     if (covered !== 0 && (covered !== end - start + 1 || offsets.size !== 1)) {

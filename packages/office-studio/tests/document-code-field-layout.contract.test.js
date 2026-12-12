@@ -1,3 +1,4 @@
+import { setDocumentImageAtom } from '../src/features/document/images/document-image-atom.ts'
 // Deferred real field/Code/auxiliary geometry contracts. No execution in this batch.
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
@@ -149,4 +150,21 @@ test('ArabicDash is an ordered PAGE switch and unsupported instructions preserve
   assert.equal(resolveDocumentPageFieldResult({ field: 'PAGE', instruction: 'PAGE \\*ArabicDash \\*roman', cachedResult: 'old' }, 16, 28), 'xvi')
   assert.equal(resolveDocumentPageFieldResult({ field: 'NUMPAGES', instruction: 'NUMPAGES \\*ArabicDash', cachedResult: 'old' }, 16, 28), 'old')
   assert.equal(resolveDocumentPageFieldResult({ field: 'PAGE', instruction: 'PAGE \\*ArabicDash extra', cachedResult: 'old' }, 16, 28), 'old')
+})
+
+
+test('inline pictures after dynamic header fields retain the source selection offsets on every page', () => {
+  const p = paragraph('8888', 'PAGE', 'PAGE', '', '')
+  const run = createRun('\uFFFC')
+  setDocumentImageAtom(run, 'photo', { src: 'data:image/png;base64,AA==', alt: 'logo', width: 24, height: 14, wrappingStyle: 'inline' })
+  p.runs.push(run)
+  const content = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: [p] }).content
+  const model = createBlankDocument()
+  model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: runText(content.runs), storyContent: { header: content } } }
+  for (const page of [1, 15, 10000]) {
+    const result = output(model, page, 10000), image = result.images.find(item => item.blockId === 'photo')
+    const glyph = result.lines.flatMap(line => line.glyphs).find(item => item.imageAtom?.imageId === 'photo')
+    assert.deepEqual([image.anchor.startOffset, image.anchor.endOffset], [4, 5])
+    assert.deepEqual([glyph.offset, glyph.end], [4, 5])
+  }
 })

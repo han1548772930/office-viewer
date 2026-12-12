@@ -1,11 +1,13 @@
+import { documentControlBlockOwner } from '../model/content-control-owner'
+import { documentContentControlPicture } from '../services/content-control-picture'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentBlockHostForId } from '../model/document-block-host'
+import { documentBlockHostForId, sameDocumentBlockHost } from '../model/document-block-host'
 import { assertNativeDocumentProtectionAllows, effectiveNativeDocumentProtectionMode } from '../model/document-review-protection'
 import { assertDocumentProtectedFormControl } from '../services/document-protected-form'
 import { documentModelForBlockHost } from '../services/document-block-host'
-import { assertDocumentContentControlValueEditable, assertDocumentRepeatingSectionItemEditable } from '../services/content-controls'
-import { resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { getDocumentContentControl, assertDocumentContentControlValueEditable, assertDocumentRepeatingSectionItemEditable } from '../services/content-controls'
+import { permissionTargetsForImage, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentContentControlPermissionTargets } from '../permissions/content-control-permissions'
 import { assertDocumentOformFieldRole } from '../permissions/document-oform-field-roles'
 import { isDocumentNativeSignatureField } from '../services/document-native-signature-field'
@@ -17,6 +19,15 @@ export interface ContentControlCommandOptions {
   host?: DocumentAuxiliaryBlockHost
   permission?: DocumentPermissionContext
   disabled?: boolean
+}
+
+function commandTarget(model: DocumentModel, id: string, host?: DocumentAuxiliaryBlockHost) {
+  const control = getDocumentContentControl(model, id)
+  if (!control || control.metadata?.officeStoryLockSource) return
+  if (!sameDocumentBlockHost(documentControlBlockOwner(model, control), host)) return
+  const scoped = host ? documentModelForBlockHost(model, host, true) : model
+  if (host && !getDocumentContentControl(scoped, id)) return
+  return { scoped, control }
 }
 
 export function contentControlValueCommandState(model: DocumentModel, command: DocumentContentControlValueCommand,
@@ -62,11 +73,12 @@ export function contentControlRepeatingItemCommandState(model: DocumentModel, co
   if (options.disabled) return { available: false, reason: '当前内容区无法编辑。' }
   try {
     assertNativeDocumentProtectionAllows(model, 'edit')
-    const scoped = options.host ? documentModelForBlockHost(model, options.host, true) : model
-    const control = scoped.contentControls?.find(control => control.id === command.params.controlId)
-    if (!control) return { available: false, reason: '内容控件已删除或已切换内容区。' }
+    const target = commandTarget(model, command.params.controlId, options.host)
+    if (!target) return { available: false, reason: '内容控件身份不唯一、已删除或已切换内容区。' }
+    const { scoped, control } = target
     const permission = options.permission ?? { documentId: model.id ?? '', userId: 'local-user' }
     const targets = documentContentControlPermissionTargets(scoped, control, model)
+    if (!resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', targets).allowed) return { available: false, reason: '没有查看此重复项目的权限。' }
     const decision = resolveDocumentPermission(model.permissionRules ?? [], permission, 'edit', targets)
     if (!decision.allowed) return { available: false, reason: '没有编辑此重复项目的权限。' }
     if (command.id === 'doc.command.duplicate-repeating-section-item'
@@ -81,9 +93,9 @@ function contentControlEditCommandState(model: DocumentModel, controlId: string,
   if (options.disabled) return { available: false, reason: '当前内容区无法编辑。' }
   try {
     assertNativeDocumentProtectionAllows(model, 'fillForm')
-    const scoped = options.host ? documentModelForBlockHost(model, options.host, true) : model
-    const control = scoped.contentControls?.find(control => control.id === controlId)
-    if (!control) return { available: false, reason: '内容控件已删除或已切换内容区。' }
+    const target = commandTarget(model, controlId, options.host)
+    if (!target) return { available: false, reason: '内容控件身份不唯一、已删除或已切换内容区。' }
+    const { scoped, control } = target
     const unsupported = validateType(control)
     if (unsupported) return unsupported
     const permission = options.permission ?? { documentId: model.id ?? '', userId: 'local-user' }
@@ -99,7 +111,13 @@ function contentControlEditCommandState(model: DocumentModel, controlId: string,
       return picture === 'picture' && !image && !control.blockRange
         ? { available: false, reason: '此表单图片控件没有可替换的图片或独立值范围。' } : { available: true }
     }
-    const decision = resolveDocumentPermission(model.permissionRules ?? [], permission, 'edit', documentContentControlPermissionTargets(scoped, control, model))
+    const targets = documentContentControlPermissionTargets(scoped, control, model)
+    if (control.type === 'picture') {
+      const image = documentContentControlPicture(scoped, control)
+      if (image) targets.push(...permissionTargetsForImage(scoped, image.imageId))
+    }
+    if (!resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', targets).allowed) return { available: false, reason: '没有查看此内容控件的权限。' }
+    const decision = resolveDocumentPermission(model.permissionRules ?? [], permission, 'edit', targets)
     if (!decision.allowed) return { available: false, reason: '没有编辑此内容控件的权限。' }
     assertDocumentContentControlValueEditable(scoped, control.id)
     return { available: true }

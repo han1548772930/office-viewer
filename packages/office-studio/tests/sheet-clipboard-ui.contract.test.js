@@ -3,7 +3,7 @@ import { afterAll, beforeAll, test, vi } from 'vitest'
 import { Window } from 'happy-dom'
 import { nextTick, shallowRef } from 'vue'
 import * as sdk from '../src/index.ts'
-import { sheetPictureLinkAt, removeSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetPictureLinkAt, setSheetCellHyperlink, removeSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetCellImageToPublicBody } from '../src/features/sheet-images/sheet-image-public.ts'
 import * as clipboardUi from '../src/components/spreadsheet/use-sheet-clipboard.ts'
 import * as clipboardContent from '../src/features/sheet-workbench/sheet-clipboard-content.ts'
@@ -1444,7 +1444,7 @@ test('Excel HTML combines table, row, cell and inline border components in order
     + '.r{border-color:red rgb(0, 1, 2) blue}</style><table class="f" style="text-align:center"><tr class="r">'
     + '<td style="border-left-color:green;border-bottom-style:none">a</td><td>b</td></tr></table>'
   const { cells } = clipboardContent.parseSheetClipboardHtml(source)
-  const { border, align } = cells['0:0'].style
+  const { border, horizontal: align } = cells['0:0'].style
   assert.equal(align, 'center')
   assert.deepEqual(border.top, { style: 'thin', color: 'red' })
   assert.deepEqual(border.right, { style: 'medium-dashed', color: 'rgb(0, 1, 2)' })
@@ -1492,4 +1492,124 @@ test('a mixed hyperlink follows each picture sentinel while an unlinked picture 
   const html = clipboardContent.sheetClipboardContent(snapshot).html
   const table = new DOMParser().parseFromString(html, 'text/html').querySelector('table')
   assert.deepEqual([...table.querySelectorAll('img')].map(img => img.closest('a')?.getAttribute('href')), images)
+})
+
+
+test('picture span edits one occurrence without replacing neighbouring text, links or body extensions', () => {
+  const img = `<img src="${sheetImagePng}">`
+  const sheet = clipboardContent.parseSheetClipboardHtml(`<table><tr><td><a href="#A1" data-rangeid="x">🌐${img}b${img}</a></td></tr></table>`)
+  const original = sheet.cells['0:0'], body = original.metadata.publicBody.body
+  body.customRanges.push({ rangeType: 9, startIndex: 0, endIndex: 4, extra: true })
+  const [first, second] = body.customBlocks.map(block => block.blockId)
+  const span = { pictureId: first, expectedTarget: '#A1', linkId: 'x' }
+  setSheetCellHyperlink({ sheets: [] }, sheet, 0, 0, { span, target: 'https://example.org/', display: 'ignored', tooltip: 'first' })
+  const changed = sheet.cells['0:0'], link = sheetPictureLinkAt(changed, 'A1', first)
+  assert.equal(changed.value, '🌐b')
+  assert.equal(link.target, 'https://example.org/')
+  assert.equal(link.tooltip, 'first')
+  assert.notEqual(link.linkId, 'x')
+  assert.equal(sheetPictureLinkAt(original, 'A1', first).target, '#A1')
+  assert.throws(() => removeSheetCellHyperlink(sheet, 0, 0, span), /已更改/)
+  assert.equal(sheet.cells['0:0'], changed)
+  removeSheetCellHyperlink(sheet, 0, 0, { pictureId: first, expectedTarget: link.target, linkId: link.linkId })
+  const result = sheet.cells['0:0']
+  assert.equal(sheetPictureLinkAt(result, 'A1', first), undefined)
+  assert.equal(sheetPictureLinkAt(result, 'A1', second).target, '#A1')
+  assert.ok(result.richText.every(run => run.hyperlink === '#A1'))
+  assert.ok(sheetCellImageToPublicBody(result).body.customRanges.some(range => range.extra === true))
+})
+
+test('whole-cell fallback becomes explicit sibling links when a single picture is unlinked', () => {
+  const img = `<img src="${sheetImagePng}">`
+  const sheet = clipboardContent.parseSheetClipboardHtml(`<table><tr><td>A${img}${img}</td></tr></table>`)
+  const cell = sheet.cells['0:0'], [a, b] = cell.metadata.publicBody.body.customBlocks.map(block => block.blockId)
+  cell.hyperlink = 'https://example.org/'
+  cell.metadata.hyperlinkTooltip = 'shared'
+  removeSheetCellHyperlink(sheet, 0, 0, { pictureId: b, expectedTarget: cell.hyperlink })
+  const next = sheet.cells['0:0']
+  assert.equal(next.hyperlink, null)
+  assert.equal(next.richText[0].hyperlink, cell.hyperlink)
+  assert.equal(sheetPictureLinkAt(next, 'A1', a).tooltip, 'shared')
+  assert.equal(sheetPictureLinkAt(next, 'A1', b), undefined)
+  setSheetCellHyperlink({ sheets: [] }, sheet, 0, 0, { span: { pictureId: b, expectedTarget: null }, display: '', target: 'https://example.net/' })
+  assert.equal(sheetPictureLinkAt(sheet.cells['0:0'], 'A1', b).target, 'https://example.net/')
+})
+
+
+test('Excel HTML resolves ID, class, tag and inline styles for cells, text runs and column widths', () => {
+  const html = `<style><!--
+    /* exported by Excel */ TD, TH { color:#123456; text-align:right; mso-number-format:"0.000" }
+    #cell {color:#aabbcc; mso-number-format:"0.00"}
+    .red, .blue {color:#abcdef; mso-number-format:"0.0"}
+    .later {mso-number-format:"0"}
+    #inner {font-style:italic} span {font-weight:bold}
+    .wide { width:90pt }
+  --></style><table><col class="wide"><tr><td id="cell" class="red later">A<span id="inner">B</span></td>
+    <td class="blue" style="color:#789abc">2</td><th>3</th></tr></table>`
+  const { cells, columnWidths } = clipboardContent.parseSheetClipboardHtml(html)
+  assert.equal(cells['0:0'].style.font.color, '#aabbcc')
+  assert.equal(cells['0:0'].style.numberFormat, '0.0')
+  assert.equal(cells['0:0'].richText[1].bold, true)
+  assert.equal(cells['0:0'].richText[1].italic, true)
+  assert.equal(cells['0:1'].style.font.color, '#789abc')
+  assert.equal(cells['0:2'].style.horizontal, 'right')
+  assert.equal(cells['0:2'].style.numberFormat, '0.000')
+  assert.equal(columnWidths[0], 120)
+})
+
+test('border priority applies to individual longhands and quoted format braces do not terminate a rule', () => {
+  const { cells } = clipboardContent.parseSheetClipboardHtml(`<style>.fmt{mso-number-format:"0{unit}";color:#478abc}</style>
+    <table><tr><td class="fmt" style="border-left-color:blue !important;border:2px dashed red">5</td></tr></table>`)
+  const style = cells['0:0'].style
+  assert.equal(style.font.color, '#478abc')
+  assert.equal(style.border.left.color, 'blue')
+  assert.equal(style.border.right.color, 'red')
+  assert.equal(style.border.left.style, 'medium-dashed')
+})
+
+
+test('changing an inline label shifts the following image, tooltip and opaque ranges by UTF-16 length', () => {
+  const sheet = clipboardContent.parseSheetClipboardHtml(`<table><tr><td><a href="#A1" data-rangeid="text">a</a>`
+    + `<a href="#A2" data-rangeid="image"><img src="${sheetImagePng}"></a>z</td></tr></table>`)
+  const old = sheet.cells['0:0'].metadata.publicBody.body
+  const image = old.customBlocks[0].blockId
+  old.customRanges.find(range => range.rangeId === 'image').properties._xlsxHyperlinkTooltip = 'native'
+  old.customDecorations = [{ startIndex: 2, endIndex: 2, properties: { startIndex: 2 } }]
+  const span = { start: 0, end: 1, expectedText: 'az', linkId: 'text' }
+  setSheetCellHyperlink({ sheets: [] }, sheet, 0, 0, { target: 'https://example.com/', display: '🌐去', span })
+  const cell = sheet.cells['0:0'], body = sheetCellImageToPublicBody(cell).body
+  assert.equal(body.dataStream, '🌐去\u0008z\r\n')
+  assert.equal(body.customBlocks[0].startIndex, 3)
+  assert.equal(body.paragraphs[0].startIndex, 5)
+  assert.deepEqual(body.customDecorations, [{ startIndex: 4, endIndex: 4, properties: { startIndex: 2 } }])
+  assert.equal(sheetPictureLinkAt(cell, 'A1', image).tooltip, 'native')
+  assert.equal(old.customBlocks[0].startIndex, 1)
+  assert.throws(() => setSheetCellHyperlink({ sheets: [] }, sheet, 0, 0, { span, target: 'https://example.com/', display: 'stale' }), /已变更/)
+})
+
+test('removing the whole-cell fallback on one text span preserves the drawing link', () => {
+  const sheet = clipboardContent.parseSheetClipboardHtml(`<table><tr><td>abc<img src="${sheetImagePng}"></td></tr></table>`)
+  const cell = sheet.cells['0:0'], image = cell.image.id
+  cell.hyperlink = 'https://example.org/'
+  removeSheetCellHyperlink(sheet, 0, 0, { start: 1, end: 2, expectedText: 'abc' })
+  const result = sheet.cells['0:0']
+  assert.equal(sheetPictureLinkAt(result, 'A1', image).target, cell.hyperlink)
+  assert.equal(result.richText.find(run => run.text === 'b').hyperlink, undefined)
+  assert.equal(result.hyperlink, null)
+})
+
+
+test('repeated HTML selectors keep important border components independent of later shorthands and inline overrides', () => {
+  const { cells } = clipboardContent.parseSheetClipboardHtml(`<style><!--
+    .xl, .other {border-left-color:blue !important; color:#123456 !important}
+    .xl {border:2px dashed red;color:#abcdef}
+    .other {color:#224466 !important}
+    --></style><table><tr><td class="xl">a</td><td class="other">b</td>
+    <td class="xl" style="color:#246810;border-left-color:green">c</td></tr></table>`)
+  assert.equal(cells['0:0'].style.border.left.color, 'blue')
+  assert.equal(cells['0:0'].style.border.left.style, 'medium-dashed')
+  assert.equal(cells['0:0'].style.font.color, '#123456')
+  assert.equal(cells['0:1'].style.font.color, '#224466')
+  assert.equal(cells['0:2'].style.font.color, '#246810')
+  assert.equal(cells['0:2'].style.border.left.color, 'green')
 })

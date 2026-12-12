@@ -2724,6 +2724,50 @@ mod tests {
     }
 
     #[test]
+    fn calibrated_rgb_survives_palette_scrubbing_and_icc_alternate_reopen() {
+        const SRGB: &[u8] = include_bytes!("../../../../third_party/icc/sRGB2014.icc");
+        for icc in [false, true] {
+            let mut input = fixture(b"q 100 0 0 100 100 100 cm /Im0 Do Q");
+            let calibrated = Object::Array(vec![Object::Name(b"CalRGB".to_vec()), Object::Dictionary(dictionary! {
+                "WhitePoint" => vec![1.into(), 1.into(), 1.into()],
+                "Gamma" => vec![2.into(), 2.into(), 2.into()],
+            })]);
+            let base = if icc {
+                let id = input.document.add_object(Stream::new(dictionary! {
+                    "N" => 3, "Alternate" => calibrated.clone(),
+                }, SRGB.to_vec()));
+                Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(id)])
+            } else {
+                calibrated.clone()
+            };
+            let space = Object::Array(vec![Object::Name(b"Indexed".to_vec()), base.clone(),
+                Object::Integer(1), Object::string_literal(vec![88, 55, 33, 1, 2, 3])]);
+            let mut pixels = vec![1; 100];
+            pixels[10..50].fill(0);
+            let id = input.document.add_object(Stream::new(dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 10, "Height" => 10,
+                "BitsPerComponent" => 8, "ColorSpace" => space,
+            }, pixels));
+            input.document.get_dictionary_mut(input.first).unwrap().set("Resources",
+                dictionary! { "XObject" => dictionary! { "Im0" => id } });
+            let source = serialize(&mut input.document);
+            let output = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+            let saved = Document::load_mem(&output).unwrap();
+            let image = saved.get_dictionary(input.first).unwrap()
+                .get_deref(b"Resources", &saved).unwrap().as_dict().unwrap()
+                .get_deref(b"XObject", &saved).unwrap().as_dict().unwrap()
+                .get_deref(b"Im0", &saved).unwrap().as_stream().unwrap();
+            let palette = image.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+            assert_eq!(palette[1], base);
+            assert_eq!(palette[3].as_str().unwrap(), &[0, 0, 0, 1, 2, 3]);
+            if icc {
+                let profile = saved.get_object(base.as_array().unwrap()[1].as_reference().unwrap()).unwrap().as_stream().unwrap();
+                assert_eq!(profile.dict.get(b"Alternate").unwrap(), &calibrated);
+            }
+        }
+    }
+
+    #[test]
     fn embedded_srgb_survives_native_redaction_for_direct_and_indexed_images() {
         const SRGB: &[u8] = include_bytes!("../../../../third_party/icc/sRGB2014.icc");
         for indexed in [false, true] {

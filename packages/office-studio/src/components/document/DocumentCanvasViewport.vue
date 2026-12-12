@@ -1979,7 +1979,12 @@ function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>, in
 
 function pointFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): DocumentPoint | undefined {
   const coordinates = coordinatesFromEvent(event)
-  return coordinates ? hitTestDocument(editingLayout.value, coordinates.x, coordinates.y) : undefined
+  if (!coordinates) return undefined
+  if (props.host?.kind === 'note') {
+    const region = hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
+    if (region) return sameDocumentBlockHost(region.host, props.host) ? region.point : undefined
+  }
+  return hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
 }
 
 function startFreehand(event: PointerEvent, coordinates: { x: number; y: number } | undefined): boolean {
@@ -1995,7 +2000,7 @@ function startFreehand(event: PointerEvent, coordinates: { x: number; y: number 
       || story && (props.host?.kind !== 'story' || storyPage?.sectionId !== props.host.sectionId
         || (story.area === 'header' ? storyPage?.headerStory : storyPage?.footerStory) !== props.host.story)
       || props.host?.kind === 'story' && !story) return true
-    const anchor = hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
+    const anchor = note ? note.point : hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
     if (tool !== 'eraser') {
       if (!anchor) return true
       const selection = collapsedSelection(anchor)
@@ -2150,7 +2155,7 @@ function pointerDown(event: PointerEvent) {
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   if (noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)) {
     event.preventDefault()
-    navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId, toReference: false, point: noteRegion.point })
+    if (noteRegion.point) navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId, toReference: false, point: noteRegion.point })
     return
   }
   if (coordinates && hitTestDocumentNoteDecoration(layout.value, coordinates.x, coordinates.y)) { event.preventDefault(); return }
@@ -2662,8 +2667,10 @@ function doubleClick(event: MouseEvent) {
     || hitTestDocumentNoteDecoration(layout.value, coordinates.x, coordinates.y))) { event.preventDefault(); return }
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   if (noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)) {
-    event.preventDefault(); navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId,
-      toReference: false, point: noteRegion.point }); return
+    event.preventDefault()
+    if (noteRegion.point) navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId,
+      toReference: false, point: noteRegion.point })
+    return
   }
   if (!inspectionActive.value && props.host?.kind === 'note' && !noteRegion) {
     const point = coordinates && hitTestDocument(layout.value, coordinates.x, coordinates.y)

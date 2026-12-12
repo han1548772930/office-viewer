@@ -954,13 +954,14 @@ pub async fn render_native_pdf_page(
     )
     .map_err(pdf_error)?;
     if request.bounds_only {
-        return painted_result(&context, &image, &stats);
+        return painted_result(&context, &request, &image, &stats);
     }
     raster_result(&context, image, &mut stats)
 }
 
 fn painted_result(
     context: &TaskControl,
+    request: &RenderPage,
     image: &render::PdfRaster,
     stats: &BoundaryCopyStats,
 ) -> Result<JsValue, JsValue> {
@@ -971,7 +972,13 @@ fn painted_result(
         transfer: &'a BoundaryCopyStats,
         painted_bounds: Vec<f64>,
     }
-    let painted_bounds = image.painted_bounds().map(Vec::from).unwrap_or_default();
+    let painted_bounds = if request.include_annotations {
+        image.painted_bounds()
+    } else {
+        render::vector_painted_bounds(&request.page).or_else(|| image.painted_bounds())
+    }
+    .map(Vec::from)
+    .unwrap_or_default();
     bridge::to_control(&BoundsResult { context, transfer: stats, painted_bounds })
 }
 
@@ -1107,7 +1114,7 @@ pub async fn render_retained_native_pdf_page(
         },
     )?;
     if request.bounds_only {
-        return painted_result(&context, &image, &stats);
+        return painted_result(&context, &request, &image, &stats);
     }
     raster_result(&context, image, &mut stats)
 }

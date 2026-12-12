@@ -296,3 +296,41 @@ test('a pinned note projects its VML offset in the owner page without changing t
     } finally { output.dispose() }
   } finally { prepared.dispose() }
 })
+
+
+test('appendix retains the original address for a partially hidden merge and skips fully hidden notes', async () => {
+  const { workbook, sheet, settings } = sample()
+  const merged = { startRow: 0, endRow: 2, startCol: 0, endCol: 2 }
+  sheet.mergedRanges = [merged]
+  sheet.hiddenRows = [0, 3]
+  sheet.hiddenColumns = [0]
+  sheet.cellNotes = [{ row: 0, col: 0, author: 'Alice', visible: false, text: 'partial' },
+    { row: 3, col: 1, author: 'Bob', visible: true, text: 'fully hidden' }]
+  settings.sheets = { s: { cellComments: 'atEnd', printAreas: [{ ...merged, endRow: 4 }] } }
+  const prepared = await prepareSheetPrint(workbook, settings)
+  try {
+    const labels = prepared.plan.pages.filter(page => !page.fragments.length).flatMap(page => commentLabels(prepared, page))
+    assert.equal(labels.filter(label => label === 'partial').length, 1)
+    assert.ok(labels.includes('A1  Alice'))
+    assert.ok(!labels.includes('fully hidden'))
+  } finally { prepared.dispose() }
+})
+
+
+test('a repeated corner note uses the independent body slices for its native origin', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.cellNotes = [{ row: 0, col: 0, author: 'A', visible: true, text: 'corner', anchor: [5, 6, 6, 3, 9, 6, 10, 3] }]
+  settings.sheets = { s: { cellComments: 'asDisplayed', repeatRows: { start: 0, end: 0 }, repeatColumns: { start: 0, end: 0 },
+    printAreas: [{ startRow: 6, endRow: 11, startCol: 5, endCol: 10 }] } }
+  const prepared = await prepareSheetPrint(workbook, settings)
+  try {
+    const page = prepared.plan.pages[0], body = page.fragments.find(fragment => !fragment.repeatRow && !fragment.repeatColumn)
+    const output = createSheetPrintPageScene(prepared, page)
+    try {
+      const lines = output.scene.commands.filter(command => command.kind === 'text' && command.text === 'corner')
+      assert.equal(lines.length, 1)
+      assert.ok(Math.abs(lines[0].clip.x - body.rect.x - 6 * page.scale - 8) < 1e-5)
+      assert.ok(Math.abs(lines[0].clip.y - body.rect.y - 3 * page.scale - 8) < 1e-5)
+    } finally { output.dispose() }
+  } finally { prepared.dispose() }
+})

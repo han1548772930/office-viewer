@@ -224,7 +224,12 @@ export function projectDocumentTableViewports(layout: DocumentLayout, regions: R
     const outer = chain[0]!
     if (!outer.depth) (result as Owner).tableViewportBounds = { x: outer.x, width: outer.width }
     if ('glyphs' in source) {
-      const code = (result as DocumentLayout['lines'][number]).codeBlock
+      const original = source as unknown as DocumentLayout['lines'][number]
+      const projected = result as DocumentLayout['lines'][number]
+      if (dx) projected.glyphs.forEach((glyph, index) => {
+        if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) glyph.drawingSourceX ??= original.glyphs[index]!.x
+      })
+      const code = projected.codeBlock
       if (code?.gutterClip) for (const window of chain) code.gutterClip = intersectTableRect(code.gutterClip, window)
     }
     cache.set(source, result)

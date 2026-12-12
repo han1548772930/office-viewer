@@ -1236,6 +1236,8 @@ pub(super) fn paint_color(output: &mut String, [r, g, b]: [f64; 3], stroke: bool
     .expect("writing a String cannot fail");
 }
 
+pub(crate) const ELLIPSE_CONTROL: f64 = 0.5522847498;
+
 fn paint_shape(output: &mut String, spec: &PdfContentObjectSpec, placement: &ObjectPlacement) {
     let (w, h) = (placement.width, placement.height);
     if let Some(fill) = spec.fill {
@@ -1257,7 +1259,7 @@ fn paint_shape(output: &mut String, spec: &PdfContentObjectSpec, placement: &Obj
         }
         PdfContentObjectKind::Ellipse => {
             let (x, y) = (w / 2.0, h / 2.0);
-            let (kx, ky) = (x * 0.5522847498, y * 0.5522847498);
+            let (kx, ky) = (x * ELLIPSE_CONTROL, y * ELLIPSE_CONTROL);
             writeln!(
                 output,
                 "{w:.6} {y:.6} m {w:.6} {:.6} {:.6} {h:.6} {x:.6} {h:.6} c",
@@ -2567,6 +2569,53 @@ mod tests {
             content,
             existing_form,
         }
+    }
+
+    #[test]
+    fn painted_extent_preserves_subpixel_edges_and_falls_back_for_source_marks() {
+        use crate::rendering::render;
+
+        let mut page = PdfPageSpec::new(None, 400.0, 600.0, 90);
+        let mut rect = spec("thin", PdfContentObjectKind::Rectangle);
+        rect.bounds = [0.111, 0.2, 0.5, 0.6];
+        rect.basis_rotation = Some(0);
+        rect.line_width = 0.24;
+        let mut text = spec("hidden", PdfContentObjectKind::Text);
+        text.visible = false;
+        page.content_objects = Some(vec![rect.clone(), text.clone()]);
+        let bounds = render::vector_painted_bounds(&page).expect("authored rectangle");
+        for (actual, expected) in bounds.into_iter().zip([0.3998, 0.1107, 0.8002, 0.5003]) {
+            assert!((actual - expected).abs() < 1e-12);
+        }
+        text.visible = true;
+        page.content_objects = Some(vec![rect.clone(), text]);
+        assert!(render::vector_painted_bounds(&page).is_none());
+        page.content_objects = Some(vec![rect]);
+        page.source_index = Some(0);
+        assert!(render::vector_painted_bounds(&page).is_none());
+    }
+
+    #[test]
+    fn painted_extent_tracks_cubic_quadrants_and_mirrored_round_caps() {
+        use crate::rendering::render;
+
+        let mut page = PdfPageSpec::new(None, 400.0, 400.0, 0);
+        let mut shape = spec("arc", PdfContentObjectKind::Ellipse);
+        shape.bounds = [0.25, 0.25, 0.75, 0.75];
+        shape.angle = 45.0;
+        page.content_objects = Some(vec![shape.clone()]);
+        let arc = render::vector_painted_bounds(&page).expect("rotated cubic");
+        assert!((arc[0] - 0.245).abs() < 1e-9);
+        shape.kind = PdfContentObjectKind::Line;
+        shape.fill = None;
+        shape.flip_x = true;
+        page.content_objects = Some(vec![shape.clone()]);
+        let line = render::vector_painted_bounds(&page).expect("mirrored line");
+        assert!((line[1] - 0.495).abs() < 1e-12);
+        assert!((line[2] - 0.505 - 0.25 * 2.0_f64.sqrt()).abs() < 1e-12);
+        shape.line_width = 0.0;
+        page.content_objects = Some(vec![shape]);
+        assert!(render::vector_painted_bounds(&page).is_none());
     }
 
     fn spec(id: &str, kind: PdfContentObjectKind) -> PdfContentObjectSpec {

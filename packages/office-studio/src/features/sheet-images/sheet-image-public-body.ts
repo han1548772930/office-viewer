@@ -61,3 +61,52 @@ export function ensureSheetImageBodyDrawing(body: BodyRecord, drawingId: string,
   const current = Array.isArray(body.customBlocks) ? body.customBlocks : []
   body.customBlocks = [{ startIndex: 0, blockId: drawingId, blockType: 0 }, ...current]
 }
+
+
+/** A canonical text span excludes drawing characters. Replace at the first text
+ * position, retain every enclosed drawing in order, and move all body offsets
+ * in one pass. The caller owns a detached snapshot and rebuilds text runs. */
+export function spliceSheetBodyLabel(body: BodyRecord, before: string, start: number, end: number, label: string): void {
+  if (label === before.slice(start, end)) return
+  if (typeof body.dataStream !== 'string' || label.includes('\u0008')) throw new TypeError('单元格链接显示文字包含无效的绘图字符。')
+  const raw = body.dataStream, stream = raw.replace(/\r\n$/, '')
+  if (stream.replace(/\u0008/g, '') !== before) throw new Error('单元格正文与当前文字不一致。')
+  let offset = 0, first = stream.length, last = stream.length
+  for (let i = 0; i < stream.length; i++) {
+    if (stream[i] === '\u0008') continue
+    if (offset === start) first = i
+    if (++offset === end) { last = i + 1; break }
+  }
+  const slots: number[] = []
+  for (let i = first; i < last; i++) if (stream[i] === '\u0008') slots.push(i)
+  const delta = label.length - (end - start)
+  const boundary = (index: number) => {
+    if (index < first) return index
+    if (index >= last) return index + delta
+    if (index === first) return first
+    let low = 0, high = slots.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (slots[mid]! < index) low = mid + 1
+      else high = mid
+    }
+    return first + label.length + low
+  }
+  const rebase = (raw: unknown): BodyRecord[] => {
+    const item = record(raw)
+    if (!item) throw new TypeError('单元格正文索引项无效。')
+    const next = { ...item }
+    for (const key of ['st', 'ed', 'start', 'end', 'startIndex'] as const) {
+      if (typeof item[key] === 'number') next[key] = boundary(item[key])
+    }
+    if (typeof item.endIndex === 'number') {
+      next.endIndex = boundary(item.endIndex + 1) - 1
+      if (typeof next.startIndex === 'number' && next.startIndex > Number(next.endIndex)) return []
+    }
+    for (const key of ['columns', 'rows', 'cells'] as const) if (Array.isArray(item[key])) next[key] = item[key].flatMap(rebase)
+    return [next]
+  }
+  for (const key of indexedLists) if (Array.isArray(body[key])) body[key] = body[key].flatMap(rebase)
+  if (Array.isArray(body.renderedPageBreaks)) body.renderedPageBreaks = body.renderedPageBreaks.map(value => typeof value === 'number' ? boundary(value) : value)
+  body.dataStream = raw.slice(0, first) + label + '\u0008'.repeat(slots.length) + raw.slice(last)
+}

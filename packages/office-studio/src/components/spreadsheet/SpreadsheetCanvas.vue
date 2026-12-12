@@ -822,7 +822,7 @@ function cellNotePlacement(sheetId: string, key: string) {
   const layout = geometry.value, anchorKey = sheetNoteSelectionKey(layout, key)
   const note = anchorKey && cellNotesByAddress.value.get(anchorKey)?.find(item => item.row === point.row && item.col === point.column)
   const anchor = note ? note.anchor : undefined
-  const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor, props.defaultNoteSize), anchor)
+  const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor, props.defaultNoteSize), anchor, !!note && note.visible)
   if (rect) return { host, rect, resize: (width: number, height: number) => sheetNoteResizeAnchor(layout, key, { width, height }, anchor) }
 }
 const editingNoteAnchor = computed(() => props.cellNoteEditorKey && sheetNoteSelectionKey(geometry.value, props.cellNoteEditorKey))
@@ -834,21 +834,32 @@ function activateNotePreview(row: number, col: number) {
   if (area instanceof HTMLTextAreaElement && area.closest('.cell-note-preview') && area.selectionStart !== area.selectionEnd) return
   props.openNotePreview?.(cellAddress(row, col))
 }
+// Pinned VML popups have their own viewport position. Keep their addresses
+// independent of the list of cells currently exposed by the grid panes.
+const pinnedNoteAddresses = computed(() => {
+  const addresses: string[] = []
+  for (const [address, notes] of cellNotesByAddress.value) if (notes.some(note => note.visible && note.anchor)) addresses.push(address)
+  return addresses
+})
 const notePreviews = computed(() => {
   if (!cellNotesByAddress.value.size || props.editingKey || composing.value || geometry.value.page) return []
   const activeKey = notePreview.temporary.value ?? notePreview.selected.value
-  return validationCellPositions.value.flatMap(({ row, column }) => {
-    const address = cellAddress(row, column), notes = cellNotesByAddress.value.get(address)
-    if (!notes || !canViewCellNote(row, column)) return []
-    const transient = activeKey === address ? notes.find(item => !item.visible) : undefined
+  const visible = visibleCellPositions.value
+  const addresses = [...visible.keys(), ...pinnedNoteAddresses.value.filter(key => !visible.has(key))]
+  return addresses.flatMap(address => {
+    const notes = cellNotesByAddress.value.get(address)
+    if (!notes) return []
+    const transient = activeKey === address && visible.has(address) ? notes.find(item => !item.visible) : undefined
     return notes.flatMap(note => {
-      if (!note.visible && note !== transient) return []
+      if (!note.visible && note !== transient || !visible.has(address) && !note.anchor) return []
       const key = cellAddress(note.row, note.col)
       if (editingNoteAnchor.value === address && key === props.cellNoteEditorKey) return []
+      const pinned = note.visible && !!note.anchor
       const rect = sheetNotePreviewRect(geometry.value, viewport.value, key,
-        sheetNoteSize(geometry.value, note.anchor, props.defaultNoteSize), note.anchor)
-        ?? sheetNotePreviewRect(geometry.value, viewport.value, key)
-      return rect ? [{ key, note, style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } }] : []
+        sheetNoteSize(geometry.value, note.anchor, props.defaultNoteSize), note.anchor, pinned)
+        ?? (pinned ? undefined : sheetNotePreviewRect(geometry.value, viewport.value, key))
+      return rect && canViewCellNote(note.row, note.col)
+        ? [{ key, note, style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } }] : []
     })
   })
 })

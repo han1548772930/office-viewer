@@ -9,6 +9,11 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
 const textOf = (body: Record<string, unknown>) => typeof body.dataStream === 'string' ? body.dataStream.replace(/\r\n$/, '') : ''
 interface Span { start: number; end: number; source: Record<string, unknown>; link: boolean }
 
+export function sheetBodyLinkTooltip(properties: Record<string, unknown>): string | undefined {
+  const tip = properties.tooltip ?? properties._xlsxHyperlinkTooltip
+  return typeof tip === 'string' ? tip : undefined
+}
+
 /** Public offsets include drawing sentinels; canonical rich-text offsets include only real text. */
 export function sheetCellRichTextFromPublicBody(value: unknown): Record<string, unknown>[] | undefined {
   const body = object(object(value).body), stream = textOf(body)
@@ -55,7 +60,7 @@ export function sheetCellRichTextFromPublicBody(value: unknown): Record<string, 
     runs.push({ text, ...(normalized.font ? { font: cloneModel(normalized.font) } : {}),
       ...(linkSource ? { hyperlink: link.url,
         ...(typeof linkSource.rangeId === 'string' ? { hyperlinkId: linkSource.rangeId } : {}),
-        ...(typeof link.tooltip === 'string' ? { hyperlinkTooltip: link.tooltip } : {}) } : {}), metadata: {
+        ...(sheetBodyLinkTooltip(link) !== undefined ? { hyperlinkTooltip: sheetBodyLinkTooltip(link) } : {}) } : {}), metadata: {
         ...(runSource ? { sheetCellBodyTextRun: cloneModel(runSource) } : {}),
         ...(linkSource ? { sheetCellBodyHyperlinkRange: cloneModel(linkSource) } : {}) } })
   }
@@ -115,7 +120,8 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
         : typeof saved.rangeId === 'string' ? saved.rangeId : `cell-link-${start}-${offset}`
       const properties: Record<string, unknown> = { ...cloneModel(object(saved.properties)), url: run.hyperlink }
       if (typeof run.hyperlinkTooltip === 'string') properties.tooltip = run.hyperlinkTooltip
-      else if (typeof properties.tooltip === 'string') delete properties.tooltip
+      else delete properties.tooltip
+      if (properties._xlsxHyperlinkTooltip !== run.hyperlinkTooltip) delete properties._xlsxHyperlinkTooltip
       let first = start
       for (let end = start + 1; end <= offset; end++) {
         if (end < offset && at(end) === at(end - 1) + 1) continue
@@ -131,7 +137,7 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
   for (const link of links.sort((left, right) => Number(left.startIndex) - Number(right.startIndex))) {
     const previous = joined.at(-1), prior = object(previous?.properties), properties = object(link.properties)
     if (previous && link.rangeId && previous.rangeId === link.rangeId && previous.endIndex === Number(link.startIndex) - 1
-      && prior.url === properties.url && prior.tooltip === properties.tooltip) previous.endIndex = link.endIndex
+      && prior.url === properties.url && sheetBodyLinkTooltip(prior) === sheetBodyLinkTooltip(properties)) previous.endIndex = link.endIndex
     else joined.push(link)
   }
   if (joined.length || otherRanges.length) body.customRanges = [...otherRanges, ...joined]

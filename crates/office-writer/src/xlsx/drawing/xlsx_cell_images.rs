@@ -97,6 +97,44 @@ mod tests {
     }
 
     #[test]
+    fn native_picture_clicks_follow_utf16_blocks_and_original_targets() {
+        let mut value = input();
+        let cell = &mut value["sheets"][0]["cells"]["0:0"];
+        cell["value"] = json!("😀BCD");
+        let body = &mut cell["metadata"]["publicBody"]["body"];
+        body["dataStream"] = json!("😀\u{0008}BC\u{0008}D\r\n");
+        body["customBlocks"][0]["startIndex"] = json!(2);
+        body["customBlocks"][1]["startIndex"] = json!(5);
+        body["customRanges"] = json!([
+            {"rangeType":0,"startIndex":0,"endIndex":5,"properties":{"url":"mailto:b@example.org"}},
+            {"rangeType":0,"startIndex":2,"endIndex":2,"properties":{"url":"https://example.org/?a=1&b=2","_xlsxHyperlinkTooltip":"甲 & 乙"}},
+            {"rangeType":0,"startIndex":3,"endIndex":4,"properties":{"url":"https://text.example.org"}}
+        ]);
+        let (bytes, _) = crate::export_xlsx_bytes(&value.to_string()).unwrap();
+        let xml = part(&bytes, "xl/drawings/drawing1.xml");
+        let rels = part(&bytes, "xl/drawings/_rels/drawing1.xml.rels");
+        assert_eq!(xml.matches("<a:hlinkClick").count(), 2);
+        assert!(xml.split("</xdr:pic>").next().unwrap().contains("tooltip=\"甲 &amp; 乙\""));
+        assert!(rels.contains("https://example.org/?a=1&amp;b=2"));
+        assert!(rels.contains("mailto:b@example.org"));
+        assert!(!rels.contains("text.example.org"));
+    }
+
+    #[test]
+    fn unsupported_picture_target_does_not_inherit_cell_link() {
+        let mut value = input();
+        let cell = &mut value["sheets"][0]["cells"]["0:0"];
+        cell["hyperlink"] = json!("https://example.org");
+        for url in ["javascript:noop", "#gid=data&range=A1", "https://user@example.org", "https://example.org/\n"] {
+            cell["metadata"]["publicBody"]["body"]["customRanges"] = json!([
+                {"rangeType":0,"startIndex":1,"endIndex":1,"properties":{"url":url}}]);
+            let links = super::super::picture_links::picture_links(cell);
+            assert!(!links.contains_key("first"));
+            assert!(links.contains_key("second"));
+        }
+    }
+
+    #[test]
     fn native_package_contains_two_real_pictures_media_and_one_complete_body_proof() {
         let (bytes, _) = crate::export_xlsx_bytes(&input().to_string()).unwrap();
         let drawing = part(&bytes, "xl/drawings/drawing1.xml");

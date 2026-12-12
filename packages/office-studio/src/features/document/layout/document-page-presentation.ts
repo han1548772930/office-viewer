@@ -52,7 +52,14 @@ export function projectDocumentPagePresentation(source: DocumentLayout, config: 
     if (existing) return existing as T
     const shift = shifts.get(page) ?? { x: 0, y: 0 }, result = clipped(item, page)
     result.baseline = item.baseline + shift.y
-    result.glyphs = item.glyphs.map(glyph => rect(glyph, page))
+    result.glyphs = item.glyphs.map(glyph => {
+      const next = rect(glyph, page)
+      if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) {
+        next.drawingSourceX ??= glyph.x
+        next.drawingSourceY ??= glyph.y
+      }
+      return next
+    })
     if (item.tabBars) result.tabBars = item.tabBars.map(position => position + shift.x)
     const body = item as LayoutLine, output = result as LayoutLine
     if (body.markerStyle) output.markerStyle = { ...body.markerStyle, x: body.markerStyle.x + shift.x }

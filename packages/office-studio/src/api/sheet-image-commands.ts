@@ -245,7 +245,7 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
   }))
   // Keep the session identity private. Command listeners may replace a crop on
   // the same image without changing either its workbook or its revision.
-  const pendingCropCloses = new WeakMap<object, { host: object; owner: object; consumed: boolean; revision?: number }>()
+  const pendingCropCloses = new WeakMap<object, { host: object; owner: object; consumed: boolean; revision?: number; matches: (input: SheetImageCommandInput) => boolean }>()
   for (const id of Object.values(SHEET_IMAGE_CROP_OPERATIONS)) registrations.push(api.registerCommand<SheetImageCommandInput | undefined, boolean>(id, params => {
     let state = imageTarget(api, params)
     const { unitId, sheetId } = state.target
@@ -253,7 +253,8 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
     const receipt = params && pendingCropCloses.get(params)
     if (receipt) {
       if (receipt.consumed || id !== SHEET_IMAGE_CROP_OPERATIONS.close || receipt.host !== host
-        || receipt.owner !== session?.owner || !state.input.isAuto || state.input.isCancel) return false
+        || receipt.owner !== session?.owner || !receipt.matches(state.input) || session?.imageId !== state.input.imageId
+        || session?.sheetId !== sheetId) return false
       receipt.consumed = true
     }
     if (host && session && id !== SHEET_IMAGE_CROP_OPERATIONS.close) {
@@ -266,7 +267,13 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
         || !sheetImageCropTargetMatches({ unitId, sheetId, imageId, revision, generation: historyGeneration }, input)) return false
       const close = { ...input, unitId, sheetId, imageId, cropType: undefined, isAuto: true, isCancel: false,
         expectedRevision: revision, expectedHistoryGeneration: historyGeneration }
-      const expected = { host, owner: session.owner, consumed: false, revision: undefined as number | undefined }
+      const signal = input.signal
+      const expected = { host, owner: session.owner, consumed: false, revision: undefined as number | undefined,
+        matches: (candidate: SheetImageCommandInput) => candidate.unitId === unitId && candidate.sheetId === sheetId
+          && candidate.imageId === imageId && candidate.isAuto === true && candidate.isCancel === false && candidate.cropType === undefined
+          && candidate.expectedRevision === revision && candidate.expectedHistoryGeneration === historyGeneration
+          && candidate.signal === signal && !signal?.aborted && api.currentUserId === user && selected()
+          && sheetImageCropTargetMatches({ unitId, sheetId, imageId, revision, generation: historyGeneration }, candidate) }
       pendingCropCloses.set(close, expected)
       let closed: boolean
       try { closed = api.executeCommandSync<typeof close, boolean>(SHEET_IMAGE_CROP_OPERATIONS.close, close) }

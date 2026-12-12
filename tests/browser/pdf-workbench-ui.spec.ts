@@ -4509,6 +4509,17 @@ test('annotation panel reorders across page objects, native reopen retains order
 })
 
 
+test('PDF painted bounds retain fractional authored edges independently of raster resolution', async ({ page }) => {
+  await page.goto('/')
+  const bounds = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 600 }), target = pdf.getPageByIndex(0)!
+    target.addContentObject({ kind: 'rectangle', fill: [1, 1, 1], stroke: null, bounds: [.11123, .22341, .51135, .60023] })
+    target.insertAnnotation({ annotationType: 'highlight', left: 5, top: 10, width: 50, height: 30 })
+    return target.getPaintedBounds()
+  })
+  for (const [index, edge] of [.11123, .22341, .51135, .60023].entries()) expect(bounds![index]).toBeCloseTo(edge, 8)
+})
+
 test('PDF painted destinations measure visible content independently of annotation appearance and retain the native link', async ({ page }) => {
   await page.goto('/')
   const measured = await evaluateWorkbench(page, async ({ officeAPI }) => {

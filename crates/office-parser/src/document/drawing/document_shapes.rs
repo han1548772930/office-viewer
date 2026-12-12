@@ -1809,7 +1809,10 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 }
                 if fresh && prior.is_some_and(|projection| projection.author.get("data").is_some())
                 {
-                    let author = prior.unwrap().author.clone();
+                    let mut author = prior.unwrap().author.clone();
+                    charts::restore_saved_source(
+                        archive, part, node, None, &mut author, theme_xml, &mut output.warnings,
+                    );
                     output
                         .current_roots
                         .push(json!({"kind":"chart","id":author["id"]}));
@@ -1945,10 +1948,18 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         let previous = previous.unwrap();
                         output.fresh_count +=
                             previous.authors.len() + previous.images.len() + previous.charts.len();
+                        let mut charts = previous.charts.clone();
+                        for chart in &mut charts {
+                            let frame_id = chart["id"].as_str()
+                                .and_then(|id| previous.chart_ids.get(id)).copied();
+                            charts::restore_saved_source(
+                                archive, part, node, frame_id, chart, theme_xml, &mut output.warnings,
+                            );
+                        }
                         (
                             previous.authors.clone(),
                             previous.images.clone(),
-                            previous.charts.clone(),
+                            charts,
                             previous.state["groups"]
                                 .as_array()
                                 .cloned()
