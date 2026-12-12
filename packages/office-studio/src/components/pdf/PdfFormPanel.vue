@@ -29,6 +29,12 @@ const choices = computed(() => props.fields.map(field => ({ value: field.id, dis
       <template v-if="selected.kind !== 'checkbox' && selected.kind !== 'radio'">
         <dt>文本对齐</dt><dd>{{ ['左对齐', '居中', '右对齐'][selected.quadding ?? 0] }}</dd>
       </template>
+      <template v-if="selected.kind === 'radio'">
+        <dt>同值联动</dt><dd>{{ selected.radiosInUnison ? '是' : '否' }}</dd>
+      </template>
+      <template v-if="selected.kind === 'text' || selected.kind === 'dropdown' && selected.editable">
+        <dt>禁用拼写检查</dt><dd>{{ selected.doNotSpellCheck ? '是' : '否' }}</dd>
+      </template>
       <dt>必填</dt><dd>{{ selected.required ? '是' : '否' }}</dd>
       <dt>只读</dt><dd>{{ selected.readOnly ? '是' : '否' }}</dd>
       <template v-if="selected.kind === 'text'">

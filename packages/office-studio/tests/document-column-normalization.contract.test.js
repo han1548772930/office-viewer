@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { DOCUMENT_BODY_TOKENS as token } from '../src/api/document-body-types.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph } from '../src/features/document/model/document-model.ts'
+import { normalizeDocumentColumnGroupBody as normalize, rebaseDocumentColumnOffset } from '../src/features/document/model/document-column-normalization.ts'
+import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+
+const group = (...texts) => token.groupStart + texts.map(text => token.columnStart + text + token.columnEnd).join('') + token.groupEnd
+const range = (columnGroupId, stream, part) => ({ columnGroupId, startIndex: stream.indexOf(part), endIndex: stream.indexOf(part) + part.length - 1 })
+
+test('peeling nested markers rebases inclusive ranges and exclusive text spans in UTF-16 without editing the source', () => {
+  const inner = group('A😀\r', 'B\r'), outer = group(inner + 'C\r', 'D\r'), dataStream = outer + '\n'
+  const st = dataStream.indexOf('😀'), ed = dataStream.indexOf('B') + 1
+  const input = { dataStream, columnGroups: [range('inner', dataStream, inner), { ...range('outer', dataStream, outer),
+    gap: { v: -2 }, columns: [{ columnId: 'existing', widthRatio: 0, vendor: true }] }],
+    paragraphs: [{ startIndex: dataStream.indexOf('\r'), paragraphId: 'first' }], sectionBreaks: [{ startIndex: dataStream.length - 1 }],
+    customRanges: [{ startIndex: st, endIndex: ed - 1, rangeId: 'comment' }], textRuns: [{ st, ed }],
+    renderedPageBreaks: [ed], officeStudio: { flowBreaks: [{ startIndex: ed }] } }
+  const original = structuredClone(input)
+  const { body, removedGroupIds, repairedGroupIds, removedOffsets } = normalize(input)
+  assert.deepEqual(input, original)
+  assert.deepEqual(removedGroupIds, ['inner'])
+  assert.deepEqual(repairedGroupIds, ['outer'])
+  assert.equal(body.dataStream, group('A😀\rB\rC\r', 'D\r') + '\n')
+  assert.deepEqual(body.columnGroups, [{ ...range('outer', body.dataStream, body.dataStream.slice(0, -1)), gap: { v: 12 },
+    columns: [{ columnId: 'existing', widthRatio: 1, vendor: true }, { columnId: 'outer-column-2', widthRatio: 1 }] }])
+  const from = body.dataStream.indexOf('😀'), to = body.dataStream.indexOf('B') + 1
+  assert.deepEqual(body.textRuns, [{ st: from, ed: to }])
+  assert.deepEqual(body.customRanges, [{ startIndex: from, endIndex: to - 1, rangeId: 'comment' }])
+  assert.equal(body.paragraphs[0].startIndex, body.dataStream.indexOf('\r'))
+  assert.equal(body.sectionBreaks[0].startIndex, body.dataStream.length - 1)
+  assert.equal(body.officeStudio.flowBreaks[0].startIndex, to)
+  assert.deepEqual(body.renderedPageBreaks, [to])
+  assert.equal(rebaseDocumentColumnOffset(ed, removedOffsets), to)
+  assert.deepEqual(normalize(body).body, body)
+})
+
+test('invalid counts and unmatched columns preserve text, empty groups recover a paragraph, ambiguous boundaries fail', () => {
+  for (const text of [group('Z\r'), group('Z\r', '', '', '', '', ''), token.groupStart + token.columnStart + 'Z\r' + token.groupEnd]) {
+    const result = normalize({ dataStream: text + '\n', columnGroups: [range('z', text, text)] })
+    assert.equal(result.body.dataStream, 'Z\r\n')
+    assert.deepEqual(result.body.columnGroups, [])
+  }
+  const dataStream = group(), record = range('blank', dataStream, dataStream)
+  const { body } = normalize({ dataStream, columnGroups: [record] })
+  assert.equal(body.dataStream, '\r\n')
+  assert.equal(body.paragraphs[0].startIndex, 0)
+  assert.equal(body.sectionBreaks[0].startIndex, 1)
+  assert.throws(() => normalize({ dataStream, columnGroups: [record, { ...record }] }), RangeError)
+  assert.throws(() => normalize({ dataStream: token.groupStart + dataStream + token.groupEnd,
+    columnGroups: [{ ...record, endIndex: 2 }, { ...record, startIndex: 1, endIndex: 3 }] }), RangeError)
+})
+
+test('tree normalization keeps the selected paragraph and rolls back on permission denial', () => {
+  const model = createBlankDocument(), p = createParagraph('A')
+  model.blocks = [p]
+  const point = { blockId: p.id, offset: 1 }, selection = { anchor: point, focus: point }
+  executeDocumentCommand(model, selection, { id: 'doc.command.wrap-column-group', columnGroupId: 'outer', blockIds: [p.id], columnCount: 2 })
+  const wrapper = model.blocks[0], inner = structuredClone(wrapper)
+  inner.id = 'nested'
+  inner.columns.columns = [{ ...inner.columns.columns[0], id: 'nested-1', blocks: [p] }]
+  wrapper.columns.columns[0].blocks = [inner]
+  wrapper.columns.columns[0].widthRatio = -1
+  wrapper.columns.gap = -2
+  const damaged = structuredClone(model), command = { id: 'doc.command.normalize-column-groups' }
+  assert.throws(() => executeDocumentCommand(model, selection, command, { documentId: model.id, userId: 'viewer', readOnly: true }))
+  assert.deepEqual(model, damaged)
+  const next = executeDocumentCommand(model, selection, command)
+  assert.deepEqual(next.focus, point)
+  assert.equal(model.blocks[0].columns.gap, 12)
+  assert.equal(model.blocks[0].columns.columns[0].widthRatio, 1)
+  assert.equal(model.blocks[0].columns.columns[0].blocks[0].id, p.id)
+  const repaired = structuredClone(model)
+  executeDocumentCommand(model, next, command)
+  assert.deepEqual(model, repaired)
+})

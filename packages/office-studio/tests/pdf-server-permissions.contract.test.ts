@@ -97,3 +97,16 @@ test('stack projection checks surviving identities on delete and undo, even when
   assert.throws(() => assertOfficePdfPolicyChange(comment, userId,
     withPage({ annotations: [memo, other], elementStack: 'ACA' }), withPage({ annotations: [other] })), denied)
 })
+
+
+test('PDF image stamp creation needs annotation rights plus media rights for a new asset', () => {
+  const stamp = { id: 'seal', rotation: 0 as const, ...normalizeAnnotation({ kind: 'stamp', stampName: 'OfficeViewerCustomImage',
+    stampImageAssetId: 'picture', bounds: [.1, .15, .25, .3] }) }
+  const next: PdfSnapshot = { ...withPage({ annotations: [stamp] }), imageAssets: [{ id: 'picture', format: 'png', blob: new Blob(['fixture']) }] }
+  const scoped = { ...pageGrant, grantId: 'page-comment', actions: ['comment'] } as OfficeServerGrant
+  assert.throws(() => assertOfficePdfPolicyChange(policy([scoped]), userId, original, next), denied)
+  assert.throws(() => assertOfficePdfPolicyChange(policy([], true), userId, original, next), denied)
+  assert.doesNotThrow(() => assertOfficePdfPolicyChange(policy([scoped], true), userId, original, next))
+  assert.doesNotThrow(() => assertOfficePdfPolicyChange(policy([scoped]), userId, next,
+    { ...next, pages: [{ ...page, annotations: [{ ...stamp, content: 'reviewed' }] }, next.pages[1]!] }))
+})

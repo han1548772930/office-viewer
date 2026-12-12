@@ -1,3 +1,5 @@
+import { applySheetImageAnchorUpdates, type SheetImagePlacementUpdate } from '../features/sheet-images/sheet-image-anchor-selection.ts'
+import { SHEET_IMAGE_PREVIEW_OPACITY, requestSheetImageOpacityPreview, type SheetImageOpacityPreview } from '../features/sheet-images/sheet-image-opacity-preview.ts'
 import { readChartSheet } from '../features/charts/chart-sheet-model.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
@@ -18,12 +20,49 @@ import { formatProtectionRange } from '../features/sheet-protection/range-protec
 import { sheetImagePlanAffectedRanges } from '../features/sheet-images/sheet-image-transaction.ts'
 import { sheetClipboardObjectAxes, sheetClipboardObjectRange } from '../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { sheetImageClipboardBounds } from '../features/sheet-images/sheet-image-clipboard.ts'
-import { clearSheetImageCroppers, requestSheetImageCropper } from './sheet-image-croppers.ts'
+import { flipSheetFloatingImage, resetSheetFloatingImageSize } from '../features/sheet-images/sheet-image-popup.ts'
+import { sheetImageCropTargetMatches } from '../features/sheet-images/sheet-image-crop-target.ts'
+import { clearSheetImageCroppers, requestSheetImageCropper, sheetImageCropperSession } from './sheet-image-croppers.ts'
 import { SHEET_IMAGE_CROP_OPERATIONS } from '../features/sheet-images/sheet-image-crop-session.ts'
 import { SHEET_IMAGE_ALIGN_OPERATIONS, sheetImageAlignTypeForOperation } from '../features/sheet-images/sheet-image-selection.ts'
 import { clearSheetImageSelections, getSheetImageSelection } from './sheet-image-selection.ts'
 import { runSheetDrawingCommand } from './sheet-drawing-commands.ts'
 
+export const FLIP_SHEET_DRAWINGS = 'sheet.command.toggle-flip-drawings'
+export const RESET_SHEET_IMAGE_SIZE = 'sheet.operation.image-reset-size'
+export interface SheetImageDrawingTarget { unitId: string; subUnitId: string; drawingId: string }
+export interface FlipSheetDrawingInput {
+  unitId: string
+  drawings: readonly SheetImageDrawingTarget[]
+  flipH?: boolean
+  flipV?: boolean
+}
+export const SET_SHEET_DRAWING_PLACEMENT = 'sheet.command.set-drawing-placement'
+export interface SheetDrawingPlacementInput {
+  unitId: string
+  subUnitId: string
+  drawings: readonly SheetImagePlacementUpdate[]
+  expectedRevision?: number
+  expectedHistoryGeneration?: number
+}
+function transformImages(api: OfficeStudio, drawings: readonly SheetImageDrawingTarget[], flip?: FlipSheetDrawingInput) {
+  if (!Array.isArray(drawings) || !drawings.length) return false
+  if (flip && (!flip.unitId || [flip.flipH, flip.flipV].some(value => value !== undefined && typeof value !== 'boolean')
+    || !flip.flipH && !flip.flipV)) return false
+  const first = drawings[0]
+  if (!first?.unitId || !first.subUnitId || (flip && first.unitId !== flip.unitId)
+    || drawings.some(item => item?.unitId !== first.unitId || item.subUnitId !== first.subUnitId)) return false
+  const state = imageTarget(api, { unitId: first.unitId, subUnitId: first.subUnitId, drawings })
+  const { target } = state, axes = sheetClipboardObjectAxes(target.workbook, target.sheet)
+  const available = new Map(target.sheet.images?.map(image => [image.id, image]))
+  const images = state.input.drawings!.map(({ drawingId }) => {
+    const image = available.get(drawingId)
+    if (!image) throw new TypeError('图片 ID 重复或不存在。')
+    available.delete(drawingId)
+    return flip ? flipSheetFloatingImage(image, !!flip.flipH, !!flip.flipV) : resetSheetFloatingImageSize(image, axes)
+  })
+  return commitImage(api, state, SHEET_IMAGE_COMMANDS.updateBatch, { unitId: target.unitId, subUnitId: target.sheetId, images })
+}
 const asynchronousIds = [SHEET_IMAGE_COMMANDS.insertFloat, SHEET_IMAGE_COMMANDS.insertCell, SHEET_IMAGE_COMMANDS.addBackground] as const
 function imageTarget(api: OfficeStudio, params: unknown, readOnly = false) {
   const input = sheetImageCommandInput(params)
@@ -80,6 +119,26 @@ function commitImage(api: OfficeStudio, state: ReturnType<typeof imageTarget>, i
 /** The picker, UI, Facade and file API share the same captured target and final content transaction. */
 export function registerSheetImageCommands(api: OfficeStudio): Disposable {
   const registrations: Disposable[] = []
+  registrations.push(api.registerCommand<SheetImageOpacityPreview, boolean>(SHEET_IMAGE_PREVIEW_OPACITY, input => {
+    if (!input || api.editor.state.activeKind !== 'workbook' || api.activeWorkbookId !== input.unitId
+      || api.getWorkbookModel(input.unitId)?.activeSheetId !== input.subUnitId || !Number.isFinite(input.opacity)) return false
+    const { target } = imageTarget(api, input, true)
+    const image = target.sheet.images?.find(item => item.id === input.drawingId)
+    if (!image || image.visible === false || image.selectable === false) return false
+    api.assertContentReadAllowed(target.unitId)
+    api.assertCanViewRange(target.unitId, target.sheetId, sheetClipboardObjectRange(target.workbook, target.sheet.id,
+      sheetImageClipboardBounds(target.workbook, target.sheet, image)))
+    return requestSheetImageOpacityPreview(api, input)
+  }))
+  registrations.push(api.registerCommand<FlipSheetDrawingInput, boolean>(FLIP_SHEET_DRAWINGS, params =>
+    !!params && transformImages(api, params.drawings, params)))
+  registrations.push(api.registerCommand<readonly SheetImageDrawingTarget[], boolean>(RESET_SHEET_IMAGE_SIZE, drawings => transformImages(api, drawings)))
+  registrations.push(api.registerCommand<SheetDrawingPlacementInput, boolean>(SET_SHEET_DRAWING_PLACEMENT, params => {
+    if (!params?.unitId || !params.subUnitId || !Array.isArray(params.drawings) || !params.drawings.length) return false
+    const state = imageTarget(api, params), { target } = state
+    const images = applySheetImageAnchorUpdates(target.sheet.images ?? [], params.drawings, sheetClipboardObjectAxes(target.workbook, target.sheet))
+    return commitImage(api, state, SHEET_IMAGE_COMMANDS.updateBatch, { unitId: target.unitId, subUnitId: target.sheetId, images })
+  }))
   const tasks = new Map<AbortController, string>()
   async function withTask<T>(unitId: string, signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController(), cancel = () => controller.abort()
@@ -185,7 +244,29 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
     })
   }))
   for (const id of Object.values(SHEET_IMAGE_CROP_OPERATIONS)) registrations.push(api.registerCommand<SheetImageCommandInput | undefined, boolean>(id, params => {
-    const state = imageTarget(api, params), result = requestSheetImageCropper(api, state.target.unitId, id,
+    let state = imageTarget(api, params)
+    const { unitId, sheetId } = state.target
+    const { host, session } = sheetImageCropperSession(api, unitId)
+    if (session && id !== SHEET_IMAGE_CROP_OPERATIONS.close) {
+      const { imageId } = session, { revision, historyGeneration, input } = state, user = api.currentUserId
+      const selected = () => {
+        const ids = getSheetImageSelection(api, unitId, sheetId)
+        return ids.length === 1 && ids[0] === imageId
+      }
+      if (sheetId !== session.sheetId || !selected() || (id === SHEET_IMAGE_CROP_OPERATIONS.auto && !input.cropType)
+        || !sheetImageCropTargetMatches({ unitId, sheetId, imageId, revision, generation: historyGeneration }, input)) return false
+      const close = { ...input, unitId, sheetId, imageId, cropType: undefined, isAuto: true, isCancel: false,
+        expectedRevision: revision, expectedHistoryGeneration: historyGeneration }
+      const closed = api.executeCommandSync<typeof close, boolean>(SHEET_IMAGE_CROP_OPERATIONS.close, close)
+      if (!closed || api.isDisposed || input.signal?.aborted || api.currentUserId !== user || !selected()) return false
+      const current = sheetImageCropperSession(api, unitId), after = api.getWorkbookRevision(unitId)
+      if (host !== current.host || current.session || after !== revision && after !== revision + 1
+        || after === revision && state.target.workbook !== api.getWorkbookModel(unitId)
+        || api.getCommandDisabledReasons(id, unitId).length) return false
+      state = imageTarget(api, { ...input, unitId, sheetId, imageId, isAuto: undefined,
+        expectedRevision: after, expectedHistoryGeneration: historyGeneration })
+    }
+    const result = requestSheetImageCropper(api, state.target.unitId, id,
       { ...state.input, unitId: state.target.unitId, sheetId: state.target.sheetId })
     if (!result.handled) return false
     state.assertCurrent()

@@ -32,3 +32,22 @@ test('the name box filters, cancels, distinguishes scopes and reveals the select
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeFocused()
   expect((await page.evaluate(() => window.selectionInputFixture.history())).undo).toBe(0)
 })
+
+
+test('an empty name box creates a name and opens the editor without changing selection', async ({ page }) => {
+  await page.goto('/@fs/' + fixture.replaceAll('\\', '/') + '?formulaReference')
+  const input = page.getByRole('textbox', { name: '名称框', exact: true })
+  await input.fill('Income')
+  await input.press('Enter')
+  await expect(input).toHaveValue('Income')
+  await page.getByRole('button', { name: '定义名称', exact: true }).click()
+  await page.getByRole('button', { name: '管理名称', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: '管理名称' })
+  await panel.getByRole('button', { name: '编辑 Income' }).click()
+  await expect(panel.getByRole('textbox', { name: '引用位置或公式' })).toHaveValue('First!$A$1')
+  await panel.getByRole('textbox', { name: '名称', exact: true }).fill('NetIncome')
+  await panel.getByRole('button', { name: '确定' }).click()
+  await expect(input).toHaveValue('NetIncome')
+  expect(await page.evaluate(() => window.selectionInputFixture.selection().key)).toBe('A1')
+  expect((await page.evaluate(() => window.selectionInputFixture.history())).undo).toBe(2)
+})

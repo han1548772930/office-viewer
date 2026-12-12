@@ -32,7 +32,7 @@ import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf
 import type { PdfPageNumberChange, PdfPageNumberTarget } from '../../features/pdf/pdf-page-numbering.ts'
 import type { PdfChartData } from '../../features/pdf/pdf-chart.ts'
 import type { PdfAnnotationKind, PdfAnnotationBounds } from '../../features/pdf/pdf-annotation-model.ts'
-import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP } from '../../features/pdf/pdf-stamps.ts'
+import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP } from '../../features/pdf/pdf-stamps.ts'
 import { provideWorkbenchRegionalSettings } from '../../i18n/office-i18n.ts'
 import WorkbenchRibbon from '../../platform/ribbon/WorkbenchRibbon.vue'
 import WorkbenchUIPart from '../../platform/ribbon/WorkbenchUIPart.vue'
@@ -263,7 +263,7 @@ const annotation = usePdfAnnotations({
   visible: () => canView.value && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
   rectangles: () => textRectangles.value, clearSelection: text.clear, activateSelect: () => { readingTool.value = 'select'; focus() }, focus, captureFocus: captureWorkbenchFocus, report,
 })
-const { show: showAnnotations, panelOpen: annotationPanelOpen, annotations, selected: selectedAnnotation, dialog: annotationDialog,
+const { show: showAnnotations, panelOpen: annotationPanelOpen, annotations, selected: selectedAnnotation, dialog: annotationDialog, imageStamp, imageStampBusy,
   style: annotationStyle, error: annotationError, submitLocked: annotationSubmitLocked, lastStamp } = annotation
 const form = usePdfFormFill({
   pdf: () => props.pdf, studio: () => props.studio, revision, pageId: currentId, enabled: canFillForms, active: fillMode,
@@ -410,7 +410,7 @@ const signature = usePdfSignature({
 })
 const { request: signatureDialog, enabled: signatureEnabled, busy: signatureBusy, error: signatureError } = signature
 const otherModalOpen = computed(() => !!(versionsOpen.value || signatureReportOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
-  || pageFileDialog.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || pageNumberDialog.value || designOpen.value
+  || pageFileDialog.value || imageStamp.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || pageNumberDialog.value || designOpen.value
   || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value || chartRequest.value))
 const modalOpen = computed(() => organizerOpen.value || otherModalOpen.value)
 const inlineText = usePdfInlineText({ pdf: () => props.pdf, studio: () => props.studio, pageId: () => currentId.value, revision: () => revision.value,
@@ -1912,7 +1912,7 @@ function runAnnotationTool(kind: PdfAnnotationKind, command: PdfWorkbenchAction,
   const page = currentId.value
   const permitted = () => !!page && page === currentId.value && (!params.pageId || params.pageId === page)
     && !modalOpen.value && canEditAnnotations.value && !actionLocked(command) && (!isPdfMarker(kind) || canCopy.value)
-  if (!permitted() || (kind === 'stamp' && params.stampName !== undefined && params.stampName !== PDF_CUSTOM_TEXT_STAMP
+  if (!permitted() || (kind === 'stamp' && params.stampName !== undefined && params.stampName !== PDF_CUSTOM_TEXT_STAMP && params.stampName !== PDF_CUSTOM_IMAGE_STAMP
     && !PDF_BUILTIN_STAMPS.some(stamp => stamp.name === params.stampName))) return false
   if (kind === 'stamp' && !visiblePageCenter()) return false
   if (!prepareCurrentInput() || !permitted()) return false
@@ -3015,6 +3015,10 @@ function stampItem(disabled: boolean): RibbonItem {
     })), {
       id: `${actions.annotationStamp}.${PDF_CUSTOM_TEXT_STAMP}`, title: '自定义文字图章', type: 'button' as const, commandId: actions.annotationStamp,
       params: { unitId: unitId.value, stampName: PDF_CUSTOM_TEXT_STAMP },
+    }, {
+      id: `${actions.annotationStamp}.${PDF_CUSTOM_IMAGE_STAMP}`, title: '自定义图片图章', type: 'button' as const, commandId: actions.annotationStamp,
+      disabled: !!props.studio.getCommandDisabledReasons(PDF_COMMANDS.addImageStamp, unitId.value).length,
+      params: { unitId: unitId.value, stampName: PDF_CUSTOM_IMAGE_STAMP },
     }],
   }
 }
@@ -3627,6 +3631,8 @@ defineExpose({ save, saveCopy, focus })
       <PdfLinkDialog :page-labels="sourceInformation?.pageLabels" :request="linkDialog" :locked="linkLocked || actionLocked(linkDialog?.link ? actions.editLink : actions.insertLink)" :pages="pages" :page-id="currentId" :error="linkError"
         @submit="submitLink" @cancel="cancelLink()" @closed="restoreLinkFocus" />
       <PdfAnnotationDialog :request="annotationDialog" :locked="annotationSubmitLocked" :error="annotationError" @submit="annotation.submit" @cancel="annotation.close()" @closed="annotation.closed" />
+      <PdfImageDialog :open="!!imageStamp" stamp :replace="false" :busy="imageStampBusy" :error="annotationError"
+        @submit="annotation.submitImageStamp" @cancel="annotation.close()" @closed="annotation.closed" />
       <PdfImageDialog :open="!!imageRequest" :replace="!!imageRequest?.target" :busy="imageBusy" :error="imageError"
         @submit="content.confirmImage" @cancel="content.cancelImage" @closed="content.imageDialogClosed" />
       <PdfPrintDialog :request="printDialog" :busy="printing" :error="printError" :queue="queue"

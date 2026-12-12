@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { Alert, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Checkbox, Select } from 'antdv-next'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from '../../features/pdf/pdf-content-object-model.ts'
 import { annotationHex, annotationRgb, PDF_ANNOTATION_LABELS, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../../features/pdf/pdf-stamps.ts'
+import { PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../../features/pdf/pdf-stamps.ts'
 import type { PdfAnnotationDialogRequest } from './use-pdf-annotations.ts'
 
 const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string; locked?: boolean }>()
@@ -20,6 +20,7 @@ watch(() => draft.value.content, (content, previous) => {
   mentions.value = retainPdfMentions(previous, content, mentions.value) ?? []
 }, { flush: 'sync' })
 const validation = ref('')
+const imageStamp = computed(() => props.request?.annotation?.stampName === PDF_CUSTOM_IMAGE_STAMP)
 const customStamp = computed(() => (props.request?.annotation ?? props.request?.input)?.stampName === PDF_CUSTOM_TEXT_STAMP)
 const title = computed(() => {
   const request = props.request
@@ -97,8 +98,8 @@ function confirm(): void {
     :closable="{ afterClose: () => emit('closed'), disabled: composing }" :keyboard="!composing" :mask="{ closable: false }"
     ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: composing || locked }" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')">
     <Form v-if="request" :model="draft" layout="vertical" style="max-height: 65dvh; overflow-y: auto" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
-      <FormItem label="颜色"><ColorPicker v-model:value="draft.color" aria-label="批注颜色" value-format="hex" disabled-alpha show-text /></FormItem>
-      <FormItem label="不透明度"><InputNumber v-model:value="draft.opacity" aria-label="批注不透明度" :min="0" :max="100" :precision="0" suffix="%" /></FormItem>
+      <FormItem v-if="!imageStamp" label="颜色"><ColorPicker v-model:value="draft.color" aria-label="批注颜色" value-format="hex" disabled-alpha show-text /></FormItem>
+      <FormItem v-if="!imageStamp || request.annotation?.stampImageAssetId" label="不透明度"><InputNumber v-model:value="draft.opacity" aria-label="批注不透明度" :min="0" :max="100" :precision="0" suffix="%" /></FormItem>
       <FormItem v-if="supportsStroke"><Checkbox v-model:checked="stroke.enabled">{{ independent ? '自定义描边' : '自定义笔触' }}</Checkbox></FormItem>
       <template v-if="supportsStroke && stroke.enabled">
         <template v-if="independent">
@@ -113,7 +114,7 @@ function confirm(): void {
         <FormItem label="连接"><Select v-model:value="stroke.join" aria-label="连接" :options="[{ value: 'miter', label: '尖角' }, { value: 'round', label: '圆角' }, { value: 'bevel', label: '斜角' }]" /></FormItem>
         <FormItem v-if="stroke.join === 'miter'" label="尖角限制"><InputNumber v-model:value="stroke.miter" aria-label="尖角限制" :min="1" :max="1000000" /></FormItem>
       </template>
-      <FormItem v-if="lineWidthEnabled && !customStamp" label="线宽"><InputNumber v-model:value="draft.lineWidth" aria-label="批注线宽" :min="0" :max="72" :step="0.5" suffix="pt" /></FormItem>
+      <FormItem v-if="lineWidthEnabled && !customStamp && !imageStamp" label="线宽"><InputNumber v-model:value="draft.lineWidth" aria-label="批注线宽" :min="0" :max="72" :step="0.5" suffix="pt" /></FormItem>
       <FormItem v-if="customStamp" label="图章文字"><Input v-model:value="draft.content" aria-label="图章文字" /></FormItem>
       <FormItem v-else-if="editableContent" label="内容"><Input.TextArea v-model:value="draft.content" aria-label="批注内容" :rows="5" :maxlength="Math.max(16000, request.annotation?.content.length ?? 0)" /></FormItem>
       <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />

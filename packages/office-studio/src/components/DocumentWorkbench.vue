@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { documentUsesModernFlavor } from '../features/document/model/document-paragraph-pagination'
 import DocumentListMarkerMenu from './document/DocumentListMarkerMenu.vue'
 import { documentListMarkerCommand, type DocumentListMarkerMode, type DocumentListRangeRequest } from '../features/document/commands/document-list-marker' 
 import DocumentReviewPanel from './document/DocumentReviewPanel.vue'
@@ -1158,6 +1159,8 @@ const baseContextMenuActions = computed(() => {
   const afterBlockId = selection.value.tableSelection?.tableId ?? structured?.id ?? paragraphId
   const menuContext: DocumentStructuredParagraphMenuContext = { paragraphId, afterBlockId,
     disabled: !inputStateActive.value || documentInputComposing.value || !canEditContextSelection.value,
+    modern: documentUsesModernFlavor(editingModel.value), columnTargetRoot: editingModel.value.blocks.some(block => block.id === paragraphId), collapsed: selectionCollapsed(selection.value),
+    columnBelowRoot: editingModel.value.blocks.some(block => block.id === afterBlockId && block.type !== 'columns'),
     inColumns: !!columnGroup, belowInColumns: !!documentBlockAncestry(editingModel.value, afterBlockId)?.slice(0, -1).some(block => block.type === 'columns'),
     activeBlockId: structured?.id, activeType: structured && ['quote', 'callout', 'code', 'columns'].includes(structured.type) ? structured.type as DocumentStructuredParagraphMenuContext['activeType'] : undefined,
     codeAllowed: structured?.children ? structured.children.every(isDocumentTextBlock) : !!paragraph && isDocumentTextBlock(paragraph),
@@ -2115,7 +2118,8 @@ function structuredCanvasTargetCurrent(target: DocumentStructuredCanvasTarget): 
     disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
 }
 function onStructuredCanvasCommand(request: DocumentStructuredCanvasCommandRequest) {
-  if (structuredCanvasTargetCurrent(request)) execute(request.command)
+  const accepted = structuredCanvasTargetCurrent(request) && execute(request.command, !request.keepOpen)
+  request.onResult?.(!!accepted)
 }
 function onStructuredCanvasOperation(request: DocumentStructuredCanvasOperationRequest) {
   if (!structuredCanvasTargetCurrent(request)) return
@@ -2181,10 +2185,11 @@ function applyStructurePanel(value: DocumentStructurePanelValue) {
   const dialog = structureDialog.value
   if (!dialog || value.kind !== dialog.kind) return
   if (value.kind === 'callout') executeStructurePanelCommand(dialog.block
-    ? { id: 'doc.command.update-callout', blockId: dialog.block.id, patch: value.config, ...(value.textColor === undefined ? {} : { textColor: value.textColor }) }
+    ? value.textColor === undefined ? { id: 'docs-callout.command.update', blockId: dialog.block.id, config: value.config }
+      : { id: 'doc.command.update-callout', blockId: dialog.block.id, patch: value.config, textColor: value.textColor }
     : { id: 'doc.command.wrap-structured-block', blockType: 'callout', callout: value.config, ...(value.textColor === undefined ? {} : { textColor: value.textColor }) })
   else if (value.kind === 'quote') executeStructurePanelCommand(dialog.block
-    ? { id: 'doc.command.update-quote-style', blockId: dialog.block.id, patch: value.style }
+    ? { id: 'docs-quote.command.update-style', blockId: dialog.block.id, ...value.style }
     : { id: 'doc.command.wrap-structured-block', blockType: 'quote', quote: value.style })
   else {
     const { columnCount, gap, horizontalPadding, minHeight, layout: columnLayout, responsive, widthRatios, minWidths } = value
@@ -5177,6 +5182,11 @@ function onRibbonExecute(id: string, params?: unknown) {
   if (id === DOCUMENT_LATEX_POPUP_OPERATIONS.open || id === DOCUMENT_LATEX_POPUP_OPERATIONS.localOpen) { requestLatexPopup(params); return }
   if (id === DOCUMENT_LATEX_POPUP_OPERATIONS.close || id === DOCUMENT_LATEX_POPUP_OPERATIONS.localClose) { closeLatexPanel(false); return }
   if (id === DOCUMENT_LATEX_TEMPLATE_OPERATION || id === DOCUMENT_LATEX_TEMPLATE_LOCAL_OPERATION) { requestLatexTemplate(params); return }
+  if (id === 'doc.command.menu-insert-column-group' || id.startsWith('docs-quote.command.') || id.startsWith('docs-callout.command.')) {
+    const structure = documentStructureCommandFromMenu(id, params)
+    if (structure) execute(structure)
+    return
+  }
   if ((id === 'doc.command.unwrap-structured-block' || id === 'doc.command.exit-structured-block' || id === 'doc.command.remove-structured-block')
     && params && typeof params === 'object' && 'blockId' in params && typeof params.blockId === 'string') { execute({ id, blockId: params.blockId }); return }
   if (id === 'ui.operation.activate-format-painter' || id === 'ui.operation.continuous-format-painter') { activatePainter(id === 'ui.operation.continuous-format-painter'); return }

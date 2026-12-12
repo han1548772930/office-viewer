@@ -1,3 +1,7 @@
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph } from '../src/features/document/model/document-model.ts'
+import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
+import { documentPrintSelectionPlan, projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import { OfficePdfWriterClient } from '../src/features/import-export/pdf/pdf-writer-client.ts'
@@ -139,6 +143,16 @@ test('Docs PDF selection snapshots distinguish text, drawing, and page-dependent
   const settings = { scope: 'selection', currentPage: 2 }
   const selection = { anchor: { blockId: 'p', offset: 1 }, focus: { blockId: 'p', offset: 3 } }
   const host = { kind: 'story', sectionId: 's', story: 'header' }
+  const member = (blockId, offset) => ({ anchor: { blockId, offset: 0 }, focus: { blockId, offset } })
+  const ranges = [member('p', 3), member('p3', 0)]
+  const list = { documentSettings: settings, listSelectionRanges: ranges, selectionHost: host }
+  const copy = normalizeOfficePdfOptions(list, 'document')
+  assert.deepEqual(copy.listSelectionRanges, ranges)
+  assert.notEqual(copy.listSelectionRanges[0].anchor, ranges[0].anchor)
+  for (const bad of [{ ...list, listSelectionRanges: [] }, { ...list, listSelectionRanges: [selection] },
+    { ...list, documentSelection: selection }, { ...list, drawingSelection: [{ kind: 'image', id: 'x' }] }]) {
+    assert.throws(() => normalizeOfficePdfOptions(bad, 'document'), error => error.code === 'EXPORT_INVALID_INPUT')
+  }
   const text = { documentSettings: settings, documentSelection: selection, selectionHost: host }
   const normalized = normalizeOfficePdfOptions(text, 'document')
   assert.deepEqual(normalized.documentSelection, selection)
@@ -152,4 +166,18 @@ test('Docs PDF selection snapshots distinguish text, drawing, and page-dependent
     assert.throws(() => normalizeOfficePdfOptions(value, 'document'), error => error.code === 'EXPORT_INVALID_INPUT')
   }
   assert.throws(() => normalizeOfficePdfOptions(text, 'workbook'), error => error.code === 'EXPORT_INVALID_INPUT')
+})
+
+
+test('Docs PDF selection projects the requested paragraphs without the intervening text', () => {
+  const model = { ...createBlankDocument(), blocks: ['one', 'confidential', 'end'].map((text, i) => ({ ...createParagraph(text), id: `p${i+1}` })) }
+  const ranges = ['p1', 'p3'].map(blockId => ({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: 3 } }))
+  const pdf = normalizeOfficePdfOptions({ documentSettings: { scope: 'selection', currentPage: 1 }, listSelectionRanges: ranges }, 'document')
+  ranges[0].anchor.blockId = 'p2'
+  const plan = () => documentPrintSelectionPlan(model, pdf.documentSelection, pdf.selectionHost, pdf.documentSettings.currentPage,
+    pdf.drawingSelection, pdf.listSelectionRanges)
+  const output = projectDocumentPrintSelection(layoutDocument(model, { measure: text => text.length * 8 }), plan())
+  assert.deepEqual(output.pageContent.flatMap(page => page.lines.map(line => line.target.blockId)), ['p1', 'p3'])
+  model.blocks[2].runs = createParagraph('changed').runs
+  assert.throws(plan)
 })

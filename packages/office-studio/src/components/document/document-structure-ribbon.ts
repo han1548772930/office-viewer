@@ -18,6 +18,12 @@ export interface DocumentStructureRibbonContext {
   fontFamily?: string
 }
 
+function containerAction(type: DocumentStructureRibbonContext['type'], remove: boolean) {
+  if (type === 'callout') return remove ? 'docs-callout.command.delete' : 'docs-callout.command.unwrap'
+  if (type === 'quote') return remove ? 'docs-quote.command.remove' : 'docs-quote.command.unwrap'
+  return remove ? 'doc.command.remove-structured-block' : 'doc.command.unwrap-structured-block'
+}
+
 export function documentStructureContextItems(context: DocumentStructureRibbonContext): RibbonItem[] {
   const title = { quote: '引用块', callout: '标注块', code: '代码块', columns: '多栏组' }[context.type]
   const item = { type: 'button' as const, disabled: context.disabled }
@@ -34,16 +40,18 @@ export function documentStructureContextItems(context: DocumentStructureRibbonCo
     { ...item, id: 'doc-context-code-more', title: '缩进与换行设置', commandId: 'doc.operation.edit-code-settings', params: { blockId: context.blockId } }] : []),
     ...(context.columns && context.columnId ? [
       { ...item, id: 'doc-context-column-add', title: '在当前栏右侧添加', disabled: context.disabled || context.columns.columns.length >= DOCUMENT_COLUMN_GROUP_MAX_COLUMNS,
-        commandId: 'doc.command.add-column', params: { blockId: context.blockId, columnId: context.columnId, position: 'after' } },
+        commandId: 'doc.command.add-column', params: { columnGroupId: context.blockId, targetColumnId: context.columnId, position: 'right' } },
       { ...item, id: 'doc-context-column-delete', title: '删除当前栏和内容', disabled: context.disabled || context.columns.columns.length <= DOCUMENT_COLUMN_GROUP_MIN_COLUMNS,
-        commandId: 'doc.command.remove-column', params: { blockId: context.blockId, columnId: context.columnId, keepContents: false } },
-      { ...item, id: 'doc-context-column-equal', title: '各栏等宽', commandId: 'doc.command.update-column-group',
-        params: { blockId: context.blockId, widthRatios: context.columns.columns.map(() => 1) } },
+        commandId: 'doc.command.delete-column', params: { columnGroupId: context.blockId, columnId: context.columnId } },
+      { ...item, id: 'doc-context-column-equal', title: '各栏等宽', commandId: 'doc.command.resize-column-group',
+        params: { columnGroupId: context.blockId, widthRatios: context.columns.columns.map(() => 1) } },
     ] : []),
     { ...item, id: 'doc-context-structured-properties', title: `${title}属性`, commandId: 'doc.operation.edit-structured-block', params: { blockId: context.blockId } },
-    { ...item, id: 'doc-context-structured-unwrap', title: '保留内容并移除容器', commandId: 'doc.command.unwrap-structured-block', params: { blockId: context.blockId } },
+    ...(context.type === 'callout' ? [{ ...item, id: 'doc-context-callout-reset', title: '重置标注颜色',
+      commandId: 'docs-callout.command.reset-colors', params: { blockId: context.blockId } }] : []),
+    { ...item, id: 'doc-context-structured-unwrap', title: '保留内容并移除容器', commandId: containerAction(context.type, false), params: { blockId: context.blockId } },
     { ...item, id: 'doc-context-structured-exit', title: '在块后继续输入', commandId: 'doc.command.exit-structured-block', params: { blockId: context.blockId } },
-    { ...item, id: 'doc-context-structured-remove', title: '删除块和内容', commandId: 'doc.command.remove-structured-block', params: { blockId: context.blockId } },
+    { ...item, id: 'doc-context-structured-remove', title: '删除块和内容', commandId: context.columns ? 'doc.command.delete-column-group' : containerAction(context.type, true), params: context.columns ? { columnGroupId: context.blockId } : { blockId: context.blockId } },
   ]
 }
 
@@ -53,6 +61,7 @@ export interface DocumentStructuredParagraphMenuContext {
   paragraphId: string; afterBlockId?: string; disabled: boolean; inColumns?: boolean; belowInColumns?: boolean
   activeBlockId?: string; activeType?: DocumentStructureRibbonContext['type']; codeAllowed?: boolean
   columns?: DocumentColumnGroup; columnId?: string; columnGroupId?: string
+  modern?: boolean; columnTargetRoot?: boolean; columnBelowRoot?: boolean; collapsed?: boolean
   chartInsertion?: DocumentChartMenuState
 }
 
@@ -76,19 +85,25 @@ export function documentStructuredMountedMenuItems(context: DocumentStructuredPa
   const order = quick ? ['code', 'quote', 'callout'] as const : ['callout', 'quote', 'code'] as const
   const structures: RibbonItem[] = order.map(blockType => {
     const convert = !below && context.activeBlockId && context.activeType !== 'columns'
+    const decorated = blockType === 'quote' || blockType === 'callout'
+    const unwrap = convert && decorated && context.activeType === blockType
     const hidden = mount === 'quick-edit' && (context.activeType === 'callout' && blockType !== 'callout'
       || (context.activeType === 'code' || context.activeType === 'quote') && blockType === 'callout')
     return { id: `doc-context-pop-${mount}-${blockType}`, type: 'button', title: { callout: '标注块', quote: '引用块', code: '代码块' }[blockType],
       disabled: context.disabled || !below && blockType === 'code' && context.codeAllowed === false, hidden,
       activated: !below && context.activeType === blockType,
-      commandId: below ? 'doc.command.insert-structured-block' : convert ? 'doc.command.convert-structured-block' : 'doc.command.wrap-structured-block',
+      commandId: unwrap ? containerAction(blockType, false) : below && decorated ? `docs-${blockType}.command.insert-below`
+        : below ? 'doc.command.insert-structured-block' : convert ? 'doc.command.convert-structured-block'
+          : decorated ? `docs-${blockType}.command.insert` : 'doc.command.wrap-structured-block',
       params: { blockType, ...(below ? after : convert ? { blockId: context.activeBlockId } : { blockIds: [context.paragraphId] }) } }
   })
-  const columnDisabled = context.disabled || (below ? context.belowInColumns ?? context.inColumns : context.inColumns)
+  const columnHidden = context.modern === false || !!context.inColumns || (below ? context.belowInColumns || context.columnBelowRoot === false : context.columnTargetRoot === false)
+  const columnDisabled = context.disabled || !!columnHidden
   const columns: RibbonItem = { id: `doc-context-pop-${mount}-columns`, type: 'menu', title: '分栏', disabled: columnDisabled,
+    hidden: !!columnHidden, order: quick ? 1 : 3,
     children: [2, 3, 4, 5].map(columnCount => ({ id: `doc-context-pop-${mount}-columns-${columnCount}`, type: 'button', title: `${columnCount} 栏`,
-      disabled: columnDisabled, commandId: below ? 'doc.command.insert-column-group' : 'doc.command.wrap-column-group',
-      params: { columnCount, ...(below ? after : { blockIds: [context.paragraphId] }) } })) }
+      disabled: columnDisabled, commandId: 'doc.command.menu-insert-column-group',
+      params: { columnCount, afterBlockId: below ? after.afterBlockId : context.paragraphId } })) }
   const imageMount = ['layout-below', 'content-insert', 'empty-paragraph', 'quick-insert', 'quick-insert-below'].includes(mount)
   const image: RibbonItem = { id: `doc-context-pop-${mount}-image`, type: 'button', title: '图片', icon: ImagePlus,
     order: quick ? 1 : 5, disabled: context.disabled, commandId: 'doc.command.insert-float-image',
@@ -107,11 +122,19 @@ export function documentStructuredMountedMenuItems(context: DocumentStructuredPa
     : mount === 'empty-paragraph' ? [columns, ...structures, line, image, ...(chartMount ? [chart] : [])]
       : [columns, ...structures, line, ...(chartMount ? [chart] : []), image] : [columns, ...structures, line]
   const groupId = context.columnGroupId ?? (context.activeType === 'columns' ? context.activeBlockId : undefined)
-  const operations = context.columns && context.columnId && groupId
+  const operations = context.collapsed !== false && context.columns && context.columnId && groupId
     ? documentStructureContextItems({ blockId: groupId, type: 'columns', disabled: context.disabled, columns: context.columns, columnId: context.columnId }) : []
   const columnActions = ['doc-context-column-add', 'doc-context-column-delete', 'doc-context-structured-remove', 'doc-context-column-equal']
+    .filter(id => !(id === 'doc-context-column-add' && (context.columns?.columns.length ?? 0) >= DOCUMENT_COLUMN_GROUP_MAX_COLUMNS
+      || id === 'doc-context-column-delete' && (context.columns?.columns.length ?? 0) <= DOCUMENT_COLUMN_GROUP_MIN_COLUMNS))
     .flatMap(id => { const item = operations.find(item => item.id === id); return item ? [{ ...item, ...(id === 'doc-context-structured-remove' ? { title: '删除多栏组和内容' } : {}) }] : [] })
-  return [...structures, ...columnActions]
+  const active = context.activeType
+  const decoratedActions = context.activeBlockId && (active === 'quote' || active === 'callout')
+    ? documentStructureContextItems({ blockId: context.activeBlockId, type: active, disabled: context.disabled })
+      .filter(item => item.id === 'doc-context-callout-reset' || item.id === 'doc-context-structured-remove')
+      .map(item => ({ ...item, id: `${item.id}-${active}`, title: item.id === 'doc-context-structured-remove'
+        ? active === 'quote' ? '删除引用块和内容' : '删除标注块和内容' : item.title })) : []
+  return [...structures, ...decoratedActions, ...columnActions]
 }
 
 export function documentStructuredParagraphMenuItems(context: { paragraphId: string; disabled: boolean; inColumns?: boolean }): RibbonItem[] {
@@ -136,6 +159,15 @@ export function documentStructuredParagraphMenuItems(context: { paragraphId: str
 export function documentStructureCommandFromMenu(id: string, value: unknown): DocumentStructureCommand | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const params = value as Record<string, unknown>, blockId = typeof params.blockId === 'string' && params.blockId.trim() ? params.blockId : undefined
+  if (id === 'docs-callout.command.insert-below' || id === 'docs-quote.command.insert-below') {
+    return typeof params.afterBlockId === 'string' && params.afterBlockId.trim() ? { id, afterBlockId: params.afterBlockId } : undefined
+  }
+  if (id === 'docs-callout.command.insert' || id === 'docs-quote.command.insert') {
+    return Array.isArray(params.blockIds) && params.blockIds.length && [...params.blockIds].every(key => typeof key === 'string' && key.trim())
+      ? { id, blockIds: [...params.blockIds] } : undefined
+  }
+  if (blockId && (id === 'docs-callout.command.reset-colors' || id === 'docs-callout.command.delete' || id === 'docs-callout.command.unwrap'
+    || id === 'docs-quote.command.remove' || id === 'docs-quote.command.unwrap')) return { id, blockId }
   if (id === 'doc.command.toggle-structured-block' && (params.blockType === 'quote' || params.blockType === 'callout' || params.blockType === 'code')) {
     return { id, blockType: params.blockType }
   }
@@ -152,6 +184,15 @@ export function documentStructureCommandFromMenu(id: string, value: unknown): Do
     }
     return typeof params.afterBlockId === 'string' && params.afterBlockId.trim() ? { id, blockType, afterBlockId: params.afterBlockId } : undefined
   }
+  if (id === 'doc.command.menu-insert-column-group') {
+    const afterBlockId = params.afterBlockId
+    if (afterBlockId !== undefined && (typeof afterBlockId !== 'string' || !afterBlockId.trim()) || params.offset !== undefined) return undefined
+    const value = params.value
+    if (value != null && typeof value !== 'string' && typeof value !== 'number') return undefined
+    const columnCount = value == null ? params.columnCount ?? 2 : Number.isFinite(Number(value)) ? Math.max(2, Math.min(5, Math.trunc(Number(value)))) : 2
+    if (typeof columnCount !== 'number' || !Number.isInteger(columnCount) || columnCount < 2 || columnCount > 5) return undefined
+    return { id, columnCount, ...(typeof afterBlockId === 'string' ? { afterBlockId } : {}) }
+  }
   if (id === 'doc.command.wrap-column-group' || id === 'doc.command.insert-column-group') {
     const count = params.columnCount
     if (typeof count !== 'number' || !Number.isInteger(count) || count < DOCUMENT_COLUMN_GROUP_MIN_COLUMNS || count > DOCUMENT_COLUMN_GROUP_MAX_COLUMNS) return undefined
@@ -160,6 +201,18 @@ export function documentStructureCommandFromMenu(id: string, value: unknown): Do
       return { id, columnCount: count, ...(Array.isArray(params.blockIds) ? { blockIds: [...params.blockIds] } : {}) }
     }
     return typeof params.afterBlockId === 'string' && params.afterBlockId.trim() ? { id, columnCount: count, afterBlockId: params.afterBlockId } : undefined
+  }
+  const columnGroupId = params.columnGroupId
+  if (typeof columnGroupId === 'string' && columnGroupId.trim()) {
+    if (id === 'doc.command.delete-column-group') return { id, columnGroupId }
+    if (id === 'doc.command.delete-column' && typeof params.columnId === 'string' && params.columnId.trim()) return { id, columnGroupId, columnId: params.columnId }
+    if (id === 'doc.command.resize-column-group' && Array.isArray(params.widthRatios)
+      && params.widthRatios.length >= DOCUMENT_COLUMN_GROUP_MIN_COLUMNS && params.widthRatios.length <= DOCUMENT_COLUMN_GROUP_MAX_COLUMNS
+      && [...params.widthRatios].every(ratio => Number.isFinite(ratio) && ratio > 0 && ratio <= 1e12)) return { id, columnGroupId, widthRatios: [...params.widthRatios] }
+    if (id === 'doc.command.add-column' && typeof params.targetColumnId === 'string' && params.targetColumnId.trim()
+      && (params.position === 'left' || params.position === 'right') && (params.columnId === undefined || typeof params.columnId === 'string' && params.columnId.trim())) {
+      return { id, columnGroupId, targetColumnId: params.targetColumnId, position: params.position, ...(typeof params.columnId === 'string' ? { columnId: params.columnId } : {}) }
+    }
   }
   if (!blockId) return undefined
   if (id === 'doc.command.set-code-font-family' && typeof params.fontFamily === 'string' && params.fontFamily.trim() && params.fontFamily.length <= 256) return { id, blockId, fontFamily: params.fontFamily }
@@ -186,8 +239,8 @@ export function createDocumentStructureRibbon(context: DocumentStructureRibbonCo
   return { id: 'structured-block', title, order: 120, contextual: true, groups: [{ id: 'structured-block-actions', title: '操作', order: 0, items: [
     { ...item, id: 'doc-structured-properties', title: '属性', icon: FileCog,
       commandId: 'doc.operation.edit-structured-block', order: 0, gridLayout: { row: 1, column: 1, showLabel: true } },
-    { ...item, id: 'doc-structured-unwrap', title: '保留内容并移除容器', icon: Layers2, commandId: 'doc.command.unwrap-structured-block', order: 1, gridLayout: { row: 1, column: 2, showLabel: true } },
+    { ...item, id: 'doc-structured-unwrap', title: '保留内容并移除容器', icon: Layers2, commandId: containerAction(context.type, false), order: 1, gridLayout: { row: 1, column: 2, showLabel: true } },
     { ...item, id: 'doc-structured-exit', title: '在块后继续输入', icon: CornerDownLeft, commandId: 'doc.command.exit-structured-block', order: 2, gridLayout: { row: 2, column: 2, showLabel: true } },
-    { ...item, id: 'doc-structured-remove', title: '删除块和内容', icon: Trash2, commandId: 'doc.command.remove-structured-block', order: 3, gridLayout: { row: 2, column: 1, showLabel: true } },
+    { ...item, id: 'doc-structured-remove', title: '删除块和内容', icon: Trash2, commandId: containerAction(context.type, true), order: 3, gridLayout: { row: 2, column: 1, showLabel: true } },
   ] }] }
 }

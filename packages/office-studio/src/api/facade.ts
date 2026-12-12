@@ -1,3 +1,5 @@
+import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
+import { FLIP_SHEET_DRAWINGS, RESET_SHEET_IMAGE_SIZE, SET_SHEET_DRAWING_PLACEMENT, type SheetDrawingPlacementInput } from './sheet-image-commands.ts'
 import { FDefinedName, FDefinedNameBuilder, readableSheetNames } from './sheet-defined-name-facade.ts'
 import { SHEET_DEFINED_NAME_COMMANDS, SHEET_NAME_WORKBOOK_SCOPE, type SheetDefinedName } from '../features/sheet-workbench/sheet-defined-names.ts'
 import { SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR, sheetSparklineUiInput, type SheetSparklineUiInput, type SheetSparklineUiCommand } from './sheet-sparkline-ui-commands.ts'
@@ -1428,9 +1430,11 @@ export class FWorkbook {
   }
 
   getDefinedName(name: string): FDefinedName | null {
-    const active = this.model().activeSheetId
-    const candidates = readableSheetNames(this.api, this.id).filter(item => item.name.toLowerCase() === name.toLowerCase())
-    const entry = candidates.find(item => item.localSheetId === active) ?? candidates.find(item => item.localSheetId === SHEET_NAME_WORKBOOK_SCOPE)
+    this.api.assertContentReadAllowed(this.id)
+    const model = this.model(), lower = name.toLowerCase()
+    const local = readFormulaDefinedNames(model).some(item => item.owner === model.activeSheetId && item.name.toLowerCase() === lower)
+    const scope = local ? model.activeSheetId : SHEET_NAME_WORKBOOK_SCOPE
+    const entry = readableSheetNames(this.api, this.id).find(item => item.name.toLowerCase() === lower && item.localSheetId === scope)
     return entry ? new FDefinedName(this.api, this.id, entry.id) : null
   }
   getDefinedNames(): FDefinedName[] { return readableSheetNames(this.api, this.id).map(entry => new FDefinedName(this.api, this.id, entry.id)) }
@@ -1577,6 +1581,16 @@ export class FWorksheet {
   updateImages(images: readonly (SheetFloatingImage | UniverSheetImageDrawing)[]): this {
     this.api.executeCommandSync(SHEET_IMAGE_COMMANDS.updateBatch, { unitId: this.unitId, sheetId: this.id, images: preparedSheetImages(this.api, this.unitId, this.id, images) })
     return this
+  }
+  flipImages(imageIds: readonly string[], flipH: boolean, flipV: boolean): boolean {
+    const drawings = imageIds.map(drawingId => ({ unitId: this.unitId, subUnitId: this.id, drawingId }))
+    return this.api.executeCommandSync(FLIP_SHEET_DRAWINGS, { unitId: this.unitId, drawings, flipH, flipV })
+  }
+  resetImageSizes(imageIds: readonly string[]): boolean {
+    return this.api.executeCommandSync(RESET_SHEET_IMAGE_SIZE, imageIds.map(drawingId => ({ unitId: this.unitId, subUnitId: this.id, drawingId })))
+  }
+  setImagePlacements(drawings: SheetDrawingPlacementInput['drawings']): boolean {
+    return this.api.executeCommandSync(SET_SHEET_DRAWING_PLACEMENT, { unitId: this.unitId, subUnitId: this.id, drawings })
   }
   getImages(): FOverGridImage[] {
     const workbook = this.workbook(), sheet = this.sheet(workbook)
@@ -4630,7 +4644,9 @@ export class FDocument {
       throw new TypeError('文档工作台需要有效的界面宿主。')
     }
     const execute = editor.execute.bind(editor), fullscreen = editor.fullscreen?.bind(editor)
+    const list = editor.getListSelection?.bind(editor)
     return this.ownUiBinding(bindDocumentWorkbenchUiEditor(this.api, this.id, {
+      ...(list ? { getListSelection: () => this.isDisposed ? undefined : list() } : {}),
       execute: request => { if (this.isDisposed) return false; request.assertCurrent(); return execute(request) },
       ...(fullscreen ? { fullscreen: (request: Parameters<NonNullable<DocumentWorkbenchUiEditor['fullscreen']>>[0]) => {
         if (this.isDisposed) return false

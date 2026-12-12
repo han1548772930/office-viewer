@@ -51,7 +51,7 @@ import { officeNumberingPrefixLength } from '../model/document-office-numbering-
 import { documentTextFieldRanges, documentTextFields, insertDocumentTextFields, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { inheritDocumentRevisionTracking, transferDocumentRevisionTextEdits } from '../model/document-revisions'
-import { executeDocumentStructureCommand, isDocumentStructureCommand, type DocumentStructureCommand } from './document-structure-commands'
+import { documentDecoratedBoundaryCommand, executeDocumentStructureCommand, isDocumentStructureCommand, type DocumentStructureCommand } from './document-structure-commands'
 import { documentBlockChildContainers, isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { codeBlockData, exitCodeBlock, updateCodeBlockWithSelection } from '../code-blocks/code-blocks'
 import { executeDocumentLatexCommand, isDocumentLatexCommand, type DocumentLatexCommand } from './document-latex-commands'
@@ -780,6 +780,10 @@ function executeDocumentCommandMutation(
       return collapsedSelection({ ...target, offset: 0 })
     }
   }
+  if (!command.activeContentControlId && (command.id === 'doc.command.delete' || command.id === 'doc.command.insert-text' && command.autoFormat === 'enter' && command.text === '\n')) {
+    const boundary = documentDecoratedBoundaryCommand(model, selection, command.id === 'doc.command.insert-text' ? 'enter' : command.direction < 0 ? 'backward' : 'forward')
+    if (boundary) return executeDocumentStructureCommand(model, selection, boundary, context)
+  }
   if (isDocumentStructureCommand(command)) return executeDocumentStructureCommand(model, selection, command, context)
   if (isDocumentLatexCommand(command)) return executeDocumentLatexCommand(model, selection, command, context,
     (candidate, target, text) => replaceSelectionText(candidate, target, text, undefined, { activeControlId: command.activeContentControlId }))
@@ -1290,7 +1294,7 @@ function deleteContent(model: DocumentModel, selection: DocumentSelection, direc
   if (neighbor && (readOfficeEmbeddedDocBlock(neighbor.metadata) || ['image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(neighbor.type))) {
     return deleteDocumentPublicRangePlan(model, { textRanges: [], removeBlockIds: [neighbor.id], merges: [], emptyNotes: [] }, collapsedSelection(point), context)
   }
-  if (neighbor && !['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(neighbor.type)) {
+  if (neighbor && !isDocumentStructuredBlock(neighbor) && !['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(neighbor.type)) {
     const neighborPoint = pointForBlock(point, neighbor, direction === -1 ? runText(neighbor.runs).length : 0)
     return replaceSelectionText(model, { anchor: point, focus: neighborPoint }, '')
   }

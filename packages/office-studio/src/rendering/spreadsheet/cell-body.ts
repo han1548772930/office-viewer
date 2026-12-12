@@ -1,3 +1,4 @@
+import type { SheetCellImageHit } from './cell-image-hit.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { SHEET_DEFAULT_TEXT_COLOR } from './interaction-theme.ts'
 import type { SheetCellImage, SheetImageResource } from '../../domain/sheet-images.ts'
@@ -16,6 +17,7 @@ export interface SheetCellBodyPaintOptions {
   imageSource?: (resource: SheetImageResource, image: SheetCellImage) => CanvasImageSource | undefined
   imageLabel?: (resource: SheetImageResource) => string
   imagesVisible?: boolean
+  imageHit?: (hit: SheetCellImageHit) => void
   hyperlinkHit?: (hit: SheetCellTextHyperlinkHit) => void
 }
 
@@ -61,6 +63,8 @@ export function createSheetCellBodyCommands(options: SheetCellBodyPaintOptions):
       const originalSize = { width: extent(transform.width ?? docSize.width, piece.image.resource.width),
         height: extent(transform.height ?? docSize.height, piece.image.resource.height) }
       const cropValue = (field: string) => typeof crop[field] === 'number' && Number.isFinite(crop[field]) ? crop[field] as number : 0
+      if (source) options.imageHit?.({ id: piece.image.id, resource: piece.image.resource, x: piece.left, y: piece.top,
+        width: piece.width, height: piece.height, matrix, clip, rotation: imageRotation })
       if (source) commands.push({ kind: 'image', x: piece.left, y: piece.top, width: piece.width, height: piece.height, source, matrix, clip,
         rotation: imageRotation, flipX: transform.flipX === true, flipY: transform.flipY === true,
         opacity: typeof drawing.opacity === 'number' && Number.isFinite(drawing.opacity) ? Math.max(0, Math.min(1, drawing.opacity)) : 1,

@@ -4,6 +4,7 @@ import { columnLabel } from '../features/formula/formula-reference-areas.ts'
 import { listSheetDefinedNames, SHEET_DEFINED_NAME_COMMANDS, SHEET_NAME_WORKBOOK_SCOPE, validateSheetDefinedName, type SheetDefinedName } from '../features/sheet-workbench/sheet-defined-names.ts'
 
 export function readableSheetNames(api: OfficeStudio, unitId: string) {
+  api.assertContentReadAllowed(unitId)
   const book = api.getWorkbookModel(unitId)
   if (!book) throw new Error('工作簿已关闭。')
   return listSheetDefinedNames(book, unitId, (id, range) => range ? api.assertCanViewRange(unitId, id, range) : api.assertCanViewWorksheet(unitId, id))
@@ -41,6 +42,7 @@ export class FDefinedNameBuilder {
   build(): SheetDefinedName {
     const api = this.api, unitId = this.unitId, book = api.getWorkbookModel(unitId)
     if (!book) throw new Error('工作簿已关闭。')
+    api.assertContentReadAllowed(unitId)
     validateSheetDefinedName(book, this.draft, {
       editSheet: id => api.assertCanEditWorksheet(unitId, id), editCell: (id, range) => api.assertCanEditRange(unitId, id, range),
       view: (id, range) => range ? api.assertCanViewRange(unitId, id, range) : api.assertCanViewWorksheet(unitId, id),

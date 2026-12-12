@@ -10,10 +10,15 @@ export const DOCUMENT_COLUMN_GROUP_MAX_COLUMNS = 5
 export const DOCUMENT_COLUMN_HORIZONTAL_PADDING = 8
 export const DOCUMENT_COLUMN_MIN_HEIGHT = 72
 
+/** Empty stored colors retain theme inheritance across edits and serialization. */
+export const DOCUMENT_CALLOUT_THEME = { backgroundColor: '#FFF8F1', borderColor: '#FCD9BD' } as const
+export const DOCUMENT_QUOTE_THEME = { lineColor: '#A8B0BD', lineWidth: 2 } as const
+export function defaultDocumentCalloutColors() {
+  return { backgroundColor: '', borderColor: '', borderOpacity: 1, borderStyle: 'solid' as const, borderWidth: 1 }
+}
 export function defaultDocumentCalloutConfig(): DocumentCalloutConfig {
-  return { icon: '💡', showIcon: true, backgroundColor: '#eef6ff', borderColor: '#a8c7e8', borderWidth: 1,
-    borderOpacity: 1, borderStyle: 'solid', borderRadius: 6, paddingTop: 12, paddingRight: 12, paddingBottom: 12,
-    paddingLeft: 12, iconSize: 18, iconGap: 10 }
+  return { ...defaultDocumentCalloutColors(), icon: '🎨', showIcon: true, borderRadius: 8,
+    paddingTop: 16, paddingRight: 20, paddingBottom: 16, paddingLeft: 20, iconSize: 24, iconGap: 16 }
 }
 
 export function defaultDocumentCodeConfig(): DocumentCodeConfig {

@@ -903,7 +903,10 @@ function structuredTargetCurrent(target: DocumentStructuredCanvasTarget): boolea
     session: props.captureInputSession?.(), requireSession: !!props.captureInputSession,
     disabled: !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value || props.host?.kind === 'story' && props.storyReadonly })
 }
-function dispatchStructuredCommand(request: DocumentStructuredCanvasCommandRequest) { if (!readOnly.value && structuredTargetCurrent(request)) emit('structured-command', request) }
+function dispatchStructuredCommand(request: DocumentStructuredCanvasCommandRequest) {
+  if (!readOnly.value && structuredTargetCurrent(request)) emit('structured-command', request)
+  else request.onResult?.(false)
+}
 function dispatchStructuredOperation(request: DocumentStructuredCanvasOperationRequest) { if (!readOnly.value && structuredTargetCurrent(request)) emit('structured-operation', request) }
 function focusStructured(target: DocumentStructuredCanvasTarget) { if (structuredTargetCurrent(target)) focus() }
 function requestLatexEdit(hit: DocumentLatexHit) {

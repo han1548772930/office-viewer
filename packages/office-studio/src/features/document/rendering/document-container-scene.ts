@@ -1,3 +1,5 @@
+import { documentCalloutIconRect } from '../layout/document-callout-icon'
+import { DOCUMENT_CALLOUT_THEME, DOCUMENT_QUOTE_THEME } from '../model/document-structural-blocks'
 import type { DrawCommand, RenderRect } from '../../../rendering/contracts'
 import { parseColor } from '../../../rendering/geometry'
 import type { LayoutContainerDecoration } from '../layout/document-layout-types'
@@ -18,12 +20,12 @@ export function appendDocumentContainerDecoration(commands: DrawCommand[], conta
   if (container.kind === 'columns') return
   if (container.kind === 'quote') {
     commands.push({ kind: 'line', x1: rectangle.x + 3 * scale, y1: rectangle.y, x2: rectangle.x + 3 * scale,
-      y2: rectangle.y + rectangle.height, color: container.quoteLineColor ?? '#8796aa', width: 3 * scale, clip })
+      y2: rectangle.y + rectangle.height, color: container.quoteLineColor || DOCUMENT_QUOTE_THEME.lineColor, width: DOCUMENT_QUOTE_THEME.lineWidth * scale, clip })
     return
   }
   const config = container.callout, points = roundedPoints(rectangle, (config?.borderRadius ?? 4) * scale)
-  commands.push({ kind: 'polygon', points, fill: config?.backgroundColor ?? '#f3f5f8', clip })
-  const width = (config?.borderWidth ?? 1) * scale, color = parseColor(config?.borderColor ?? '#dce3ec')
+  commands.push({ kind: 'polygon', points, fill: config?.backgroundColor || (container.kind === 'callout' ? DOCUMENT_CALLOUT_THEME.backgroundColor : '#f3f5f8'), clip })
+  const width = (config?.borderWidth ?? 1) * scale, color = parseColor(config?.borderColor || (container.kind === 'callout' ? DOCUMENT_CALLOUT_THEME.borderColor : '#dce3ec'))
   const stroke = `rgba(${Math.round(color[0]! * 255)},${Math.round(color[1]! * 255)},${Math.round(color[2]! * 255)},${(color[3] ?? 1) * (config?.borderOpacity ?? 1)})`
   if (width > 0 && (config?.borderOpacity ?? 1) > 0) {
     const dash = config?.borderStyle === 'dashed' ? Math.max(3 * scale, width * 4) : config?.borderStyle === 'dotted' ? Math.max(scale, width) : undefined
@@ -40,7 +42,8 @@ export function appendDocumentContainerDecoration(commands: DrawCommand[], conta
       travelled += length
     }
   }
-  if (config?.showIcon && config.icon && container.first) commands.push({ kind: 'text', x: rectangle.x + config.paddingLeft * scale,
-    y: rectangle.y + config.paddingTop * scale, text: config.icon, font: `${config.iconSize * scale}px "Segoe UI Emoji", Arial`,
-    color: '#384b63', baseline: 'top', clip })
+  const icon = documentCalloutIconRect(container)
+  if (icon && config) commands.push({ kind: 'text', x: rectangle.x + (icon.x - container.x) * scale,
+    y: rectangle.y + (icon.y - container.y) * scale, text: config.icon, font: `${config.iconSize * scale}px sans-serif`,
+    color: '#1B1C1F', baseline: 'top', clip })
 }

@@ -37,7 +37,8 @@ const FLAG_EDITABLE: i64 = 1 << 18;
 pub(super) const FLAG_FILE_SELECT: i64 = 1 << 20;
 const FLAG_MULTI_SELECT: i64 = 1 << 21;
 pub(crate) const FLAG_COMB: i64 = 1 << 24;
-const FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
+pub(super) const FLAG_DO_NOT_SPELL_CHECK: i64 = 1 << 22;
+pub(super) const FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
 
 /// AcroForm Widget types that share a native terminal field value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -147,6 +148,8 @@ pub struct PdfNativeFormField {
     pub read_only: bool,
     pub required: bool,
     pub no_export: bool,
+    pub radios_in_unison: bool,
+    pub do_not_spell_check: bool,
     pub multiline: bool,
     pub password: bool,
     pub comb: bool,
@@ -779,6 +782,11 @@ pub(crate) fn inspect_forms(
                 read_only: field.flags & FLAG_READ_ONLY != 0 || flags & 64 != 0,
                 required: field.flags & FLAG_REQUIRED != 0,
                 no_export: field.flags & FLAG_NO_EXPORT != 0,
+                radios_in_unison: field.kind == PdfFormWidgetKind::Radio
+                    && field.flags & FLAG_RADIOS_IN_UNISON != 0,
+                do_not_spell_check: field.flags & FLAG_DO_NOT_SPELL_CHECK != 0
+                    && (field.kind == PdfFormWidgetKind::Text
+                        || field.kind == PdfFormWidgetKind::Dropdown && field.flags & FLAG_EDITABLE != 0),
                 multiline: field.flags & FLAG_MULTILINE != 0,
                 password: field.flags & FLAG_PASSWORD != 0,
                 comb: field.comb_cells().is_some(),

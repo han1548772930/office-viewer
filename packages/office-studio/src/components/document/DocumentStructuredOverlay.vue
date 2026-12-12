@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Slider, theme } from 'antdv-next'
+import { documentUsesModernFlavor } from '../../features/document/model/document-paragraph-pagination'
+import { computed, nextTick, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { Button, Popover, Slider, theme } from 'antdv-next'
+import DocumentCharacterPicker, { type DocumentCharacterInsertIntent } from './DocumentCharacterPicker.vue'
+import { documentCalloutIconHitRect } from '../../features/document/layout/document-callout-icon'
 import type { DocumentModel } from '../../domain/model'
 import { documentBlockAncestry, findDocumentBlock, runText, sameTarget, selectionCollapsed, type DocumentSelection } from '../../features/document/model/document-model'
 import { isDocumentTextBlock } from '../../features/document/model/document-structural-blocks'
@@ -16,13 +19,14 @@ import { officeEmbedClientPoint } from '../../features/embedding/office-embed-cl
 import { documentCodeScrollRegions, type DocumentCodeScrollOffsets, type DocumentCodeScrollRegion } from '../../features/document/layout/document-code-scroll'
 import { documentTableBlockMenuPosition, documentTableFloatingAnchor, documentTableFragmentKey, documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
 import { documentTableCommandState } from '../../features/document/commands/table-commands'
-import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary,
+import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary, documentColumnResizeLabels, documentColumnResizeBands,
   type DocumentStructuredCanvasTarget, type DocumentStructuredCanvasCommandRequest, type DocumentStructuredCanvasOperationRequest,
   type DocumentColumnResizeResult } from '../../features/document/controllers/document-structured-canvas'
 import { documentTableBlockMenuItems, type DocumentStructureRibbonContext, type DocumentStructuredParagraphMenuContext } from './document-structure-ribbon'
 import { documentContextItems } from './document-context-menu-state'
 import type { WorkbenchMenuOverride } from '../../platform/ribbon/workbench-menu-registry'
 import { documentChartMenuState } from './document-chart-menu.ts'
+import { documentDecoratedToolbar } from './document-decorated-toolbar'
 import DocumentStructuredPopMenus from './DocumentStructuredPopMenus.vue'
 import { selectedLatexFormula } from '../../features/document/latex/latex-formula'
 import { documentLatexSelectionState } from '../../features/document/commands/document-latex-commands'
@@ -57,9 +61,16 @@ const visible = (rect: LayoutRect) => offset.value.x + (rect.x + rect.width) * s
 const containers = computed(() => (props.layout.containers ?? []).filter(container => sameDocumentBlockHost(container.host, props.host) && visible(container)))
 const activeContainer = computed(() => containers.value.find(container => container.blockId === activeBlock.value?.id && container.page === props.selection.focus.pageAffinity)
   ?? containers.value.find(container => container.blockId === activeBlock.value?.id))
+const decoration = computed(() => activeBlock.value && documentDecoratedToolbar(activeBlock.value))
 const toolbarStyle = computed(() => {
   const rectangle = activeContainer.value
   if (!rectangle) return { display: 'none' }
+  if (decoration.value) {
+    const center = offset.value.x + (rectangle.x + rectangle.width / 2) * scale.value
+    const top = offset.value.y + rectangle.y * scale.value - 8
+    return { left: `${Math.min(props.viewport.width, Math.max(0, center))}px`, top: `${Math.max(8, top)}px`,
+      transform: `translate(-50%, ${top < 40 ? '0' : '-100%'})`, maxWidth: 'calc(100% - 16px)' }
+  }
   const left = Math.max(8, Math.min(offset.value.x + rectangle.x * scale.value, props.viewport.width - 290))
   return { left: `${left}px`,
     top: `${Math.max(8, offset.value.y + rectangle.y * scale.value - 34)}px`, maxWidth: `${props.viewport.width - left - 8}px` }
@@ -105,16 +116,68 @@ function current(target: DocumentStructuredCanvasTarget): boolean {
   return documentStructuredCanvasTargetCurrent(target, { source: props.source, selection: props.selection, host: props.host,
     session: props.captureInputSession?.(), requireSession: !!props.captureInputSession, disabled: disabled.value })
 }
+interface CalloutPickerTarget { key: string; blockId: string; target: DocumentStructuredCanvasTarget }
+const iconPicker = shallowRef<CalloutPickerTarget>()
+let measureContext: CanvasRenderingContext2D | null | undefined
+const calloutIcons = computed(() => {
+  if (disabled.value || typeof document === 'undefined') return []
+  const zoom = scale.value
+  if (!Number.isFinite(zoom) || zoom <= 0) return []
+  return containers.value.flatMap(container => {
+    const config = container.callout, page = props.layout.pages[container.page]
+    if (!page || !config?.showIcon || !config.icon || !config.iconSize || !canEditIcon(container.blockId)) return []
+    if (measureContext === undefined) measureContext = document.createElement('canvas').getContext('2d')
+    if (measureContext) measureContext.font = `${config.iconSize * zoom}px sans-serif`
+    const bounds = documentCalloutIconHitRect(container, (measureContext?.measureText(config.icon).width ?? 0) / zoom, page)
+    if (!bounds || !visible(bounds)) return []
+    const key = `${container.blockId}:${container.page}:${container.sectionFragment}:${container.column}:${container.y}:${container.x}`
+    return [{ key, blockId: container.blockId, icon: config.icon, style: {
+      left: `${offset.value.x + bounds.x * zoom}px`, top: `${offset.value.y + bounds.y * zoom}px`,
+      width: `${bounds.width * zoom}px`, height: `${bounds.height * zoom}px` } }]
+  })
+})
+function canEditIcon(id: string): boolean {
+  return !disabled.value && !props.tableCommandLocked?.('docs-callout.command.update')
+    && !!findDocumentBlock(props.model, id)?.callout?.showIcon
+    && resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit', permissionTargetsForBlock(props.model, id)).allowed
+}
+function changeIconPicker(key: string, blockId: string, open: boolean) {
+  if (!open) { if (iconPicker.value?.key === key) iconPicker.value = undefined; return }
+  if (!canEditIcon(blockId)) return
+  cancelInteraction()
+  iconPicker.value = { key, blockId, target: capture() }
+}
+function chooseCalloutIcon(key: string, intent: DocumentCharacterInsertIntent) {
+  const active = iconPicker.value
+  if (!active || active.key !== key || !current(active.target) || !canEditIcon(active.blockId)) {
+    if (active?.key === key) iconPicker.value = undefined
+    intent.onResult?.(false); return
+  }
+  const { blockId, target } = active
+  emit('command', { ...target, command: { id: 'docs-callout.command.update', blockId, config: { icon: intent.value } },
+    keepOpen: intent.keepOpen, onResult: accepted => {
+      intent.onResult?.(accepted)
+      if (!accepted || !intent.keepOpen) { if (iconPicker.value === active) iconPicker.value = undefined; return }
+      void nextTick(() => {
+        if (iconPicker.value !== active) return
+        if (!canEditIcon(blockId) || findDocumentBlock(props.model, blockId)?.callout?.icon !== intent.value
+          || !calloutIcons.value.some(item => item.key === key)) { iconPicker.value = undefined; return }
+        iconPicker.value = { key, blockId, target: capture() }
+      })
+    } })
+}
 const activeMenu = computed<(DocumentStructureRibbonContext & { title: string }) | undefined>(() => {
   const block = activeBlock.value
   return activeContainer.value && block && (block.type === 'quote' || block.type === 'callout' || block.type === 'code' || block.type === 'columns')
     ? { blockId: block.id, type: block.type, title: activeTitle.value, disabled: disabled.value, code: block.code,
       fontFamily: block.code ? documentCodeFontFamily(block) : undefined, columns: block.columns, columnId: block.type === 'columns' ? columnId.value : undefined } : undefined
 })
+const columnRoot = (id: string) => documentUsesModernFlavor(props.model) && props.model.blocks.some(block => block.id === id && block.type !== 'columns')
 const belowInColumns = (id: string) => !!documentBlockAncestry(props.model, id)?.slice(0, -1).some(block => block.type === 'columns')
 const paragraphContext = computed<DocumentStructuredParagraphMenuContext>(() => {
   const block = findDocumentBlock(props.model, focusId.value), active = activeBlock.value, afterBlockId = active?.id ?? focusId.value
-  return { paragraphId: focusId.value, afterBlockId, disabled: disabled.value, inColumns: !!columnBlock.value, belowInColumns: belowInColumns(afterBlockId),
+  return { paragraphId: focusId.value, afterBlockId, columnTargetRoot: columnRoot(focusId.value), columnBelowRoot: columnRoot(afterBlockId),
+    collapsed: selectionCollapsed(props.selection), disabled: disabled.value, inColumns: !!columnBlock.value, belowInColumns: belowInColumns(afterBlockId),
     activeBlockId: active?.id, activeType: activeMenu.value?.type,
     codeAllowed: active?.children ? active.children.every(isDocumentTextBlock) : !!block && isDocumentTextBlock(block),
     columns: columnBlock.value?.columns, columnId: columnId.value, columnGroupId: columnBlock.value?.id,
@@ -144,7 +207,7 @@ const tableControls = computed(() => {
     return fragment.tableId === tableId && !fragment.continuedAfter && sameDocumentBlockHost(fragment.host, props.host) && rect.width > 0 && rect.height > 0 && visible(rect)
   })
     .map(fragment => { const rect = documentTableVisibleRect(fragment); return { key: `${fragment.tableId}:${fragment.page}:${fragment.sectionFragment}:${fragment.y}`, context: {
-      paragraphId: focusId.value, afterBlockId: fragment.tableId, disabled: disabled.value, inColumns: belowInColumns(fragment.tableId), belowInColumns: belowInColumns(fragment.tableId),
+      paragraphId: focusId.value, afterBlockId: fragment.tableId, columnBelowRoot: columnRoot(fragment.tableId), disabled: disabled.value, inColumns: belowInColumns(fragment.tableId), belowInColumns: belowInColumns(fragment.tableId),
     }, style: { left: `${Math.max(4, Math.min(props.viewport.width - 30, offset.value.x + (rect.x + rect.width) * scale.value - 24))}px`,
       top: `${offset.value.y + (rect.y + rect.height) * scale.value + 4}px` } } })
 })
@@ -166,7 +229,7 @@ const tableBlockControl = computed(() => {
   const placement = documentTableBlockMenuPosition({ x: origin.x + rect.x * zoom, y: origin.y + rect.y * zoom }, props.viewport, true)
   if (!placement) return undefined
   const below = belowInColumns(tableId)
-  const menuContext = { paragraphId: focusId.value, afterBlockId: tableId, disabled: disabled.value || !!override?.disabled,
+  const menuContext = { paragraphId: focusId.value, afterBlockId: tableId, columnBelowRoot: columnRoot(tableId), disabled: disabled.value || !!override?.disabled,
     inColumns: below, belowInColumns: below }
   const translate = createRibbonTranslator(locale.value as OfficeLocale, 'doc')
   const canDelete = documentTableCommandState(props.model, props.selection, { id: 'doc.command.table-delete', tableId }, context.value).available
@@ -178,19 +241,17 @@ const tableBlockControl = computed(() => {
     style: { left: `${placement.left}px`, top: `${placement.top}px` } }
 })
 
-const columnFrames = computed(() => containers.value.filter(container => container.blockId === columnBlock.value?.id && container.columnGroup && !container.columnGroup.stacked))
-function clipped(rect: LayoutContainerDecoration): LayoutRect {
-  if (!rect.clip) return rect
-  const x = Math.max(rect.x, rect.clip.x), y = Math.max(rect.y, rect.clip.y)
-  return { x, y, width: Math.max(0, Math.min(rect.x + rect.width, rect.clip.x + rect.clip.width) - x),
-    height: Math.max(0, Math.min(rect.y + rect.height, rect.clip.y + rect.clip.height) - y) }
+function editableColumnGroup(container: LayoutContainerDecoration) {
+  if (disabled.value || !container.columnGroup || container.columnGroup.stacked || props.tableCommandLocked?.('doc.command.resize-column-group')) return
+  const block = findDocumentBlock(props.model, container.blockId)
+  if (block?.columns && resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit', permissionTargetsForBlock(props.model, block.id)).allowed) return block.columns
 }
-const handles = computed(() => columnFrames.value.flatMap(container => container.columnGroup!.widths.slice(0, -1).map((_, index) => ({ container, index,
-  x: container.x + container.columnGroup!.widths.slice(0, index + 1).reduce((sum, width) => sum + width, 0) + container.columnGroup!.gap * (index + 0.5) })))
-  .filter(handle => { const rect = clipped(handle.container); return rect.width > 0 && rect.height > 0 && handle.x >= rect.x && handle.x <= rect.x + rect.width }))
+const handles = computed(() => containers.value.flatMap(container => editableColumnGroup(container) ? documentColumnResizeBands(container) : []))
 function handleStyle(handle: typeof handles.value[number]) {
-  const rect = clipped(handle.container)
-  return { left: `${offset.value.x + handle.x * scale.value - 5}px`, top: `${offset.value.y + rect.y * scale.value}px`, height: `${rect.height * scale.value}px` }
+  const zoom = scale.value
+  return { left: `${offset.value.x + handle.left * zoom}px`, top: `${offset.value.y + handle.top * zoom}px`,
+    width: `${handle.width * zoom}px`, height: `${handle.height * zoom}px`,
+    '--column-bar-left': `${(handle.x - handle.left - 1) * zoom}px`, '--column-bar-width': `${2 * zoom}px` }
 }
 interface Gesture { target: DocumentStructuredCanvasTarget; container: LayoutContainerDecoration; index: number; startX: number;
   pointerId: number; element: HTMLElement; preview?: DocumentColumnResizeResult; moved: boolean }
@@ -201,11 +262,13 @@ function xAt(event: Pick<PointerEvent, 'clientX' | 'clientY'>): number | undefin
   return (officeEmbedClientPoint(element, event.clientX, event.clientY).x - offset.value.x) / scale.value
 }
 function startGesture(container: LayoutContainerDecoration, index: number, event: PointerEvent) {
-  if (event.button !== 0 || disabled.value || !(event.currentTarget instanceof HTMLElement) || !columnBlock.value?.columns) return
+  const group = editableColumnGroup(container)
+  if (event.button !== 0 || !event.isPrimary || !(event.currentTarget instanceof HTMLElement) || !group) return
   const target = capture(), x = xAt(event)
-  if (!current(target) || x === undefined || !resizeDocumentColumnBoundary(columnBlock.value.columns, container, index, 0)) return
+  if (!current(target) || x === undefined || !resizeDocumentColumnBoundary(group, container, index, 0)) return
   event.preventDefault(); event.stopPropagation(); cancelInteraction()
   event.currentTarget.setPointerCapture(event.pointerId)
+  event.currentTarget.addEventListener('lostpointercapture', lostColumnCapture)
   gesture.value = { target, container, index, startX: x, pointerId: event.pointerId, element: event.currentTarget, moved: false }
   window.addEventListener('pointermove', moveGesture)
   window.addEventListener('pointerup', finishGesture)
@@ -216,7 +279,7 @@ function moveGesture(event: PointerEvent) {
   if (!drag || drag.pointerId !== event.pointerId || x === undefined) return
   event.preventDefault(); event.stopPropagation()
   if (!current(drag.target)) { cancelGesture(); return }
-  const group = findDocumentBlock(props.model, drag.container.blockId)?.columns
+  const group = editableColumnGroup(drag.container)
   if (!group) { cancelGesture(); return }
   gesture.value = { ...drag, preview: resizeDocumentColumnBoundary(group, drag.container, drag.index, x - drag.startX), moved: drag.moved || Math.abs(x - drag.startX) >= 1 }
 }
@@ -225,24 +288,46 @@ function finishGesture(event: PointerEvent) {
   const drag = gesture.value
   if (!drag || drag.pointerId !== event.pointerId) return
   event.preventDefault(); event.stopPropagation(); cancelGesture()
-  if (!drag.moved || !drag.preview || !current(drag.target)) return
-  emit('command', { ...drag.target, command: { id: 'doc.command.update-column-group', blockId: drag.container.blockId, widthRatios: drag.preview.widthRatios } })
+  if (!drag.moved || !drag.preview || !current(drag.target) || !editableColumnGroup(drag.container)
+    || drag.preview.widths.every((width, index) => Math.abs(width - drag.container.columnGroup!.widths[index]!) < 1e-6)) return
+  emit('command', { ...drag.target, command: { id: 'doc.command.resize-column-group', columnGroupId: drag.container.blockId, widthRatios: drag.preview.widthRatios } })
+}
+function lostColumnCapture(event: PointerEvent) {
+  if (gesture.value?.pointerId === event.pointerId) cancelGesture()
 }
 function cancelGesture() {
   const drag = gesture.value; gesture.value = undefined
   window.removeEventListener('pointermove', moveGesture); window.removeEventListener('pointerup', finishGesture); window.removeEventListener('pointercancel', cancelGesture)
+  drag?.element.removeEventListener('lostpointercapture', lostColumnCapture)
   if (drag?.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId)
 }
 function keyboardResize(container: LayoutContainerDecoration, index: number, event: KeyboardEvent) {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' || disabled.value || !columnBlock.value?.columns) return
+  const group = editableColumnGroup(container)
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' || !group) return
   event.preventDefault(); event.stopPropagation()
-  const target = capture(), result = resizeDocumentColumnBoundary(columnBlock.value.columns, container, index, (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 24 : 8))
-  if (result && current(target)) emit('command', { ...target, command: { id: 'doc.command.update-column-group', blockId: container.blockId, widthRatios: result.widthRatios } })
+  const target = capture(), result = resizeDocumentColumnBoundary(group, container, index, (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 24 : 8))
+  if (result && current(target)) emit('command', { ...target, command: { id: 'doc.command.resize-column-group', columnGroupId: container.blockId, widthRatios: result.widthRatios } })
 }
+const dragHandle = computed(() => handles.value.find(item => item.container === gesture.value?.container && item.index === gesture.value?.index))
 const guideStyle = computed(() => {
-  const drag = gesture.value
-  return drag?.preview ? { left: `${offset.value.x + drag.preview.guideX * scale.value}px`, top: `${offset.value.y + drag.container.y * scale.value}px`, height: `${drag.container.height * scale.value}px` } : { display: 'none' }
+  const preview = gesture.value?.preview, handle = dragHandle.value, zoom = scale.value
+  if (!preview || !handle) return { display: 'none' }
+  return { left: `${offset.value.x + (preview.guideX - 1) * zoom}px`, top: `${offset.value.y + handle.top * zoom}px`,
+    width: `${2 * zoom}px`, height: `${handle.height * zoom}px` }
 })
+const dragLabels = computed(() => {
+  const drag = gesture.value, preview = drag?.preview, zoom = scale.value
+  if (!drag || !preview || !dragHandle.value) return []
+  const frame = drag.container
+  let x = frame.x
+  return documentColumnResizeLabels(preview.widths).map((percentage, index) => {
+    const right = x + preview.widths[index]!
+    x = right + frame.columnGroup!.gap
+    return { percentage, style: { left: `${offset.value.x + (right - 8) * zoom}px`, top: `${offset.value.y + (frame.y + 4) * zoom}px`,
+      transform: `translateX(-100%) scale(${zoom})` } }
+  })
+})
+watch(dragHandle, handle => { if (gesture.value && !handle) cancelGesture() })
 
 const sourceCodeRegions = computed(() => props.codeScrollRegions ?? documentCodeScrollRegions(props.sourceLayout))
 const codeRegions = computed(() => props.inactive ? [] : sourceCodeRegions.value.filter(region => region.maxScroll > 0 && sameDocumentBlockHost(region.container.host, props.host) && visible(region.container)))
@@ -258,12 +343,27 @@ function scrollCode(region: DocumentCodeScrollRegion, value: number | number[]) 
   emit('code-scroll', { source: target.source, key: region.key, value: Math.min(region.maxScroll, Math.max(0, value)) })
 }
 function finishCodeScroll() { const target = scrollTarget.value; scrollTarget.value = undefined; if (target && current(target)) emit('focus', target) }
-function escape(event: KeyboardEvent) { if (event.key === 'Escape' && (gesture.value || popMenus.value?.hasInteraction())) { event.preventDefault(); event.stopPropagation(); popMenus.value?.cancelInteraction(true); cancelInteraction() } }
-function cancelInteraction() { popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture() }
-watch([() => props.source, () => props.model, () => JSON.stringify(props.selection), () => JSON.stringify(props.host), () => props.disabled, () => props.inactive,
+function escape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && iconPicker.value) {
+    event.preventDefault(); event.stopPropagation()
+    const { target } = iconPicker.value
+    iconPicker.value = undefined
+    if (current(target)) emit('focus', target)
+    return
+  }
+  if (event.key === 'Escape' && (gesture.value || popMenus.value?.hasInteraction())) { event.preventDefault(); event.stopPropagation(); popMenus.value?.cancelInteraction(true); cancelInteraction() } }
+function cancelInteraction() { iconPicker.value = undefined; popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture() }
+watch([() => props.source, () => props.model], () => {
+  popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture()
+  const pending = iconPicker.value
+  if (pending) void nextTick(() => {
+    if (iconPicker.value === pending && !current(pending.target)) iconPicker.value = undefined
+  })
+}, { flush: 'post' })
+watch([() => JSON.stringify(props.selection), () => JSON.stringify(props.host), () => props.disabled, () => props.inactive,
   () => props.viewport.zoom, () => props.viewport.width, () => props.viewport.height], cancelInteraction, { flush: 'sync' })
 watch([() => tableBlockControl.value?.key, () => tableBlockControl.value?.context.disabled, () => context.value.userId,
-  () => props.viewport.scrollLeft, () => props.viewport.scrollTop], () => popMenus.value?.closeTableBlockMenu(), { flush: 'sync' })
+  () => props.viewport.scrollLeft, () => props.viewport.scrollTop], () => { iconPicker.value = undefined; popMenus.value?.closeTableBlockMenu() }, { flush: 'sync' })
 onDeactivated(cancelInteraction)
 onUnmounted(() => { cancelInteraction(); window.removeEventListener('keydown', escape, true) })
 watch(root, value => { if (value) window.addEventListener('keydown', escape, true) }, { flush: 'post' })
@@ -272,17 +372,28 @@ defineExpose({ cancelInteraction })
 
 <template>
   <div ref="root" class="structured-overlay" :style="style" @pointerdown.stop @dblclick.stop @contextmenu.stop>
-    <DocumentStructuredPopMenus ref="popMenus" :active="activeMenu" :toolbar-style="toolbarStyle" :paragraph="paragraphControl" :content-insert="contentInsert" :tables="tableControls" :table-block="tableBlockControl"
+    <DocumentStructuredPopMenus ref="popMenus" :active="activeMenu" :decoration="decoration" :command-locked="tableCommandLocked" :toolbar-style="toolbarStyle" :paragraph="paragraphControl" :content-insert="contentInsert" :tables="tableControls" :table-block="tableBlockControl"
       :latex-state="latexState" :float-latex="floatLatex" :mobile-latex="mobileLatex"
       :mobile="viewport.width <= 640" :disabled="disabled" :capture-target="capture" :target-current="current"
       @command="request => emit('command', request)" @operation="request => emit('operation', request)" @focus="target => emit('focus', target)" />
+    <Popover v-for="entry in calloutIcons" :key="entry.key" :open="iconPicker?.key === entry.key" trigger="click" placement="bottomLeft"
+      destroy-on-hidden @open-change="open => changeIconPicker(entry.key, entry.blockId, open)">
+      <template #content>
+        <DocumentCharacterPicker v-if="iconPicker?.key === entry.key" mode="emoji" :active-emoji="entry.icon" :open="true"
+          :disabled="disabled" @insert="intent => chooseCalloutIcon(entry.key, intent)" />
+      </template>
+      <Button type="text" class="structured-callout-icon" :style="entry.style" :data-document-callout-icon="entry.blockId"
+        :aria-label="`更换标注图标 ${entry.icon}`" :aria-expanded="iconPicker?.key === entry.key" @pointerdown.prevent
+        @contextmenu="changeIconPicker(entry.key, entry.blockId, false)" />
+    </Popover>
     <!-- Canvas hit/resize handles are editor kernel geometry; menus and forms use antdv-next. -->
     <div v-for="handle in handles" :key="`${handle.container.blockId}:${handle.container.page}:${handle.container.sectionFragment}:${handle.index}`"
-      class="structured-column-handle" :class="{ 'structured-column-handle--disabled': disabled }" :style="handleStyle(handle)"
+      class="structured-column-handle" :class="{ 'structured-column-handle--disabled': disabled, 'structured-column-handle--drag': handle === dragHandle }" :style="handleStyle(handle)"
       :data-document-column-group="handle.container.blockId" :data-document-column-boundary="handle.index"
       role="separator" aria-orientation="vertical" :aria-label="`调整第 ${handle.index + 1}、${handle.index + 2} 栏宽度`" :aria-disabled="disabled" :tabindex="disabled ? -1 : 0"
       @pointerdown="event => startGesture(handle.container, handle.index, event)" @keydown="event => keyboardResize(handle.container, handle.index, event)" />
     <div v-if="gesture?.preview" class="structured-column-guide" :style="guideStyle" aria-hidden="true" />
+    <span v-for="(label, index) in dragLabels" :key="`column-width-${index}`" class="structured-column-label" :style="label.style" aria-hidden="true">{{ label.percentage }}%</span>
     <div v-for="region in codeRegions" :key="`${region.key}:${region.container.page}:${region.container.sectionFragment}:${region.container.y}`"
       class="structured-code-scroll" :style="codeStyle(region)" data-document-code-scroll :data-document-code-block="region.container.blockId" @pointerdown="captureScroll" @focusin="captureScroll">
       <Slider :value="Math.min(region.maxScroll, codeScrollOffsets[region.key] ?? 0)" :min="0" :max="region.maxScroll" :step="1" :disabled="inputBusy"
@@ -293,12 +404,16 @@ defineExpose({ cancelInteraction })
 
 <style scoped>
 .structured-overlay { position: absolute; inset: 0; z-index: 4; pointer-events: none; color: var(--structured-text); }
-.structured-column-handle { position: absolute; width: 10px; cursor: col-resize; pointer-events: auto; touch-action: none; }
-.structured-column-handle::after { content: ''; position: absolute; left: 4px; width: 1px; height: 100%; background: var(--structured-border); }
-.structured-column-handle:hover::after, .structured-column-handle:focus-visible::after { width: 2px; background: var(--structured-primary); }
+.structured-callout-icon { position: absolute; pointer-events: auto; padding: 0; min-width: 0; border: 0; cursor: pointer; }
+.structured-callout-icon:focus-visible { outline: 1px solid var(--structured-primary); }
+.structured-column-handle { position: absolute; cursor: col-resize; pointer-events: auto; touch-action: none; }
+.structured-column-handle::after { content: ''; position: absolute; left: var(--column-bar-left); width: var(--column-bar-width); height: 100%; background: #1a73e8; opacity: 0; }
+.structured-column-handle:hover::after, .structured-column-handle:focus-visible::after { opacity: .9; }
+.structured-column-handle.structured-column-handle--drag::after { opacity: .36; }
 .structured-column-handle:focus-visible { outline: 1px solid var(--structured-primary); }
 .structured-column-handle--disabled { pointer-events: none; }
-.structured-column-guide { position: absolute; width: 2px; background: var(--structured-primary); }
+.structured-column-guide { position: absolute; background: #1a73e8; opacity: .9; }
+.structured-column-label { position: absolute; transform-origin: right top; padding: 0 6px; height: 22px; border-radius: 5px; background: #9ca3af; color: #fff; font: 600 12px/22px Arial, sans-serif; }
 .structured-code-scroll { position: absolute; pointer-events: auto; }
 .structured-code-scroll :deep(.ant-slider) { margin: 0 5px; }
 </style>

@@ -94,3 +94,24 @@ test('declared oversized responses and stale owners fail before image allocation
   await assert.rejects(() => readSheetImageUrl('https://example.test/image.png', { current: () => false }), error => error.name === 'AbortError')
   assert.equal(fetch.mock.calls.length, calls); assert.equal(images.length, 0)
 })
+
+test('a gallery borrows the live sheet decode and keeps it through viewport changes until the last consumer leaves', async () => {
+  const image = { ...formula('authored'), metadata: {} }, owner = cache()
+  owner.sync([image]); assert.equal(owner.gallerySource(image), undefined)
+  await settle()
+  const borrowed = owner.gallerySource(image), bytesBefore = owner.residentBytes
+  assert.ok(borrowed); assert.equal(borrowed, owner.get(image))
+  owner.sync([image, image]); owner.sync([image]); await settle()
+  assert.equal(owner.residentBytes, bytesBefore); assert.equal(owner.gallerySource(image), borrowed)
+  assert.equal(images.length, 1); assert.equal(requests.length, 1); assert.ok(borrowed.src)
+  owner.sync([])
+  assert.equal(owner.gallerySource(image), undefined); assert.equal(borrowed.src, ''); assert.equal(owner.residentBytes, 0)
+})
+
+test('a gallery must not revive an old URL decode after the owner has retired', async () => {
+  const image = { ...formula('photo'), metadata: {} }, owner = cache()
+  let resolve
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(done => { resolve = done })))
+  owner.sync([image]); owner.clear(); resolve(new Response(bytes())); await settle()
+  assert.equal(owner.gallerySource(image), undefined); assert.equal(images.length, 0); assert.equal(owner.residentBytes, 0)
+})

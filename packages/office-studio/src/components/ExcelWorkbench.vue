@@ -326,6 +326,8 @@ import { sheetHyperlinkFormLocales, sheetHyperlinkLocales } from '../i18n/sheets
 import SheetHyperlinkEditor from './spreadsheet/SheetHyperlinkEditor.vue'
 import { hyperlinkEditorOptions } from '../features/sheet-workbench/sheet-hyperlink-editor.ts'
 import { expandSheetMergedCommandRange } from '../features/sheet-workbench/sheet-range-command.ts'
+import { absoluteSheetNameReference, applySheetDefinedName, listSheetDefinedNames, SHEET_DEFINED_NAME_COMMANDS, SHEET_NAME_WORKBOOK_SCOPE,
+  type SheetDefinedName, type SheetNameAction, type SheetNameAccess } from '../features/sheet-workbench/sheet-defined-names.ts'
 import { sheetNameDestinations, type SheetNameDestination } from '../features/sheet-workbench/sheet-name-destinations.ts'
 import { sheetLinkDestination, type SheetLinkAnchor } from '../rendering/spreadsheet/hyperlink-anchor.ts'
 import { SHEET_HYPERLINK_OPERATIONS, sheetHyperlinkHitSpan, sheetHyperlinkCopyText,
@@ -355,6 +357,7 @@ const SheetRangeProtectionPanel = defineAsyncComponent(() => import('./spreadshe
 const SheetProtectionPanel = defineAsyncComponent(() => import('./spreadsheet/SheetProtectionPanel.vue'))
 const CustomNumberFormatPanel = defineAsyncComponent(() => import('./spreadsheet/CustomNumberFormatPanel.vue'))
 const ConditionalFormattingPanel = defineAsyncComponent(() => import('./spreadsheet/ConditionalFormattingPanel.vue'))
+const SheetDefinedNameSidebar = defineAsyncComponent(() => import('./spreadsheet/SheetDefinedNameSidebar.vue'))
 const SheetFunctionCatalogSidebar = defineAsyncComponent(() => import('./spreadsheet/SheetFunctionCatalogSidebar.vue'))
 
 export type ExcelCell = ExcelCellView
@@ -644,6 +647,7 @@ const dataPanelPrimary = ref<{ row: number; column: number }>()
 const dataPanelColumn = ref<number>()
 const dataPanelTableId = ref<string>()
 const functionPanelOpen = ref(false)
+const definedNamesOpen = ref(false), definedNamesWidth = ref(333)
 const functionCatalogOpen = ref(false)
 const functionCategory = ref<string | null>(null)
 const functionName = ref('SUM')
@@ -1552,11 +1556,12 @@ const numberFormatSelectionKey = computed(() => JSON.stringify([workbook.value.i
 const existingSheetSidebarOpen = computed(() => Boolean(activeSheet.value && (customNumberFormatOpen.value
   || validationPanelOpen.value && props.studio && workbook.value.id || conditionalFormattingOpen.value
   || pivotChartContext.value?.sidebar && pivotChartPanelOpen.value || pivotTableSidebarOpen.value)))
-const sheetSidebarOpen = computed(() => existingSheetSidebarOpen.value || !!activeSheet.value && functionCatalogOpen.value)
+const sheetSidebarOpen = computed(() => existingSheetSidebarOpen.value || !!activeSheet.value && (functionCatalogOpen.value || definedNamesOpen.value))
 const currentSheetSidebarWidth = computed(() => {
   if (!sheetSidebarOpen.value) return 0
   if (conditionalFormattingOpen.value) return conditionalFormattingSidebarWidth.value
   if (validationPanelOpen.value) return validationSidebarWidth.value
+  if (definedNamesOpen.value) return definedNamesWidth.value
   if (functionCatalogOpen.value) return functionCatalogSidebarWidth.value
   return sheetSidebarWidth.value
 })
@@ -1595,6 +1600,78 @@ function readNameBoxCatalog(sourceId: string) {
 const nameBoxCatalog = computed(() => readNameBoxCatalog(activeSheetId.value))
 const nameBoxEntries = computed(() => nameBoxCatalog.value?.list() ?? [])
 const nameBoxOwner = computed(() => JSON.stringify([workbook.value.id, activeSheetId.value, userId.value, workbenchActive.value]))
+watch([nameBoxOwner, () => props.studio, existingSheetSidebarOpen, functionCatalogOpen, embeddedTab], () => {
+  definedNamesOpen.value = false
+}, { flush: 'sync' })
+function showDefinedNames(open: boolean) {
+  if (open && (!workbenchActive.value || !canReadSheetContentOwner() || !activeSheet.value || embeddedTab.value
+    || existingSheetSidebarOpen.value || editingKey.value || dataToolDialogs.blocked() || dataPanelOpen.value || sortBusy.value)) return false
+  if (open) functionCatalogOpen.value = false
+  definedNamesOpen.value = open
+  return true
+}
+function requestDefinedNames(open: boolean) {
+  const studio = props.studio, unitId = workbook.value.id
+  if (!studio || !unitId) return showDefinedNames(open)
+  try { return studio.executeCommandSync(SHEET_DEFINED_NAME_COMMANDS.sidebar, { unitId, value: open ? 'open' : 'close' }) }
+  catch (reason) { nameError.value = reason instanceof Error ? reason.message : '无法打开名称管理。'; return false }
+}
+function currentNameSession() {
+  const studio = props.studio, id = workbook.value.id
+  return JSON.stringify([nameBoxOwner.value, findWorkbookRevision.value, selectedModelRanges(), studio?.getFormulaCustomFunctions().generation, studio && id && studio.getWorkbookModel(id)
+    ? [studio.getWorkbookRevision(id), studio.editor.history.captureSavepoint(id).generation] : standaloneInputGeneration])
+}
+function standaloneNameAccess(model: WorkbookModel): SheetNameAccess {
+  const user = userId.value
+  function check(id: string, range?: CellRange, write = false) {
+    const sheet = model.sheets.find(sheet => sheet.id === id)
+    if (!sheet || !canViewWorksheetProtection(sheet, user) || write && !canEditWorksheetProtection(sheet, user)) throw new Error('工作表受保护。')
+    if (!range) return
+    const areas = [range, ...sheet.mergedRanges.filter(item => item.startRow <= range.endRow && item.endRow >= range.startRow
+      && item.startCol <= range.endCol && item.endCol >= range.startCol)]
+    if (!canViewProtectedRanges(sheet, areas, user) || write && !canEditProtectedRanges(sheet, areas, user)) throw new Error('引用区域受保护。')
+  }
+  return { view: check, editSheet: id => check(id, undefined, true), editCell: (id, range) => check(id, range, true) }
+}
+const managedNames = computed(() => {
+  if (!definedNamesOpen.value || !canReadSheetContentOwner()) return []
+  const model = readWorkbookModel()
+  if (!model) return []
+  try { return listSheetDefinedNames(model, workbook.value.id ?? 'standalone-workbook', standaloneNameAccess(model).view).filter(item => !item.hidden) }
+  catch { return [] }
+})
+function locateManagedName(entry: SheetDefinedName) {
+  const target = nameBoxEntries.value.find(item => item.name === entry.name && (item.scope ?? SHEET_NAME_WORKBOOK_SCOPE) === entry.localSheetId
+    && entry.formulaOrRefString === item.expression)
+  if (!target || !navigateToName(target)) nameError.value = '该名称没有可定位的区域。'
+}
+function submitDefinedName(action: SheetNameAction, entry: SheetDefinedName, session: string) {
+  const studio = props.studio, unitId = workbook.value.id, model = readWorkbookModel()
+  const assertCurrent = () => {
+    if (!model || studio !== props.studio || !workbenchActive.value || !canReadSheetContentOwner() || contextReadOnly.value
+      || session !== currentNameSession() || editingKey.value || embeddedTab.value || !activeSheet.value || activeSheet.value.chartSheet) {
+      throw new Error('名称编辑目标已更改，请重新选择。')
+    }
+  }
+  assertCurrent()
+  if (studio && unitId) {
+    const changed = studio.executeCommandSync(SHEET_DEFINED_NAME_COMMANDS[action], bindWorkbookCommandGuard({ ...entry, unitId }, assertCurrent))
+    if (!changed) throw new Error('未能修改定义名称。')
+    const live = studio.getWorkbookModel(unitId)
+    if (studio !== props.studio || !live || unitId !== workbook.value.id || !workbenchActive.value) return
+    applyCommandWorkbook(readStudioWorkbookView(live))
+    commitHistory({ prepared: true, syncSelection: false })
+  } else if (model) {
+    const candidate = cloneModel(model)
+    applySheetDefinedName(candidate, action, { ...entry, unitId: candidate.id ?? 'standalone-workbook' }, standaloneNameAccess(model))
+    const view = toExcelWorkbookView(candidate)
+    if (unitId === undefined) delete view.id
+    assertCurrent()
+    applyCommandWorkbook(view)
+    commitHistory()
+  }
+  nameError.value = ''
+}
 function navigateToName(entry: SheetNameDestination): boolean {
   const source = activeSheetId.value, studio = props.studio, unitId = workbook.value.id, user = userId.value
   const current = () => studio === props.studio && unitId === workbook.value.id && user === userId.value
@@ -2907,9 +2984,11 @@ watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previou
       insertedSessionId = editSession.value.sessionId
       return true
     },
+    showDefinedNames,
     openCatalog: openFunctionCatalog,
     openCalculationOptions: calculationOptions.open,
     release: () => {
+      definedNamesOpen.value = false
       functionCatalogOpen.value = false
       calculationOptions.close(false)
       if (insertedSessionId && editSession.value?.sessionId === insertedSessionId) cancelEdit()
@@ -4462,7 +4541,15 @@ function navigateToAddress(input: string, choice?: SheetNameDestination) {
     return
   }
   const parsed = parseSheetAddress(input, sheet)
-  if (!parsed) { nameError.value = '请输入当前工作表内的有效地址或范围，例如 A1、A1:C8'; return }
+  if (!parsed) {
+    if (!finishEdit() || activeSheetId.value !== sheet.id) return
+    try {
+      submitDefinedName('insert', { unitId: workbook.value.id ?? 'standalone-workbook', id: crypto.randomUUID(), name: input.trim(),
+        localSheetId: SHEET_NAME_WORKBOOK_SCOPE, formulaOrRefString: absoluteSheetNameReference(sheet.name, selectedModelRanges()) }, currentNameSession())
+      spreadsheetCanvas.value?.focus()
+    } catch (reason) { nameError.value = reason instanceof Error ? reason.message : '请输入有效名称或地址。' }
+    return
+  }
   if (!finishEdit()) return
   nameError.value = ''
   const next = normalizeSheetViewState(sheet, { key: parsed.anchor, anchor: parsed.anchor, ranges: [parsed.range], zoom: zoom.value })
@@ -5019,7 +5106,7 @@ function resizeSheetSidebar(sizes: number[]): void {
   const size = sizes[1]
   if (!sheetSidebarOpen.value || size === undefined || !Number.isFinite(size)) return
   const width = conditionalFormattingOpen.value ? conditionalFormattingSidebarWidth
-    : validationPanelOpen.value ? validationSidebarWidth : functionCatalogOpen.value ? functionCatalogSidebarWidth : sheetSidebarWidth
+    : validationPanelOpen.value ? validationSidebarWidth : definedNamesOpen.value ? definedNamesWidth : functionCatalogOpen.value ? functionCatalogSidebarWidth : sheetSidebarWidth
   width.value = Math.max(280, Math.min(800, size))
 }
 async function runBorderFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
@@ -7132,7 +7219,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :feature-search-scope="workbenchRef" :feature-search-context="() => spreadsheetCanvas?.featureSearchContext() ?? []" :ui-host="workbenchUiHost" :shortcuts="ribbonShortcuts"
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
     <SheetFormulaBar v-if="chrome.header && !embeddedTab && !activeSheet?.chartSheet" ref="formulaInput" :address="selectedAddress" :value="formulaValue"
-      :names="nameBoxEntries" :name-owner="nameBoxOwner"
+      :names="nameBoxEntries" :name-owner="nameBoxOwner" @manage-names="requestDefinedNames(true)"
       :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError"
       :show-external-reference="Boolean(studio)" :external-reference-available="canPickExternalFormula && formulaReferencePick?.kind === 'cell'"
       @pick-external-reference="openExternalFormulaPicker('cell')"
@@ -7285,6 +7372,9 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
           :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"
           :can-create="canCreateConditionalFormat" :can-edit-rule="conditionalFormattingContext.canEditRule" :can-apply-rules="conditionalFormattingContext.canApplyRules"
           @preview="conditionalFormattingContext.preview" @update:open="conditionalFormattingContext.setOpen" @closed="conditionalFormattingContext.closed" />
+        <SheetDefinedNameSidebar v-else-if="definedNamesOpen && activeSheet" :owner="ribbonEditorOwner" :unit-id="workbook.id ?? 'standalone-workbook'"
+          :session="currentNameSession()" :reference="absoluteSheetNameReference(activeSheet.name, selectedModelRanges())" :sheets="availableSheets"
+          :disabled="contextReadOnly || !!editingKey" :entries="managedNames" :submit="submitDefinedName" @locate="locateManagedName" @close="requestDefinedNames(false)" />
         <SheetFunctionCatalogSidebar v-else-if="functionCatalogOpen && activeSheet" :owner="ribbonEditorOwner" :disabled="!canUseFunctionCatalog"
           @close="closeFunctionCatalog" @insert="insertCatalogFunction" />
         <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"

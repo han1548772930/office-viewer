@@ -11,7 +11,7 @@ use unicode_bidi::{BidiInfo, Level};
 use crate::content::chart::{self, PdfChartSpec};
 use crate::content::content_image_extract::{self, PdfContentImageData};
 use crate::content::content_images::{
-    self, ImageAssets, NativeImage, PdfContentImageAssetSpec, PdfContentImageSpec,
+    self, ImageAssets, NativeImage, PdfContentImageSpec,
     PdfVisualSignatureMethod,
 };
 use crate::content::divider::PdfDividerStrokeStyle;
@@ -2350,12 +2350,25 @@ fn stage_page(
 /// streams and unrelated resources remain in the same native object graph.
 /// A None plan leaves the previous author layer unchanged, including its
 /// physical placement across pending page rotations.
+#[cfg(test)]
 pub(crate) fn write_content_objects_with_images(
     document: &mut Document,
     page_ids: &[ObjectId],
     plans: &[PdfPageSpec],
-    assets: &[PdfContentImageAssetSpec],
+    assets: &[crate::content::content_images::PdfContentImageAssetSpec],
     bytes: &[u8],
+    working_bytes: usize,
+) -> Result<(), PdfError> {
+    let imported = ImageAssets::new(assets, bytes, working_bytes)?;
+    write_content_objects_with_assets(document, page_ids, plans, imported, BTreeMap::new(), working_bytes)
+}
+
+pub(crate) fn write_content_objects_with_assets(
+    document: &mut Document,
+    page_ids: &[ObjectId],
+    plans: &[PdfPageSpec],
+    imported: ImageAssets<'_>,
+    created: BTreeMap<String, NativeImage>,
     working_bytes: usize,
 ) -> Result<(), PdfError> {
     if page_ids.len() != plans.len() {
@@ -2363,7 +2376,6 @@ pub(crate) fn write_content_objects_with_images(
             "PDF content-object plan does not match pages",
         ));
     }
-    let imported = ImageAssets::new(assets, bytes, working_bytes)?;
     if plans.iter().all(|plan| plan.content_objects.is_none()) {
         return Ok(());
     }
@@ -2374,7 +2386,7 @@ pub(crate) fn write_content_objects_with_images(
     let mut images = LayerImages {
         imported,
         embedded: EmbeddedImages::default(),
-        created: BTreeMap::new(),
+        created,
     };
     if plans.iter().any(|plan| {
         plan.content_objects
@@ -3245,7 +3257,7 @@ mod tests {
             color: [1.0, 0.7, 0.0], opacity: 1.0, line_width: 1.0,
             content: "review".into(), mentions: vec![], author: "A".into(), paint: None, frame: None,
             visible: None, locked: None, state_only: false, quads: vec![], strokes: vec![],
-            stamp_name: None, stamp_date: None, replace_ordinal: None, parent_id: None, review_state: None,
+            stamp_name: None, stamp_image_asset_id: None, stamp_date: None, replace_ordinal: None, parent_id: None, review_state: None,
         });
         page.element_stack = Some("AC".into());
         let saved = page_tree::write_pdf(None, &[page], WORKING_BYTES, OUTPUT_BYTES).unwrap();

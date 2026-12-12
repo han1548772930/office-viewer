@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, shallowRef, type CSSProperties } from 'vue'
+import { computed, h, shallowRef, type CSSProperties } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Sigma, Table2 } from 'lucide-vue-next'
-import { Button, Divider, Drawer, Dropdown, Menu, Popover, Tooltip, type MenuItemType } from 'antdv-next'
+import { Button, ColorPicker, Divider, Drawer, Dropdown, Menu, Popover, Tooltip, type MenuItemType } from 'antdv-next'
 import type { DocumentCodeConfig } from '../../domain/model'
 import type { RibbonItem } from '../../platform/ribbon/ribbon-schema'
 import type { DocumentStructuredCanvasTarget, DocumentStructuredCanvasCommandRequest, DocumentStructuredCanvasOperationRequest } from '../../features/document/controllers/document-structured-canvas'
 import { documentStructureContextItems, documentStructureCommandFromMenu, documentStructuredMountedMenuItems,
   type DocumentStructureRibbonContext, type DocumentStructuredParagraphMenuContext } from './document-structure-ribbon'
 import { documentStructuredCodeLanguageOptions } from '../../features/document/code-blocks/document-code-languages'
+import { documentDecorationAction, type DocumentDecoratedToolbar, type DocumentDecorationAction } from './document-decorated-toolbar'
+import DocumentColumnCountPicker from './DocumentColumnCountPicker.vue'
 import DocumentCodeControls from './DocumentCodeControls.vue'
 import '../../platform/ribbon/office-menu-popup.css'
 import { documentLatexMountedMenuItem } from './document-latex-menu'
@@ -16,7 +18,7 @@ import { DOCUMENT_TABLE_BLOCK_MENU_SIZE } from '../../features/document/layout/d
 
 interface Control { key?: string; style: CSSProperties; context: DocumentStructuredParagraphMenuContext; empty?: boolean }
 interface TableBlockControl extends Control { key: string; page: number; title: string; items: RibbonItem[] }
-const props = defineProps<{ active?: DocumentStructureRibbonContext & { title: string }; toolbarStyle: CSSProperties;
+const props = defineProps<{ decoration?: DocumentDecoratedToolbar; commandLocked?: (id: string) => boolean; active?: DocumentStructureRibbonContext & { title: string }; toolbarStyle: CSSProperties;
   paragraph?: Control; contentInsert?: Control; tables: Control[]; tableBlock?: TableBlockControl; mobile: boolean; disabled: boolean;
   latexState?: { available: boolean; reason?: string }; floatLatex?: { item: RibbonItem; style: CSSProperties };
   mobileLatex?: { items: RibbonItem[]; style: CSSProperties };
@@ -57,6 +59,21 @@ function itemsFor(kind: MenuKind, control?: Control): RibbonItem[] {
   return kind === 'paragraph' ? paragraphItems(control) : documentStructuredMountedMenuItems(control.context, kind === 'table' ? 'table-below' : 'content-insert')
 }
 function convertItem(item: RibbonItem): MenuItemType {
+  const options = item.children?.filter(child => !child.hidden && child.commandId === 'doc.command.menu-insert-column-group')
+  if (!props.mobile && options?.length && options.length === item.children?.length) {
+    const session = menu.value
+    const byCount = new Map(options.map(child => [(child.params as { columnCount: number }).columnCount, child] as const))
+    const disabledCounts = [2, 3, 4, 5].filter(count => {
+      const option = byCount.get(count)
+      return !option || option.disabled || props.commandLocked?.('doc.command.menu-insert-column-group')
+    })
+    return { key: item.id, label: item.title, disabled: item.disabled || disabledCounts.length === 4,
+      popupClassName: 'office-command-submenu', children: [{ key: `${item.id}-picker`,
+        label: h(DocumentColumnCountPicker, { disabledCounts, onSelect: (count: number) => {
+          const child = byCount.get(count)
+          if (child && session && session === menu.value && !disabledCounts.includes(count)) clickMenu({ key: child.id })
+        } }) }] }
+  }
   return { key: item.id, label: item.title, disabled: item.disabled,
     ...(item.children?.length ? { popupClassName: 'office-command-submenu', children: item.children.filter(child => !child.hidden).map(convertItem) } : {}) }
 }
@@ -104,7 +121,7 @@ function openCode(kind: CodeControlKind, open: boolean, target = props.captureTa
     actions: documentStructureContextItems(active).filter(item => ['doc-context-structured-properties', 'doc-context-structured-unwrap', 'doc-context-structured-exit', 'doc-context-structured-remove'].includes(item.id)) }
 }
 function dispatch(item: RibbonItem, target: DocumentStructuredCanvasTarget) {
-  if (item.hidden || item.disabled || !item.commandId || !props.targetCurrent(target)) return
+  if (item.hidden || item.disabled || !item.commandId || props.commandLocked?.(item.commandId) || !props.targetCurrent(target)) return
   const command = documentStructureCommandFromMenu(item.commandId, item.params)
   if (command) emit('command', { ...target, command })
   else if (item.commandId === 'doc.operation.edit-code-font' || item.commandId === 'doc.operation.edit-code-settings') openCode(item.commandId === 'doc.operation.edit-code-font' ? 'font' : 'settings', true, target)
@@ -129,6 +146,30 @@ function codeAction(info: { key: string | number }) {
   const pending = code.value, item = pending && findItem(pending.actions, String(info.key)); closeCode()
   if (pending && item) dispatch(item, pending.target)
 }
+const colorSession = shallowRef<{ target: DocumentStructuredCanvasTarget; state: DocumentDecoratedToolbar; action: DocumentDecorationAction }>()
+function colorDisabled(action: DocumentDecorationAction) {
+  const command = props.decoration && documentDecorationAction(props.decoration, action, '#000000')
+  return props.disabled || !command || !!props.commandLocked?.(command.id)
+}
+function prepareColor(action: DocumentDecorationAction, open: boolean) {
+  if (!open) { if (colorSession.value?.action === action) colorSession.value = undefined; return }
+  const state = props.decoration
+  if (!state || colorDisabled(action)) return
+  const target = props.captureTarget()
+  if (props.targetCurrent(target)) colorSession.value = { target, state, action }
+}
+function applyDecoration(action: DocumentDecorationAction, value?: unknown) {
+  const pending = colorSession.value
+  colorSession.value = undefined
+  if (!pending || pending.action !== action || pending.state.blockId !== props.active?.blockId
+    || pending.state.type !== props.active?.type || !props.targetCurrent(pending.target)) return
+  const command = documentDecorationAction(pending.state, action, value)
+  if (command && !props.commandLocked?.(command.id)) emit('command', { ...pending.target, command })
+}
+function decorationButton(action: DocumentDecorationAction, event: MouseEvent) {
+  if (event.detail === 0) prepareColor(action, true)
+  applyDecoration(action)
+}
 function prepareProperties() { if (!props.disabled && props.active) direct.value = { target: props.captureTarget(), blockId: props.active.blockId } }
 function properties() {
   const pending = direct.value ?? (props.active ? { target: props.captureTarget(), blockId: props.active.blockId } : undefined)
@@ -145,9 +186,13 @@ function clickLatexItem(item: RibbonItem) {
   const pending = directLatex.value; directLatex.value = undefined
   dispatch(item, pending?.itemId === item.id ? pending.target : props.captureTarget())
 }
-function cancelInteraction(refocus = false) { closeMenu(refocus); closeCode(refocus); direct.value = undefined; directLatex.value = undefined }
+function cancelInteraction(refocus = false) {
+  const pending = colorSession.value
+  colorSession.value = undefined
+  if (refocus && pending && props.targetCurrent(pending.target)) emit('focus', pending.target)
+  closeMenu(refocus); closeCode(refocus); direct.value = undefined; directLatex.value = undefined }
 function closeTableBlockMenu() { if (menu.value?.kind === 'table-block') closeMenu() }
-function hasInteraction() { return !!menu.value || !!code.value }
+function hasInteraction() { return !!menu.value || !!code.value || !!colorSession.value }
 defineExpose({ cancelInteraction, closeTableBlockMenu, hasInteraction })
 </script>
 
@@ -197,6 +242,21 @@ defineExpose({ cancelInteraction, closeTableBlockMenu, hasInteraction })
       <Button v-else size="small" :disabled="disabled" aria-label="高级块操作" @click="openCode('settings', true)">更多</Button>
     </template>
     <template v-else>
+      <template v-if="decoration">
+        <template v-for="color in decoration.colors" :key="color.id">
+          <Tooltip :title="color.title">
+            <ColorPicker :value="color.value" value-format="hex" size="small" :aria-label="color.title" :disabled="colorDisabled(color.id)"
+              :open="colorSession?.action === color.id" :data-document-decoration-color="color.id"
+              @open-change="open => prepareColor(color.id, open)" @update:value="value => applyDecoration(color.id, value)" />
+          </Tooltip>
+          <Button v-if="color.id === 'border'" size="small" :aria-pressed="decoration.borderWidth === 0" :disabled="colorDisabled('no-border')"
+            @pointerdown.prevent="prepareColor('no-border', true)" @click="decorationButton('no-border', $event)">无边框</Button>
+        </template>
+        <Button v-if="decoration.type === 'callout'" size="small" :disabled="colorDisabled('reset')"
+          @pointerdown.prevent="prepareColor('reset', true)" @click="decorationButton('reset', $event)">重置颜色</Button>
+        <Button size="small" :disabled="colorDisabled('unwrap')" @pointerdown.prevent="prepareColor('unwrap', true)"
+          @click="decorationButton('unwrap', $event)">转为段落</Button>
+      </template>
       <Tooltip :title="`${active.title}属性`"><Button size="small" :disabled="disabled" @pointerdown="prepareProperties" @click="properties">属性</Button></Tooltip>
       <Dropdown v-if="!mobile" :open="menu?.kind === 'structure'" :trigger="[]" :menu="menuConfig('structure')" :disabled="disabled" destroy-on-hidden @open-change="(open, info) => menuOpenChange('structure', open, info)"><Button size="small" :disabled="disabled" aria-label="高级块操作" @click="openMenu('structure', menu?.kind !== 'structure')">更多</Button></Dropdown>
       <Button v-else size="small" :disabled="disabled" aria-label="高级块操作" @click="openMenu('structure', true)">更多</Button>

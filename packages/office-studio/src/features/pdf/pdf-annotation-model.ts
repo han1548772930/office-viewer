@@ -1,7 +1,7 @@
 import { normalizePdfMentions, pdfMentionBytes, type PdfAnnotationMention } from './pdf-annotation-mentions.ts'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from './pdf-content-object-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
-import { PDF_BUILTIN_STAMPS } from './pdf-stamps.ts'
+import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_IMAGE_STAMP } from './pdf-stamps.ts'
 
 export type PdfAnnotationKind = 'highlight' | 'underline' | 'strikeout' | 'squiggly' | 'ink' | 'text' | 'stamp'
 export type PdfPoint = readonly [number, number]
@@ -42,11 +42,12 @@ export interface PdfAnnotationInput {
   parentId?: string
   /** Native review replies update the parent comment's resolved state. */
   reviewState?: 'completed' | 'none'
+  stampImageAssetId?: string
   stampName?: string
   stampDate?: string
 }
 
-export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'mentions' | 'parentId' | 'reviewState' | 'stampName' | 'stampDate' | 'visible' | 'locked' | 'frame' | 'paint'>> {
+export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'mentions' | 'parentId' | 'reviewState' | 'stampImageAssetId' | 'stampName' | 'stampDate' | 'visible' | 'locked' | 'frame' | 'paint'>> {
   readonly paint?: PdfAnnotationPaint
   readonly frame?: PdfAnnotationFrame
   readonly visible?: boolean
@@ -61,6 +62,7 @@ export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'mentio
   readonly parentId?: string
   readonly reviewState?: PdfAnnotationInput['reviewState']
   readonly resolved?: boolean
+  readonly stampImageAssetId?: string
   readonly stampName?: string
   readonly stampDate?: string
 }
@@ -137,6 +139,9 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
   const { kind } = input
   const stampName = input.stampName ?? (kind === 'stamp' ? 'Draft' : undefined)
   const stampDate = input.stampDate ?? undefined
+  const { stampImageAssetId } = input
+  if (stampImageAssetId !== undefined && (kind !== 'stamp' || stampName !== PDF_CUSTOM_IMAGE_STAMP
+    || typeof stampImageAssetId !== 'string' || !validAnnotationId(stampImageAssetId))) throw new TypeError('Invalid PDF stamp image asset.')
   if (kind !== 'stamp' && (stampName !== undefined || stampDate !== undefined)
     || kind === 'stamp' && (typeof stampName !== 'string' || !validAnnotationId(stampName))
     || stampDate !== undefined && (!stampName?.startsWith('D_') || !/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(stampDate))) {
@@ -199,6 +204,7 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     ...(input.parentId ? { parentId: input.parentId } : {}),
     ...(reviewState !== undefined ? { reviewState } : {}),
     ...(stampName ? { stampName } : {}),
+    ...(stampImageAssetId && { stampImageAssetId }),
     ...(stampDate ? { stampDate } : {}),
   })
 }
@@ -234,6 +240,7 @@ export function annotationCost(annotation: PdfAnnotation): { points: number; tex
     points: annotation.quads.length * 4 + annotation.strokes.reduce((count, stroke) => count + stroke.length, 0),
     text: pdfMentionBytes(annotation.mentions) + encoder.encode(annotation.id).length + encoder.encode(annotation.content).length + encoder.encode(annotation.author).length
       + (annotation.parentId ? encoder.encode(annotation.parentId).length : 0)
+      + (annotation.stampImageAssetId ? encoder.encode(annotation.stampImageAssetId).length : 0)
       + (annotation.stampName ? encoder.encode(annotation.stampName).length : 0) + (annotation.stampDate?.length ?? 0),
   }
 }

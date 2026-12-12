@@ -655,7 +655,9 @@ pub(crate) fn write_pdf_for_output(
         children.push(id);
     }
     link_write::write_links(&mut document, &children, pages)?;
-    annotation::write_annotations(&mut document, &children, pages)?;
+    let mut imported = crate::content::content_images::ImageAssets::new(images.assets, images.bytes, working_bytes)?;
+    let mut created = std::collections::BTreeMap::new();
+    annotation::write_annotations_with_images(&mut document, &children, pages, &mut imported, &mut created)?;
     form::write_forms(&mut document, &children, pages)?;
     for (page, plan) in children.iter().zip(pages) {
         text_edit::apply_text_edits(
@@ -665,12 +667,12 @@ pub(crate) fn write_pdf_for_output(
             working_bytes,
         )?;
     }
-    content_objects::write_content_objects_with_images(
+    content_objects::write_content_objects_with_assets(
         &mut document,
         &children,
         pages,
-        images.assets,
-        images.bytes,
+        imported,
+        created,
         working_bytes,
     )?;
     for (page, plan) in children.iter().zip(pages) {

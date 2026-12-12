@@ -206,19 +206,26 @@ export function registerSheetFunctionCommands(api: OfficeStudio): Disposable {
   const names = (['insert', 'set', 'remove'] as const).map(action =>
     api.registerCommand<SheetDefinedName, boolean>(SHEET_DEFINED_NAME_COMMANDS[action], input => {
       if (!input || !api.getWorkbookModel(input.unitId) || api.isReadOnly) return false
-      const { unitId } = input, assertCurrent = workbookCommandGuard(input)
-      assertCurrent?.()
+      const { unitId } = input, ownerGuard = workbookCommandGuard(input), functions = api.getFormulaCustomFunctions()
+      const assertCurrent = () => {
+        ownerGuard?.()
+        api.assertContentReadAllowed(unitId)
+        functions.assertCurrent()
+      }
+      assertCurrent()
       const labels = { insert: '新建定义名称', set: '修改定义名称', remove: '删除定义名称' }
       return api.commitWorkbook(unitId, labels[action], draft => applySheetDefinedName(draft, action, input, {
         editSheet: id => api.assertCanEditWorksheet(unitId, id),
         editCell: (id, range) => api.assertCanEditRange(unitId, id, range),
         view: (id, range) => range ? api.assertCanViewRange(unitId, id, range) : api.assertCanViewWorksheet(unitId, id),
-        customFunctions: api.getFormulaCustomFunctions().descriptors,
+        customFunctions: functions.descriptors,
       }), { assertCurrent })
     }))
   const sidebar = api.registerCommand<SheetFunctionTargetInput & { value: 'open' | 'close' }, boolean>(SHEET_DEFINED_NAME_COMMANDS.sidebar, raw => {
     const input = targetInput(record(raw)), unitId = input.unitId ?? api.activeWorkbookId
     if (api.activeWorkbookId !== unitId || api.editor.state.activeKind !== 'workbook' || !api.getWorkbookModel(unitId)) return false
+    if (raw.value !== 'open' && raw.value !== 'close') return false
+    if (raw.value === 'open') api.assertContentReadAllowed(unitId)
     workbookCommandGuard(raw)?.()
     const target = context(api, input), owner = editors.get(api)?.get(unitId)
     if (!owner || owner.disposed || target.workbook.activeSheetId !== target.sheetId) return false

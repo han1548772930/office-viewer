@@ -37,9 +37,10 @@ for (const mount of mounts) test('mount ' + mount + ' publishes real structured 
     const context = { paragraphId: focus, afterBlockId: source.id, disabled: false, codeAllowed: true }
     const choices = ribbon.documentStructuredMountedMenuItems(context, mount)
     const item = leaves(choices).find(value => type === 'columns' ? value.params?.columnCount === 3 : value.params?.blockType === type)
-    const next = executeItem(model, selection, item), result = model.blocks[below ? 1 : 0]
+    if (type === 'columns') model.metadata = { ...model.metadata, documentFlavor: 2 }
+    const next = executeItem(model, selection, item), result = model.blocks[below || type === 'columns' ? 1 : 0]
     assert.equal(result.type, type)
-    if (below) {
+    if (below || type === 'columns') {
       assert.deepEqual(model.blocks[0], before.blocks[0]); assert.deepEqual(model.blocks[2], before.blocks[1])
       assert.notEqual(next.focus.cellBlockId ?? next.focus.blockId, focus)
     } else {
@@ -93,7 +94,7 @@ test('column quick-edit actions bind the column group when the nearest active bl
     inColumns: true, disabled: false, codeAllowed: true }
   const choices = ribbon.documentStructuredMountedMenuItems(context, 'quick-edit'), actions = choices.filter(item => item.commandId?.includes('column') || item.id === 'doc-context-structured-remove')
   assert.deepEqual(actions.map(item => item.id), ['doc-context-column-add', 'doc-context-column-delete', 'doc-context-structured-remove', 'doc-context-column-equal'])
-  assert.ok(actions.every(item => item.params.blockId === 'group'))
+  assert.ok(actions.every(item => item.params.columnGroupId === 'group'))
   const source = copy(utils.findDocumentBlock(model, 'code'))
   executeItem(model, selection, actions.find(item => item.id === 'doc-context-column-equal'))
   assert.deepEqual(model.blocks[0].columns.columns.map(column => column.widthRatio), [1, 1, 1])
@@ -105,7 +106,7 @@ test('column creation depends on the actual insertion container and disabled con
     belowInColumns: false, disabled: false }
   const inPlace = ribbon.documentStructuredMountedMenuItems(context, 'quick-insert').find(item => item.id.endsWith('-columns'))
   const below = ribbon.documentStructuredMountedMenuItems(context, 'quick-insert-below').find(item => item.id.endsWith('-columns'))
-  assert.equal(inPlace.disabled, true); assert.equal(below.disabled, false)
+  assert.equal(inPlace.hidden, true); assert.equal(below.hidden, true)
   assert.ok(below.children.every(item => item.params.afterBlockId === 'group'))
   for (const mount of mounts) assert.ok(leaves(ribbon.documentStructuredMountedMenuItems({ paragraphId: 'p', disabled: true }, mount)).every(item => item.disabled))
   const code = ribbon.documentStructuredMountedMenuItems({ paragraphId: 'p', activeBlockId: 'quote', activeType: 'quote', disabled: false, codeAllowed: false }, 'quick-edit').find(item => item.params?.blockType === 'code')
@@ -136,4 +137,32 @@ test('mounted commands retain target validation and permission failure atomicity
   assert.throws(() => executeItem(model, selection, item)); assert.deepEqual(model, before)
   const missing = { ...item, params: { blockType: 'code', blockIds: ['missing'] } }
   assert.throws(() => executeItem(model, selection, missing)); assert.deepEqual(model, before)
+})
+
+test('column actions are hidden at capacity or outside a collapsed range and menu insertion rejects stale and nested targets', () => {
+  const context = { paragraphId: 'anchor', disabled: false, columnGroupId: 'group', columnId: 'left' }
+  for (const count of [2, 3, 5]) {
+    const columns = { columns: Array.from({ length: count }, () => ({})) }
+    const actions = collapsed => ribbon.documentStructuredMountedMenuItems({ ...context, columns, collapsed }, 'quick-edit').map(item => item.commandId)
+    assert.equal(actions(true).includes('doc.command.add-column'), count < 5)
+    assert.equal(actions(true).includes('doc.command.delete-column'), count > 2)
+    assert.equal(actions(false).some(id => id?.includes('column')), false)
+  }
+  const model = modelWith([paragraph('anchor', 'untouched')]), selection = selectionFor(model, 'anchor')
+  const id = 'doc.command.menu-insert-column-group'
+  model.metadata = { ...model.metadata, documentFlavor: 1 }
+  assert.throws(() => commands.executeDocumentCommand(model, selection, { id, columnCount: 3 }))
+  model.metadata.documentFlavor = 2
+  const next = commands.executeDocumentCommand(model, selection, ribbon.documentStructureCommandFromMenu(id, { value: '4' }))
+  assert.equal(model.blocks.length, 3)
+  assert.equal(utils.runText(model.blocks[2].runs), '')
+  assert.equal(model.blocks[1].columns.columns.length, 4)
+  assert.equal(next.focus.blockId, model.blocks[1].columns.columns[0].blocks[0].id)
+  const snapshot = copy(model)
+  for (const afterBlockId of ['gone', next.focus.blockId, model.blocks[1].id]) {
+    assert.throws(() => commands.executeDocumentCommand(model, next, { id, columnCount: 2, afterBlockId }))
+    assert.deepEqual(model, snapshot)
+  }
+  assert.equal(ribbon.documentStructureCommandFromMenu(id, { offset: 99 }), undefined)
+  assert.equal(ribbon.documentStructuredMountedMenuItems({ ...context, columnTargetRoot: false }, 'quick-insert')[0].hidden, true)
 })

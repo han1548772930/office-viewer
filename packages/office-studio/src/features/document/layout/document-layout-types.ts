@@ -154,7 +154,7 @@ export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> {
 }
 export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlowLocation> {
   blockId: string; kind: 'quote' | 'callout' | 'code' | 'columns'; page: number; host?: DocumentAuxiliaryBlockHost; clip?: LayoutRect
-  callout?: DocumentCalloutConfig; quoteLineColor?: string; first: boolean; last: boolean; tableDepth?: number
+  callout?: DocumentCalloutConfig; calloutFirstLineOffset?: number; quoteLineColor?: string; first: boolean; last: boolean; tableDepth?: number
   codeWrap?: boolean
   columnGroup?: { columnIds: string[]; widths: number[]; gap: number; horizontalPadding: number; minHeight: number; stacked: boolean }
 }

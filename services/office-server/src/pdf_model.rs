@@ -11,7 +11,7 @@ use crate::store;
 
 const MAX_PAGES: usize = 4_000;
 const MAX_AUTHORED_LINKS: usize = 4_000;
-const MAX_IMAGES: usize = 10_000;
+const MAX_IMAGES: usize = 512;
 const MAX_PAGE_CONTENT_OBJECTS: usize = 512;
 const ANNOTATION_COLLECTIONS: [&str; 3] = ["annotations", "removedAnnotations", "annotationOrder"];
 
@@ -528,6 +528,7 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 return Err(ApiError::invalid("Invalid PDF source text edit scope."));
             }
         }
+        let removed_notes = identified(&page["removedAnnotations"]);
         for key in [
             "links",
             "removedLinks",
@@ -576,6 +577,21 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                     })
                 {
                     return Err(ApiError::invalid("Invalid PDF element state."));
+                }
+                if key == "annotations" {
+                    let custom_image = object["kind"] == "stamp" && object["stampName"] == "OfficeViewerCustomImage";
+                    let imported = !original.is_null() && removed_notes.contains_key(id);
+                    if let Some(asset) = object.get("stampImageAssetId") {
+                        let asset = identity(asset)?;
+                        if !custom_image || imported || !asset_ids.contains(asset)
+                            || !object["stampDate"].is_null() || !object["parentId"].is_null()
+                        {
+                            return Err(ApiError::invalid("Invalid PDF stamp image reference."));
+                        }
+                        used_assets.insert(asset);
+                    } else if custom_image && !imported {
+                        return Err(ApiError::invalid("Missing PDF stamp image resource."));
+                    }
                 }
                 if key == "annotations" && object.get("paint").is_some_and(|paint| {
                     matches!(object["kind"].as_str(), Some("text" | "stamp")) || !valid_annotation_paint(paint)
@@ -748,6 +764,29 @@ mod tests {
             assert_eq!(paths.len(), 1);
             assert!(super::element_stack_path(&paths[0]));
         }
+    }
+
+    #[test]
+    fn stamp_media_must_be_retained_by_an_image_stamp_or_a_content_image() {
+        let model = json!({
+            "id":"stamp", "kind":"pdf", "version":1, "name":"Review", "source":null,
+            "imageAssets":[{"id":"seal", "format":"png", "reference":{
+                "unitId":"stamp", "mediaId":"picture", "sha256":"a".repeat(64), "size":76}}],
+            "pages":[{"id":"p1", "sourceIndex":null, "width":360, "height":540, "rotation":0,
+                "annotations":[{"id":"mark","kind":"stamp","stampName":"OfficeViewerCustomImage","stampImageAssetId":"seal"}]}]
+        });
+        validate(&model, "stamp").unwrap();
+        for (key, value) in [("kind", "text"), ("stampName", "SB_Draft"), ("stampImageAssetId", "missing")] {
+            let mut changed = model.clone();
+            changed["pages"][0]["annotations"][0][key] = json!(value);
+            assert!(validate(&changed, "stamp").is_err());
+        }
+        let mut unowned = model.clone();
+        unowned["pages"][0]["annotations"] = json!([]);
+        assert!(validate(&unowned, "stamp").is_err());
+        let mut missing = model;
+        missing["imageAssets"] = json!([]);
+        assert!(validate(&missing, "stamp").is_err());
     }
 
     #[test]

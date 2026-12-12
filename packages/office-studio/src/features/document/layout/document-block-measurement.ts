@@ -135,6 +135,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           cursor += paddingBottom
           output.containers.push({ blockId: paragraph.id, kind: paragraph.type as 'quote' | 'callout' | 'code', x: left, y: top, width: contentWidth,
             height: Math.max(1, cursor - top), page: 0, first: !started, last: true, ...containerDepth, ...(config ? { callout: { ...config } } : {}),
+            ...(config && output.lines[firstLine] ? { calloutFirstLineOffset: output.lines[firstLine]!.y - top } : {}),
             ...(paragraph.code ? { codeWrap: paragraph.code.wrap } : {}),
             ...(paragraph.type === 'quote' ? { quoteLineColor: documentQuoteLineColor(paragraph) } : {}) })
           if (paragraph.type === 'code') {

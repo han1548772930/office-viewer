@@ -1,6 +1,6 @@
 import type { PdfAnnotation, PdfAnnotationBounds, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
-import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
+import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
 
 export const PDF_STAMP_GROUPS = [
   { id: 'dynamic', title: '动态图章' },
@@ -70,6 +70,7 @@ export function pdfStampDate(now: Date): string {
 }
 
 export function pdfStampLabel(stamp: PdfAnnotation): string {
+  if (stamp.stampName === PDF_CUSTOM_IMAGE_STAMP) return stamp.content || '自定义图片图章'
   if (stamp.stampName === PDF_CUSTOM_TEXT_STAMP) return stamp.content || '自定义文字图章'
   return PDF_BUILTIN_STAMPS.find(({ name }) => name === stamp.stampName)?.label ?? stamp.stampName ?? '图章'
 }

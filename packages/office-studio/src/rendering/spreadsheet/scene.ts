@@ -1,3 +1,4 @@
+import type { SheetCellImageHit } from './cell-image-hit.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
 import type { DrawCommand, RenderRect, RenderScene, RetainedSceneBackground } from '../contracts'
@@ -162,6 +163,13 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     groupCache: new Map(), sampleCache: new Map(), sourceReadCache: new Map(), frameGroups: new Map() }
   const commands: DrawCommand[] = options.backgroundImageSource ? [{ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.backgroundImageSource, sourceVersion: options.backgroundImageVersion }] : []
+  const cellImageHits = new Map<string, SheetCellImageHit[]>()
+  function addImageHit(key: string, hit: SheetCellImageHit) {
+    if (hit.clip.width <= 0 || hit.clip.height <= 0 || hit.width <= 0 || hit.height <= 0) return
+    const current = cellImageHits.get(key)
+    if (current) current.push(hit)
+    else cellImageHits.set(key, [hit])
+  }
   const hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> = []
   const tintPositions: Array<SelectionTint | { index: number; pane: SheetPane }> = []
   const tableFilterHeaders = new Set((geometry.sheet.tableFilterHeaders ?? []).flatMap(header => header.columns.map(column => `${header.row}:${column}`)))
@@ -268,9 +276,12 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
     const decodedImage = !authoredBody && effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
     const imagePresentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
-    if (decodedImage && effectiveImage && !foregroundOnly) foreground.push({ kind: 'image', ...formulaCellImageRect(rect,
-      formulaImageIntrinsicSize(decodedImage, effectiveImage.resource), imagePresentation?.kind === 'image' ? imagePresentation : undefined, z),
-      source: decodedImage, clip: intersectRect(rect, clip) })
+    if (decodedImage && effectiveImage && !foregroundOnly) {
+      const bounds = formulaCellImageRect(rect, formulaImageIntrinsicSize(decodedImage, effectiveImage.resource),
+        imagePresentation?.kind === 'image' ? imagePresentation : undefined, z), imageClip = intersectRect(rect, clip)
+      foreground.push({ kind: 'image', ...bounds, source: decodedImage, clip: imageClip })
+      if (!cell?.formula && cell?.image) addImageHit(key, { ...bounds, clip: imageClip, id: cell.image.id, resource: cell.image.resource })
+    }
     if (!foregroundOnly) tintPositions.push({ index: commands.length, key, row, column, rect, clip })
     if ((cell?.border || merge) && !foregroundOnly) {
       const segments = merge ? sheetMergedBorderSegments({ startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn },
@@ -335,6 +346,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
         iconPadding: conditionalIcon ? 18 * z : 0, color: conditionalStyle.fontColor, underline: conditionalStyle.underline,
         strike: conditionalStyle.strike, fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic },
         imageSource: options.imageSource, imagesVisible: !options.imageVisible || options.imageVisible(row, column),
+        imageHit: hit => addImageHit(key, hit),
         imageLabel: resource => formulaImageRenderLabel(options.imageStatus?.(resource)),
         hyperlinkHit: hit => hyperlinkHits.push({ ...hit, key }) }) ?? []))
     }
@@ -396,7 +408,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     tintPositions.push({ index: commands.length, pane })
     commands.push(...borders, ...foreground)
   }
-  return { background: { commands }, hyperlinkHits, panes, tintPositions }
+  return { background: { commands }, hyperlinkHits, cellImageHits, panes, tintPositions }
 }
 
 /** Order and clip selection feedback independently of cell content and formatting. */

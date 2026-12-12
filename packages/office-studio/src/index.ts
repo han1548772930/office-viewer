@@ -52,7 +52,7 @@ export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlin
   type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
 export { FPdf, FPdfPage, PDF_COMMANDS, type PdfSubmitFormOptions, type PdfElementLayer, type PdfElementSlot, type FPdfPageElement } from './api/pdf-facade.ts'
 export type { PdfContentLayoutOptions, PdfContentAutoFitOptions, PdfContentAutoFitLayout, PdfImageInsertOptions,
-  PdfImageInsertCommandParams } from './api/pdf-facade.ts'
+  PdfImageStampOptions, PdfImageStampCommandParams, PdfImageInsertCommandParams } from './api/pdf-facade.ts'
 export { PDF_IMAGE_MAX_PAGE_RATIO, type PdfImageCropPoints, type PdfImagePlacement } from './features/pdf/pdf-image-insertion.ts'
 export type { PdfObjectClipboardData } from './features/pdf/pdf-object-clipboard.ts'
 export type { PdfNativeSignatureReport } from './features/pdf/pdf-native-client.ts'
@@ -98,7 +98,7 @@ export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions,
 export type { PdfAnnotationFrame, PdfAnnotationPaint } from './features/pdf/pdf-annotation-model.ts'
 export type { PdfAnnotationMention } from './features/pdf/pdf-annotation-mentions.ts'
 export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from './api/pdf-facade.ts'
-export { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP, validPdfStampText, type PdfBuiltinStamp } from './features/pdf/pdf-stamps.ts'
+export { PDF_BUILTIN_STAMPS, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, validPdfStampText, type PdfBuiltinStamp } from './features/pdf/pdf-stamps.ts'
 export type { PdfVisualSignatureMethod } from './features/pdf/pdf-content-object-model.ts'
 export type { PdfAppendOptions, PdfAppendOutcome, PdfCopyPageCommandParams, PdfCopyPageOutcome, PdfMetadataPatch, PdfPageFrameChange, PdfReplaceOptions, PdfSanitizeOptions } from './api/pdf-facade.ts'
 export type { PdfOutlineChange } from './api/pdf-facade.ts'
@@ -218,6 +218,9 @@ export { planChartSourceImport, planChartSourceImportAsync, applyChartSourceImpo
   type ChartSourceImportPlan, type ChartSourceImportOptions } from './features/charts/chart-source-import.ts'
 export type { WorkbookInput } from './api/model-utils.ts'
 export { FOverGridImage, FOverGridImageBuilder, type PreparedSheetImage, type SheetImageAsyncOptions } from './api/sheet-images.ts'
+export { FLIP_SHEET_DRAWINGS, RESET_SHEET_IMAGE_SIZE, SET_SHEET_DRAWING_PLACEMENT, type SheetDrawingPlacementInput, type FlipSheetDrawingInput, type SheetImageDrawingTarget } from './api/sheet-image-commands.ts'
+export { SHEET_IMAGE_PREVIEW_OPACITY, type SheetImageOpacityPreview } from './features/sheet-images/sheet-image-opacity-preview.ts'
+export type { SheetImagePlacementUpdate } from './features/sheet-images/sheet-image-anchor-selection.ts'
 export { SHEET_IMAGE_COMMANDS, type SheetImageCommandInput, type SheetImageCommandId } from './features/sheet-images/sheet-image-commands.ts'
 export { SHEET_DRAWING_PLUGIN, SheetImageSourceTypes, workbookWithPublicSheetImages, sheetCellImageToPublicBody,
   type SheetImageSourceType, type UniverSheetImageDrawing, type UniverSheetImageBody, type UniverWorksheetBackgroundImage,

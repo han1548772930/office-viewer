@@ -5,7 +5,7 @@ import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAnnotationKind, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
-import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
+import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
 import { annotationRgb, isPdfMarker, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import { transformPdfAnnotation } from '../../features/pdf/pdf-annotation-transform.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../../features/pdf/pdf-workbench-actions.ts'
@@ -43,6 +43,9 @@ export function usePdfAnnotations(options: {
   const panelOpen = ref(false)
   const selectedId = ref('')
   const request = shallowRef<{ owner: Context; value: PdfAnnotationDialogRequest }>()
+  const imageStamp = shallowRef<{ owner: Context; center: PdfPoint }>()
+  const imageStampBusy = ref(false)
+  let imageTask: AbortController | undefined
   const error = ref('')
   const dialog = computed(() => request.value?.value)
   let focusOwner: (() => void) | undefined
@@ -74,7 +77,11 @@ export function usePdfAnnotations(options: {
   }
 
   function close(restore = true): void {
-    const before = request.value
+    const before = request.value ?? imageStamp.value
+    imageStamp.value = undefined
+    imageTask?.abort()
+    imageTask = undefined
+    imageStampBusy.value = false
     request.value = undefined
     error.value = ''
     focusOwner = restore && before && sameView(before.owner) ? options.captureFocus() : undefined
@@ -83,7 +90,7 @@ export function usePdfAnnotations(options: {
   function closed(): void {
     const owner = focusOwner
     focusOwner = undefined
-    if (!request.value) owner?.()
+    if (!request.value && !imageStamp.value) owner?.()
   }
 
   function restoreSoon(): void {
@@ -162,8 +169,50 @@ export function usePdfAnnotations(options: {
     open(owner, { kind: 'text', style: style.value, input })
   }
 
+  function canPlaceImageStamp(owner: Context) {
+    return owns(owner) && [PDF_COMMANDS.addAnnotation, PDF_COMMANDS.addImageStamp, PDF_WORKBENCH_ACTIONS.annotationStamp]
+      .every(command => !owner.studio.getCommandDisabledReasons(command, owner.pdf.getId()).length)
+  }
+
+  async function submitImageStamp(file: File) {
+    const current = imageStamp.value
+    if (!current || imageTask || !canPlaceImageStamp(current.owner)) return
+    const { owner, center } = current
+    const task = new AbortController()
+    imageTask = task
+    imageStampBusy.value = true
+    error.value = ''
+    try {
+      const id = await owner.pdf.addImageStamp(owner.page.id, file, undefined, { center, signal: task.signal })
+      if (imageStamp.value !== current || task.signal.aborted) return
+      if (!id) { error.value = '图片图章未提交。'; return }
+      if (sameView(owner) && owner.pdf.getRevision() === owner.revision + 1) {
+        options.clearSelection()
+        select(id, false)
+      }
+      if (imageStamp.value === current) close()
+    } catch (reason) {
+      if (imageStamp.value === current && !task.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法添加图片图章。'
+    } finally {
+      if (imageTask === task) {
+        imageTask = undefined
+        imageStampBusy.value = false
+        if (!owns(owner)) close(false)
+      }
+    }
+  }
+
   function placeStamp(point: PdfPoint, requested: unknown): boolean {
     const owner = capture()
+    if (imageStamp.value) return false
+    if (requested === PDF_CUSTOM_IMAGE_STAMP) {
+      if (!owner || request.value || !canPlaceImageStamp(owner)) return false
+      mode.value = null
+      focusOwner = undefined
+      error.value = ''
+      imageStamp.value = { owner, center: [point[0], point[1]] }
+      return true
+    }
     if (requested === PDF_CUSTOM_TEXT_STAMP) {
       if (!owner || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
       if (request.value || owner.studio.getCommandDisabledReasons(PDF_WORKBENCH_ACTIONS.annotationStamp, owner.pdf.getId()).length) return false
@@ -262,7 +311,10 @@ export function usePdfAnnotations(options: {
     const { owner, value } = before
     const source = value.annotation ?? value.input
     const mentions = editedMentions ?? retainPdfMentions(source?.content ?? '', content, source?.mentions)
-    const patch = { ...appearance, content, ...(source?.mentions && { mentions }) }
+    const stylePatch = source?.stampName === PDF_CUSTOM_IMAGE_STAMP
+      ? source.stampImageAssetId ? { opacity: appearance.opacity } : {}
+      : appearance
+    const patch = { ...stylePatch, content, ...(source?.mentions && { mentions }) }
     try {
       if (value.annotation) {
         const changed = owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, patch)
@@ -295,13 +347,17 @@ export function usePdfAnnotations(options: {
     stop(); selectedId.value = ''; close(false)
   })
   watch(() => options.page()?.id, () => { selectedId.value = ''; close(false) }, { flush: 'sync' })
+  watch(() => imageStamp.value && canPlaceImageStamp(imageStamp.value.owner), allowed => {
+    if (imageStamp.value && !allowed && (!imageTask || imageStamp.value.owner.pdf.getRevision() === imageStamp.value.owner.revision)) close(false)
+  }, { flush: 'sync' })
   watch(options.revision, () => {
+    if (imageStamp.value && !imageTask && !owns(imageStamp.value.owner)) close(false)
     if (request.value && !owns(request.value.owner)) close(false)
     if (selectedId.value && !selected.value) selectedId.value = ''
   })
   watch(() => options.pdf(), () => { panelOpen.value = false; show.value = true; styles.value = {}; lastStamp.value = 'D_Approved' })
   onScopeDispose(() => { disposed = true; stop(); selectedId.value = ''; panelOpen.value = false; close(false) })
 
-  return { mode, lastKind, lastStamp, style, show, panelOpen, annotations, selected, dialog, error, activate, applyMarker, stop, finishInk, placeNote, placeStamp, moveStamp,
+  return { imageStamp, imageStampBusy, submitImageStamp, mode, lastKind, lastStamp, style, show, panelOpen, annotations, selected, dialog, error, activate, applyMarker, stop, finishInk, placeNote, placeStamp, moveStamp,
     select, clearSelection, edit, remove, reply, resolve, canResolve, settings, setInkColor, submitLocked, submit, close, closed }
 }

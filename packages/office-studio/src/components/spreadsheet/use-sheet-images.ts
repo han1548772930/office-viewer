@@ -1,4 +1,7 @@
-import { applySheetImageAnchorUpdates, sheetImageAnchorTargets, sheetImageAnchorUpdates } from '../../features/sheet-images/sheet-image-anchor-selection.ts'
+import { createSheetImageCropReader, SheetImageCanvasHostKey, type SheetImagePopupTransform } from './sheet-image-canvas-host.ts'
+import { FLIP_SHEET_DRAWINGS, RESET_SHEET_IMAGE_SIZE, SET_SHEET_DRAWING_PLACEMENT, type SheetDrawingPlacementInput } from '../../api/sheet-image-commands.ts'
+import { sheetImagePanelSelectionChanges } from '../../features/sheet-images/sheet-image-panel-selection.ts'
+import { sheetImageAnchorTargets } from '../../features/sheet-images/sheet-image-anchor-selection.ts'
 import { SheetImageOpacityKey } from './sheet-image-opacity-key.ts'
 import { bindSheetImageOpacityPreview, type SheetImageOpacityPreview } from '../../features/sheet-images/sheet-image-opacity-preview.ts'
 import { SheetImageSavePreviewKey } from './sheet-image-save-preview.ts'
@@ -9,7 +12,7 @@ import { bindSheetImageEditor } from '../../api/sheet-image-editors.ts'
 import { bindSheetImageSaver, type SheetImageSaveAction } from '../../api/sheet-image-savers.ts'
 import { bindSheetImageCropper } from '../../api/sheet-image-croppers.ts'
 import { bindSheetImageSelection } from '../../api/sheet-image-selection.ts'
-import { sheetImageAlignTypeForOperation } from '../../features/sheet-images/sheet-image-selection.ts'
+import { sheetImageAlignTypeForOperation, SHEET_IMAGE_ALIGN_OPERATIONS, type SheetImageAlignType } from '../../features/sheet-images/sheet-image-selection.ts'
 import { SHEET_IMAGE_CROP_OPERATIONS, type SheetImageCropOperation, type SheetImageCropResult } from '../../features/sheet-images/sheet-image-crop-session.ts'
 import type { SheetCellImage, SheetFloatingImage, SheetImageResource } from '../../domain/sheet-images.ts'
 import { createBlankWorkbook } from '../../domain/model.ts'
@@ -66,7 +69,7 @@ interface PendingImagePicker extends CapturedImageHost {
   resolve(resources: readonly SheetImageResource[] | null): void
   controller?: AbortController
 }
-export interface SheetImageEditorRequest { anchorIds?: readonly string[]; image: SheetCellImage | SheetFloatingImage; row?: number; column?: number; axes?: SheetImageAxes }
+export interface SheetImageEditorRequest { arrange?(type: 0 | 1 | 2 | 3): Promise<void>; anchorIds?: readonly string[]; image: SheetCellImage | SheetFloatingImage; row?: number; column?: number; axes?: SheetImageAxes }
 interface PendingImageEditor extends CapturedImageHost { request: SheetImageEditorRequest; controller?: AbortController }
 interface PendingImageSave extends CapturedImageHost { request: SheetImageSaveRequest; save: SheetImageSaveAction; resolve(saved: boolean): void; controller?: AbortController }
 
@@ -76,6 +79,31 @@ export function useSheetImages(context: SheetImageUiContext) {
   let generation = 0, dialogGeneration = 0, closeCurrent: (() => boolean) | undefined
   const pickerRequest = computed(() => pending.value?.request ?? null), editorRequest = computed(() => editor.value?.request ?? null)
   const saveRequest = computed(() => saving.value?.request ?? null)
+  const cropReader = createSheetImageCropReader()
+  provide(SheetImageCanvasHostKey, {
+    bindCrop(read) {
+      const studio = context.studio(), unitId = context.workbook().id
+      if (!studio || !unitId || studio.isDisposed || !studio.getWorkbookModel(unitId)) return () => {}
+      const model = studio.getWorkbookModel(unitId), revision = studio.getWorkbookRevision(unitId)
+      const history = studio.editor.history.captureSavepoint(unitId).generation, ownerGeneration = generation
+      return cropReader.bind(() => !studio.isDisposed && context.studio() === studio && generation === ownerGeneration
+        && studio.getWorkbookModel(unitId) === model && studio.getWorkbookRevision(unitId) === revision
+        && studio.editor.history.captureSavepoint(unitId).generation === history ? read() : undefined)
+    },
+    transform(target, action) {
+      if (!context.studio() || !context.workbook().id) return false
+      // Rejections in a managed host must never fall through to the local mutation.
+      if (!context.active() || pending.value || editor.value || saving.value || !finishEdit()) return true
+      try {
+        const state = capture(target)
+        if (selectedImageIds.value.length !== 1 || selectedImageId.value !== target.imageId) return true
+        void runCaptured(state, SHEET_IMAGE_COMMANDS.updateBatch, state.input, undefined, action).catch((reason: unknown) => {
+          if (state.host.sameTarget() && state.userId === context.userId()) context.notify(reason instanceof Error ? reason.message : '图片变换失败。')
+        })
+      } catch (reason) { context.notify(reason instanceof Error ? reason.message : '图片变换失败。') }
+      return true
+    },
+  })
   const opacity = shallowRef<{ drawingId: string; opacity: number; current: () => boolean }>()
   function currentVersion(state: CapturedImageHost): boolean {
     const { studio } = state.host, unit = state.input.unitId
@@ -227,11 +255,23 @@ export function useSheetImages(context: SheetImageUiContext) {
       if (pending.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法读取图片。'
     } finally { if (pending.value === state || !pending.value) { busy.value = false; progress.value = '' } }
   }
-  async function runCaptured(state: CapturedImageHost, commandId: SheetImageCommandId, params: SheetImageCommandInput): Promise<boolean> {
+  async function runCaptured(state: CapturedImageHost, commandId: SheetImageCommandId, params: SheetImageCommandInput,
+    placements?: SheetDrawingPlacementInput['drawings'], transform?: SheetImagePopupTransform): Promise<boolean> {
     assertCurrent(state)
     const input = { ...state.input, ...params }, { host } = state, { studio, view } = host
     if (studio && view.id) {
-      const changed = await studio.executeCommand<SheetImageCommandInput, boolean>(commandId, input)
+      let changed: boolean
+      if (transform) {
+        if (!input.imageId) return false
+        const drawings = [{ unitId: view.id, subUnitId: host.sheetId, drawingId: input.imageId }]
+        changed = transform === 'reset'
+          ? await studio.executeCommand<typeof drawings, boolean>(RESET_SHEET_IMAGE_SIZE, drawings)
+          : await studio.executeCommand<{ unitId: string; drawings: typeof drawings; flipH: boolean; flipV: boolean }, boolean>(
+            FLIP_SHEET_DRAWINGS, { unitId: view.id, drawings, flipH: transform === 'flipH', flipV: transform === 'flipV' })
+      } else changed = placements ? await studio.executeCommand<SheetDrawingPlacementInput & Pick<SheetImageCommandInput, 'host' | 'signal'>, boolean>(
+        SET_SHEET_DRAWING_PLACEMENT, { unitId: view.id, subUnitId: host.sheetId, drawings: placements, host: input.host, signal: input.signal,
+          expectedRevision: input.expectedRevision, expectedHistoryGeneration: input.expectedHistoryGeneration })
+        : await studio.executeCommand<SheetImageCommandInput, boolean>(commandId, input)
       if (!changed) return false
       const model = studio.getWorkbookModel(view.id)
       if (!model || !host.sameTarget() || state.userId !== context.userId() || state.generation !== generation || studio.getWorkbookRevision(view.id) !== input.expectedRevision! + 1 ||
@@ -245,6 +285,7 @@ export function useSheetImages(context: SheetImageUiContext) {
       if (current()) context.changed({ syncSelection: false, current })
       return true
     }
+    if (transform) return false
     const region = context.region?.()
     const before = applyExcelWorkbookView(createBlankWorkbook(), view, region), candidate = cloneModel(before), sheet = candidate.sheets.find(item => item.id === host.sheetId)!
     const row = input.row!, column = input.column!, merge = sheet.mergedRanges.find(range => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol)
@@ -270,6 +311,31 @@ export function useSheetImages(context: SheetImageUiContext) {
     if (current()) context.changed({ syncSelection: false, current })
     return true
   }
+  let cropOperation = 0
+  async function sendCrop(state: CapturedImageHost, id: SheetImageCropOperation, input: SheetImageCommandInput): Promise<boolean> {
+    assertCurrent(state)
+    if (state.host.studio && state.input.unitId) return state.host.studio.executeCommand<SheetImageCommandInput, boolean>(id, input)
+    const result = context.crop?.(id, input)
+    if (!result?.handled) return false
+    assertCurrent(state)
+    return result.image ? runCaptured(state, SHEET_IMAGE_COMMANDS.updateBatch, { ...input, images: [result.image] }) : true
+  }
+  async function runCrop(state: CapturedImageHost, id: SheetImageCropOperation, input: SheetImageCommandInput): Promise<boolean> {
+    const operation = ++cropOperation
+    if (id !== SHEET_IMAGE_CROP_OPERATIONS.auto || !input.isAuto) return sendCrop(state, id, input)
+    const selected = () => selectedImageIds.value.length === 1 && selectedImageId.value === input.imageId
+    if (!input.cropType || !input.imageId || !selected()) return false
+    const closed = await sendCrop(state, SHEET_IMAGE_CROP_OPERATIONS.close, { ...input, cropType: undefined, isAuto: true, isCancel: false })
+    if (!closed) return false
+    await nextTick()
+    if (operation !== cropOperation || !state.host.sameTarget() || generation !== state.generation || state.userId !== context.userId()
+      || input.signal?.aborted || !selected() || pending.value || editor.value || saving.value) return false
+    // Closing an unchanged window produces no revision. A committed window can advance by exactly one.
+    const next = capture({ ...input, expectedRevision: undefined, isAuto: undefined }), before = input.expectedRevision, after = next.input.expectedRevision
+    if (next.input.expectedHistoryGeneration !== input.expectedHistoryGeneration || after !== before && (before === undefined || after !== before + 1)) return false
+    if (state.host.studio && before === after && state.model !== next.model) return false
+    return sendCrop(next, id, next.input)
+  }
   async function runImageCommand(commandId: string, params?: unknown): Promise<boolean> {
     if (!context.active() || !finishEdit()) return false
     try {
@@ -283,11 +349,7 @@ export function useSheetImages(context: SheetImageUiContext) {
       if (readOnly) return await runSave(state, id, input)
       const standalone = !state.host.studio || !state.input.unitId
       if ((Object.values(SHEET_IMAGE_CROP_OPERATIONS) as readonly string[]).includes(id)) {
-        if (!standalone) return state.host.studio!.executeCommand(id, input)
-        const result = context.crop?.(id as SheetImageCropOperation, input)
-        if (!result?.handled) return false
-        assertCurrent(state)
-        return result.image ? await runCaptured(state, SHEET_IMAGE_COMMANDS.updateBatch, { ...input, images: [result.image] }) : true
+        return await runCrop(state, id as SheetImageCropOperation, input)
       }
       if (standalone && input.files !== undefined) {
         if (!input.files?.length) return false
@@ -340,11 +402,47 @@ export function useSheetImages(context: SheetImageUiContext) {
         image = targets[0]!
       }
       dialogGeneration++; closeCurrent = undefined
-      editor.value = { ...state, request: { anchorIds, image: cloneModel(image), axes, row: 'anchor' in image ? undefined : state.input.row, column: 'anchor' in image ? undefined : state.input.column } }
+      const request: SheetImageEditorRequest = { anchorIds, image: cloneModel(image), axes, row: 'anchor' in image ? undefined : state.input.row, column: 'anchor' in image ? undefined : state.input.column }
+      if ('anchor' in image) request.arrange = type => arrangeImages(request, type)
+      editor.value = { ...state, request }
       imageError.value = ''; busy.value = false
     } catch (reason: unknown) { context.notify(reason instanceof Error ? reason.message : '无法打开图片属性。') }
   }
-  async function confirmEditor(patch: SheetImageCommandInput['patch'], replaceFiles: readonly File[] = []): Promise<void> {
+  async function arrangeImages(request: SheetImageEditorRequest, arrangeType: 0 | 1 | 2 | 3): Promise<void> {
+    const state = editor.value
+    if (!state || busy.value || state.request !== request || !('anchor' in request.image)) return
+    const controller = new AbortController(), ids = request.anchorIds ?? [request.image.id], preview = opacity.value
+    state.controller = controller; busy.value = true; imageError.value = ''
+    try {
+      assertCurrent(state)
+      sheetImageAnchorTargets(state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? [], ids)
+      const changed = await runCaptured(state, SHEET_IMAGE_COMMANDS.arrange, { ...state.input, drawingIds: ids, imageIds: ids,
+        imageId: undefined, drawings: undefined, arrangeType, zOrder: undefined, signal: controller.signal })
+      if (editor.value !== state || controller.signal.aborted || !changed) return
+      await nextTick()
+      if (editor.value !== state || controller.signal.aborted) return
+      const before = state.input.expectedRevision, studio = state.host.studio
+      if (!state.host.sameTarget() || generation !== state.generation || context.userId() !== state.userId
+        || state.input.signal?.aborted || studio && state.input.unitId && studio.getWorkbookRevision(state.input.unitId) !== before! + 1) {
+        cancelEditor(); return
+      }
+      const refreshed = capture({ ...state.input, expectedRevision: undefined })
+      const images = refreshed.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
+      const previous = state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
+      if (refreshed.input.expectedHistoryGeneration !== state.input.expectedHistoryGeneration
+        || JSON.stringify(sheetImageAnchorTargets(images, ids)) !== JSON.stringify(sheetImageAnchorTargets(previous, ids))) {
+        cancelEditor(); return
+      }
+      // Arrangement commits immediately. Preserve the same dialog request and its other draft fields.
+      Object.assign(state, refreshed)
+      if (preview?.drawingId === request.image.id) opacity.value = { ...preview, current: () => editor.value === state && currentVersion(state) }
+    } catch (reason) {
+      if (editor.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法排列图片。'
+    } finally {
+      if (editor.value === state) { state.controller = undefined; busy.value = false }
+    }
+  }
+  async function confirmEditor(patch: SheetImageCommandInput['patch'], replaceFiles: readonly File[] = [], alignType?: SheetImageAlignType): Promise<void> {
     const state = editor.value
     if (!state || busy.value) return
     const controller = new AbortController(); state.controller = controller; busy.value = true; imageError.value = ''
@@ -352,15 +450,15 @@ export function useSheetImages(context: SheetImageUiContext) {
       assertCurrent(state)
       const { anchorIds, axes } = state.request
       if (anchorIds) {
-        if (replaceFiles.length || !axes) throw new Error('批量锚点不支持替换图片。')
-        if (patch?.anchorType !== undefined) {
-          const images = state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
-          const targets = sheetImageAnchorTargets(images, anchorIds)
-          const updates = sheetImageAnchorUpdates(targets, patch.anchorType, axes)
-          const next = applySheetImageAnchorUpdates(images, updates, axes).filter((image, index) => image !== targets[index])
-          if (next.length && !await runCaptured(state, SHEET_IMAGE_COMMANDS.updateBatch, { ...state.input, signal: controller.signal, images: next })) {
-            throw new Error('未能应用选区图片锚点。')
-          }
+        if (replaceFiles.length || !axes) throw new Error('图片多选不支持替换文件。')
+        const images = state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
+        const plan = sheetImagePanelSelectionChanges(images, anchorIds, axes, { anchorType: patch?.anchorType, opacity: patch?.opacity, alignType })
+        if (plan.changed.length) {
+          const params = { ...state.input, signal: controller.signal, imageIds: anchorIds, drawingIds: undefined, drawings: undefined }
+          const committed = plan.alignType
+            ? await runCaptured(state, SHEET_IMAGE_ALIGN_OPERATIONS.align, { ...params, alignType: plan.alignType })
+            : await runCaptured(state, SHEET_IMAGE_COMMANDS.updateBatch, { ...params, images: plan.changed }, plan.placements)
+          if (!committed) throw new Error('未能应用选区图片属性。')
         }
         if (editor.value === state) { editor.value = undefined; closeCurrent ??= publishedImageCurrent(state) }
         return
@@ -432,6 +530,12 @@ export function useSheetImages(context: SheetImageUiContext) {
       if (!context.active() || pending.value || editor.value || saving.value || !finishEdit()) return { handled: false }
       const state = capture(input); assertCurrent(state)
       return context.crop?.(id, state.input) ?? { handled: false }
+    }, () => {
+      if (!context.active() || pending.value || editor.value || saving.value || studio.isDisposed || studio !== context.studio()
+        || unitId !== context.workbook().id || !studio.getWorkbookModel(unitId) || studio.currentUserId !== context.userId()) return undefined
+      const session = cropReader.read()
+      if (session && context.sheetId() === session.sheetId && selectedImageIds.value.length === 1 && selectedImageId.value === session.imageId) return session
+      return undefined
     })
     const selection = bindSheetImageSelection(studio, unitId, () => ({ sheetId: context.sheetId(), imageIds: context.active() ? selectedImageIds.value : [] }))
     onCleanup(() => { owner.dispose(); saver.dispose(); imageEditor.dispose(); preview.dispose(); cropper.dispose(); selection.dispose(); cancelPicker(); cancelEditor(); cancelSave() })

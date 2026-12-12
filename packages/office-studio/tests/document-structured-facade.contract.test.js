@@ -133,6 +133,13 @@ test('callout facade persists independent configuration, real text color and bor
   const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document
   assert.deepEqual(reopened.getCallout('callout').getConfig(), callout.getConfig())
   assert.deepEqual(reopened.getCallout('callout').getStyle(), callout.getStyle())
+  const previous = callout.getStyle()
+  assert.equal(callout.resetColors(), true)
+  assert.equal(callout.getConfig().icon, '💡')
+  assert.equal(callout.getConfig().backgroundColor, '')
+  assert.equal(callout.getConfig().borderWidth, 1)
+  assert.equal(document.undo(), true)
+  assert.deepEqual(callout.getStyle(), previous)
 })
 
 test('code facade edits actual source paragraphs and code configuration through the same command boundary', () => {
@@ -183,6 +190,13 @@ test('column facade preserves pt/px units, per-column text/paragraphs, public de
   assert.equal(reopened.getColumn('left').getText(), left.getText())
   assert.equal(reopened.describe().gap, 18)
   assert.deepEqual(reopened.getWidthRatios(), group.getWidthRatios())
+  assert.equal(reopened.setWidthRatios([2, 3, 5]), true)
+  assert.deepEqual(reopened.getWidthRatios(), [2, 3, 5])
+  assert.throws(() => reopened.setWidthRatios([2, 0, 3]))
+  assert.deepEqual(reopened.getWidthRatios(), [2, 3, 5])
+  assert.equal(reopened.deleteColumnGroup(), true)
+  assert.equal(reopened.getRange(), null)
+  assert.equal(reopened.deleteColumnGroup(), false)
 })
 
 test('invalid insert gaps fall back to the default; invalid gap updates and malformed queries are rejected without mutation', () => {

@@ -312,6 +312,11 @@ test('list select uses the document editor owner, validates modes and isolates p
   assert.equal(requests[0].mode, 'item')
   assert.equal(state.invoke(UI.selectList, { markerBlockId: snapshot.markerBlockId, mode: 'level' }), true)
   assert.equal(requests[1].mode, 'level')
+  assert.equal(state.document.selectList({ markerBlockId: snapshot.markerBlockId, mode: 'level' }), true)
+  assert.equal(requests[2].markerBlockId, snapshot.markerBlockId)
+  const copy = state.document.getListSelection()
+  copy.ranges[0].anchor.offset = 1
+  assert.equal(state.document.getListSelection().ranges[0].anchor.offset, 0)
   assert.throws(() => state.invoke(UI.selectList, { markerBlockId: 'x', mode: 'all' }))
   assert.throws(() => state.invoke(UI.selectList, { markerBlockId: 'x', value: true }))
   assert.throws(() => state.invoke(UI.focus, { markerBlockId: 'x' }))

@@ -58,14 +58,14 @@ function commit(): void { if (control.current()) emit('commit') }
 
 <template>
   <div ref="host" class="pdf-form-editor" :style="position" :data-pdf-widget="field.id" @pointerdown.stop @pointermove.stop @pointerup.stop @click.stop @contextmenu.stop>
-    <Form class="pdf-form-control" :style="controlStyle" :model="value" :disabled="field.readOnly" layout="vertical"
+    <Form :spellcheck="field.doNotSpellCheck ? false : undefined" class="pdf-form-control" :style="controlStyle" :model="value" :disabled="field.readOnly" layout="vertical"
       @keydown="control.keydown" @submit.prevent="commit" @compositionstart="control.composition(true)" @compositionend="control.composition(false)">
       <label v-if="field.kind === 'dropdown' || field.kind === 'list'" :for="choiceId" class="pdf-form-choice-label">{{ label }}</label>
       <FormItem :validate-status="error ? 'error' : undefined">
         <Input.TextArea v-if="field.kind === 'text' && field.multiline" :value="text" :aria-label="label" :aria-required="field.required"
-          :maxlength="65536" :rows="2" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
+          :spellcheck="field.doNotSpellCheck ? false : undefined" :maxlength="65536" :rows="2" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
         <Input v-else-if="field.kind === 'text'" :value="text" :type="field.password ? 'password' : 'text'" :aria-label="label" :aria-required="field.required"
-          :maxlength="65536" autocomplete="off" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
+          :spellcheck="field.doNotSpellCheck ? false : undefined" :maxlength="65536" autocomplete="off" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
         <Checkbox v-else-if="field.kind === 'checkbox'" :checked="selected" :aria-label="label" :aria-required="field.required"
           :disabled="field.readOnly || !field.onValue" @update:checked="updateButton" />
         <Radio v-else-if="field.kind === 'radio'" :checked="selected" :aria-label="label" :aria-required="field.required"

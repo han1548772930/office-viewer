@@ -17,6 +17,7 @@ export interface OfficePdfOptions {
   documentSettings?: Partial<DocumentPrintSettings>
   /** Mutually exclusive source coordinates for selection-scoped Docs output. */
   documentSelection?: DocumentSelection
+  listSelectionRanges?: readonly DocumentSelection[]
   drawingSelection?: readonly DocumentDrawingRef[]
   selectionHost?: DocumentDrawingHost
 }
@@ -33,7 +34,7 @@ function selectionPoint(value: unknown): asserts value is DocumentPoint {
   }
 }
 
-function documentSelection(value: unknown): DocumentSelection {
+function documentSelection(value: unknown, allowEmptyParagraph = false): DocumentSelection {
   if (!isPdfPlainRecord(value) || Object.keys(value).some(key => !['anchor', 'focus', 'tableSelection'].includes(key))) {
     throw new TypeError('PDF 文档选区无效。')
   }
@@ -45,7 +46,7 @@ function documentSelection(value: unknown): DocumentSelection {
     assertDocumentTableViewSelectionShape(table)
     result.tableSelection = table
   }
-  if (selectionCollapsed(result)) throw new TypeError('PDF 文档选区为空。')
+  if (!allowEmptyParagraph && selectionCollapsed(result)) throw new TypeError('PDF 文档选区为空。')
   return cloneDocumentSelection(result)
 }
 
@@ -68,7 +69,7 @@ function drawingSelection(value: unknown): DocumentDrawingRef[] {
 export function normalizeOfficePdfOptions(value: unknown, kind: 'workbook' | 'document'): OfficePdfOptions {
   try {
     assertDocumentWatermarkJson(value, true, 32 * 1024 * 1024)
-    if (!isPdfPlainRecord(value) || Object.keys(value).some(key => !['dpr', 'sheetSettings', 'selections', 'documentSettings', 'documentSelection', 'drawingSelection', 'selectionHost'].includes(key))
+    if (!isPdfPlainRecord(value) || Object.keys(value).some(key => !['dpr', 'sheetSettings', 'selections', 'documentSettings', 'documentSelection', 'listSelectionRanges', 'drawingSelection', 'selectionHost'].includes(key))
       || kind === 'workbook' && value.documentSettings !== undefined
       || kind === 'document' && (value.sheetSettings !== undefined || value.selections !== undefined)) throw new TypeError('PDF 设置字段与文档类型不匹配。')
     const result: OfficePdfOptions = {}
@@ -79,16 +80,24 @@ export function normalizeOfficePdfOptions(value: unknown, kind: 'workbook' | 'do
     if (value.sheetSettings !== undefined) result.sheetSettings = normalizeSheetPrintSettings(value.sheetSettings)
     if (value.documentSettings !== undefined) result.documentSettings = normalizeDocumentPrintSettings(value.documentSettings)
     if (result.documentSettings?.scope === 'selection') {
-      if ((value.documentSelection === undefined) === (value.drawingSelection === undefined)) throw new TypeError('请选择一类要导出的文档内容。')
+      if ([value.documentSelection, value.drawingSelection, value.listSelectionRanges].filter(item => item !== undefined).length !== 1) throw new TypeError('请选择一类要导出的文档内容。')
       if (value.documentSelection !== undefined) result.documentSelection = documentSelection(value.documentSelection)
-      else result.drawingSelection = drawingSelection(value.drawingSelection)
+      else if (value.listSelectionRanges !== undefined) {
+        const ranges = value.listSelectionRanges
+        if (!Array.isArray(ranges) || !ranges.length) throw new TypeError('PDF 列表选区为空。')
+        result.listSelectionRanges = ranges.map(item => {
+          const range = documentSelection(item, true)
+          if (range.tableSelection || range.anchor.offset !== 0 || range.anchor.blockId !== range.focus.blockId) throw new TypeError('PDF 列表选区需要完整段落。')
+          return range
+        })
+      } else result.drawingSelection = drawingSelection(value.drawingSelection)
       if (value.selectionHost !== undefined) {
         result.selectionHost = normalizeDocumentDrawingHost(value.selectionHost)
         if (result.selectionHost.kind !== 'note' && (!isPdfPlainRecord(value.documentSettings) || value.documentSettings.currentPage === undefined)) {
           throw new TypeError('页眉页脚及注释分隔区选印需要物理页号。')
         }
       }
-    } else if (value.documentSelection !== undefined || value.drawingSelection !== undefined || value.selectionHost !== undefined) {
+    } else if (value.documentSelection !== undefined || value.listSelectionRanges !== undefined || value.drawingSelection !== undefined || value.selectionHost !== undefined) {
       throw new TypeError('指定文档选区时需要使用选区导出。')
     }
     if (value.selections !== undefined) {

@@ -31,6 +31,10 @@ export interface PdfFormField {
   readonly readOnly: boolean
   readonly required: boolean
   readonly noExport?: boolean
+  /** Native RadiosInUnison. Repeated on-states within this field share selection. */
+  readonly radiosInUnison?: boolean
+  /** Native DoNotSpellCheck for text or editable combo boxes. */
+  readonly doNotSpellCheck?: boolean
   readonly multiline: boolean
   readonly password: boolean
   readonly comb?: boolean
@@ -73,6 +77,10 @@ export interface PdfFormDesignField {
   readonly kind: PdfFormKind
   readonly required?: boolean
   readonly noExport?: boolean
+  /** Native RadiosInUnison. Repeated on-states within this field share selection. */
+  readonly radiosInUnison?: boolean
+  /** Native DoNotSpellCheck for text or editable combo boxes. */
+  readonly doNotSpellCheck?: boolean
   readonly readOnly?: boolean
   readonly multiline?: boolean
   readonly comb?: boolean
@@ -169,7 +177,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       }
       if (field.kind === 'checkbox' || field.kind === 'radio') {
         const state = widget.onValue ?? (field.kind === 'checkbox' ? 'Yes' : undefined)
-        if (!designName(state, 1024) || state === 'Off' || (field.kind === 'radio' ? onValues.has(state) : onValues.size > 0 && !onValues.has(state))) {
+        if (!designName(state, 1024) || state === 'Off' || (field.kind === 'radio' ? !field.radiosInUnison && onValues.has(state) : onValues.size > 0 && !onValues.has(state))) {
           throw new TypeError('Invalid authored PDF button export state.')
         }
         onValues.add(state); charge(state)
@@ -179,8 +187,8 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
         ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }) }
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
-      editable = false, multiSelect = false, noToggleToOff = false } = field
-    if (![required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff].every(value => typeof value === 'boolean')
+      editable = false, multiSelect = false, noToggleToOff = false, radiosInUnison = false, doNotSpellCheck = false } = field
+    if (![required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff, radiosInUnison, doNotSpellCheck].every(value => typeof value === 'boolean')
       || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
@@ -191,7 +199,9 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       throw new TypeError('Invalid PDF form field text alignment.')
     }
     if (multiline && kind !== 'text' || editable && kind !== 'dropdown' || multiSelect && kind !== 'list'
-      || noToggleToOff && kind !== 'radio' || choices.length && kind !== 'dropdown' && kind !== 'list') {
+      || (noToggleToOff || radiosInUnison) && kind !== 'radio'
+      || doNotSpellCheck && kind !== 'text' && !(kind === 'dropdown' && editable)
+      || choices.length && kind !== 'dropdown' && kind !== 'list') {
       throw new TypeError('Invalid properties for this PDF field type.')
     }
     if ((kind === 'radio' || kind === 'checkbox') && defaultValue && (defaultValue.kind !== 'button'
@@ -208,7 +218,8 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     }
     return { id, name, label, ...(field.mappingName === undefined ? {} : { mappingName: field.mappingName }), kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options: choices,
       ...(field.quadding === undefined ? {} : { quadding: field.quadding }),
-      widgets: placements, ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
+      widgets: placements, ...(radiosInUnison && { radiosInUnison }), ...(doNotSpellCheck && { doNotSpellCheck }),
+      ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
       ...(defaultValue === undefined ? {} : { defaultValue }) }
   })
   return { fields: result, removeFieldIds: [...remove] }

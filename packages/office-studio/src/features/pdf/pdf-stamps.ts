@@ -49,3 +49,5 @@ export function validPdfStampText(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(value)
     && Array.from(value).length <= 127
 }
+
+export const PDF_CUSTOM_IMAGE_STAMP = 'OfficeViewerCustomImage' as const

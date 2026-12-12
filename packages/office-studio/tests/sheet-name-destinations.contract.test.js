@@ -46,3 +46,18 @@ test('cycles, missing scopes, ambiguous identities and duplicate IDs fail closed
   assert.deepEqual(catalog.list(), [])
   assert.equal(catalog.hyperlink('book-id'), undefined)
 })
+
+
+test('qualified unions navigate all areas in order or reject the entire selection', () => {
+  const model = book({ name: 'AllCosts', refersTo: "='O,Neil'!$B$2,'O,Neil'!$C$4:$D$6" },
+    { name: 'Mixed', refersTo: "Local!A1,'O,Neil'!B1" }, { name: 'Expression', refersTo: '=SUM(A1,B1)' })
+  model.sheets[1].name = 'O,Neil'
+  const catalog = sheetNameDestinations(model)
+  assert.deepEqual(catalog.typed('AllCosts').ranges, [
+    { startRow: 1, endRow: 1, startCol: 1, endCol: 1 }, { startRow: 3, endRow: 5, startCol: 2, endCol: 3 },
+  ])
+  assert.equal(catalog.hyperlink('AllCosts'), undefined)
+  assert.equal(catalog.typed('Mixed'), undefined)
+  assert.equal(catalog.typed('Expression'), undefined)
+  assert.equal(sheetNameDestinations(model, 'sheet-0', (_, area) => area?.startCol !== 2).typed('AllCosts'), undefined)
+})

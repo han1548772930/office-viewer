@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Alert, Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Select, Switch, Tooltip, theme } from 'antdv-next'
 import type { DocumentBlock, DocumentColumnGroup } from '../../domain/model'
-import { defaultDocumentCalloutConfig, validateDocumentCalloutConfig, validateDocumentColumnGroup,
+import { DOCUMENT_CALLOUT_THEME, DOCUMENT_QUOTE_THEME, defaultDocumentCalloutColors, defaultDocumentCalloutConfig, validateDocumentCalloutConfig, validateDocumentColumnGroup,
   DOCUMENT_COLUMN_GROUP_MIN_COLUMNS, DOCUMENT_COLUMN_GROUP_MAX_COLUMNS, DOCUMENT_COLUMN_HORIZONTAL_PADDING, DOCUMENT_COLUMN_MIN_HEIGHT } from '../../features/document/model/document-structural-blocks'
 import type { DocumentStructureCommand } from '../../features/document/commands/document-structure-commands'
 import type { DocumentStructurePanelValue } from './document-structure-panel-state'
@@ -13,10 +13,10 @@ const props = defineProps<{ open: boolean; kind: 'quote' | 'callout' | 'columns'
 const emit = defineEmits<{ 'update:open': [open: boolean]; submit: [value: DocumentStructurePanelValue]; command: [command: DocumentStructureCommand]; closed: [] }>()
 const { token } = theme.useToken()
 const callout = reactive(defaultDocumentCalloutConfig())
-const quote = reactive({ lineColor: '#8796aa' })
+const quote = reactive({ lineColor: DOCUMENT_QUOTE_THEME.lineColor as string })
 const textAppearance = reactive({ color: '#1f2937', reset: false, changed: false })
-const columns = reactive({ count: 2, gap: 16, horizontalPadding: DOCUMENT_COLUMN_HORIZONTAL_PADDING, minHeight: DOCUMENT_COLUMN_MIN_HEIGHT,
-  layout: 'fixed' as DocumentColumnGroup['layout'], responsive: 'shrink' as DocumentColumnGroup['responsive'], ratios: [1, 1], minimums: [null, null] as Array<number | null> })
+const columns = reactive({ count: 2, gap: 12, horizontalPadding: DOCUMENT_COLUMN_HORIZONTAL_PADDING, minHeight: DOCUMENT_COLUMN_MIN_HEIGHT,
+  layout: 'fixed' as DocumentColumnGroup['layout'], responsive: 'stack' as DocumentColumnGroup['responsive'], ratios: [1, 1], minimums: [null, null] as Array<number | null> })
 const columnIds = ref<string[]>([]), keepContents = ref(true), error = ref('')
 const title = computed(() => `${props.block ? '设置' : '插入'}${{ quote: '引用块', callout: '标注块', columns: '多栏组' }[props.kind]}`)
 const sizes = [
@@ -28,13 +28,13 @@ watch(() => [props.open, props.kind, props.block] as const, ([open]) => {
   if (!open) return
   error.value = ''; keepContents.value = true
   Object.assign(callout, defaultDocumentCalloutConfig(), props.block?.callout)
-  quote.lineColor = props.block?.type === 'quote' ? documentQuoteStyle(props.block).lineColor : '#8796aa'
+  quote.lineColor = props.block?.type === 'quote' ? documentQuoteStyle(props.block).lineColor : DOCUMENT_QUOTE_THEME.lineColor
   textAppearance.color = props.block ? documentStructuredTextColor(props.block) : '#1f2937'; textAppearance.reset = false; textAppearance.changed = false
   const group = props.block?.columns
-  columns.count = group?.columns.length ?? 2; columns.gap = group?.gap ?? 16
+  columns.count = group?.columns.length ?? 2; columns.gap = group?.gap ?? 12
   columns.horizontalPadding = group?.horizontalPadding ?? DOCUMENT_COLUMN_HORIZONTAL_PADDING
   columns.minHeight = group?.minHeight ?? DOCUMENT_COLUMN_MIN_HEIGHT
-  columns.layout = group?.layout ?? 'fixed'; columns.responsive = group?.responsive ?? 'shrink'
+  columns.layout = group?.layout ?? 'fixed'; columns.responsive = group?.responsive ?? 'stack'
   columns.ratios = group?.columns.map(column => column.widthRatio) ?? [1, 1]
   columns.minimums = group?.columns.map(column => column.minWidth ?? null) ?? [null, null]
   columnIds.value = group?.columns.map(column => column.id) ?? []
@@ -72,6 +72,11 @@ function setTextColor(value: unknown) {
   if (typeof value !== 'string') return
   textAppearance.color = value; textAppearance.changed = true; textAppearance.reset = false
 }
+function resetCalloutColors() {
+  if (props.readOnly) return
+  Object.assign(callout, defaultDocumentCalloutColors())
+  resetTextColor()
+}
 function resetTextColor() { textAppearance.color = '#1f2937'; textAppearance.reset = true; textAppearance.changed = true }
 function command(value: DocumentStructureCommand) { if (props.open && !props.readOnly) emit('command', value) }
 </script>
@@ -90,9 +95,10 @@ function command(value: DocumentStructureCommand) { if (props.open && !props.rea
         <div class="structured-panel__fields">
           <FormItem name="icon" label="图标"><Input v-model:value="callout.icon" :maxlength="256" aria-label="标注块图标" /></FormItem>
           <FormItem name="showIcon" label="显示图标"><Switch v-model:checked="callout.showIcon" aria-label="显示标注块图标" /></FormItem>
-          <FormItem name="backgroundColor" label="背景颜色"><ColorPicker v-model:value="callout.backgroundColor" value-format="hex" show-text aria-label="标注块背景颜色" /></FormItem>
-          <FormItem name="borderColor" label="边框颜色"><ColorPicker v-model:value="callout.borderColor" value-format="hex" show-text aria-label="标注块边框颜色" /></FormItem>
+          <FormItem name="backgroundColor" label="背景颜色"><ColorPicker :value="callout.backgroundColor || DOCUMENT_CALLOUT_THEME.backgroundColor" @update:value="value => { if (typeof value === 'string') callout.backgroundColor = value }" value-format="hex" show-text aria-label="标注块背景颜色" /></FormItem>
+          <FormItem name="borderColor" label="边框颜色"><ColorPicker :value="callout.borderColor || DOCUMENT_CALLOUT_THEME.borderColor" @update:value="value => { if (typeof value === 'string') callout.borderColor = value }" value-format="hex" show-text aria-label="标注块边框颜色" /></FormItem>
           <FormItem label="文字颜色"><ColorPicker :value="textAppearance.color" value-format="hex" show-text aria-label="标注块文字颜色" @update:value="setTextColor" /> <Button type="link" @click="resetTextColor">恢复继承颜色</Button></FormItem>
+          <FormItem><Button type="link" @click="resetCalloutColors">重置标注颜色</Button></FormItem>
           <FormItem name="borderStyle" label="边框线型"><Select v-model:value="callout.borderStyle" :options="[{ value: 'solid', label: '实线' }, { value: 'dashed', label: '虚线' }, { value: 'dotted', label: '点线' }]" /></FormItem>
           <FormItem name="borderWidth" label="边框宽度"><InputNumber v-model:value="callout.borderWidth" :min="0" :max="4096" /></FormItem>
           <FormItem name="borderOpacity" label="边框不透明度"><InputNumber v-model:value="callout.borderOpacity" :min="0" :max="1" :step="0.05" /></FormItem>

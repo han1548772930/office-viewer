@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { contentImageAssets, MAX_PDF_IMAGE_ASSETS } from '../src/features/pdf/pdf-content-object-model'
+import { PDF_CUSTOM_IMAGE_STAMP } from '../src/features/pdf/pdf-stamps'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan'
 import { annotationThread, authoredPdfInkIds, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, visibleAnnotations } from '../src/features/pdf/pdf-annotation-model'
 import type { NativePdfAnnotation, PdfAuthoredAnnotation } from '../src/features/pdf/pdf-annotation-model'
@@ -63,5 +65,31 @@ describe('native PDF annotation model', () => {
     expect(visible.map(annotation => annotation.id)).toEqual(['root', 'reply'])
     expect(annotationThread([...visible, completed, reopened], 'root')).toEqual(new Set(['root', 'reply', 'completed', 'reopened']))
     expect(() => normalizeAnnotation({ ...root, reviewState: 'completed' })).toThrow()
+  })
+})
+
+
+describe('PDF image stamp resource ownership', () => {
+  const stamp = (id: string, stampImageAssetId?: string): PdfAuthoredAnnotation => ({
+    ...normalizeAnnotation({ kind: 'stamp', stampName: PDF_CUSTOM_IMAGE_STAMP, stampImageAssetId, bounds: [0, 0, .2, .3] }),
+    id, rotation: 0,
+  })
+  const asset = { id: 'seal', format: 'png' as const, blob: new Blob(['seal']) }
+  it('retains a shared asset across rotations and releases the last use without requiring a manifest for native appearances', () => {
+    const resources = new Map([[asset.id, asset]])
+    const first = stamp('one', asset.id), second = stamp('two', asset.id)
+    const rotated = visibleAnnotations({ ...page, rotation: 90, annotations: [first] }, [])
+    expect(rotated[0]?.stampImageAssetId).toBe(asset.id)
+    expect(contentImageAssets([{ annotations: [first] }, { annotations: [second] }], resources)).toEqual([asset])
+    expect(contentImageAssets([{ annotations: [stamp('native')] }], resources)).toEqual([])
+    expect(() => contentImageAssets([{ annotations: [first] }], new Map())).toThrow(/Missing/)
+    expect(() => normalizeAnnotation({ ...first, stampName: 'SB_Draft' })).toThrow(/asset/)
+  })
+  it('limits distinct manifest entries independently of file sizes and repeated references', () => {
+    const items = Array.from({ length: MAX_PDF_IMAGE_ASSETS + 1 }, (_, i) => ({ ...asset, id: `seal-${i}` }))
+    const resources = new Map(items.map(item => [item.id, item]))
+    const pages = items.map(item => ({ annotations: [stamp(`mark-${item.id}`, item.id)] }))
+    expect(contentImageAssets(pages.slice(1), resources)).toHaveLength(MAX_PDF_IMAGE_ASSETS)
+    expect(() => contentImageAssets(pages, resources)).toThrow(/count/)
   })
 })

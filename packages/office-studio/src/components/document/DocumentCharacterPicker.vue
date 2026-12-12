@@ -18,7 +18,7 @@ export interface DocumentCharacterInsertIntent {
   /** UI acknowledgment only; the workbench forwards just value to the public content command. */
   onResult?: (accepted: boolean) => void
 }
-const props = defineProps<{ mode: DocumentCharacterMode; disabled?: boolean; open?: boolean; preferences?: DocumentCharacterPreferencesStore }>()
+const props = defineProps<{ mode: DocumentCharacterMode; activeEmoji?: string; disabled?: boolean; open?: boolean; preferences?: DocumentCharacterPreferencesStore }>()
 const emit = defineEmits<{ insert: [params: DocumentCharacterInsertIntent, options?: { keepOpen?: boolean }] }>()
 const inheritedPinia = getActivePinia()
 const localPreferences = props.preferences ? undefined : useDocumentCharacterPreferencesStore(inheritedPinia ?? createPinia())
@@ -149,7 +149,8 @@ const sections = computed(() => props.mode === 'emoji'
 const rowModel = computed(() => createDocumentCharacterRows(sections.value, `${props.mode}-${locale.value}`, columns.value))
 const focusedKey = computed(() => rowModel.value.navigation.items.has(focusKey.value) ? focusKey.value : rowModel.value.navigation.rows[0]?.items[0]?.key)
 const variantItem = computed(() => variantMenuKey.value ? rowModel.value.navigation.items.get(variantMenuKey.value)?.item : undefined)
-const activeFamily = computed(() => preferences.value.activeEmoji ? documentEmojiFamilyKey(preferences.value.activeEmoji) : undefined)
+const activeEmoji = computed(() => props.activeEmoji ?? preferences.value.activeEmoji)
+const activeFamily = computed(() => activeEmoji.value ? documentEmojiFamilyKey(activeEmoji.value) : undefined)
 // Options carry VNodes and must update with locale; snapshots contain only the user's values.
 const categoryOptions = computed(() => {
   const icons = { recent: Clock, people: Smile, nature: Leaf, foods: Apple, activity: Activity, places: MapPin, objects: Lightbulb, symbols: Hash }
@@ -232,7 +233,7 @@ function openVariants(event: MouseEvent, item: DocumentCharacterItem): void {
   }
 }
 function variantTitle(item: DocumentEmojiVariant): string { return documentLocalizedEmojiTitle(item, localeData.value) }
-function variantActive(value: string): boolean { return preferences.value.activeEmoji === value }
+function variantActive(value: string): boolean { return activeEmoji.value === value }
 function onScroll(event: Event): void {
   closeScrolledOverlays()
   if (committedQuery.value.trim()) return

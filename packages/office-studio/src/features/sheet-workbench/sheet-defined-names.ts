@@ -1,7 +1,7 @@
 import type { CellRange, WorkbookModel } from '../../domain/model.ts'
 import { indexFormulaDefinedNames, readFormulaDefinedNames, resolveFormulaDefinedName, type FormulaDefinedName } from '../formula/formula-defined-names.ts'
 import { FORMULA_FUNCTION_REGISTRATIONS } from '../formula/formula-function-registry.ts'
-import { DELETED_FORMULA_NAME, mapFormulaIdentifiers } from '../formula/formula-identifiers.ts'
+import { DELETED_FORMULA_NAME, mapFormulaIdentifiers, visitFormulaIdentifiers } from '../formula/formula-identifiers.ts'
 import { columnLabel, formatFormulaSheetQualifier } from '../formula/formula-reference-areas.ts'
 import { parseFormula } from '../formula/formula-parser.ts'
 import { parseSheetNameAreas } from './sheet-name-destinations.ts'
@@ -43,51 +43,79 @@ export function absoluteSheetNameReference(sheetName: string, ranges: readonly C
   }).join(',')
 }
 
-function checkReferences(book: WorkbookModel, expression: string, owner: string, view: SheetNameAccess['view']) {
-  const nodes = parseSheetNameAreas(expression)
-  if (nodes.length > 1 && nodes.some(node => node.kind !== 'reference' && node.kind !== 'range')) throw new TypeError('多区域名称只能包含单元格或区域引用。')
+function nameReferenceValidator(book: WorkbookModel, view: SheetNameAccess['view'], entries = readFormulaDefinedNames(book)) {
   const sheets = new Map(book.sheets.map(sheet => [sheet.name.toLowerCase(), sheet]))
-  const base = book.sheets.find(sheet => sheet.id === owner)
-  while (nodes.length) {
-    const node = nodes.pop()!
-    if (node.kind === 'binary') nodes.push(node.left, node.right)
-    else if (node.kind === 'unary' || node.kind === 'spill') nodes.push(node.operand)
-    else if (node.kind === 'function' || node.kind === 'invocation') {
-      if (node.kind === 'invocation') nodes.push(node.callee)
-      nodes.push(...node.arguments)
-    } else if (node.kind === 'array') for (const row of node.rows) nodes.push(...row)
-    else if (node.kind === 'reference' || node.kind === 'range') {
-      const sheet = node.reference.sheetName ? sheets.get(node.reference.sheetName.toLowerCase()) : base
-      const a = node.kind === 'range' ? node.reference.start : node.reference
-      const b = node.kind === 'range' ? node.reference.end : node.reference
-      const range = { startRow: Math.min(a.row, b.row), endRow: Math.max(a.row, b.row),
-        startCol: Math.min(a.column, b.column), endCol: Math.max(a.column, b.column) }
-      if (!sheet || range.startRow < 0 || range.startCol < 0 || range.endRow >= (sheet.rowCount ?? 1048576)
-        || range.endCol >= (sheet.columnCount ?? 16384)) throw new RangeError('定义名称引用的工作表或区域无效。')
-      view(sheet.id, range)
-    } else if ((node.kind === 'name' || node.kind === 'structured') && node.sheetName) {
-      const sheet = sheets.get(node.sheetName.toLowerCase())
-      if (!sheet) throw new RangeError('找不到定义名称引用的工作表。')
-      view(sheet.id)
+  const sheetIds = new Map(book.sheets.map(sheet => [sheet.id, sheet]))
+  const names = new Map<string, FormulaDefinedName>(), ambiguous = new Set<string>()
+  for (const entry of entries) {
+    if (names.has(entry.identity)) ambiguous.add(entry.identity)
+    names.set(entry.identity, entry)
+  }
+  // Cache only successful checks for this one synchronous permission snapshot.
+  const checked = new Set<string>()
+  return (expression: string, owner: string) => {
+    const pending = [{ expression, owner }], visited = new Set<string>()
+    while (pending.length) {
+      const current = pending.pop()!
+      const base = sheetIds.get(current.owner)
+      if (!base) throw new RangeError('定义名称的作用域不存在。')
+      const nodes = parseSheetNameAreas(current.expression)
+      if (nodes.length > 1 && nodes.some(node => node.kind !== 'reference' && node.kind !== 'range')) throw new TypeError('多区域名称只能包含单元格或区域引用。')
+      visitFormulaIdentifiers(current.expression, token => {
+        if (token.external || token.threeDimensional || token.kind === 'table') return
+        const source = token.sheetName ? sheets.get(token.sheetName.toLowerCase()) : base
+        if (!source) throw new RangeError('找不到被引用的工作表。')
+        const dependency = resolveFormulaDefinedName(names, token.name, source.id)
+        if (!dependency || checked.has(dependency.identity) || visited.has(dependency.identity)) return
+        if (ambiguous.has(dependency.identity) || !dependency.expression) throw new Error('引用的定义名称不唯一或缺少表达式。')
+        if (dependency.owner) view(dependency.owner)
+        visited.add(dependency.identity)
+        pending.push({ expression: dependency.expression, owner: dependency.defaultOwner })
+      })
+      while (nodes.length) {
+        const node = nodes.pop()!
+        if (node.kind === 'binary') nodes.push(node.left, node.right)
+        else if (node.kind === 'unary' || node.kind === 'spill') nodes.push(node.operand)
+        else if (node.kind === 'function' || node.kind === 'invocation') {
+          if (node.kind === 'invocation') nodes.push(node.callee)
+          nodes.push(...node.arguments)
+        } else if (node.kind === 'array') for (const row of node.rows) nodes.push(...row)
+        else if (node.kind === 'reference' || node.kind === 'range') {
+          const sheet = node.reference.sheetName ? sheets.get(node.reference.sheetName.toLowerCase()) : base
+          const a = node.kind === 'range' ? node.reference.start : node.reference
+          const b = node.kind === 'range' ? node.reference.end : node.reference
+          const range = { startRow: Math.min(a.row, b.row), endRow: Math.max(a.row, b.row),
+            startCol: Math.min(a.column, b.column), endCol: Math.max(a.column, b.column) }
+          if (!sheet || range.startRow < 0 || range.startCol < 0 || range.endRow >= (sheet.rowCount ?? 1048576)
+            || range.endCol >= (sheet.columnCount ?? 16384)) throw new RangeError('定义名称引用的工作表或区域无效。')
+          view(sheet.id, range)
+        } else if ((node.kind === 'name' || node.kind === 'structured') && node.sheetName) {
+          const sheet = sheets.get(node.sheetName.toLowerCase())
+          if (!sheet) throw new RangeError('找不到定义名称引用的工作表。')
+          view(sheet.id)
+        }
+      }
     }
+    for (const identity of visited) checked.add(identity)
   }
 }
 
 export function listSheetDefinedNames(book: WorkbookModel, unitId: string, view: SheetNameAccess['view']): SheetDefinedName[] {
   const entries = readFormulaDefinedNames(book), ids = new Set<string>(), identities = new Set<string>()
-  const repeated = new Set<string>()
+  const repeatedIds = new Set<string>(), repeatedScopes = new Set<string>()
+  const check = nameReferenceValidator(book, view, entries)
   for (const entry of entries) {
     const id = idOf(entry)
-    if (ids.has(id)) repeated.add(id)
-    if (identities.has(entry.identity)) repeated.add(entry.identity)
+    if (ids.has(id)) repeatedIds.add(id)
+    if (identities.has(entry.identity)) repeatedScopes.add(entry.identity)
     ids.add(id); identities.add(entry.identity)
   }
   return entries.flatMap(entry => {
     const id = idOf(entry)
-    if (internal(entry.name) || !entry.expression || repeated.has(id) || repeated.has(entry.identity)) return []
+    if (internal(entry.name) || !entry.expression || repeatedIds.has(id) || repeatedScopes.has(entry.identity)) return []
     try {
       if (entry.owner) view(entry.owner)
-      checkReferences(book, entry.expression, entry.defaultOwner, view)
+      check(entry.expression, entry.defaultOwner)
     } catch { return [] }
     return [{ unitId, id, name: entry.name, formulaOrRefString: entry.expression,
       localSheetId: entry.owner ?? SHEET_NAME_WORKBOOK_SCOPE, hidden: [true, 1, '1', 'true'].includes(entry.record.hidden as boolean),
@@ -109,7 +137,7 @@ export function validateSheetDefinedName(book: WorkbookModel, input: SheetDefine
   const owner = localSheetId === SHEET_NAME_WORKBOOK_SCOPE ? undefined : localSheetId
   if (owner !== undefined && !book.sheets.some(sheet => sheet.id === owner)) throw new RangeError('工作表作用域无效。')
   if (owner) access.editSheet(owner)
-  checkReferences(book, formulaOrRefString, owner ?? book.activeSheetId, access.view)
+  nameReferenceValidator(book, access.view)(formulaOrRefString, owner ?? book.activeSheetId)
 }
 
 function rewriteReferences(book: WorkbookModel, old: FormulaDefinedName, next: SheetDefinedName | undefined, access: SheetNameAccess) {
@@ -157,7 +185,7 @@ export function applySheetDefinedName(book: WorkbookModel, action: SheetNameActi
     if (!old || matches.length !== 1 || internal(old.name) || entries.filter(item => item.identity === old.identity).length !== 1
       || !old.expression || action === 'remove' && input.name !== old.name) throw new Error('找不到唯一的原定义名称。')
     if (old.owner) access.editSheet(old.owner)
-    checkReferences(book, old.expression, old.defaultOwner, access.view)
+    nameReferenceValidator(book, access.view, entries)(old.expression, old.defaultOwner)
   }
   if (action !== 'remove') validateSheetDefinedName(book, input, access, old && idOf(old))
   if (old) {

@@ -113,3 +113,176 @@ test('multi-image properties change anchors together without updating title, cro
   await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
   await expect.poll(async () => (await read()).images).toEqual(initial.images)
 })
+
+test('selected cell image previews via its real painted bounds, zooms and restores grid focus without history', async ({ page }) => {
+  await page.goto('/')
+  const grid = page.getByRole('grid', { name: '工作表画布' })
+  await expect(grid).toBeVisible()
+  const before = await evaluateWorkbench(page, async ({ officeAPI, studio }, source) => {
+    officeAPI.createWorkbook({ id: 'cell-image-gallery', name: '图片预览' })
+    const unitId = studio.activeWorkbookId, sheetId = studio.getWorkbookModel(unitId)!.sheets[0]!.id
+    await studio.executeCommand('sheet.command.insert-cell-image', { unitId, sheetId, source, row: 0, column: 0 })
+    return studio.getWorkbookRevision(unitId)
+  }, pixel)
+  const rect = (await grid.boundingBox())!
+  await expect.poll(async () => {
+    for (let x = 60; x <= 112; x += 4) {
+      await page.mouse.move(rect.x + x, rect.y + 37)
+      if (await grid.evaluate(node => node.style.cursor === 'zoom-in')) return true
+    }
+    return false
+  }).toBe(true)
+  await page.mouse.down(); await page.mouse.up()
+  const gallery = page.locator('.sheet-gallery')
+  await expect(gallery).toBeVisible(); await expect(gallery.getByRole('img')).toBeVisible()
+  const reset = gallery.getByRole('button', { name: '还原缩放' })
+  await expect(reset).toBeDisabled(); await gallery.getByRole('button', { name: '放大' }).click()
+  await expect(reset).toBeEnabled(); await reset.click(); await expect(reset).toBeDisabled()
+  await page.mouse.wheel(0, 800); await expect(gallery.getByRole('button', { name: '缩小' })).toBeDisabled()
+  await page.keyboard.press('Escape'); await expect(gallery).toBeHidden(); await expect(grid).toBeFocused()
+  expect(await evaluateWorkbench(page, ({ studio }) => studio.getWorkbookRevision(studio.activeWorkbookId))).toEqual(before)
+  await grid.dblclick({ position: { x: 48, y: 37 } }); await expect(gallery).toBeVisible()
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D4').setValue('new revision') })
+  await expect(gallery).toBeHidden()
+})
+
+test('floating picture pixel fields also edit cell anchored pictures, with constrained dimensions and rotation', async ({ page }) => {
+  const { modal, open } = await openFloatingImage(page)
+  const field = async (label: string, input: string) => {
+    const editor = modal.getByRole('spinbutton', { name: label })
+    await editor.fill(input); await editor.press('Tab')
+  }
+  await field('图片宽度', '80'); await field('图片水平位置', '150.5'); await field('图片垂直位置', '80.5')
+  await field('图片旋转角度', '90')
+  await modal.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(modal).toBeHidden()
+  await open()
+  for (const [label, value] of [['图片水平位置', '150.5'], ['图片垂直位置', '80.5']] as const) {
+    await expect(modal.getByRole('spinbutton', { name: label })).toHaveValue(value)
+  }
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click()
+})
+
+async function openCropPreview(page: Page) {
+  const { modal } = await openFloatingImage(page)
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal).toBeHidden()
+  const target = await evaluateWorkbench(page, async ({ studio }) => {
+    const unitId = studio.activeWorkbookId, sheet = studio.getWorkbookModel(unitId)!.sheets[0]!
+    const params = { unitId, sheetId: sheet.id, imageId: sheet.images![0]!.id }
+    await studio.executeCommand('sheet.command.set-sheet-image', { ...params,
+      patch: { placement: { kind: '2', bounds: { left: 140, top: 110, width: 101, height: 70 } } } })
+    return params
+  })
+  const read = () => evaluateWorkbench(page, ({ studio }, params) => ({ revision: studio.getWorkbookRevision(params.unitId),
+    image: studio.getWorkbookModel(params.unitId)!.sheets[0]!.images![0]! }), target)
+  const initial = await read()
+  expect(await evaluateWorkbench(page, ({ studio }, params) => studio.executeCommand('sheet.operation.Auto-image-crop', { ...params, cropType: '2' }), target)).toBe(true)
+  const grid = page.getByRole('grid', { name: '工作表画布' }), trigger = page.getByRole('button', { name: '裁剪图片' })
+  await expect(grid).toBeFocused(); await expect(trigger).toHaveText('16:9')
+  return { grid, trigger, target, read, initial }
+}
+
+test('preset switch saves the preceding window and Escape reverts only the new window', async ({ page }) => {
+  const { grid, trigger, read, initial } = await openCropPreview(page)
+  expect(await read()).toEqual(initial)
+  await trigger.click(); await page.getByRole('menuitem', { name: '9:16', exact: true }).click()
+  await expect(trigger).toHaveText('9:16'); await expect(grid).toBeFocused()
+  const saved = await read()
+  expect(saved.revision).toBe(initial.revision + 1); expect(saved.image.crop?.top).toBeCloseTo(6.6)
+  await page.keyboard.press('Escape'); await expect(page.getByRole('button', { name: '完成裁剪' })).toBeHidden()
+  expect(await read()).toEqual(saved)
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
+  await expect.poll(async () => (await read()).image).toEqual(initial.image)
+})
+
+test('a stale close cannot discard another picture and Enter applies a single crop', async ({ page }) => {
+  const { target, grid, read, initial } = await openCropPreview(page)
+  expect(await evaluateWorkbench(page, ({ studio }, params) => studio.executeCommand('sheet.operation.close-image-crop',
+    { ...params, imageId: 'different-image', isCancel: true }), target)).toBe(false)
+  await expect(grid).toBeFocused(); await expect(page.getByRole('button', { name: '完成裁剪' })).toBeVisible()
+  await page.keyboard.press('Enter'); await expect.poll(async () => (await read()).revision).toBe(initial.revision + 1)
+  expect((await read()).image.crop?.bottom).toBeCloseTo(6.6)
+})
+
+test('single picture popup flips and resets a cropped picture with separate undo steps', async ({ page }) => {
+  const { read, initial } = await openCropPreview(page)
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await read()).revision).toBe(initial.revision + 1)
+  const popup = page.getByRole('button', { name: '图片操作', exact: true })
+  await popup.click()
+  const items = page.getByRole('menuitem')
+  await expect(items.nth(0)).toHaveText('编辑'); await expect(items.nth(2)).toHaveText('裁剪')
+  await page.getByRole('menuitem', { name: '水平翻转' }).click()
+  await expect.poll(async () => (await read()).image.flipX).toBe(true)
+  const flipped = await read()
+  await popup.click(); await page.getByRole('menuitem', { name: '重置大小' }).click()
+  await expect.poll(async () => (await read()).revision).toBe(flipped.revision + 1)
+  const { image } = await read()
+  expect(image.size).toEqual({ width: image.resource.width, height: image.resource.height })
+  expect(image.flipX).toBe(true); expect(image.crop).toBeUndefined(); expect(image.rotation).toBe(0)
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
+  await expect.poll(async () => (await read()).image).toEqual(flipped.image)
+})
+
+async function openImagePair(page: Page) {
+  await page.goto('/')
+  await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
+  const initial = await evaluateWorkbench(page, async ({ studio, officeAPI }, source) => {
+    officeAPI.createWorkbook({ id: 'image-panel-order', name: '图片排列' })
+    const unitId = studio.activeWorkbookId, sheetId = studio.getWorkbookModel(unitId)!.sheets[0]!.id
+    for (const column of [1, 4, 7]) await studio.executeCommand('sheet.command.insert-float-image', { unitId, sheetId, source, row: column, column })
+    const images = studio.getWorkbookModel(unitId)!.sheets[0]!.images!, imageIds = [images[1]!.id, images[0]!.id]
+    const revision = studio.getWorkbookRevision(unitId)
+    await studio.executeCommand('sheet.operation.open-sheet-image-editor', { unitId, sheetId, imageId: imageIds[1], imageIds })
+    return { unitId, images, revision }
+  }, pixel)
+  const read = () => evaluateWorkbench(page, ({ studio }, unitId) => ({ images: studio.getWorkbookModel(unitId)!.sheets[0]!.images!,
+    revision: studio.getWorkbookRevision(unitId) }), initial.unitId)
+  const modal = page.getByRole('dialog', { name: '图片属性' })
+  await expect(modal).toBeVisible()
+  const opacity = modal.getByLabel('图片透明度百分比')
+  await opacity.fill('65%'); await opacity.press('Tab')
+  return { initial, read, modal, opacity }
+}
+
+test('one apply aligns from selection frames, anchors both and changes only the leading selected picture opacity', async ({ page }) => {
+  const { initial, read, modal } = await openImagePair(page)
+  await expect(modal.getByLabel('图片宽度')).toHaveCount(0)
+  await modal.getByText('选择对齐方式', { exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('左对齐', { exact: true }).click()
+  await modal.getByRole('radio', { name: '与单元格一起移动和调整大小' }).check()
+  await modal.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(modal).toBeHidden()
+  const result = await read()
+  expect(result.revision).toBe(initial.revision + 1)
+  expect(result.images[1]!.opacity).toBeCloseTo(0.35); expect(result.images[0]!.opacity).toEqual(initial.images[0]!.opacity)
+  expect(result.images[1]!.anchor.column).toBe(initial.images[0]!.anchor.column)
+  expect(result.images[1]!.anchor.row).toBe(initial.images[1]!.anchor.row)
+  expect(result.images.slice(0, 2).every(image => image.anchorType === '1')).toBe(true)
+  expect(result.images[2]).toEqual(initial.images[2])
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
+  await expect.poll(async () => (await read()).images).toEqual(initial.images)
+})
+
+test('arranging commits immediately, retains the open transparency draft and survives Cancel', async ({ page }) => {
+  const { initial, read, modal, opacity } = await openImagePair(page)
+  await modal.getByRole('button', { name: '置于顶层' }).click()
+  await expect.poll(async () => (await read()).revision).toBe(initial.revision + 1)
+  await expect(modal).toBeVisible(); await expect(opacity).toHaveValue('65%')
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal).toBeHidden()
+  const final = await read()
+  expect(final.revision).toEqual(initial.revision + 1)
+  for (const image of initial.images) expect(final.images.find(item => item.id === image.id)?.opacity).toBe(image.opacity)
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveWorkbook()!.undo() })
+  await expect.poll(async () => (await read()).images).toEqual(initial.images)
+})
+
+test('switching preset via public command closes once and keeps the new crop open until canceled', async ({ page }) => {
+  const { target, read, initial, grid } = await openCropPreview(page)
+  const changed = await evaluateWorkbench(page, ({ studio }, params) => studio.executeCommand('sheet.operation.Auto-image-crop',
+    { ...params, cropType: '1' }), target)
+  expect(changed).toBe(true); await expect(grid).toBeFocused()
+  await expect(page.getByRole('button', { name: '完成裁剪' })).toBeVisible()
+  const saved = await read()
+  expect(saved.revision).toBe(initial.revision + 1); expect(saved.image.crop?.top).toBeCloseTo(6.6)
+  await page.keyboard.press('Escape'); await expect(page.getByRole('button', { name: '完成裁剪' })).toBeHidden()
+  expect(await read()).toEqual(saved)
+})

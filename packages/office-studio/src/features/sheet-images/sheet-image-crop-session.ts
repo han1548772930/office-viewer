@@ -58,3 +58,16 @@ export function dragSheetImageCrop(image: SheetFloatingImage, axes: SheetImageAx
     top: crop.top + (image.flipY ? frame.height - bottom : top), bottom: crop.bottom + (image.flipY ? top : frame.height - bottom) }
   return normalizeSheetFloatingImage(next)
 }
+
+/** Translate the crop window, leaving the world location and dimensions of the bitmap unchanged. */
+export function moveSheetImageCropWindow(image: SheetFloatingImage, axes: SheetImageAxes, dx: number, dy: number): SheetFloatingImage {
+  sheetImageNumber(dx, '裁剪框水平位移', -Number.MAX_SAFE_INTEGER)
+  sheetImageNumber(dy, '裁剪框垂直位移', -Number.MAX_SAFE_INTEGER)
+  if (dx === 0 && dy === 0) return image
+  const { frame, crop } = cropGeometry(image, axes)
+  const next = sheetImageWithFrame(image, { ...frame, left: frame.left + dx, top: frame.top + dy }, axes)
+  const moved = sheetImageFrame(next, axes), local = sheetImageLocalFrameDelta(image, moved.left - frame.left, moved.top - frame.top)
+  const x = image.flipX ? -local.x : local.x, y = image.flipY ? -local.y : local.y
+  next.crop = { left: crop.left + x, right: crop.right - x, top: crop.top + y, bottom: crop.bottom - y }
+  return normalizeSheetFloatingImage(next)
+}

@@ -126,3 +126,22 @@ describe('native PDF form model', () => {
     expect(validatePdfFieldValue([choice], { kind: 'choice', values: [''] })).toEqual({ kind: 'choice', values: [''] })
   })
 })
+
+
+describe('AcroForm field-specific flags', () => {
+  const shared = { id: 'delivery', name: 'Delivery', widgets: pages.map(page => ({ pageId: page.id, bounds: [.1, .2, .3, .4] as const })) }
+  it('keeps repeated on states only when the radio group explicitly links them', () => {
+    const radio = { ...shared, kind: 'radio' as const, widgets: shared.widgets.map(widget => ({ ...widget, onValue: 'North' })) }
+    expect(() => nativePdfFormDesign({ fields: [radio] }, pages)).toThrow()
+    const linked = nativePdfFormDesign({ fields: [{ ...radio, radiosInUnison: true }] }, pages).fields[0]!
+    expect(linked.radiosInUnison).toBe(true)
+    expect(linked.widgets.map(widget => widget.onValue)).toEqual(['North', 'North'])
+    expect(() => nativePdfFormDesign({ fields: [{ ...radio, radiosInUnison: true, doNotSpellCheck: true }] }, pages)).toThrow()
+  })
+  it('only disables spell checking for text and editable choice controls', () => {
+    const combo = { ...shared, kind: 'dropdown' as const, doNotSpellCheck: true, options: [{ value: 'v', label: 'Value' }] }
+    expect(() => nativePdfFormDesign({ fields: [combo] }, pages)).toThrow()
+    expect(nativePdfFormDesign({ fields: [{ ...combo, editable: true }] }, pages).fields[0]?.doNotSpellCheck).toBe(true)
+    expect(() => nativePdfFormDesign({ fields: [{ ...shared, kind: 'text', radiosInUnison: true }] }, pages)).toThrow()
+  })
+})

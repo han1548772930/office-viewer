@@ -10,7 +10,8 @@ use crate::navigation::link_write;
 use crate::PdfDividerStrokeStyle;
 
 use super::mentions::{self, PdfAnnotationMention};
-use super::{stamp, stamp_transform};
+use super::{image_stamp, stamp, stamp_transform};
+use crate::content::content_images::{ImageAssets, NativeImage};
 
 const MAX_PAGE_ANNOTATIONS: usize = 1_024;
 const MAX_ANNOTATIONS: usize = 16_000;
@@ -304,6 +305,9 @@ pub struct PdfAnnotationSpec {
     /// Preset ID for new stamps or the original PDF stamp name on an imported update.
     #[serde(default)]
     pub stamp_name: Option<String>,
+    /// Source asset for a newly authored raster stamp. Reopened stamps use their native AP.
+    #[serde(default)]
+    pub stamp_image_asset_id: Option<String>,
     /// Calendar date placed in a dated preset's appearance, expressed as YYYY-MM-DD.
     #[serde(default)]
     pub stamp_date: Option<String>,
@@ -1460,6 +1464,13 @@ impl WriteBudget {
         {
             return Err(PdfError::Invalid("Invalid PDF annotation mentions"));
         }
+        if let Some(asset) = &spec.stamp_image_asset_id
+            && (asset.is_empty() || asset.len() > MAX_ID_BYTES || spec.kind != PdfAnnotationKind::Stamp
+                || spec.stamp_name.as_deref() != Some(image_stamp::NAME) || spec.stamp_date.is_some()
+                || spec.replace_ordinal.is_some() || spec.state_only)
+        {
+            return Err(PdfError::Invalid("Invalid PDF image stamp resource"));
+        }
         if spec.kind != PdfAnnotationKind::Stamp
             && (spec.stamp_name.is_some() || spec.stamp_date.is_some())
             || spec
@@ -1480,6 +1491,7 @@ impl WriteBudget {
                 + mentions::cost(&spec.mentions)
                 + spec.author.len()
                 + spec.parent_id.as_ref().map_or(0, String::len)
+                + spec.stamp_image_asset_id.as_ref().map_or(0, String::len)
                 + spec.stamp_name.as_ref().map_or(0, String::len)
                 + spec.stamp_date.as_ref().map_or(0, String::len),
         )
@@ -1585,6 +1597,7 @@ fn plan_page(
     removed: BTreeSet<usize>,
     objects: &mut BTreeMap<ObjectId, Object>,
     budget: &mut WriteBudget,
+    images: &mut image_stamp::Images<'_, '_>,
 ) -> Result<AnnotationPage, PdfError> {
     let (annotations, direct) = link_write::annotation_list(document, page_id)?;
     let names = annotation_names(
@@ -1718,7 +1731,7 @@ fn plan_page(
             continue;
         }
         let geometry = annotation_geometry(frame, spec, &mut budget.point_count)?;
-        let stamp_update = if spec.kind == PdfAnnotationKind::Stamp {
+        let stamp_update = if spec.kind == PdfAnnotationKind::Stamp && spec.stamp_image_asset_id.is_none() {
             resolve_stamp_update(document, &original, spec)?
         } else {
             None
@@ -1764,7 +1777,15 @@ fn plan_page(
                 Some(normal)
             }
         } else if spec.kind == PdfAnnotationKind::Stamp {
-            if let Some((preset, date)) = &stamp_update {
+            if let Some(asset) = &spec.stamp_image_asset_id {
+                let [left, bottom, right, top] = geometry.rect;
+                let size = placement.map_or([right - left, top - bottom], |p| p.size());
+                let mut normal = images.appearance(asset, size, frame.rotation(), spec.opacity, objects, budget)?;
+                if let Some(placement) = placement {
+                    placement.preset(&mut normal)?;
+                }
+                Some(normal)
+            } else if let Some((preset, date)) = &stamp_update {
                 original.remove(b"OfficeViewerStampSourceAP");
                 let [left, bottom, right, top] = geometry.rect;
                 let size = placement.map_or([right - left, top - bottom], |p| p.size());
@@ -1826,6 +1847,10 @@ fn plan_page(
         } else {
             annotation.remove(b"OfficeViewerAnnotationFrame");
         }
+        if spec.stamp_image_asset_id.is_some() {
+            annotation.set("Name", Object::Name(image_stamp::NAME.as_bytes().into()));
+            annotation.set("Rotate", frame.rotation());
+        }
         if let Some((preset, date)) = stamp_update {
             stamp::set_name(&mut annotation, preset, frame.rotation(), date.as_deref());
         }
@@ -1870,11 +1895,23 @@ fn plan_page(
 /// Write native markup annotations after link edits and compact the edited
 /// Annots arrays only after resolving every original ordinal. Replies and popups follow the same cascade
 /// as ONLYOFFICE `PdfEditor.cpp::DeleteAnnot` at fixed commit 17bd0351.
+#[cfg(test)]
 pub(crate) fn write_annotations(
     document: &mut Document,
     page_ids: &[ObjectId],
     plans: &[PdfPageSpec],
 ) -> Result<(), PdfError> {
+    write_annotations_with_images(document, page_ids, plans, &mut ImageAssets::new(&[], &[], 0)?, &mut BTreeMap::new())
+}
+
+pub(crate) fn write_annotations_with_images(
+    document: &mut Document,
+    page_ids: &[ObjectId],
+    plans: &[PdfPageSpec],
+    assets: &mut ImageAssets<'_>,
+    created: &mut BTreeMap<String, NativeImage>,
+) -> Result<(), PdfError> {
+    let mut images = image_stamp::Images { assets, created, minimum_version: None };
     if page_ids.len() != plans.len() {
         return Err(PdfError::Invalid(
             "PDF annotation plan does not match page count",
@@ -1940,6 +1977,7 @@ pub(crate) fn write_annotations(
             removed,
             &mut objects,
             &mut budget,
+            &mut images,
         )?);
     }
     // Prepare arrays before publishing the new appearance objects or dictionaries.
@@ -1959,6 +1997,12 @@ pub(crate) fn write_annotations(
         });
         if version.is_none_or(|version| version < (1, 4)) {
             document.version = "1.4".into();
+        }
+    }
+    if let Some((major, minor)) = images.minimum_version {
+        let version = document.version.split_once('.').and_then(|(a, b)| Some((a.parse::<u8>().ok()?, b.parse::<u8>().ok()?)));
+        if version.is_none_or(|current| current < (major, minor)) {
+            document.version = format!("{major}.{minor}");
         }
     }
     document.max_id = budget.objects;
@@ -2115,6 +2159,7 @@ mod tests {
             content: "notes".into(),
             mentions: Vec::new(),
             author: "author".into(),
+            stamp_image_asset_id: None,
             stamp_name: None,
             stamp_date: None,
             replace_ordinal: None,
@@ -2297,6 +2342,57 @@ mod tests {
         assert_eq!(item.parent_ordinal, Some(parent.ordinal));
         assert_eq!(item.content, reply.content);
         assert_eq!(item.mentions, reply.mentions);
+    }
+
+    #[test]
+    fn image_stamp_uses_a_shared_native_mask_and_reopens_without_the_manifest() {
+        use crate::content::content_images::{PdfContentImageAssetSpec, PdfContentImageFormat, rgba_png_fixture};
+        use crate::document::page_tree::PdfImageInputs;
+
+        let Fixture { mut document, pages, .. } = fixture();
+        let source = pdf_bytes(&mut document);
+        let png = rgba_png_fixture();
+        let asset = PdfContentImageAssetSpec { id: "seal".into(), format: PdfContentImageFormat::Png,
+            offset: 0, length: png.len() };
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        let mut stamp = spec("raster", PdfAnnotationKind::Stamp);
+        stamp.stamp_name = Some("OfficeViewerCustomImage".into());
+        stamp.stamp_image_asset_id = Some(asset.id.clone());
+        first.annotations.push(stamp.clone());
+        stamp.id = "raster-copy".into();
+        first.annotations.push(stamp.clone());
+        assert!(page_tree::write_pdf(Some(&source), &[first.clone(), second.clone()], WORKING_BYTES, OUTPUT_BYTES).is_err());
+        let saved = page_tree::write_pdf_with_images(Some(&source), &[first, second.clone()],
+            PdfImageInputs { assets: &[asset], bytes: &png }, WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let reopened = Document::load_mem(&saved).unwrap();
+        let annotations = read_annotations(&reopened, &pages).unwrap();
+        let ids = native_ids(&reopened, pages[0]);
+        let stamps: Vec<_> = annotations.iter().filter(|a| a.stamp_name == stamp.stamp_name).collect();
+        assert_eq!(stamps.len(), 2);
+        let resource = |ordinal: usize| {
+            let annot = reopened.get_dictionary(ids[ordinal]).unwrap();
+            assert_eq!(annot.get(b"Subtype").unwrap().as_name().unwrap(), b"Stamp");
+            let ap = annot.get(b"AP").unwrap().as_dict().unwrap().get_deref(b"N", &reopened).unwrap().as_stream().unwrap();
+            ap.dict.get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap()
+                .get(b"Image").unwrap().as_reference().unwrap()
+        };
+        let image = resource(stamps[0].ordinal);
+        assert_eq!(resource(stamps[1].ordinal), image);
+        reopened.get_object(image).unwrap().as_stream().unwrap().dict.get_deref(b"SMask", &reopened).unwrap().as_stream().unwrap();
+        let mut edit = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let item = stamps.iter().find(|a| a.id == stamp.id).unwrap();
+        stamp.replace_ordinal = Some(item.ordinal);
+        stamp.stamp_image_asset_id = None;
+        stamp.color = item.color;
+        stamp.opacity = item.opacity;
+        stamp.bounds = [0.1, 0.2, 0.45, 0.5];
+        edit.annotations.push(stamp);
+        let moved = page_tree::write_pdf(Some(&saved), &[edit, second], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let after = Document::load_mem(&moved).unwrap();
+        let notes = read_annotations(&after, &pages).unwrap();
+        let item = notes.iter().find(|a| a.id == "raster-copy").unwrap();
+        assert!((item.bounds[0] - 0.1).abs() < 1e-6);
     }
 
     #[test]

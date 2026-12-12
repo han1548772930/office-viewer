@@ -72,6 +72,11 @@ function appendContainerDecorations(block: DocumentBlock, flow: DocumentSectionF
   start: ReturnType<typeof cursorLocation>, from: ReturnType<typeof offsets>): void {
   const items: Positioned[] = [...result.lines.slice(from.lines), ...result.cells.slice(from.cells), ...result.images.slice(from.images),
     ...result.dividers.slice(from.dividers), ...(result.tableFragments?.slice(from.fragments) ?? [])]
+  const firstLineByFrame = new Map<string, number>()
+  if (block.callout?.showIcon) for (const line of result.lines.slice(from.lines)) {
+    const frame = locationKey(line)
+    if (!firstLineByFrame.has(frame)) firstLineByFrame.set(frame, line.y)
+  }
   const frames = physicalColumns(flow), first = frames.findIndex(frame => frame.key === locationKey(start)), last = frames.findIndex(frame => frame.key === locationKey(cursorLocation(flow)))
   const keys = first >= 0 && last >= first ? frames.slice(first, last + 1).map(frame => frame.key)
     : [...new Set([locationKey(start), ...items.map(locationKey), locationKey(cursorLocation(flow))])]
@@ -86,6 +91,7 @@ function appendContainerDecorations(block: DocumentBlock, flow: DocumentSectionF
     decorations.push({ blockId: block.id, kind: block.type as 'quote' | 'callout' | 'code' | 'columns', x: column.x, y: top,
       width: column.width, height: Math.max(1, bottom - top), page: page.index, sectionId: section.sectionId, sectionFragment: section.fragment,
       column: column.index, first: index === 0, last: index === keys.length - 1, ...(block.callout ? { callout: { ...block.callout } } : {}),
+      ...(firstLineByFrame.has(key) ? { calloutFirstLineOffset: firstLineByFrame.get(key)! - top } : {}),
       ...(block.code ? { codeWrap: block.code.wrap } : {}),
       ...(block.columns ? { columnGroup: { columnIds: block.columns.columns.map(value => value.id), ...documentColumnWidths(block.columns, column.width), ...documentColumnMetrics(block.columns) } } : {}),
       ...(block.type === 'quote' ? { quoteLineColor: documentQuoteLineColor(block) } : {}) })

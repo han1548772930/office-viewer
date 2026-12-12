@@ -228,18 +228,7 @@ pub(super) fn appearance(
             "A date is only supported on dated PDF stamp presets",
         ));
     }
-    let [width, height] = size;
-    let (w, h) = if rotation % 180 == 0 {
-        (width, height)
-    } else {
-        (height, width)
-    };
-    let matrix = match rotation {
-        90 => [0.0, 1.0, -1.0, 0.0, h, 0.0],
-        180 => [-1.0, 0.0, 0.0, -1.0, w, h],
-        270 => [0.0, -1.0, 1.0, 0.0, 0.0, w],
-        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-    };
+    let (w, h, matrix) = appearance_frame(size, rotation);
     let (design_w, design_h) = preset.field_size();
     let scale = (w / design_w).min(h / design_h);
     if scale < 1e-7 {
@@ -381,4 +370,20 @@ fn label(
         write!(body, "{byte:02X}").expect("writing stamp content into a String cannot fail");
     }
     body.push_str("> Tj ET\n");
+}
+
+pub(super) fn appearance_frame(size: [f64; 2], rotation: i32) -> (f64, f64, [f64; 6]) {
+    let [width, height] = size;
+    let (w, h) = if rotation % 180 == 0 {
+        (width, height)
+    } else {
+        (height, width)
+    };
+    let matrix = match rotation {
+        90 => [0.0, 1.0, -1.0, 0.0, h, 0.0],
+        180 => [-1.0, 0.0, 0.0, -1.0, w, h],
+        270 => [0.0, -1.0, 1.0, 0.0, 0.0, w],
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    };
+    (w, h, matrix)
 }

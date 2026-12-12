@@ -268,3 +268,111 @@ test('rich preview removal changes one ID, with one undo and redo and a reopenab
     assert.deepEqual(reopened.getActiveSheet().getRange('A1').getRichTextHyperLinks(), [before[0]])
   } finally { studio.dispose() }
 })
+
+
+test('name facade publishes each edit to one workbook history and enforces live handles', () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const workbook = api.createWorkbook({ sheets: [{ id: 'source', name: 'Source' }] })
+    const draft = workbook.newDefinedNameBuilder().setName('Budget').setRef('Source!$B$2').setComment('original').build()
+    workbook.insertDefinedNameBuilder(draft)
+    const live = workbook.getDefinedName('budget')
+    assert.equal(live.getComment(), 'original')
+    live.setName('Costs')
+    assert.equal(workbook.getDefinedName('Budget'), null)
+    workbook.undo()
+    assert.equal(live.getName(), 'Budget')
+    workbook.redo()
+    assert.equal(live.getName(), 'Costs')
+    assert.equal(workbook.deleteDefinedName('Costs'), true)
+    assert.throws(() => live.getName())
+    workbook.undo()
+    assert.equal(live.getFormulaOrRefString(), 'Source!$B$2')
+    assert.equal(workbook.getDefinedNames().length, 1)
+  } finally { studio.dispose() }
+})
+
+
+import { sheetImageAt, sheetImageFixture } from './fixtures/sheet-image-fixture.js'
+
+test('inaccessible local declaration shadows an otherwise readable workbook definition', () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const { workbook, sheet } = sheetImageFixture()
+    workbook.metadata = { definedNames: [{ name: 'Budget', refersTo: '=A1' }, { name: 'Budget', localSheetId: sheet.id, refersTo: '=MissingSheet!B2' }] }
+    const book = api.createWorkbook(workbook)
+    assert.equal(book.getDefinedNames().length, 1)
+    assert.equal(book.getDefinedName('Budget'), null)
+    assert.equal(book.deleteDefinedName('Budget'), false)
+  } finally { studio.dispose() }
+})
+
+test('floating image placement is atomic and preview requires an active editor owner', () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const { workbook, sheet, axes } = sheetImageFixture()
+    sheet.images = ['a', 'b'].map(id => sheetImageAt(id, axes))
+    const book = api.createWorkbook(workbook), owner = book.getActiveSheet()
+    const history = () => studio.editor.history.units[book.getId()].undo.length
+    const images = () => studio.getWorkbookModel(book.getId()).sheets[0].images
+    const before = JSON.stringify(images()), count = history()
+    assert.equal(owner.getImages()[0].previewOpacity(0.1), false)
+    const placement = drawingId => ({ drawingId, placement: { kind: '2', bounds: { left: 150, top: 100, width: 90, height: 40 } } })
+    for (const id of ['a', 'absent']) assert.throws(() => owner.setImagePlacements([placement('a'), placement(id)]))
+    assert.equal(history(), count)
+    assert.equal(JSON.stringify(images()), before)
+    assert.equal(owner.setImagePlacements([placement('a'), placement('b')]), true)
+    assert.equal(history(), count + 1)
+    assert.deepEqual(images().map(image => image.anchorType), ['2', '2'])
+    book.undo()
+    assert.equal(JSON.stringify(images()), before)
+    book.redo()
+    assert.deepEqual(images().map(image => image.absolutePosition.left), [150, 150])
+  } finally { studio.dispose() }
+})
+
+
+test('floating image flip and reset share the worksheet history and refuse partial writes', () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const { workbook, sheet, axes } = sheetImageFixture()
+    sheet.images = ['a', 'b'].map(id => sheetImageAt(id, axes, undefined, { rotation: 35, crop: { top: 1, left: 2, bottom: 1, right: 0 } }))
+    const book = api.createWorkbook(workbook), owner = book.getActiveSheet()
+    const images = () => studio.getWorkbookModel(book.getId()).sheets[0].images
+    const before = JSON.stringify(images())
+    assert.throws(() => owner.flipImages(['a', 'missing'], true, false))
+    assert.throws(() => owner.resetImageSizes(['b', 'b']))
+    assert.equal(JSON.stringify(images()), before)
+    assert.equal(owner.flipImages(['a', 'b'], true, true), true)
+    assert.ok(images().every(image => image.flipX && image.flipY))
+    const flipped = JSON.stringify(images())
+    assert.equal(owner.resetImageSizes(['b']), true)
+    const reset = images()[1]
+    assert.equal(reset.rotation ?? 0, 0)
+    assert.equal(reset.crop, undefined)
+    assert.equal(reset.size.width, reset.resource.width)
+    assert.equal(reset.size.height, reset.resource.height)
+    assert.ok(reset.flipX && reset.flipY)
+    book.undo()
+    assert.equal(JSON.stringify(images()), flipped)
+    book.undo()
+    assert.equal(JSON.stringify(images()), before)
+  } finally { studio.dispose() }
+})
+
+test('one protected destination blocks the entire image placement or flip transaction', () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const { workbook, sheet, axes } = sheetImageFixture()
+    sheet.images = [sheetImageAt('a', axes), sheetImageAt('b', axes, { left: 450, top: 350, width: 80, height: 40 })]
+    sheet.rangeProtectionRules = [{ id: 'hidden', permissionId: 'hidden-permission', ownerUserId: 'other-user',
+      ranges: [{ startRow: 10, startCol: 0, endRow: 79, endCol: 39 }], editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] }]
+    const book = api.createWorkbook(workbook), owner = book.getActiveSheet()
+    const images = () => JSON.stringify(studio.getWorkbookModel(book.getId()).sheets[0].images)
+    const prior = images(), count = studio.editor.history.units[book.getId()].undo.length
+    assert.throws(() => owner.flipImages(['a', 'b'], true, false))
+    assert.throws(() => owner.setImagePlacements([{ drawingId: 'a', placement: { kind: '2', bounds: { left: 100, top: 400, width: 80, height: 40 } } }]))
+    assert.equal(images(), prior)
+    assert.equal(studio.editor.history.units[book.getId()].undo.length, count)
+  } finally { studio.dispose() }
+})

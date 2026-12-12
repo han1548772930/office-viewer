@@ -1,3 +1,4 @@
+import { SHEET_IMAGE_PREVIEW_OPACITY } from '../features/sheet-images/sheet-image-opacity-preview.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { SheetDrawingAnchorType, SheetFloatingImage, SheetImagePlacement, SheetImagePlacementInput, SheetImageResource, SheetImageSourceRect } from '../domain/sheet-images.ts'
 import type { SpreadsheetSheet, WorkbookModel } from '../domain/model.ts'
@@ -205,6 +206,9 @@ export class FOverGridImage {
       left: crop.left * frame.width / image.size.width, right: crop.right * frame.width / image.size.width } }
   getSnapshot(): PreparedSheetImage { const { workbook, sheet } = target(this.api, this.unitId, this.sheetId), image = this.model(); return { ...cloneModel(image), ...sheetFloatingImageToPublicDrawing(workbook, sheet, image) } }
   toBuilder(): FOverGridImageBuilder { return new FOverGridImageBuilder(this.api, this.unitId, this.sheetId).setImage(this.model()) }
+  previewOpacity(opacity: number): boolean {
+    return this.api.executeCommandSync(SHEET_IMAGE_PREVIEW_OPACITY, { unitId: this.unitId, subUnitId: this.sheetId, drawingId: this.id, opacity })
+  }
   setOpacity(opacity: number): boolean { return this.update({ opacity }) }
   setTitle(title: string): boolean { return this.update({ title }) }
   setAltText(altText: string): boolean { return this.update({ altText }) }

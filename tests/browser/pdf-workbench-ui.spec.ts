@@ -1913,6 +1913,27 @@ test('PDF custom stamp cancels without edits and reopens with its Unicode label'
   expect(await pdfStamps(page)).toMatchObject([{ stampName: 'OfficeViewerCustomText', content: '复核 A-17' }])
 })
 
+test('PDF image stamps keep the native annotation across undo, redo and file reopen', async ({ page }, testInfo) => {
+  await openSource(page, singlePagePdfFixture('Raster stamp'))
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('tab', { name: '批注', exact: true }).click()
+  await workbench.getByRole('button', { name: '图章选项', exact: true }).click()
+  await page.getByRole('menuitem', { name: '自定义图片图章', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '自定义图片图章' })
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'seal.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') })
+  await dialog.getByRole('button', { name: '插入图章' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => pdfStamps(page)).toMatchObject([{ stampName: 'OfficeViewerCustomImage' }])
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())
+  await expect.poll(() => pdfStamps(page)).toHaveLength(0)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())
+  await expect.poll(() => pdfStamps(page)).toHaveLength(1)
+  await saveAndReopenPdf(page, viewport, testInfo.outputPath('image-stamp.pdf'))
+  expect(await pdfStamps(page)).toMatchObject([{ stampName: 'OfficeViewerCustomImage' }])
+})
+
 test('PDF stamp presets place on a rotated page, move with one history entry and reopen as native annotations', async ({ page }, testInfo) => {
   await openSource(page, singlePagePdfFixture('Stamp review'))
   const workbench = page.locator('.pdf-workbench')
@@ -3035,6 +3056,37 @@ function authoredRadioWidgets(page: Page) {
   })
 }
 
+test('PDF form design links repeated radio states across pages only by explicit request', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  const paper = viewport.locator(activePaperSelector)
+  await openPdfToolTab(workbench, '表单')
+  await workbench.getByRole('button', { name: '添加单选组' }).click()
+  await dragPageRegion(page, paper, [.25, .55], [.34, .64])
+  const dialog = page.getByRole('dialog', { name: '添加单选组' })
+  await dialog.getByRole('textbox', { name: '字段名' }).fill('Delivery')
+  await dialog.getByRole('textbox', { name: '显示名称' }).fill('Delivery method')
+  await dialog.getByRole('button', { name: '添加单选项' }).click()
+  await expect(dialog).toBeHidden()
+  await workbench.getByLabel('页面缩略图').getByRole('button', { name: '第 2 页', exact: true }).click()
+  await dragPageRegion(page, paper, [.25, .55], [.34, .64])
+  await expect(dialog.getByRole('textbox', { name: '字段名' })).toHaveValue('Delivery')
+  await dialog.getByRole('textbox', { name: '选项 1 导出值' }).fill('Express')
+  await dialog.getByRole('textbox', { name: '选项 2 导出值' }).fill('Express')
+  await dialog.getByRole('button', { name: '创建字段' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('同值联动')
+  await dialog.getByRole('checkbox', { name: '同值联动' }).check()
+  await dialog.getByRole('combobox', { name: '默认项' }).click()
+  await page.getByRole('option', { name: 'Express' }).click()
+  await dialog.getByRole('button', { name: '创建字段' }).click()
+  await expect(dialog).toBeHidden()
+  await saveAndReopenPdf(page, viewport)
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getFormFields()
+    .filter(field => field.name === 'Delivery').map(field => [field.radiosInUnison, field.onValue, field.value])))
+    .toEqual(Array.from({ length: 2 }, () => [true, 'Express', { kind: 'button', name: 'Express' }]))
+})
+
 test('PDF form design places one radio group across pages, shares its default and restores native deletion through undo', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -3084,6 +3136,7 @@ test('PDF form design saves a character-comb field and validates its filled valu
   await page.getByRole('option', { name: '180°', exact: true }).click()
   await dialog.getByRole('combobox', { name: '文本对齐' }).click()
   await page.getByRole('option', { name: '右对齐', exact: true }).click()
+  await dialog.getByRole('checkbox', { name: '禁用拼写检查' }).check()
   await dialog.getByRole('checkbox', { name: '按字符分格' }).check()
   await dialog.getByRole('button', { name: '创建字段' }).click()
   await expect(dialog.getByRole('alert')).toContainText('需要设置最大字符数')
@@ -3094,15 +3147,16 @@ test('PDF form design saves a character-comb field and validates its filled valu
   await workbench.getByRole('button', { name: '开始填写' }).click()
   const field = viewport.getByRole('textbox', { name: 'Postal code' })
   await expect(field).toHaveValue('123')
+  await expect(field).toHaveAttribute('spellcheck', 'false')
   await field.fill('45678')
   await field.press('Enter')
   await expect.poll(async () => (await fieldValues(page))['Postal code']).toEqual({ kind: 'text', text: '45678' })
   await saveAndReopenPdf(page, viewport)
   await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => {
     const value = officeAPI.getActivePdf()!.getFormFields().find(field => field.name === 'Postal code')
-    return value && { maxLength: value.maxLength, comb: value.comb, value: value.value,
+    return value && { maxLength: value.maxLength, comb: value.comb, doNotSpellCheck: value.doNotSpellCheck, value: value.value,
       widgetRotation: value.widgetRotation, quadding: value.quadding, mappingName: value.mappingName }
-  })).toEqual({ maxLength: 5, comb: true, widgetRotation: 180, quadding: 2, mappingName: 'address.zip', value: { kind: 'text', text: '45678' } })
+  })).toEqual({ maxLength: 5, comb: true, doNotSpellCheck: true, widgetRotation: 180, quadding: 2, mappingName: 'address.zip', value: { kind: 'text', text: '45678' } })
 })
 
 test('PDF format downloads honor page scope, image dimensions and copy permission', async ({ page }, testInfo) => {

@@ -15,18 +15,30 @@ const rotations = [0, 90, 180, 270].map(value => ({ value, label: `${value}°` }
 const alignments = ['左对齐', '居中', '右对齐'].map((label, value) => ({ label, value }))
 const defaults = () => ({ widgetRotation: undefined as 0 | 90 | 180 | 270 | undefined,
   quadding: undefined as 0 | 1 | 2 | undefined, name: '', label: '', mappingName: '', required: false, noExport: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
+  radiosInUnison: false, doNotSpellCheck: false, radioValues: [] as string[],
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
   options: '', choices: [] as string[] })
 const fields = ref(defaults())
 const validation = ref(''), composing = ref(false)
-const radioOptions = computed(() => props.draft?.widgets.flatMap(widget => widget.onValue ? [{ value: widget.onValue, label: widget.onValue }] : []) ?? [])
+const radioValues = computed(() => fields.value.radioValues.map(value => value.trim()))
+const radioOptions = computed(() => [...new Set(radioValues.value.filter(Boolean))].map(value => ({ value, label: value })))
+watch(radioOptions, options => {
+  if (!options.some(option => option.value === fields.value.radio)) fields.value.radio = undefined
+})
 const parsed = computed(() => fields.value.options.split(/\r?\n/u).filter(line => line.trim()).map(line => {
   const tab = line.indexOf('\t')
   const value = (tab < 0 ? line : line.slice(0, tab)).trim()
   return { value, label: (tab < 0 ? value : line.slice(tab + 1).trim()) || value }
 }))
-watch(() => props.draft?.id, () => { fields.value = { ...defaults(), name: props.draft?.name ?? '' }; validation.value = ''; composing.value = false })
+watch(() => props.draft?.id, () => { fields.value = { ...defaults(), name: props.draft?.name ?? '',
+  radioValues: props.draft?.widgets.map(widget => widget.onValue ?? '') ?? [] }; validation.value = ''; composing.value = false }, { immediate: true })
 
+// Reopening the same draft to place another widget retains any edited state names.
+watch(() => props.draft?.widgets, widgets => {
+  if (!widgets || props.draft?.kind !== 'radio') return
+  const previous = fields.value.radioValues
+  fields.value.radioValues = widgets.map((widget, index) => previous[index] ?? widget.onValue ?? '')
+})
 function selectDefault(value: unknown): void {
   fields.value.choices = typeof value === 'string' ? [value] : Array.isArray(value) ? value.map(String) : []
 }
@@ -50,6 +62,14 @@ function confirm(): void {
     widgets = widgets.map(widget => ({ ...widget, onValue }))
     defaultValue = { kind: 'button', name: draft.checked ? onValue : null }
   } else if (design.kind === 'radio') {
+    const states = radioValues.value
+    if (states.length !== widgets.length || states.some(state => !state || state === 'Off')) {
+      validation.value = '每个单选按钮需要有效的导出值。'; return
+    }
+    if (!draft.radiosInUnison && new Set(states).size !== states.length) {
+      validation.value = '重复导出值需要启用同值联动。'; return
+    }
+    widgets = widgets.map((widget, index) => ({ ...widget, onValue: states[index]! }))
     defaultValue = { kind: 'button', name: draft.radio ?? (draft.noToggleToOff ? radioOptions.value[0]?.value ?? null : null) }
   } else {
     options = parsed.value
@@ -65,7 +85,8 @@ function confirm(): void {
     ...(draft.mappingName.trim() ? { mappingName: draft.mappingName.trim() } : {}),
     required: draft.required, noExport: draft.noExport, readOnly: draft.readOnly, defaultValue,
     ...(design.kind === 'text' ? { multiline: draft.multiline, comb: draft.comb, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
-    ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff } : {}),
+    ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff, radiosInUnison: draft.radiosInUnison } : {}),
+    ...((design.kind === 'text' || design.kind === 'dropdown' && draft.editable) && draft.doNotSpellCheck ? { doNotSpellCheck: true } : {}),
     ...(design.kind === 'dropdown' ? { editable: draft.editable } : {}), ...(design.kind === 'list' ? { multiSelect: draft.multiSelect } : {}),
     ...(options ? { options } : {}) })
 }
@@ -104,6 +125,10 @@ function confirm(): void {
         <FormItem><Checkbox v-model:checked="fields.checked">默认勾选</Checkbox></FormItem>
       </template>
       <template v-else-if="kind === 'radio'">
+        <FormItem v-for="(_, index) in fields.radioValues" :key="index" :label="`选项 ${index + 1} 导出值`">
+          <Input v-model:value="fields.radioValues[index]" :aria-label="`选项 ${index + 1} 导出值`" :maxlength="1024" />
+        </FormItem>
+        <FormItem><Checkbox v-model:checked="fields.radiosInUnison">同值联动</Checkbox></FormItem>
         <FormItem label="默认项" :html-for="`${id}-radio`"><Select :id="`${id}-radio`" v-model:value="fields.radio" :options="radioOptions"
           :virtual="radioOptions.length > 80" allow-clear /></FormItem>
         <FormItem><Checkbox v-model:checked="fields.noToggleToOff">必须保留一个选中项</Checkbox></FormItem>
@@ -116,6 +141,9 @@ function confirm(): void {
         <FormItem label="默认值" :html-for="`${id}-choices`"><Select :id="`${id}-choices`" :options="parsed" :virtual="parsed.length > 80" allow-clear
           :value="kind === 'list' && fields.multiSelect ? fields.choices : fields.choices[0]" :mode="kind === 'list' && fields.multiSelect ? 'multiple' : undefined" @update:value="selectDefault" /></FormItem>
       </template>
+      <FormItem v-if="kind === 'text' || kind === 'dropdown' && fields.editable">
+        <Checkbox v-model:checked="fields.doNotSpellCheck">禁用拼写检查</Checkbox>
+      </FormItem>
       <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />
     </Form>
     <template #footer>

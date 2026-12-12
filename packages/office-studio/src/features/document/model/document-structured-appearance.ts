@@ -1,7 +1,7 @@
 import type { DocumentBlock } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentTextColor } from './document-model'
-import { visitDocumentBlocks } from './document-structural-blocks'
+import { DOCUMENT_QUOTE_THEME, visitDocumentBlocks } from './document-structural-blocks'
 
 export interface DocumentQuoteStyle { lineColor: string; textColor: string }
 
@@ -62,7 +62,7 @@ export function documentQuoteLineColor(block: DocumentBlock): string {
     const rgb = value && typeof value === 'object' ? Reflect.get(value, 'rgb') : value
     if (typeof rgb === 'string') color = rgb
   })
-  return color ?? '#8796aa'
+  return color ?? DOCUMENT_QUOTE_THEME.lineColor
 }
 
 export function documentQuoteStyle(block: DocumentBlock): DocumentQuoteStyle {

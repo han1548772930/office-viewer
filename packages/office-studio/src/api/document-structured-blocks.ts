@@ -5,7 +5,7 @@ import type { DocumentStructureCommand } from '../features/document/commands/doc
 import { collapsedSelection, documentId, findDocumentBlock, runText, selectionCollapsed, textTargets, type DocumentSelection } from '../features/document/model/document-model'
 import { documentBlockHostForId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import { documentTextFieldParagraphs } from '../features/document/model/document-text-fields'
-import { defaultDocumentCalloutConfig, defaultDocumentCodeConfig, visitDocumentBlocks } from '../features/document/model/document-structural-blocks'
+import { DOCUMENT_QUOTE_THEME, defaultDocumentCalloutConfig, defaultDocumentCodeConfig, visitDocumentBlocks } from '../features/document/model/document-structural-blocks'
 import { codeBlockData } from '../features/document/code-blocks/code-blocks'
 import { documentQuoteStyle, documentStructuredTextColor, type DocumentQuoteStyle } from '../features/document/model/document-structured-appearance'
 import { assertDocumentPublicRange, documentSelectionAtPublicBodyRange } from './document-public-body'
@@ -107,8 +107,14 @@ export class FDocumentStructuredBlock {
 
 export class FDocumentQuote extends FDocumentStructuredBlock {
   constructor(document: FDocument, blockId: string, segmentId = '') { super(document, blockId, 'quote', segmentId) }
-  getStyle(): DocumentQuoteStyle { const block = this.source(); return block ? documentQuoteStyle(block) : { lineColor: '#8796aa', textColor: '#1f2937' } }
+  getStyle(): DocumentQuoteStyle { const block = this.source(); return block ? documentQuoteStyle(block) : { lineColor: DOCUMENT_QUOTE_THEME.lineColor, textColor: '#1f2937' } }
   setStyle(style: Partial<DocumentQuoteStyle>): boolean { return this.execute({ id: 'doc.command.update-quote-style', blockId: this.blockId, patch: cloneModel(style) }) }
+  override unwrap(): boolean { return this.execute({ id: 'docs-quote.command.unwrap', blockId: this.blockId }) }
+  override remove(): boolean { return this.execute({ id: 'docs-quote.command.remove', blockId: this.blockId }) }
+  updateStyle(style: Partial<DocumentQuoteStyle>): boolean {
+    return this.execute({ id: 'docs-quote.command.update-style', blockId: this.blockId, lineColor: style.lineColor, textColor: style.textColor })
+  }
+  exitEmptyParagraph(): boolean { return this.execute({ id: 'docs-quote.command.exit', blockId: this.blockId }) }
   setLineColor(lineColor: string): boolean { return this.setStyle({ lineColor }) }
   setTextColor(textColor: string): boolean { return this.setStyle({ textColor }) }
   describe() { const range = this.getRange(); return range ? { ...range, type: 'quote' as const, text: this.getText(), style: this.getStyle() } : null }
@@ -122,15 +128,18 @@ export class FDocumentCallout extends FDocumentStructuredBlock {
     return { backgroundColor: config.backgroundColor, textColor: block ? documentStructuredTextColor(block) : '#1f2937',
       border: { color: config.borderColor, opacity: config.borderOpacity, width: config.borderWidth, style: config.borderStyle === 'dotted' ? 2 : config.borderStyle === 'dashed' ? 3 : 1 } }
   }
-  updateConfig(config: Partial<DocumentCalloutConfig>): boolean { return this.execute({ id: 'doc.command.update-callout', blockId: this.blockId, patch: cloneModel(config) }) }
+  override unwrap(): boolean { return this.execute({ id: 'docs-callout.command.unwrap', blockId: this.blockId }) }
+  override remove(): boolean { return this.execute({ id: 'docs-callout.command.delete', blockId: this.blockId }) }
+  resetColors(): boolean { return this.execute({ id: 'docs-callout.command.reset-colors', blockId: this.blockId }) }
+  updateConfig(config: Partial<DocumentCalloutConfig>): boolean { return this.execute({ id: 'docs-callout.command.update', blockId: this.blockId, config: cloneModel(config) }) }
   setBackgroundColor(backgroundColor: string): boolean { return this.updateConfig({ backgroundColor }) }
   setBorder(border: DocumentCalloutBorderPatch): boolean {
     const style = border.style === undefined ? undefined : border.style === 1 ? 'solid' : border.style === 2 ? 'dotted' : border.style === 3 ? 'dashed' : border.style
     return this.updateConfig({ ...(border.color === undefined ? {} : { borderColor: border.color }), ...(border.opacity === undefined ? {} : { borderOpacity: border.opacity }),
       ...(border.width === undefined ? {} : { borderWidth: border.width }), ...(style === undefined ? {} : { borderStyle: style }) })
   }
-  setTextColor(textColor: string): boolean { return this.execute({ id: 'doc.command.update-callout', blockId: this.blockId, patch: {}, textColor }) }
-  resetTextColor(): boolean { return this.execute({ id: 'doc.command.update-callout', blockId: this.blockId, patch: {}, textColor: null }) }
+  setTextColor(textColor: string): boolean { return this.execute({ id: 'docs-callout.command.set-text-color', blockId: this.blockId, value: textColor }) }
+  resetTextColor(): boolean { return this.execute({ id: 'docs-callout.command.set-text-color', blockId: this.blockId, value: null }) }
   setIcon(icon: string): boolean { return this.updateConfig({ icon }) }
   setIconVisible(showIcon: boolean): boolean { return this.updateConfig({ showIcon }) }
   describe() { const range = this.getRange(); return range ? { ...range, type: 'callout' as const, text: this.getText(), config: this.getConfig(), style: this.getStyle() } : null }

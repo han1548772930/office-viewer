@@ -84,6 +84,10 @@ pub struct PdfFormDesignFieldSpec {
     #[serde(default)]
     pub no_export: bool,
     #[serde(default)]
+    pub radios_in_unison: bool,
+    #[serde(default)]
+    pub do_not_spell_check: bool,
+    #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
     pub multiline: bool,
@@ -286,6 +290,12 @@ fn native_type(spec: &PdfFormDesignFieldSpec) -> (&'static str, i64) {
     if spec.no_export {
         flags |= NO_EXPORT;
     }
+    if spec.radios_in_unison {
+        flags |= form::FLAG_RADIOS_IN_UNISON;
+    }
+    if spec.do_not_spell_check {
+        flags |= form::FLAG_DO_NOT_SPELL_CHECK;
+    }
     (kind, flags)
 }
 
@@ -352,7 +362,9 @@ fn validate_field(
         || field.comb && (field.multiline || field.max_length.is_none())
         || field.editable && field.kind != PdfFormDesignKind::Dropdown
         || field.multi_select && field.kind != PdfFormDesignKind::List
-        || field.no_toggle_to_off && field.kind != PdfFormDesignKind::Radio
+        || (field.no_toggle_to_off || field.radios_in_unison) && field.kind != PdfFormDesignKind::Radio
+        || field.do_not_spell_check && field.kind != PdfFormDesignKind::Text
+            && !(field.kind == PdfFormDesignKind::Dropdown && field.editable)
         || !field.options.is_empty()
             && !matches!(
                 field.kind,
@@ -403,7 +415,7 @@ fn validate_field(
                 let value = widget.on_value.as_deref().ok_or(PdfError::Invalid(
                     "An authored radio button needs an export value",
                 ))?;
-                if !is_name(value, MAX_NAME_BYTES) || value == "Off" || !on_values.insert(value) {
+                if !is_name(value, MAX_NAME_BYTES) || value == "Off" || (!on_values.insert(value) && !field.radios_in_unison) {
                     return Err(PdfError::Invalid(
                         "Duplicate or invalid authored PDF radio export value",
                     ));
@@ -926,6 +938,16 @@ pub(crate) fn write_form_design(
                 .get_dictionary_mut(field.field)?
                 .set("Ff", field.flags);
         }
+        let required = if plan.fields.iter().any(|field| field.radios_in_unison || field.comb) {
+            Some("1.5")
+        } else if plan.fields.iter().any(|field| field.do_not_spell_check) {
+            Some("1.4")
+        } else {
+            None
+        };
+        if let Some(version) = required.filter(|version| document.version.as_str() < *version) {
+            document.version = version.into();
+        }
     }
     Ok(())
 }
@@ -967,6 +989,8 @@ mod tests {
             kind,
             required: false,
             no_export: false,
+            radios_in_unison: false,
+            do_not_spell_check: false,
             read_only: false,
             multiline: false,
             comb: false,
@@ -1022,6 +1046,45 @@ mod tests {
             .1
             .as_dict()
             .expect("native Widget dictionary")
+    }
+
+    #[test]
+    fn authored_radio_repeats_require_unison_and_write_both_appearances() {
+        let (mut document, pages) = empty_document();
+        document.version = "1.3".into();
+        let mut radio = field("delivery", PdfFormDesignKind::Radio);
+        radio.widgets[0].on_value = Some("North".into());
+        radio.widgets.push(PdfFormDesignWidgetSpec { page_index: 1, ..radio.widgets[0].clone() });
+        radio.default_value = Some(PdfFormValue::Button { name: Some("North".into()) });
+        let mut change = PdfFormDesignPlan { fields: vec![radio], remove_field_ids: Vec::new() };
+        assert!(write_form_design(&mut document, &pages, &change).is_err());
+        assert_eq!(document.version, "1.3");
+        change.fields[0].radios_in_unison = true;
+        write_form_design(&mut document, &pages, &change).expect("linked widgets");
+        let saved = roundtrip(&mut document);
+        assert_eq!(saved.version, "1.5");
+        let widgets = form::read_form_fields(&saved, &pages).expect("reopen shared field");
+        assert_eq!(widgets.len(), 2);
+        for widget in widgets {
+            assert!(widget.radios_in_unison);
+            let native = native_widget(&saved, pages[widget.source_index], widget.ordinal);
+            assert_eq!(native.get(b"AS").unwrap().as_name().unwrap(), b"North");
+        }
+    }
+
+    #[test]
+    fn spell_check_flag_requires_text_or_editable_combo() {
+        let (mut document, pages) = empty_document();
+        let mut combo = field("delivery", PdfFormDesignKind::Dropdown);
+        combo.options = choice_options();
+        combo.do_not_spell_check = true;
+        let mut change = PdfFormDesignPlan { fields: vec![combo], remove_field_ids: Vec::new() };
+        assert!(write_form_design(&mut document, &pages, &change).is_err());
+        change.fields[0].editable = true;
+        write_form_design(&mut document, &pages, &change).expect("editable choice");
+        let saved = roundtrip(&mut document);
+        let widgets = form::read_form_fields(&saved, &pages).expect("reopen editable choice");
+        assert!(widgets[0].do_not_spell_check && widgets[0].editable);
     }
 
     #[test]

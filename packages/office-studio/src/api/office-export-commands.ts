@@ -1,3 +1,5 @@
+import { sameDocumentInputLocation } from '../features/document/model/document-input-session.ts'
+import { getActiveDocumentListSelection } from './document-workbench-ui-commands.ts'
 import type { OfficeStudio } from './office-studio'
 import type { DocumentModel, WorkbookModel } from '../domain/model'
 import { OfficeExportError, type ExportOptions } from '../services/exportService'
@@ -79,10 +81,10 @@ export function captureOfficeExportCommandTarget(studio: OfficeStudio, id: strin
   options.modelRevision ??= revision ?? 0
   if (format === 'pdf' && model.kind === 'document' && options.instanceDocumentWatermark === undefined)
     options.instanceDocumentWatermark = studio.getInstanceSheetWatermark()
-  let selectionGeneration: number | undefined
+  let selectionGeneration: number | undefined, listSignature: string | undefined
   const pdf = options.pdf
   if (format === 'pdf' && model.kind === 'document' && pdf?.documentSettings?.scope === 'selection'
-    && pdf.documentSelection === undefined && pdf.drawingSelection === undefined && pdf.selectionHost === undefined) {
+    && pdf.documentSelection === undefined && pdf.listSelectionRanges === undefined && pdf.drawingSelection === undefined && pdf.selectionHost === undefined) {
     const session = model.id && live && studio.getDocumentInputState(model.id)
     if (!session || !session.valid || session.modelRevision !== revision || session.location.kind !== 'body'
       || session.location.stored || live !== model && JSON.stringify(live) !== modelSignature) {
@@ -90,7 +92,14 @@ export function captureOfficeExportCommandTarget(studio: OfficeStudio, id: strin
     }
     const { selection, host } = session.location
     selectionGeneration = session.generation
-    options.pdf = { ...pdf, documentSelection: cloneModel(selection), ...(host && { selectionHost: { ...host } }) }
+    const list = getActiveDocumentListSelection(studio, model.id)
+    listSignature = JSON.stringify(list)
+    const active = list?.ranges[list.activeIndex]
+    if (list && (!active || !sameDocumentInputLocation(session.location, { kind: 'body', host: list.host, selection: active }))) {
+      throw new OfficeExportError('EXPORT_STALE_RESULT', '列表选区和活动输入位置不一致。')
+    }
+    options.pdf = { ...pdf, ...(list ? { listSelectionRanges: list.ranges } : { documentSelection: cloneModel(selection) }),
+      ...(host && { selectionHost: { ...host } }) }
   }
   const themeGeneration = chartThemes.revision.value
   const assertCurrent = (): void => {
@@ -98,7 +107,8 @@ export function captureOfficeExportCommandTarget(studio: OfficeStudio, id: strin
     if (studio.currentUserId !== user || studio.regionalSettings.region.value !== region
       || studio.instanceSheetWatermarkGeneration !== instanceGeneration || chartThemes.revision.value !== themeGeneration
       || selectionGeneration !== undefined && (studio.getDocumentInputState(model.id!)?.generation !== selectionGeneration
-        || studio.getDocumentRevision(model.id!) !== revision)
+        || studio.getDocumentRevision(model.id!) !== revision
+        || listSignature !== JSON.stringify(getActiveDocumentListSelection(studio, model.id)))
       || !capture.isCurrent()) throw new OfficeExportError('EXPORT_STALE_RESULT', '导出来源、用户、区域、主题或水印已改变。')
     if (input.model !== model || input.options !== originalOptions || modelSignature !== undefined && JSON.stringify(model) !== modelSignature
       || JSON.stringify(optionData(input.options)) !== optionSignature)

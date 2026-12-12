@@ -3,7 +3,7 @@ import type { SheetImageCommandInput } from './sheet-image-commands.ts'
 import { sheetImageIndex, sheetImageNumber, sheetImageText } from './sheet-image-model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { patchSheetFloatingImage, sheetImageFrame, type SheetImageAxes } from './sheet-image-placement.ts'
-import { cropSheetImageToRatio } from './sheet-image-crop.ts'
+import { cropSheetImageToPreset } from './sheet-image-crop.ts'
 
 export interface SheetImageEditorDraft {
   floating: boolean
@@ -80,7 +80,7 @@ export function sheetImagePatchFromDraft(draft: SheetImageEditorDraft): NonNulla
 }
 export function applySheetImageEditorCropRatio(draft: SheetImageEditorDraft, ratio: number): void {
   if (!draft.floating || !draft.originalImage || !draft.axes) throw new Error('比例裁剪需要目标工作表的尺寸索引。')
-  const current = patchSheetFloatingImage(draft.originalImage, sheetImagePatchFromDraft(draft), draft.axes), next = cropSheetImageToRatio(current, draft.axes, ratio), frame = sheetImageFrame(next, draft.axes)
+  const current = patchSheetFloatingImage(draft.originalImage, sheetImagePatchFromDraft(draft), draft.axes), next = cropSheetImageToPreset(current, draft.axes, ratio), frame = sheetImageFrame(next, draft.axes)
   draft.row = next.anchor.row + 1; draft.column = next.anchor.column + 1; draft.offsetX = next.anchor.offsetX; draft.offsetY = next.anchor.offsetY
   draft.width = frame.width; draft.height = frame.height; draft.ratio = frame.width / frame.height; draft.left = frame.left; draft.top = frame.top; draft.crop = { ...next.crop! }
 }

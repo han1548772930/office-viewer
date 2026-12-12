@@ -113,6 +113,8 @@ export interface NativePdfContentObject extends Omit<PdfContentObject, 'basisRot
 
 const encoder = new TextEncoder()
 export const MAX_PAGE_CONTENT_OBJECTS = 512
+/** Shared with office-pdf content_images::MAX_ASSETS, across all pages. */
+export const MAX_PDF_IMAGE_ASSETS = 512
 export const MAX_PDF_CONTENT_OBJECTS = 8192
 export const MAX_PDF_CONTENT_TEXT = 2 * 1024 * 1024
 export const MAX_PDF_IMAGE_BYTES = 16 * 1024 * 1024
@@ -304,19 +306,24 @@ export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
   }
 }
 
-export function contentImageAssets(pages: readonly Pick<PdfPage, 'contentObjects'>[], available: ReadonlyMap<string, PdfContentImageAsset>): readonly PdfContentImageAsset[] {
+export function contentImageAssets(pages: readonly Pick<PdfPage, 'contentObjects' | 'annotations'>[], available: ReadonlyMap<string, PdfContentImageAsset>): readonly PdfContentImageAsset[] {
   const selected = new Map<string, PdfContentImageAsset>()
   let bytes = 0
-  for (const page of pages) {
-    for (const object of page.contentObjects ?? []) {
-      const id = object.image?.assetId
-      if (!id || selected.has(id)) continue
-      const asset = available.get(id)
-      if (!asset) continue
-      bytes += asset.blob.size
-      if (bytes > MAX_PDF_IMAGE_BYTES) throw new RangeError('PDF image sources exceed the document budget.')
-      selected.set(id, asset)
+  const retain = (id: string | undefined, required: boolean) => {
+    if (!id || selected.has(id)) return
+    const asset = available.get(id)
+    if (!asset) {
+      if (required) throw new TypeError('Missing image stamp resource.')
+      return // Existing page images can refer to embedded PDF objects.
     }
+    if (selected.size >= MAX_PDF_IMAGE_ASSETS) throw new RangeError('PDF image resource count exceeded.')
+    bytes += asset.blob.size
+    if (bytes > MAX_PDF_IMAGE_BYTES) throw new RangeError('PDF image sources exceed the document budget.')
+    selected.set(id, asset)
+  }
+  for (const page of pages) {
+    for (const object of page.contentObjects ?? []) retain(object.image?.assetId, false)
+    for (const stamp of page.annotations ?? []) retain(stamp.stampImageAssetId, true)
   }
   return [...selected.values()]
 }

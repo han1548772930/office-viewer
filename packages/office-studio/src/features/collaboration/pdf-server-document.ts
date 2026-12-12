@@ -1,7 +1,7 @@
 import type { PdfSnapshot } from '../../api/pdf-facade.ts'
 import type { OfficeOleAttachmentRef } from '../../domain/office-ole-attachment.ts'
 import { officeOleBase64, officeOleDigest } from '../attachments/office-ole-io.ts'
-import { isPdfContentImageFormat, MAX_PDF_IMAGE_BYTES, type PdfContentImageAsset } from '../pdf/pdf-content-object-model.ts'
+import { isPdfContentImageFormat, MAX_PDF_IMAGE_ASSETS, MAX_PDF_IMAGE_BYTES, type PdfContentImageAsset } from '../pdf/pdf-content-object-model.ts'
 import { type OfficeServerClient, type OfficeServerPreparedMedia, type OfficeServerRequestOptions } from './office-server-client.ts'
 import { cloneSyncValue, OfficeServerError, syncIdentity, syncInteger, syncRecord, syncString, type SyncRecord, type SyncSnapshot } from './office-server-protocol.ts'
 
@@ -40,7 +40,7 @@ function mediaReference(value: unknown, unitId: string): OfficeOleAttachmentRef 
 function pdfModel(value: SyncSnapshot): SyncRecord {
   const { model, unitId } = value
   if (model.kind !== 'pdf' || model.version !== 1 || model.id !== unitId || !Array.isArray(model.pages)
-    || model.pages.length < 1 || model.pages.length > 4000 || !Array.isArray(model.imageAssets) || model.imageAssets.length > 10_000
+    || model.pages.length < 1 || model.pages.length > 4000 || !Array.isArray(model.imageAssets) || model.imageAssets.length > MAX_PDF_IMAGE_ASSETS
     || !Object.hasOwn(model, 'source')) throw new OfficeServerError('PROTOCOL_INVALID', '服务端 PDF 快照无效。')
   return model
 }

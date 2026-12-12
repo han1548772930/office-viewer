@@ -22,6 +22,7 @@ const emit = defineEmits<{
   (event: 'format-keydown', value: KeyboardEvent): void
   (event: 'confirm', navigation?: { key: 'Enter' | 'Tab'; shift: boolean }, array?: boolean): void
   (event: 'cancel'): void
+  (event: 'manage-names'): void
   (event: 'navigate', address: string, choice?: SheetNameDestination): void
   (event: 'focus-grid'): void
   (event: 'composition-change', composing: boolean): void
@@ -71,7 +72,7 @@ function chooseName(item: SheetNameDestination) {
 }
 function toggleNames(open: boolean) {
   closeNames()
-  if (open && !addressIme.blocked() && props.names?.length) namesOpen.value = true
+  if (open && !addressIme.blocked() && !props.editing) namesOpen.value = true
 }
 watch(() => props.nameOwner, () => { closeNames(); addressIme.reset(); addressDraft.value = props.address })
 watch(() => props.names, closeNames)
@@ -254,7 +255,7 @@ defineExpose({ focus })
       @blur="closeNames"
       @focus="($event.target as HTMLInputElement).select()"
     />
-    <Popover v-if="names?.length" :open="namesOpen" placement="bottomLeft" trigger="click" :arrow="false"
+    <Popover v-if="!editing" :open="namesOpen" placement="bottomLeft" trigger="click" :arrow="false"
       :destroy-on-hidden="true" @open-change="toggleNames">
       <template #content>
         <div ref="nameList" class="name-list" data-testid="sheet-name-list" :style="colors" @mousedown.prevent
@@ -265,6 +266,7 @@ defineExpose({ focus })
             </Button>
           </div>
         </div>
+        <Button block type="text" @mousedown.prevent @click="closeNames(); emit('manage-names')">管理名称</Button>
       </template>
       <Button type="text" class="name-toggle" aria-label="定义名称" :aria-expanded="namesOpen" @mousedown.prevent><ChevronDown :size="14" /></Button>
     </Popover>

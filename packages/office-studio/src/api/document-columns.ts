@@ -73,7 +73,7 @@ export class FDocumentColumnGroup extends FDocumentStructuredBlock {
     return column ? new FDocumentColumn(this.document, this.blockId, column.id, this.segmentId) : null
   }
   getWidthRatios(): number[] { return this.source()?.columns?.columns.map(column => column.widthRatio) ?? [] }
-  setWidthRatios(widthRatios: number[]): boolean { return this.execute({ id: 'doc.command.update-column-group', blockId: this.blockId, widthRatios: [...widthRatios] }) }
+  setWidthRatios(widthRatios: number[]): boolean { return this.execute({ id: 'doc.command.resize-column-group', columnGroupId: this.blockId, widthRatios: [...widthRatios] }) }
   setGap(gap: number): boolean {
     return this.execute({ id: 'doc.command.update-column-group', blockId: this.blockId, patch: { gap: columnLengthInPixels(gap, '栏间距') } })
   }
@@ -90,10 +90,11 @@ export class FDocumentColumnGroup extends FDocumentStructuredBlock {
   }
   addColumn(targetColumnId: string, position: 'left' | 'right', columnId = documentId('column')): FDocumentColumn | null {
     if (position !== 'left' && position !== 'right') throw new TypeError('栏插入位置无效。')
-    return this.execute({ id: 'doc.command.add-column', blockId: this.blockId, columnId: targetColumnId, newColumnId: columnId, position: position === 'left' ? 'before' : 'after' })
+    return this.execute({ id: 'doc.command.add-column', columnGroupId: this.blockId, targetColumnId, columnId, position })
       ? this.getColumn(columnId) : null
   }
-  deleteColumn(columnId: string): boolean { return this.execute({ id: 'doc.command.remove-column', blockId: this.blockId, columnId, keepContents: false }) }
+  deleteColumn(columnId: string): boolean { return this.execute({ id: 'doc.command.delete-column', columnGroupId: this.blockId, columnId }) }
+  deleteColumnGroup(): boolean { return this.execute({ id: 'doc.command.delete-column-group', columnGroupId: this.blockId }) }
   moveColumn(columnId: string, index: number): boolean { return this.execute({ id: 'doc.command.move-column', blockId: this.blockId, columnId, index }) }
   describe() {
     const group = this.source()?.columns

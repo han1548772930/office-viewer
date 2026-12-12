@@ -21,7 +21,7 @@ import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLink
 import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 import { annotationThread, authoredPdfInkIds, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
-import { isPdfBuiltinStamp, PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../features/pdf/pdf-stamps.ts'
+import { isPdfBuiltinStamp, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../features/pdf/pdf-stamps.ts'
 import { applyPdfFormOverrides, displayedPdfFormField, emptyPdfFormValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
   pdfFormOverrides, pdfFormTabOrder, samePdfFormValue, validPdfFieldId, validatePdfFieldValue } from '../features/pdf/pdf-form-model.ts'
 import { displayedPdfFormActions, nativePdfResetTargets, preparePdfFormSubmission, type NativePdfFormSubmission, type PdfFormAction,
@@ -42,7 +42,7 @@ import { pdfDocxDocument } from '../features/pdf/pdf-docx-model.ts'
 import { preparePdfOcr, preparePdfOcrPage } from '../features/pdf/pdf-ocr-model.ts'
 import type { NativePdfOcrPage, PdfEditableOcrOptions, PdfOcrOptions, PdfOcrSelection } from '../features/pdf/pdf-ocr-model.ts'
 import { editablePdfPagesFromOcr } from '../features/pdf/pdf-ocr-editable-copy.ts'
-import { contentImageAssets, contentObjectId, isPdfContentImageFormat, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_IMAGE_BYTES, normalizeContentObject, previewContentObjectTransform, rotateContentBounds, storedContentObjects,
+import { contentImageAssets, contentObjectId, isPdfContentImageFormat, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_IMAGE_ASSETS, MAX_PDF_IMAGE_BYTES, normalizeContentObject, previewContentObjectTransform, rotateContentBounds, storedContentObjects,
   validateContentObjectEdits, visibleContentObjects } from '../features/pdf/pdf-content-object-model.ts'
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfContentObjectInsertion, PdfContentObjectTransformPreview, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
 import { pdfImageSourceType, readPdfBase64Image, resolvePdfImage, type PdfImageSourceOptions } from '../features/pdf/pdf-image-source.ts'
@@ -108,6 +108,7 @@ export const PDF_COMMANDS = Object.freeze({
   updateLink: 'pdf.command.update-link',
   removeLink: 'pdf.command.remove-link',
   addAnnotation: 'pdf.command.add-annotation',
+  addImageStamp: 'pdf.command.add-image-stamp',
   updateAnnotation: 'pdf.command.update-annotation',
   moveElement: 'pdf.command.move-element',
   moveAnnotation: 'pdf.command.move-annotation',
@@ -202,6 +203,14 @@ export interface PdfImageInsertOptions extends PdfImageSourceOptions, PdfImagePl
   /** Alpha from zero to one for the inserted image. */
   opacity?: number
 }
+export interface PdfImageStampOptions extends NativePdfTaskOptions {
+  opacity?: number
+  /** Displayed-page center in normalized coordinates. */
+  center?: PdfPoint
+}
+export interface PdfImageStampCommandParams {
+  unitId: string; pageId: string; file: Blob; bounds?: PdfAnnotationBounds; options?: PdfImageStampOptions
+}
 export interface PdfImageInsertCommandParams {
   unitId: string
   pageId: string
@@ -292,12 +301,12 @@ interface PdfHistoryEntry {
 type PdfImageCommand = {
   pageId: string
   file: Blob
-  options?: PdfImageInsertOptions
-} & ({ id: string } | { bounds?: PdfAnnotationBounds; visualSignature?: PdfVisualSignatureMethod; clipboardObject?: Readonly<PdfContentObjectInput> })
+  options?: PdfImageInsertOptions & { center?: PdfPoint }
+} & ({ id: string } | { bounds?: PdfAnnotationBounds; imageStamp?: true; visualSignature?: PdfVisualSignatureMethod; clipboardObject?: Readonly<PdfContentObjectInput> })
 
 function pdfImageRequestValues(input: Readonly<Record<string, unknown>>): readonly unknown[] {
-  const options = input.options as PdfImageInsertOptions | undefined
-  return [input.pageId, input.file, 'id' in input, input.id, input.visualSignature, input.bounds, JSON.stringify(input.bounds),
+  const options = input.options as (PdfImageInsertOptions & { center?: PdfPoint }) | undefined
+  return [input.pageId, input.file, 'id' in input, input.id, input.visualSignature, input.imageStamp, options?.center, JSON.stringify(options?.center), input.bounds, JSON.stringify(input.bounds),
     input.options, options?.signal, options?.imageSourceType, options?.maxPageRatio, options?.opacity, options?.budget, JSON.stringify(options?.budget),
     options?.id, options?.index, options?.left, options?.top, options?.width, options?.height, options?.rotation,
     options?.flipX, options?.flipY, options?.crop, JSON.stringify(options?.crop)]
@@ -737,6 +746,10 @@ export class FPdf {
       : await this.owner.imageThroughCommand(this.unit, { pageId, file, bounds, options })
     return typeof result === 'string' ? result : null
   }
+  async addImageStamp(pageId: string, file: Blob, bounds?: PdfAnnotationBounds, options: PdfImageStampOptions = {}): Promise<string | null> {
+    const result = await this.owner.imageThroughCommand(this.unit, { pageId, file, bounds, imageStamp: true, options })
+    return typeof result === 'string' ? result : null
+  }
   /** Insert the image of a visible signature onto the page. */
   async addVisualSignature(pageId: string, file: Blob, bounds: PdfAnnotationBounds, method: PdfVisualSignatureMethod,
     options: NativePdfTaskOptions = {}): Promise<string | null> {
@@ -1046,13 +1059,15 @@ export class PdfUnits {
       commands.registerCommand(PDF_COMMANDS.addImage, ({ unitId, pageId, file, bounds, options }:
         PdfImageInsertCommandParams) =>
         this.changeImage(this.requireUnit(unitId), { pageId, file, bounds, options }), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.addImageStamp, ({ unitId, pageId, file, bounds, options }: PdfImageStampCommandParams) =>
+        this.changeImage(this.requireUnit(unitId), { pageId, file, bounds, imageStamp: true, options }), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.addVisualSignature, ({ unitId, pageId, file, bounds, visualSignature, options }:
         { unitId: string; pageId: string; file: Blob; bounds: PdfAnnotationBounds; visualSignature: PdfVisualSignatureMethod; options?: NativePdfTaskOptions }) => {
         if (!['drawn', 'typed', 'image'].includes(visualSignature)) throw new TypeError('Invalid PDF visual signature method.')
         return this.changeImage(this.requireUnit(unitId), { pageId, file, bounds, visualSignature, options })
       }, { asynchronous: true }),
-      commands.registerCommand(PDF_COMMANDS.replaceImage, ({ unitId, ...request }: { unitId: string } & PdfImageCommand & { id: string }) =>
-        this.changeImage(this.requireUnit(unitId), request), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.replaceImage, ({ unitId, id, pageId, file, options }: { unitId: string } & PdfImageCommand & { id: string }) =>
+        this.changeImage(this.requireUnit(unitId), { pageId, id, file, options }), { asynchronous: true }),
       commands.events.addEvent('ContentReadPermissionChanged', ({ unitId }) => {
         const unit = this.units.get(unitId)
         if (unit) this.permissionChanged(unit)
@@ -1366,7 +1381,7 @@ export class PdfUnits {
     const source = snapshot.source
     const assets = new Map<string, PdfContentImageAsset>()
     if (snapshot.imageAssets !== undefined) {
-      if (!Array.isArray(snapshot.imageAssets) || snapshot.imageAssets.length > MAX_PAGE_CONTENT_OBJECTS) throw new TypeError('Invalid PDF image resource list.')
+      if (!Array.isArray(snapshot.imageAssets) || snapshot.imageAssets.length > MAX_PDF_IMAGE_ASSETS) throw new TypeError('Invalid PDF image resource list.')
       let bytes = 0
       for (const asset of snapshot.imageAssets) {
         if (!asset || !contentObjectId(asset.id) || assets.has(asset.id) || !isPdfContentImageFormat(asset.format)
@@ -1424,6 +1439,8 @@ export class PdfUnits {
       if (page.removedAnnotations?.some(id => !byId.has(id))) throw new TypeError('Removed annotation does not belong to its PDF source page.')
       if (page.annotations?.some(annotation => {
         const original = byId.get(annotation.id)
+        if (annotation.stampImageAssetId && (original || !assets.has(annotation.stampImageAssetId))) return true
+        if (annotation.stampName === PDF_CUSTOM_IMAGE_STAMP && !annotation.stampImageAssetId && original?.stampName !== annotation.stampName) return true
         return original && (original.kind !== annotation.kind || !page.removedAnnotations?.includes(annotation.id))
       })) throw new TypeError('Invalid replaced PDF annotation.')
       const visible = visibleAnnotations(page, native)
@@ -1919,12 +1936,12 @@ export class PdfUnits {
   }
 
   async imageThroughCommand(unit: PdfUnit, request: PdfImageCommand): Promise<string | boolean> {
-    this.assert(unit, 'edit')
+    this.assert(unit, !('id' in request) && request.imageStamp ? 'annotate' : 'edit')
     const params = { unitId: unit.id, ...request }
     const userId = this.commands.currentUserId
     this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
     try {
-      const command = 'id' in request ? PDF_COMMANDS.replaceImage : request.visualSignature ? PDF_COMMANDS.addVisualSignature : PDF_COMMANDS.addImage
+      const command = 'id' in request ? PDF_COMMANDS.replaceImage : request.imageStamp ? PDF_COMMANDS.addImageStamp : request.visualSignature ? PDF_COMMANDS.addVisualSignature : PDF_COMMANDS.addImage
       const result = await this.commands.executeCommand<typeof params, string | boolean>(command, params)
       if (userId !== this.commands.currentUserId) throw cancelPdfTask()
       return result
@@ -2020,7 +2037,7 @@ export class PdfUnits {
     const crop = commandId === PDF_COMMANDS.cropImage ? params as PdfImageCropCommandParams : undefined
     const cropTarget = crop && { ...crop, edges: crop.crop === null ? null : isValidPdfImageCrop(crop.crop) ? [...crop.crop] : undefined }
     if (cropTarget && cropTarget.edges === undefined) throw new RangeError('Invalid PDF image crop.')
-    const imageParams = ([PDF_COMMANDS.addImage, PDF_COMMANDS.replaceImage, PDF_COMMANDS.addVisualSignature] as readonly string[]).includes(commandId)
+    const imageParams = ([PDF_COMMANDS.addImage, PDF_COMMANDS.replaceImage, PDF_COMMANDS.addVisualSignature, PDF_COMMANDS.addImageStamp] as readonly string[]).includes(commandId)
       ? params as Record<string, unknown> : undefined
     const imageValues = imageParams && pdfImageRequestValues(imageParams)
     const inkPageId = commandId === PDF_COMMANDS.clearInk && 'pageId' in params ? params.pageId : undefined
@@ -2074,6 +2091,7 @@ export class PdfUnits {
       case PDF_COMMANDS.appendPages:
       case PDF_COMMANDS.copyPage:
       case PDF_COMMANDS.editOutline: return 'assemble'
+      case PDF_COMMANDS.addImageStamp:
       case PDF_COMMANDS.addAnnotation:
       case PDF_COMMANDS.updateAnnotation:
       case PDF_COMMANDS.moveAnnotation:
@@ -2281,7 +2299,8 @@ export class PdfUnits {
     return ids
   }
 
-  private addAnnotation(unit: PdfUnit, pageId: string, input: PdfAnnotationInput, insertion?: PdfContentObjectInsertion): string {
+  private addAnnotation(unit: PdfUnit, pageId: string, input: PdfAnnotationInput, insertion?: PdfContentObjectInsertion,
+    stampAsset?: PdfContentImageAsset, beforePublish?: () => void): string {
     this.assert(unit, 'annotate')
     const revision = unit.revision, pages = unit.pages
     const page = pages.find(candidate => candidate.id === pageId)
@@ -2289,7 +2308,9 @@ export class PdfUnits {
     const native = this.nativeAnnotations(unit, page)
     const normalized = normalizeAnnotation(input?.kind === 'stamp' && input.stampName === undefined
       ? { ...input, stampName: 'SB_Draft' } : input)
-    if (normalized.kind === 'stamp' && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
+    if (normalized.stampName === PDF_CUSTOM_IMAGE_STAMP) {
+      if (!stampAsset || normalized.stampImageAssetId !== stampAsset.id) throw new TypeError('Use addImageStamp to attach an image.')
+    } else if (normalized.kind === 'stamp' && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
       if (!validPdfStampText(normalized.content)) throw new TypeError('自定义图章需要 1 至 127 个字符的单行文字。')
     } else if (normalized.kind === 'stamp' && !isPdfBuiltinStamp(normalized.stampName)) throw new TypeError('Unknown PDF stamp preset.')
     if (normalized.parentId) {
@@ -2314,7 +2335,11 @@ export class PdfUnits {
     validateAnnotationEdits(next)
     this.assert(unit, 'annotate')
     if (revision !== unit.revision || pages !== unit.pages) throw cancelPdfTask()
-    this.commitPages(unit, next, 'annotate')
+    if (stampAsset) {
+      const assets = new Map(unit.imageAssets).set(stampAsset.id, stampAsset)
+      contentImageAssets(next, assets)
+      this.commitContent(unit, { ...capturePdfContent(unit), pages: adoptPages(next), imageAssets: assets }, 'annotate', beforePublish)
+    } else this.commitPages(unit, next, 'annotate')
     return id
   }
 
@@ -2335,7 +2360,8 @@ export class PdfUnits {
     }
     if (stateOnly && (patch.visible ?? previous.visible ?? true) === (previous.visible ?? true)
       && (patch.locked ?? previous.locked ?? false) === (previous.locked ?? false)) return false
-    if ((patch.kind !== undefined && patch.kind !== previous.kind)
+    if (('stampImageAssetId' in patch && patch.stampImageAssetId !== previous.stampImageAssetId)
+      || (patch.kind !== undefined && patch.kind !== previous.kind)
       || ('parentId' in patch && patch.parentId !== previous.parentId) || patch.reviewState !== undefined) {
       throw new TypeError('PDF annotation type, reply identity and review records cannot change.')
     }
@@ -2343,7 +2369,14 @@ export class PdfUnits {
     const resetFrame = !('frame' in patch) && ('bounds' in patch || 'quads' in patch || 'strokes' in patch)
     const mentions = !('mentions' in patch) && typeof patch.content === 'string'
       ? retainPdfMentions(previous.content, patch.content, previous.mentions) : 'mentions' in patch ? patch.mentions : previous.mentions
-    const normalized = normalizeAnnotation({ ...previous, ...patch, mentions, ...(resetFrame ? { frame: undefined } : {}) })
+    const replaceImageStamp = previous.stampName === PDF_CUSTOM_IMAGE_STAMP && patch.stampName !== undefined && patch.stampName !== previous.stampName
+    const normalized = normalizeAnnotation({ ...previous, ...patch, mentions, ...(resetFrame ? { frame: undefined } : {}),
+      ...(replaceImageStamp && { stampImageAssetId: undefined }) })
+    if (previous.stampName === PDF_CUSTOM_IMAGE_STAMP && !replaceImageStamp
+      && (normalized.color.some((channel, i) => channel !== previous.color[i]) || normalized.lineWidth !== previous.lineWidth
+        || (!previous.stampImageAssetId && normalized.opacity !== previous.opacity))) {
+      throw new TypeError('Cannot change the embedded PDF image stamp appearance.')
+    }
     if (previous.noteTransformable === false && (normalized.frame?.angle || normalized.frame?.flipX || normalized.frame?.flipY)) {
       throw new RangeError('Unsupported PDF note appearance.')
     }
@@ -2729,9 +2762,20 @@ export class PdfUnits {
   }
 
   private async changeImage(unit: PdfUnit, request: PdfImageCommand): Promise<string | boolean> {
-    this.assert(unit, 'edit')
+    const stamp = !('id' in request) && request.imageStamp === true
+    this.assert(unit, stamp ? 'annotate' : 'edit')
     const options = request.options ?? {}
     options.signal?.throwIfAborted()
+    if (stamp) {
+      this.assertCommandAvailable(PDF_COMMANDS.addAnnotation, unit.id)
+      if (request.visualSignature !== undefined || request.clipboardObject !== undefined || options.imageSourceType !== undefined) throw new TypeError('Invalid image stamp source.')
+      if (options.center !== undefined && (!Array.isArray(options.center) || options.center.length !== 2
+        || ![options.center[0], options.center[1]].every(value => Number.isFinite(value) && value >= 0 && value <= 1)
+        || 'bounds' in request && request.bounds !== undefined)) throw new RangeError('Invalid image stamp center.')
+      if (options.id !== undefined || options.index !== undefined || options.crop !== undefined || options.rotation !== undefined
+        || options.flipX !== undefined || options.flipY !== undefined || options.maxPageRatio !== undefined
+        || [options.left, options.top, options.width, options.height].some(value => value !== undefined)) throw new TypeError('Invalid stamp placement options.')
+    }
     if (!('id' in request)) pdfImageInsertionRatio(options.maxPageRatio)
     const { file, pageId } = request
     const clipboardObject = 'id' in request ? undefined : request.clipboardObject
@@ -2754,13 +2798,14 @@ export class PdfUnits {
     }
     const revision = unit.revision, user = this.commands.currentUserId
     const requestValues = pdfImageRequestValues(request)
-    const command = 'id' in request ? PDF_COMMANDS.replaceImage : request.visualSignature ? PDF_COMMANDS.addVisualSignature : PDF_COMMANDS.addImage
+    const command = 'id' in request ? PDF_COMMANDS.replaceImage : request.imageStamp ? PDF_COMMANDS.addImageStamp : request.visualSignature ? PDF_COMMANDS.addVisualSignature : PDF_COMMANDS.addImage
     const controller = new AbortController()
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     unit.tasks.add(controller)
     const check = () => {
       signal.throwIfAborted()
-      this.assert(unit, 'edit')
+      this.assert(unit, stamp ? 'annotate' : 'edit')
+      if (stamp) this.assertCommandAvailable(PDF_COMMANDS.addAnnotation, unit.id)
       this.assertCommandAvailable(command, unit.id)
       if (unit.revision !== revision || this.commands.currentUserId !== user
         || pdfImageRequestValues(request).some((value, index) => !Object.is(value, requestValues[index]))) throw cancelPdfTask()
@@ -2784,6 +2829,19 @@ export class PdfUnits {
       const visualSignature = signatureMethod ?? (previous?.image?.visualSignature ? 'image' : undefined)
       const opacity = 'id' in request ? previous?.image?.opacity : options.opacity ?? clipboardObject?.image?.opacity
       const bounds = placement ?? previous?.bounds ?? pdfDefaultImageInsertionBounds(page, { width, height }, options.maxPageRatio)
+      if (stamp) {
+        let frame = bounds
+        if (options.center) {
+          const w = bounds[2] - bounds[0], h = bounds[3] - bounds[1]
+          const left = Math.max(0, Math.min(1 - w, options.center[0] - w / 2))
+          const top = Math.max(0, Math.min(1 - h, options.center[1] - h / 2))
+          frame = [left, top, Math.min(1, left + w), Math.min(1, top + h)]
+        }
+        check()
+        unit.tasks.delete(controller)
+        return this.addAnnotation(unit, pageId, { kind: 'stamp', stampName: PDF_CUSTOM_IMAGE_STAMP, stampImageAssetId: assetId,
+          bounds: frame, opacity, author: user }, undefined, Object.freeze({ id: assetId, format, blob: file }), check)
+      }
       const [pw, ph] = page.rotation % 180 ? [page.height, page.width] : [page.width, page.height]
       const crop = previous?.image?.crop ?? clipboardObject?.image?.crop ?? (options.crop === undefined ? [0, 0, 1, 1] as const
         : pdfImageCropFractions(options.crop, options.width ?? (bounds[2] - bounds[0]) * pw, options.height ?? (bounds[3] - bounds[1]) * ph))
@@ -3050,7 +3108,7 @@ export class PdfUnits {
     beforePublish?: () => void, requiresAnnotation = false): void {
     const assets = contentImageAssets(next, unit.imageAssets)
     this.commitContent(unit, { ...capturePdfContent(unit), pages: adoptPages(next),
-      imageAssets: assets.length === unit.imageAssets.size ? unit.imageAssets : new Map(assets.map(asset => [asset.id, asset])) }, action, beforePublish)
+      imageAssets: assets.length === unit.imageAssets.size ? unit.imageAssets : new Map(assets.map(asset => [asset.id, asset])) }, action, beforePublish, requiresAnnotation)
   }
 
   private changePageNumbers(unit: PdfUnit, change: PdfPageNumberChange): boolean {
@@ -4001,6 +4059,9 @@ export class FPdfPage {
     return new FPdfImage(this, id)
   }
   addImage(file: Blob | string, bounds?: PdfAnnotationBounds, options?: PdfImageInsertOptions): Promise<string | null> { return this.pdf.addImage(this.id, file, bounds, options) }
+  addImageStamp(file: Blob, bounds?: PdfAnnotationBounds, options?: PdfImageStampOptions): Promise<string | null> {
+    return this.pdf.addImageStamp(this.id, file, bounds, options)
+  }
   addVisualSignature(file: Blob, bounds: PdfAnnotationBounds, method: PdfVisualSignatureMethod,
     options?: NativePdfTaskOptions): Promise<string | null> {
     return this.pdf.addVisualSignature(this.id, file, bounds, method, options)

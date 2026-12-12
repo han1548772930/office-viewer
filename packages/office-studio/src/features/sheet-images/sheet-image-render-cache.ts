@@ -37,6 +37,11 @@ export class SheetImageRenderCache {
       || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError('图片缓存预算、并发或超时参数无效。')
   }
   get(resource: SheetImageResource): CanvasImageSource | undefined { return this.entries.get(key(resource))?.source }
+  /** Borrowed by the sheet gallery while the resource is in sync(). Only this cache clears src. */
+  gallerySource(resource: SheetImageResource): HTMLImageElement | undefined {
+    const entry = this.entries.get(key(resource))
+    return entry?.status.phase === 'ready' ? entry.source : undefined
+  }
   status(resource: SheetImageResource): SheetImageRenderStatus | undefined { return this.entries.get(key(resource))?.status }
   get errors(): readonly SheetImageRenderStatus[] { return [...this.entries.values()].filter(entry => entry.status.phase === 'error').map(entry => entry.status) }
   get residentBytes(): number { return [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0)
