@@ -46,7 +46,7 @@ export function preparePdfOcrPage(spans: readonly PdfOcrSpan[], index: number, r
   usage: PdfOcrUsage): NativePdfOcrPage {
   if (!Array.isArray(spans) || spans.length > 4096) throw new TypeError('Invalid PDF recognition page.')
   const positions = new Set<string>()
-  const validated = (spans as readonly PdfOcrSpan[]).map(span => {
+  const validated = Array.from(spans as readonly PdfOcrSpan[], span => {
     if (!span) throw new TypeError('Invalid PDF recognition span.')
     const { text, x, y, width, height, line, order, confidence } = span
     if (typeof text !== 'string' || text.length > 16_384 || !text.trim() || /[\u0000-\u001f\u007f-\u009f]/u.test(text)
@@ -72,7 +72,7 @@ export function preparePdfOcr(selections: readonly PdfOcrSelection[], pages: rea
   const indices = new Map(pages.map((page, index) => [page.id, index]))
   const visited = new Set<string>()
   const usage = { spans: 0, bytes: 0 }
-  return (selections as readonly PdfOcrSelection[]).map(selection => {
+  return Array.from(selections as readonly PdfOcrSelection[], selection => {
     const index = indices.get(selection?.pageId)
     if (index === undefined || visited.has(selection.pageId)) {
       throw new TypeError('Invalid PDF recognition page.')

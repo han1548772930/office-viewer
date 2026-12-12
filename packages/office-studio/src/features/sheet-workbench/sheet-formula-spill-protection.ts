@@ -1,12 +1,14 @@
 import { activeSpillAnchor, dynamicArrayRange, fixedArrayAt } from './sheet-fixed-array-index.ts'
 import type { CellRange } from '../../domain/model.ts'
-import { protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
+import { indexFixedFormulaRanges, protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
 import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
 import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import type { SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 
-interface SpillCell { value?: unknown; formula?: string | null; metadata?: Record<string, unknown> | null; row?: number; col?: number }
+import { sheetCommandRangeIndexAt } from './sheet-range-command.ts'
+
+interface SpillCell { value?: unknown; image?: unknown; richText?: unknown; formula?: string | null; metadata?: Record<string, unknown> | null; row?: number; col?: number }
 type FormulaViewSheet = { id: string; cells: Record<string, SpillCell> }
 type SpillSheet = FormulaViewSheet
 // Model cells carry coordinates; workbench cells use A1 keys. Both enforce the
@@ -27,6 +29,43 @@ function activeOwner(sheet: FormulaViewSheet, cell: SpillCell, address: string):
   const range = fixed ?? dynamicArrayRange(anchor, owner.row, owner.column)
   if (range ? !contains(range, location.row, location.col) : readFormulaSpill(anchor)) return
   return owner
+}
+
+function authorContent(cell: SpillCell | undefined): boolean {
+  return !!cell && !readFormulaSpillOwner(cell) && Boolean(cell.formula || cell.value != null && cell.value !== '' || cell.image || cell.richText)
+}
+
+/** A cached dynamic rectangle can outlive a write from another client. A physical
+ * author blocker means the source must recalculate before it can own that area.
+ * Native CSE and unresolved arrays retain their explicit file reservation. */
+function blockedDynamicAnchors(sheet: SpillSheet, targets?: readonly CellRange[]): Set<string> {
+  const candidates: CellRange[] = [], blocked = new Set<string>()
+  for (const key in sheet.cells) {
+    const cell = sheet.cells[key]!
+    if (!cell.formula || !cell.metadata?.formulaSpill) continue
+    const at = position(cell, key)
+    if (!at || protectedFormulaArrayRange(cell, at.row, at.col)) continue
+    const range = dynamicArrayRange(cell, at.row, at.col)
+    if (range && (!targets || targets.some(target => formulaSpillRangesIntersect(range, target)))) candidates.push(range)
+  }
+  if (!candidates.length) return blocked
+  let index: ReturnType<typeof indexFixedFormulaRanges>
+  try { index = indexFixedFormulaRanges(candidates) }
+  catch (error) {
+    if (error instanceof RangeError) return blocked // Ambiguous owners must stay protected.
+    throw error
+  }
+  for (const key in sheet.cells) {
+    const cell = sheet.cells[key]!
+    if (!authorContent(cell)) continue
+    const at = position(cell, key)
+    if (!at) continue
+    const id = sheetCommandRangeIndexAt(index, at.row, at.col)
+    if (id === undefined) continue
+    const source = candidates[id]!
+    if (source.startRow !== at.row || source.startCol !== at.col) blocked.add(modelKey(source.startRow, source.startCol))
+  }
+  return blocked
 }
 
 /** Fixed arrays may be removed or moved as a whole, including unmaterialized child cells. */
@@ -59,6 +98,7 @@ function fixedArrayConflict(sheet: SpillSheet, ranges: readonly CellRange[]): Ce
 
 /** Cell formats are independent author data. This guard is only for content writes/clears, never style updates. */
 export function formulaSpillContentConflict(sheet: SpillSheet, ranges: readonly CellRange[]): FormulaSpillOwner | undefined {
+  const blocked = blockedDynamicAnchors(sheet, ranges)
   for (const [key, cell] of Object.entries(sheet.cells)) {
     // A sparse result may carry only the anchor. Intersect the cached footprint
     // without visiting every output coordinate, including on headless commands.
@@ -66,14 +106,14 @@ export function formulaSpillContentConflict(sheet: SpillSheet, ranges: readonly 
       const location = position(cell, key)
       const spill = location && !protectedFormulaArrayRange(cell, location.row, location.col)
         ? dynamicArrayRange(cell, location.row, location.col) : undefined
-      if (spill && !ranges.some(range => contains(range, spill.startRow, spill.startCol))) {
+      if (spill && !blocked.has(modelKey(spill.startRow, spill.startCol)) && !ranges.some(range => contains(range, spill.startRow, spill.startCol))) {
         const hit = ranges.find(range => formulaSpillRangesIntersect(spill, range))
         if (hit) return { version: 1, sheetId: sheet.id, row: spill.startRow, column: spill.startCol,
           rowOffset: Math.max(hit.startRow - spill.startRow, 0), columnOffset: Math.max(hit.startCol - spill.startCol, 0) }
       }
     }
     const owner = activeOwner(sheet, cell, key)
-    if (!owner || !ranges.some(range => contains(range, owner.row + owner.rowOffset, owner.column + owner.columnOffset))) continue
+    if (!owner || blocked.has(modelKey(owner.row, owner.column)) || !ranges.some(range => contains(range, owner.row + owner.rowOffset, owner.column + owner.columnOffset))) continue
     // Replacing/removing the anchor releases its entire calculated footprint in the next recalculation.
     if (!ranges.some(range => contains(range, owner.row, owner.column))) return owner
   }
@@ -101,6 +141,9 @@ function activeArrayFormula(sheet: FormulaViewSheet, key: string): { key: string
   const spill = readFormulaSpill(anchor)
   const fixed = protectedFormulaArrayRange(anchor, row, column)
   const range = fixed ?? (spill && formulaSpillRange({ row, column }, spill))
+  // Avoid a sheet scan on selection. A local author value wins even if a
+  // remote edit arrived after the last layout published its cached index.
+  if (indexed && !fixed && authorContent(cell)) return
   if (indexed && (!range || range.endRow !== indexed.endRow || range.endCol !== indexed.endCol)) return
   // Older calculated views can carry owner links without a cached footprint.
   if (!range) return owner ? { key: anchorKey } : undefined
@@ -117,6 +160,7 @@ export function formulaSpillEditorKey(sheet: FormulaViewSheet, key: string): str
 
 /** Cached dimensions belong to formula anchors; obsolete owners never restrict author edits. */
 export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
+  const blocked = blockedDynamicAnchors(sheet)
   const ranges = new Map<string, CellRange>()
   for (const [key, cell] of Object.entries(sheet.cells)) {
     const location = position(cell, key)
@@ -125,12 +169,12 @@ export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
       const footprint = dynamicArrayRange(cell, location.row, location.col)
       const fixed = protectedFormulaArrayRange(cell, location.row, location.col)
       if (fixed) ranges.set(modelKey(location.row, location.col), fixed)
-      else if (footprint) {
+      else if (footprint && !blocked.has(modelKey(location.row, location.col))) {
         ranges.set(modelKey(location.row, location.col), footprint)
       }
     }
     const owner = activeOwner(sheet, cell, key)
-    if (!owner) continue
+    if (!owner || blocked.has(modelKey(owner.row, owner.column))) continue
     const anchorKey = modelKey(owner.row, owner.column), previous = ranges.get(anchorKey)
     ranges.set(anchorKey, { startRow: owner.row, startCol: owner.column,
       endRow: Math.max(previous?.endRow ?? owner.row, owner.row + owner.rowOffset),

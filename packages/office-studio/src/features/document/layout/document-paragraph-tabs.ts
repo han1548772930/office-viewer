@@ -15,6 +15,7 @@ export interface DocumentParagraphTabs {
 
 export interface DocumentParagraphTabOptions {
   defaultStepPx?: number
+  tabCharacterGrid?: number
   noTabHangIndent?: boolean
   locale?: string
   excludedOffsets?: ReadonlySet<number>
@@ -49,7 +50,12 @@ export function documentParagraphTabs(block: DocumentBlock, options: DocumentPar
   const authored = source.version === 1 ? record(record(source.paragraph).paragraphStyle) : {}
   const authoredStep = authored.defaultTabStop ?? inherited.defaultTabStop
   if (authoredStep != null && (typeof authoredStep !== 'number' || !Number.isFinite(authoredStep) || authoredStep < 0)) return undefined
-  const defaultStepPx = authoredStep ?? fallbackStepPx
+  // GridType.LINES_AND_CHARS and SNAP_TO_CHARS use character units for
+  // automatic stops only. Explicit and native offsets stay in physical units.
+  const snap = block.style.snapToGrid ?? authored.snapToGrid ?? inherited.snapToGrid ?? true
+  const factor = (snap === true || snap === 1) ? options.tabCharacterGrid ?? 1 : 1
+  const defaultStepPx = (authoredStep ?? fallbackStepPx) * factor
+  if (!Number.isFinite(defaultStepPx) || !Number.isFinite(factor) || factor <= 0) return undefined
   if (options.sourceStops === undefined) {
     for (const style of [inherited, authored]) for (const value of Array.isArray(style.tabStops) ? style.tabStops : []) {
       const stop = record(value), offset = stop.offset

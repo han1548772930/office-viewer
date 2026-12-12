@@ -17,7 +17,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ recognize: [selection: PdfOcrSelection]; close: []; closed: [] }>()
 const id = useId()
-const scopes = [{ label: '当前页', value: 'current' }, { label: '全部页面', value: 'all' }, { label: '指定页码', value: 'custom' }]
+const scopes = computed(() => [{ label: '当前页', value: 'current' }, { label: '全部页面', value: 'all' }, { label: '指定页码', value: 'custom' },
+  { label: '奇数页', value: 'odd' }, { label: '偶数页', value: 'even', disabled: (props.request?.pages.length ?? 0) < 2 }])
 const defaults = () => ({
   scope: 'current' as PdfPageExportSelection['scope'],
   ranges: '',

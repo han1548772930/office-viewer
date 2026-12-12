@@ -13,7 +13,8 @@ use crate::content::content_objects::{
 use crate::content::paragraph_spacing::ParagraphLineSpacing;
 use crate::content::structured_content::{
     PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
-    PdfStructuredContent, PdfTableCell, PdfTableCellPadding, PdfTableCellStroke, PdfTableRange,
+    PdfStructuredContent, PdfTableCell, PdfTableCellBorders, PdfTableCellPadding,
+    PdfTableCellStroke, PdfTableCellStyle, PdfTableRange,
     PdfTableTheme, PdfTableThemeId, PdfTableVerticalAlign, PdfTextListStyle, PdfTextRun,
 };
 use crate::content::table_theme::{self, CellStyle};
@@ -236,6 +237,7 @@ struct RecordLayout {
     text_bounds: Option<Rect>,
     text_color: Option<[f64; 3]>,
     fill: Option<[f64; 3]>,
+    cell_style: Option<Box<PdfTableCellStyle>>,
     text_runs: Option<Vec<RunLayout>>,
     text_carets: Option<Vec<PdfContentTextCaretLayout>>,
 }
@@ -970,6 +972,7 @@ impl<'spec> Layout<'spec> {
             }
             if frame.width <= 0.0 || frame.height <= 0.0 {
                 self.records.push(RecordLayout {
+                    cell_style: None,
                     id: record.id.to_owned(),
                     bounds: cell.map_or(marker_frame, |cell| cell.rect),
                     editor_bounds: None,
@@ -1394,6 +1397,7 @@ impl<'spec> Layout<'spec> {
             progression += steps[line_index];
         }
         self.records.push(RecordLayout {
+            cell_style: None,
             id: record.id.to_owned(),
             bounds: cell.map_or(bounds, |cell| cell.rect),
             editor_bounds: None,
@@ -1594,6 +1598,7 @@ impl<'spec> Layout<'spec> {
                 let used = lines.len() as f64 * line_height;
                 let height = used.max(line_height).min(content.height);
                 self.records.push(RecordLayout {
+                    cell_style: None,
                     id: block.id.clone(),
                     editor_bounds: None,
                     markers: Vec::new(),
@@ -1702,6 +1707,7 @@ impl<'spec> Layout<'spec> {
             }
             let used = (columns.len().max(1) as f64 * column_step).min(vertical.rect.width);
             self.records.push(RecordLayout {
+                cell_style: None,
                 id: block.id.clone(),
                 editor_bounds: None,
                 markers: Vec::new(),
@@ -1752,6 +1758,7 @@ impl<'spec> Layout<'spec> {
         style.strikeout = local.strikeout.unwrap_or(style.strikeout);
         style.color = local.font_color.unwrap_or(ink);
         let mut record = RecordLayout {
+            cell_style: None,
             id: cell.id.clone(),
             editor_bounds: None,
             markers: Vec::new(),
@@ -1762,12 +1769,7 @@ impl<'spec> Layout<'spec> {
             text_carets: None,
             fill,
         };
-        let padding = local.padding.unwrap_or(PdfTableCellPadding {
-            top: 3.0,
-            right: 3.0,
-            bottom: 3.0,
-            left: 3.0,
-        });
+        let padding = local.padding.unwrap_or_else(legacy_table_padding);
         let content = rect.inset([
             padding.top / self.unit,
             padding.right / self.unit,
@@ -2056,6 +2058,17 @@ enum Edge {
     Left,
 }
 
+fn legacy_table_padding() -> PdfTableCellPadding {
+    PdfTableCellPadding { top: 3.0, right: 3.0, bottom: 3.0, left: 3.0 }
+}
+
+fn default_cell_stroke(themed: bool) -> PdfTableCellStroke {
+    PdfTableCellStroke {
+        color: [0.69, 0.73, 0.80],
+        width: if themed { 0.0 } else { 0.6 },
+    }
+}
+
 fn edge_style(cell: &CellStyle<'_>, edge: Edge) -> Option<PdfTableCellStroke> {
     let borders = cell.borders?;
     match edge {
@@ -2089,10 +2102,7 @@ fn cell_boundary(
             }
         }
         (Some(stroke), None) | (None, Some(stroke)) => stroke,
-        (None, None) => PdfTableCellStroke {
-            color: [0.69, 0.73, 0.80],
-            width: if themed { 0.0 } else { 0.6 },
-        },
+        (None, None) => default_cell_stroke(themed),
     };
     if stroke.width == 0.0 {
         return;
@@ -2162,6 +2172,7 @@ fn page_axis(sizes: &[f64], extent: f64) -> Vec<f64> {
 fn table<'spec>(
     layout: &mut Layout<'spec>,
     body: &'spec PdfStructuredContent,
+    include_cell_styles: bool,
     frame: Rect,
 ) -> Result<(), PdfError> {
     let PdfStructuredContent::Table {
@@ -2264,7 +2275,11 @@ fn table<'spec>(
             [*row_count, *column_count],
             layout.spec.text_color,
         );
-        let fill = cell_styles[index].fill.or((!themed).then_some(fill));
+        let fill = if cell_styles[index].no_fill {
+            None
+        } else {
+            cell_styles[index].fill.or((!themed).then_some(fill))
+        };
         if let Some(fill) = fill {
             cell_background(&mut graphics, rect, fill);
         }
@@ -2281,7 +2296,42 @@ fn table<'spec>(
     );
     layout.commands.push(Command::Graphics(graphics));
     for (cell, rect, fill, ink, style) in texts {
+        let start = layout.records.len();
         layout.cell_text(cell, rect, fill, ink, style)?;
+        if !include_cell_styles {
+            continue;
+        }
+        if let Some(record) = layout.records.get_mut(start) {
+            let font = style.font_family.unwrap_or(&layout.spec.font_name);
+            layout.budget.reserve(512 + font.len())?;
+            let mut borders = style.borders.unwrap_or_default();
+            let fallback = Some(default_cell_stroke(themed));
+            borders = PdfTableCellBorders {
+                top: borders.top.or(fallback),
+                right: borders.right.or(fallback),
+                bottom: borders.bottom.or(fallback),
+                left: borders.left.or(fallback),
+            };
+            record.cell_style = Some(Box::new(PdfTableCellStyle {
+                font_family: Some(font.to_owned()),
+                font_size: Some(style.font_size.unwrap_or(layout.spec.font_size)),
+                horizontal_scale: Some(style.horizontal_scale.or(layout.spec.horizontal_scale).unwrap_or(100.0)),
+                char_spacing: Some(style.char_spacing.or(layout.spec.char_spacing).unwrap_or(0.0)),
+                bold: Some(style.bold.unwrap_or(layout.spec.bold)),
+                italic: Some(style.italic.unwrap_or(layout.spec.italic)),
+                underline: Some(style.underline.unwrap_or(layout.spec.underline)),
+                strikeout: Some(style.strikeout.unwrap_or(layout.spec.strikeout)),
+                baseline: Some(style.baseline.unwrap_or(layout.spec.baseline)),
+                text_background_color: Some(style.text_background_color.unwrap_or(layout.spec.text_background_color)),
+                fill,
+                no_fill: fill.is_none().then_some(true),
+                font_color: record.text_color,
+                horizontal_alignment: Some(style.horizontal_alignment.unwrap_or(layout.spec.alignment)),
+                vertical_align: Some(style.vertical_align.unwrap_or_default()),
+                padding: Some(style.padding.unwrap_or_else(legacy_table_padding)),
+                borders: Some(borders),
+            }));
+        }
     }
     Ok(())
 }
@@ -2433,6 +2483,9 @@ pub struct PdfContentRecordLayout {
     /// Final cell background after applying the table theme and local overrides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 3]>,
+    /// Effective style for the editable table anchor, including empty cells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_style: Option<Box<PdfTableCellStyle>>,
     /// Visible fragments, present only for records with explicit durable runs.
     /// Bidirectional fragments are emitted in visual order; source intervals never overlap.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2494,7 +2547,11 @@ pub fn layout_content_records(
         width,
         height,
     };
-    layout_body(&mut layout, body, frame)?;
+    if matches!(body, PdfStructuredContent::Table { .. }) {
+        table(&mut layout, body, true, frame)?;
+    } else {
+        layout_body(&mut layout, body, frame)?;
+    }
     Ok(layout
         .records
         .into_iter()
@@ -2518,6 +2575,7 @@ pub fn layout_content_records(
                     .and_then(|rect| normalized_bounds(rect, width, height)),
                 text_color: record.text_color,
                 fill: record.fill,
+                cell_style: record.cell_style,
                 text_runs: record.text_runs.map(|runs| {
                     runs.into_iter()
                         .filter_map(|run| {
@@ -2697,7 +2755,7 @@ fn layout_body<'spec>(
                 Some((*preset, *start_number)),
             )
             .map(|_| ()),
-        PdfStructuredContent::Table { .. } => table(layout, body, frame),
+        PdfStructuredContent::Table { .. } => table(layout, body, false, frame),
     }
 }
 
@@ -3989,6 +4047,13 @@ mod record_tests {
         }
         let records = layout_content_records(&spec, 240.0, 160.0).unwrap();
         assert!(records.iter().all(|record| record.fill.is_none()));
+        for record in &records {
+            let style = record.cell_style.as_ref().expect("table anchor style");
+            assert_eq!(style.no_fill, Some(true));
+            assert_eq!(style.font_color, record.text_color);
+            assert_eq!(style.padding.unwrap().top, 3.0);
+            assert_eq!(style.borders.unwrap().left.unwrap().width, 0.0);
+        }
         let mut layout = Layout {
             spec: &spec,
             unit: 1.0,

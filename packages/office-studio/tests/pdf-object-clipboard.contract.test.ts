@@ -148,3 +148,16 @@ test('clearing a table cell restores theme inheritance without erasing covered c
   expect(patched.body.merges).toEqual(object.body.merges)
   expect(patched.fontSize).toBe(20)
 })
+
+test('empty table anchors paint inherited margins and borders without introducing an opaque background', () => {
+  const body = newPdfTable(1, 2)
+  const object = { ...normalizeContentObject({ kind: 'table', bounds: [0, 0, 1, 1], body }), id: 'empty', basisRotation: 0 } as const
+  const cellStyle = { fontFamily: 'Courier', fontSize: 13, noFill: true, padding: { top: 4, right: 6, bottom: 2, left: 3 },
+    borders: { right: { width: 2, color: [0, 0, 1] as const } }, textBackgroundColor: null }
+  const layout = [{ id: body.cells[0]!.id, bounds: [0, 0, .5, 1] as const, cellStyle, textColor: [0, 1, 0] as const }]
+  const format = pdfObjectFormatting(object, { recordId: body.cells[0]!.id, tableLayout: layout })!
+  const result = normalizeContentObject({ ...object, ...pdfFormattingPatch(format, object, body.cells[1]!.id) })
+  if (result.body?.kind !== 'table') throw new Error('Expected table')
+  expect(result.body.cells[1]!.style).toMatchObject({ ...cellStyle, fontColor: [0, 1, 0] })
+  expect(result.body.cells[1]!.style?.fill).toBeUndefined()
+})

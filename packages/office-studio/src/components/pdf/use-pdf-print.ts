@@ -8,6 +8,7 @@ import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 export interface PdfPrintDialogRequest {
   readonly pdf: FPdf
   readonly pages: readonly PdfPage[]
+  readonly pageIds?: readonly string[]
   readonly currentPageId: string
   readonly revision: number
 }
@@ -50,11 +51,11 @@ export function usePdfPrint(
     return !request.value && !blocked.value && canPrint.value && owner.can('print') && owner.getRevision() === revision.value
   }
 
-  function open(): boolean {
+  function open(pageIds?: readonly string[]): boolean {
     if (!ready()) return false
     const owner = pdf()
     const sourceRevision = owner.getRevision()
-    request.value = { pdf: owner, pages: owner.getPages(), currentPageId: currentPage.value, revision: sourceRevision }
+    request.value = { pdf: owner, pages: owner.getPages(), pageIds, currentPageId: currentPage.value, revision: sourceRevision }
     restoreFocus = captureFocus(owner, user(), sourceRevision)
     error.value = ''
     return true
@@ -122,9 +123,9 @@ export function usePdfPrint(
 
   return { request, busy, blocked, preparing, error, ready, open, cancel, closed,
     print: (options: PdfPrintOptions) => { void start(options, true) },
-    quickPrint: (includeAnnotations: boolean) => {
+    quickPrint: (includeAnnotations: boolean, pageIds?: readonly string[]) => {
       if (!ready()) return false
-      void start({ scope: 'all', includeAnnotations }, false)
+      void start({ scope: pageIds ? 'selection' : 'all', pageIds, includeAnnotations }, false)
       return true
     },
   }

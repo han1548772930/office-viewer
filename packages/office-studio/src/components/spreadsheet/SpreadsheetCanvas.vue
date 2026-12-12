@@ -32,7 +32,7 @@ import { threadPanelMarkCommands } from '../../rendering/spreadsheet/thread-pane
 import { sheetLinkRevealAddress, sheetHyperlinkAnchor, sheetLinkSelectionAnchor, sheetRichLinkHits, type SheetLinkAnchor } from '../../rendering/spreadsheet/hyperlink-anchor.ts'
 import { sheetRichTextHyperlinks } from '../../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { sheetHyperlinkLocales, type SheetHyperlinkLabels } from '../../i18n/sheets/locales/hyperlink.ts'
-import { readSheetHyperlinkTooltip, type SheetHyperlinkHit, type SheetHyperlinkRequest, type SheetHyperlinkAccess } from '../../features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetPictureLinkAt, readSheetHyperlinkTooltip, type SheetHyperlinkHit, type SheetHyperlinkRequest, type SheetHyperlinkAccess } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import SheetHyperlinkPopup from './SheetHyperlinkPopup.vue'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
 import { useSheetWatermarkCanvas } from './use-sheet-watermark-canvas.ts'
@@ -189,6 +189,7 @@ interface PivotCanvasProps {
 const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; cellNoteLocks?: SheetCellNoteMenuLocks;
   defaultNoteSize?: { readonly width: number; readonly height: number }; cellNoteEditorKey?: string; openNotePreview?: (key: string) => void;
   threadPanelMark?: { row: number; column: number };
+  pictureHyperlinkCommands?: boolean
   hyperlinkEditor?: SheetLinkAnchor; hyperlinkLabels?: SheetHyperlinkLabels; hyperlinkAccess?: (key: string, target?: string) => SheetHyperlinkAccess | undefined;
   activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; protectionPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
@@ -821,7 +822,7 @@ function cellNotePlacement(sheetId: string, key: string) {
   const layout = geometry.value, anchorKey = sheetNoteSelectionKey(layout, key)
   const note = anchorKey && cellNotesByAddress.value.get(anchorKey)?.find(item => item.row === point.row && item.col === point.column)
   const anchor = note ? note.anchor : undefined
-  const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor, props.defaultNoteSize))
+  const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor, props.defaultNoteSize), anchor)
   if (rect) return { host, rect, resize: (width: number, height: number) => sheetNoteResizeAnchor(layout, key, { width, height }, anchor) }
 }
 const editingNoteAnchor = computed(() => props.cellNoteEditorKey && sheetNoteSelectionKey(geometry.value, props.cellNoteEditorKey))
@@ -837,12 +838,18 @@ const notePreviews = computed(() => {
   if (!cellNotesByAddress.value.size || props.editingKey || composing.value || geometry.value.page) return []
   const activeKey = notePreview.temporary.value ?? notePreview.selected.value
   return validationCellPositions.value.flatMap(({ row, column }) => {
-    const key = cellAddress(row, column), notes = cellNotesByAddress.value.get(key)
-    const note = notes?.find(item => item.visible) ?? (activeKey === key ? notes?.[0] : undefined)
-    if (editingNoteAnchor.value === key || !note || !canViewCellNote(row, column)) return []
-    const rect = sheetNotePreviewRect(geometry.value, viewport.value, key, sheetNoteSize(geometry.value, note.anchor, props.defaultNoteSize))
-      ?? sheetNotePreviewRect(geometry.value, viewport.value, key)
-    return rect ? [{ key, note, style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } }] : []
+    const address = cellAddress(row, column), notes = cellNotesByAddress.value.get(address)
+    if (!notes || !canViewCellNote(row, column)) return []
+    const transient = activeKey === address ? notes.find(item => !item.visible) : undefined
+    return notes.flatMap(note => {
+      if (!note.visible && note !== transient) return []
+      const key = cellAddress(note.row, note.col)
+      if (editingNoteAnchor.value === address && key === props.cellNoteEditorKey) return []
+      const rect = sheetNotePreviewRect(geometry.value, viewport.value, key,
+        sheetNoteSize(geometry.value, note.anchor, props.defaultNoteSize), note.anchor)
+        ?? sheetNotePreviewRect(geometry.value, viewport.value, key)
+      return rect ? [{ key, note, style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } }] : []
+    })
   })
 })
 const threadTooltip = computed(() => {
@@ -1811,7 +1818,7 @@ const hyperlinkPreviewItems = computed(() => {
   return hit.group.flatMap(link => {
     const access = props.hyperlinkAccess ? props.hyperlinkAccess(link.key, link.target)
       : { valid: true, open: true, copy: false, insert: false, remove: false }
-    return access ? [{ link, access: props.readOnly ? { ...access, insert: false, remove: false } : access }] : []
+    return access ? [{ link, access: props.readOnly || link.pictureId ? { ...access, insert: false, remove: false } : access }] : []
   })
 })
 let pendingHyperlink: CellLinkHit | undefined
@@ -1832,7 +1839,7 @@ function hideHyperlinkPopupSoon(): void {
 }
 function scheduleHyperlinkPopup(hit: CellLinkHit): void {
   const same = (item?: CellLinkHit) => !!item && item.key === hit.key && item.offset === hit.offset && item.linkId === hit.linkId
-    && item.target === hit.target && item.tooltip === hit.tooltip && item.display === hit.display
+    && item.pictureId === hit.pictureId && item.target === hit.target && item.tooltip === hit.tooltip && item.display === hit.display
   if (same(hyperlinkHover.value)) { keepHyperlinkPopup(); return }
   if (same(pendingHyperlink)) return
   dismissHyperlinkPopup()
@@ -1950,6 +1957,19 @@ function cellLinkAt(position: { x: number; y: number }, hit: GridHit, direct = f
   if (hit.kind !== 'cell' || props.editingKey || props.hyperlinkEditor || props.formatPainter || props.imageInteractionBlocked) return
   const merge = geometry.value.mergeAt(hit.row, hit.column)
   const key = merge ? cellAddress(merge.startRow, merge.startColumn) : hit.key
+  const images = cellPaint.value?.cellImageHits.get(key)
+  const picture = images && hitSheetCellImage(images, position)
+  if (picture) {
+    if (!canReadCellLink(hit)) return
+    const owner = props.sheet.cells[key], whole = effectiveFormulaHyperlink(owner)
+    const link = sheetPictureLinkAt(owner, key, picture.id)
+    if (link && props.pictureHyperlinkCommands) return { ...link, group: [link] }
+    // Hosts supporting only cell/text targets must never navigate a different
+    // rich link under the picture. Whole-cell links already have a command.
+    if (!whole || link && link.target !== whole) return
+    const item = { key, target: whole, display: link?.display ?? owner?.displayValue ?? '', tooltip: readSheetHyperlinkTooltip(owner) }
+    return { ...item, group: [item] }
+  }
   const group = sheetRichLinkHits(geometry.value, viewport.value, scene.value.hyperlinkHits, key, position, canReadCellLink, direct)
   if (group[0]) return { ...group[0], group }
   const cell = props.sheet.cells[key], target = effectiveFormulaHyperlink(cell)
@@ -2797,7 +2817,7 @@ function onPointerMove(event: PointerEvent) {
     fillHandleHovered.value = Boolean(fillHandle)
     scheduleValidationHover(!props.editingKey && !fillHandle && hover?.kind === 'cell' ? hover.key : undefined)
     const picture = !fillHandle && !freezeHover.value && !resizeHover.value && cellGalleryTarget(position, hover)
-    const link = !picture && !fillHandle && hover ? cellLinkAt(position, hover) : undefined
+    const link = !fillHandle && hover ? cellLinkAt(position, hover) : undefined
     if (link && !contextMenuOpen.value) scheduleHyperlinkPopup(link)
     else hideHyperlinkPopupSoon()
     const hasHyperlink = Boolean(link)

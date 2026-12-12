@@ -111,3 +111,17 @@ test('flattening retains standalone DOCX XML offsets and stable equal-range orde
   assert.deepEqual(body.customRanges.map(item => item.rangeId), ['inner', 'outer', 'last'])
   assert.deepEqual(body.textRuns, [{ st: 0, ed: 1 }, { st: 1, ed: 2 }])
 })
+
+test('rebased sections and source decorations keep source order at identical positions', () => {
+  const broken = group('A\r'), dataStream = broken + 'B\r\n', a = dataStream.indexOf('A'), b = dataStream.indexOf('B')
+  const entries = [b, a, a].map((startIndex, order) => ({ startIndex, endIndex: startIndex, order }))
+  const input = { dataStream, columnGroups: [range('x', dataStream, broken)], sectionBreaks: entries.map(({ startIndex }) => ({ startIndex })),
+    customDecorations: entries, docxRawBlocks: entries.map(({ startIndex, order }) => ({ startIndex, xml: String(order) })),
+    docxExportExcludedRanges: entries.map(({ startIndex }) => ({ start: startIndex, end: startIndex + 1 })) }
+  const { body } = normalize(input)
+  assert.deepEqual(body.customDecorations.map(item => item.order), [1, 2, 0])
+  assert.deepEqual(body.docxRawBlocks.map(item => item.xml), ['1', '2', '0'])
+  assert.deepEqual(body.docxExportExcludedRanges.map(item => [item.start, item.end]), [[0, 1], [0, 1], [2, 3]])
+  assert.deepEqual(body.sectionBreaks.map(item => item.startIndex), [0, 0, 2])
+  assert.equal(input.customDecorations[0].startIndex, b)
+})

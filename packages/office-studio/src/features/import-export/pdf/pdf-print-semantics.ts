@@ -43,7 +43,7 @@ export class PdfPrintSemantics {
       if (options.hyperlinks && run.href) {
         const url = normalizedPdfUri(run.href)
         if (!url) { this.omitted++; continue }
-        if (links.length >= 4096 || ++this.links > 64000 || (this.linkBytes += url.length * 2) > 4194304) throw new RangeError('PDF 链接超过写出预算。')
+        if (links.length >= 4096 || ++this.links > 16_000 || (this.linkBytes += url.length * 2) > 4194304) throw new RangeError('PDF 链接超过写出预算。')
         links.push({ id: `print-${sourceIndex}-${links.length}`, bounds: pdfLinkBounds(box, 0), target: { kind: 'uri', url } })
       }
     }

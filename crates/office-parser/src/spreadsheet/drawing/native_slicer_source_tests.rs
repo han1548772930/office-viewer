@@ -123,3 +123,30 @@ fn table_slicer_drawing_properties_survive_native_zip_without_a_sidecar_reader()
         assert_eq!(drawing.selectable, visible.map(|value| !value));
     }
 }
+
+#[test]
+fn control_group_uses_one_branch_and_preserves_non_control_siblings() {
+    use super::{DRAWING, DRAWING_SLICER, DRAWING_TIMELINE, MC, XDR, xml};
+    let frame = |control: &str| format!(r#"<x:graphicFrame><a:graphic><a:graphicData>{control}</a:graphicData></a:graphic></x:graphicFrame>"#);
+    let area = frame(r#"<s:slicer name="Area"/>"#);
+    let date = frame(r#"<t:timeslicer name="Date"/>"#);
+    let mut root = xml::parse(&format!(r#"<x:wsDr xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}"
+        xmlns:s="{DRAWING_SLICER}" xmlns:t="{DRAWING_TIMELINE}"><x:twoCellAnchor><x:grpSp>
+        <x:pic name="keep"/><mc:AlternateContent><mc:Choice Requires="s">{area}</mc:Choice>
+        <mc:Fallback>{area}</mc:Fallback></mc:AlternateContent>{date}<x:sp name="keepToo"/>
+        </x:grpSp></x:twoCellAnchor></x:wsDr>"#)).unwrap();
+    let mut frames = Vec::new();
+    super::collect_controls(&root, None, None, &mut frames).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].kind, Kind::Slicer);
+    assert!(frames[0].fallback.is_some());
+    assert_eq!(frames[1].kind, Kind::Timeline);
+    assert!(frames[1].fallback.is_none());
+    assert!(std::ptr::eq(frames[0].anchor, frames[1].anchor));
+    let names = [("slicer", "Area"), ("timeline", "Date")].into_iter().collect();
+    super::prune_controls(&mut root, &names);
+    let output = root.render();
+    assert!(output.contains("keepToo") && output.contains("x:pic"));
+    assert!(!output.contains("graphicFrame") && !output.contains("AlternateContent"));
+    assert_eq!(xml::parse(&output).unwrap().children[0].children[0].children.len(), 2);
+}

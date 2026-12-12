@@ -22,7 +22,7 @@ const paperSizes = [
 const orientations = [{ value: 'auto', label: '跟随原页' }, { value: 'portrait', label: '纵向' }, { value: 'landscape', label: '横向' }]
 
 function defaults() {
-  return { scope: 'all' as NonNullable<PdfPrintOptions['scope']>, pageRanges: '', copies: 1 as number | null,
+  return { scope: (props.request?.pageIds ? 'selection' : 'all') as NonNullable<PdfPrintOptions['scope']>, pageRanges: '', copies: 1 as number | null,
     paper: 'source' as 'source' | 'custom' | keyof typeof PDF_PRINT_PAPER_SIZES,
     orientation: 'auto' as NonNullable<PdfPrintOptions['orientation']>, width: 612 as number | null, height: 792 as number | null,
     margins: { top: 0, right: 0, bottom: 0, left: 0 } as Record<typeof margins[number]['side'], number | null>,
@@ -52,6 +52,7 @@ const plan = computed(() => {
   } else if (paper !== 'source') paperSize = paper
   const options: PdfPrintOptions = { scope, currentPageId: request.currentPageId, copies, paperSize, orientation,
     margins: { top, right, bottom, left }, reverse, color, includeAnnotations,
+    ...(scope === 'selection' ? { pageIds: request.pageIds } : {}),
     ...(scope === 'custom' ? { pageRanges } : {}) }
   let pages: PdfPrintDialogRequest['pages']
   try { pages = pdfPrintPages(request.pages, options) }
@@ -80,6 +81,7 @@ const scopes = computed(() => {
   return [
     { value: 'all', label: `全部页面（${count} 页）` },
     { value: 'current', label: current >= 0 ? `当前页面（第 ${current + 1} 页）` : '当前页面', disabled: current < 0 },
+    ...(request?.pageIds ? [{ value: 'selection', label: `所选页面（${request.pageIds.length} 页）` }] : []),
     { value: 'odd', label: '奇数页' },
     { value: 'even', label: '偶数页', disabled: count < 2 },
     { value: 'custom', label: '自定义页码' },

@@ -1286,7 +1286,13 @@ pub async fn layout_native_pdf_content(
         .map_err(pdf_error)?;
         &ordinary
     };
-    if records.len().saturating_mul(384) > context.budget.max_output_bytes as usize {
+    let output_bytes = records.iter().fold(0usize, |bytes, record| {
+        let style_bytes = record.cell_style.as_ref().map_or(0, |style| {
+            512usize.saturating_add(style.font_family.as_ref().map_or(0, String::len))
+        });
+        bytes.saturating_add(384).saturating_add(style_bytes)
+    });
+    if output_bytes > context.budget.max_output_bytes as usize {
         return Err(pdf_error(PdfError::Limit));
     }
     let stats = BoundaryCopyStats {

@@ -897,3 +897,34 @@ for (const direction of ['ltr', 'vertical'] as const) {
     expect(reopened.hidden).toEqual(original.body.cells[1])
   })
 }
+
+test('empty merged cell inherits table style and can suppress fill across history and native reopen', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const table = first.insertTable({ rowCount: 2, columnCount: 2, width: 250, height: 120,
+      defaultCellStyle: { fill: [0, 0, 1], borders: { bottom: { width: 2, color: [1, 0, 0] } } } })
+    table.merge({ top: 0, left: 0, bottom: 0, right: 1 })
+    const cell = table.getCell(0, 1)
+    cell.setStyle({ noFill: true })
+    const hidden = await cell.getResolvedStyle()
+    if (!pdf.undo()) throw new Error('Expected style undo')
+    const inherited = await cell.getResolvedStyle()
+    if (!pdf.redo()) throw new Error('Expected style redo')
+    const opened = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    try {
+      const anchor = opened.getPageByIndex(0)!.getTables().find(t => t.getId() === table.getId())!.getCell(0, 0)
+      const reopened = await anchor.getResolvedStyle()
+      anchor.setStyle({ fill: [0, 1, 0] })
+      const painted = await anchor.getResolvedStyle()
+      anchor.clearStyle()
+      return { hidden, inherited, reopened, painted, restored: await anchor.getResolvedStyle() }
+    } finally { officeAPI.closePdf(opened.getId()) }
+  })
+  expect(result.hidden).toMatchObject({ noFill: true, borders: { bottom: { width: 2, color: [1, 0, 0] } } })
+  expect(result.reopened).toEqual(result.hidden)
+  expect(result.inherited.fill).toEqual([0, 0, 1])
+  expect(result.painted.fill).toEqual([0, 1, 0])
+  expect(result.restored).toEqual(result.inherited)
+})

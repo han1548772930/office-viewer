@@ -261,3 +261,38 @@ test('at end paginates long notes and thread replies once per sheet with repeate
       assertPrintTargets() { controller.abort() } }), { name: 'AbortError' })
   } finally { prepared.dispose() }
 })
+
+test('a merged pinned note follows its upper-right corner across pages and reauthorizes the entire merge', async () => {
+  const { workbook, sheet, settings } = sample()
+  const merged = { startRow: 0, endRow: 0, startCol: 0, endCol: 2 }
+  sheet.mergedRanges = [merged]
+  sheet.cellNotes = [{ row: 0, col: 0, author: 'User', visible: true, text: 'pinned' }]
+  settings.layout.maxColumnsEachPage = 2
+  settings.sheets = { s: { cellComments: 'asDisplayed', printAreas: [merged] } }
+  const checks = []
+  const prepared = await prepareSheetPrint(workbook, settings, { assertPrintTargets(targets) { checks.push(targets) } })
+  try {
+    assert.equal(prepared.plan.pages.length, 2)
+    const [left, right] = prepared.plan.pages
+    assert.ok(!commentLabels(prepared, left).includes('pinned'))
+    checks.length = 0
+    assert.equal(commentLabels(prepared, right).filter(label => label === 'pinned').length, 1)
+    assert.ok(checks.some(targets => targets.length === 1 && targets[0].range.startCol === 0 && targets[0].range.endCol === 2))
+  } finally { prepared.dispose() }
+})
+
+test('a pinned note projects its VML offset in the owner page without changing the authorized cell', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.cellNotes = [{ row: 0, col: 0, author: 'user', visible: true, text: 'placed', anchor: [1, 7, 1, 3, 5, 7, 5, 3] }]
+  settings.sheets = { s: { cellComments: 'asDisplayed', printAreas: [{ startRow: 0, endRow: 8, startCol: 0, endCol: 8 }] } }
+  const prepared = await prepareSheetPrint(workbook, settings)
+  try {
+    const page = prepared.plan.pages[0], fragment = page.fragments[0]
+    const output = createSheetPrintPageScene(prepared, page)
+    try {
+      const line = output.scene.commands.find(item => item.kind === 'text' && item.text === 'placed')
+      assert.ok(Math.abs(line.clip.x - fragment.rect.x - (47 - fragment.sourceX) * page.scale - 8) < 1e-5)
+      assert.ok(Math.abs(line.clip.y - fragment.rect.y - (23 - fragment.sourceY) * page.scale - 8) < 1e-5)
+    } finally { output.dispose() }
+  } finally { prepared.dispose() }
+})

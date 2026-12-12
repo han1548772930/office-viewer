@@ -71,6 +71,7 @@ export interface DocumentTextLayoutDisplay {
   tocNoTabHangIndent?: boolean
   /** Authored native default stop in layout pixels, or the fixed source fallback. */
   tocDefaultTabStop?: number
+  tabCharacterGrid?: number
   shapes?: ReadonlyMap<string, DocumentDrawingShapeDTO>
   charts?:ReadonlyMap<string,DocumentDrawingChartDTO>
   shapeGroups?: ReadonlyMap<string, DocumentShapeLayoutGroup>

@@ -226,12 +226,18 @@ export function selectedDocumentContentControl(model: DocumentModel, blockId: st
 }
 
 export function selectedDocumentContentControlForSelection(model: DocumentModel, selection: DocumentSelection, activeId?: string): DocumentContentControl | undefined {
-  const controls = model.contentControls ?? []
   const targetIds = new Set(textTargets(model).map(target => target.cellBlockId ?? target.blockId))
-  const sourceOrders = documentContentControlSourceOrders(controls.filter(control => targetIds.has(control.blockId)))
+  const controls = (model.contentControls ?? []).filter(control => targetIds.has(control.blockId))
+  const seen = new Set<string>(), ambiguous = new Set<string>()
+  for (const control of controls) {
+    if (seen.has(control.id)) ambiguous.add(control.id)
+    seen.add(control.id)
+  }
+  if (activeId && ambiguous.has(activeId)) return undefined
+  const sourceOrders = documentContentControlSourceOrders(controls)
   const explicit = controls.find(control => control.id === activeId && !control.metadata?.officeStoryLockSource
     && documentContentControlContainsSelection(model, control, selection))
-  return explicit ?? controls.filter(control => !control.metadata?.officeStoryLockSource && documentContentControlContainsSelection(model, control, selection))
+  const selected = explicit ?? controls.filter(control => !control.metadata?.officeStoryLockSource && documentContentControlContainsSelection(model, control, selection))
     .sort((left, right) => {
       if (hasAncestor(controls, left, right.id)) return -1
       if (hasAncestor(controls, right, left.id)) return 1
@@ -245,6 +251,7 @@ export function selectedDocumentContentControlForSelection(model: DocumentModel,
         || (left.tableRowRange?.rowIds.length ?? 0) - (right.tableRowRange?.rowIds.length ?? 0)
         || (left.endOffset - left.startOffset) - (right.endOffset - right.startOffset)
     })[0]
+  return selected && !ambiguous.has(selected.id) ? selected : undefined
 }
 
 /** The hint follows the range start unless an explicitly picked ancestor still contains

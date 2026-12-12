@@ -212,3 +212,16 @@ test('later clipped overlays suppress both searchable data and links, even acros
   assert.deepEqual(output.pages[0].spans.map(value => value.text), ['visible', 'above'])
   assert.deepEqual(output.plan[0].links.map(link => link.target.url), ['https://example.org/visible', 'https://example.org/above'])
 })
+
+test('Docs PDF output snapshots physical drawing occurrences and rejects ambiguous roots', () => {
+  const instance = { page: 2, key: 'shape:s:header:2' }
+  const ref = { kind: 'shape', id: 's', instance }
+  const options = drawingSelection => normalizeOfficePdfOptions({ documentSettings: { scope: 'selection', currentPage: 2 }, drawingSelection }, 'document')
+  const saved = options([ref])
+  instance.page = 5
+  assert.equal(saved.drawingSelection[0].instance.page, 2)
+  for (const bad of [new Array(1), [ref, { ...ref, instance: { page: 1 } }], ...[null, { page: -1 }, { page: 1.5 },
+    { page: Number.MAX_SAFE_INTEGER + 1 }, { page: 2, key: ' ' }, { page: 2, index: 1 }].map(instance => [{ ...ref, instance }])]) {
+    assert.throws(() => options(bad), error => error.code === 'EXPORT_INVALID_INPUT')
+  }
+})

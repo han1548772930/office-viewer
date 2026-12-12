@@ -1,5 +1,5 @@
 /** Inspect control DTOs before reads or spreads can invoke user accessors. */
-export function assertPdfControlData(input: unknown): void {
+export function assertPdfControlData(input: unknown, denseArrays = false): void {
   const visiting = new Set<object>()
   const maxBytes = 16 * 1024 * 1024
   let work = 0, bytes = 0
@@ -26,6 +26,8 @@ export function assertPdfControlData(input: unknown): void {
     if ((array ? prototype !== Array.prototype : ![Object.prototype, null].includes(prototype)) || Object.getOwnPropertySymbols(value).length) {
       throw new TypeError('PDF control data must contain plain objects and arrays.')
     }
+    if (array && denseArrays && (value.length > 100_000 || Object.keys(value).length !== value.length
+      || Object.keys(value).some((key, index) => key !== String(index)))) throw new TypeError('Invalid PDF control array.')
     visiting.add(value)
     for (const [key, field] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
       if (array && key === 'length') continue

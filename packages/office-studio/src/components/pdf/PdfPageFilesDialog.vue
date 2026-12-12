@@ -32,7 +32,9 @@ const placements = computed(() => [
   { label: `第 ${reference.value} 页之后`, value: 'after', disabled: !reference.value },
   { label: '文档末尾', value: 'end' },
 ])
-const scopes = [{ label: '当前页', value: 'current' }, { label: '指定页码', value: 'custom' }, { label: '全部页面', value: 'all' }]
+const scopes = computed(() => [{ label: '当前页', value: 'current' }, { label: '指定页码', value: 'custom' }, { label: '全部页面', value: 'all' },
+  ...(props.request?.pageIds ? [{ value: 'selection', label: `所选页面（${props.request.pageIds.length} 页）` }] : []),
+  { label: '奇数页', value: 'odd' }, { label: '偶数页', value: 'even', disabled: (props.request?.pages.length ?? 0) < 2 }])
 const fileError = computed(() => files.value.length > 32 ? '一次最多合并 32 个 PDF 文件。' : files.value.some(file => !file.size) ? '请选择非空的 PDF 文件。' : '')
 const title = computed(() => props.request?.mode === 'append' ? '从 PDF 插入页面' : props.request?.mode === 'split' ? '拆分 PDF' : '提取 PDF 页面')
 const okLabel = computed(() => {
@@ -46,7 +48,7 @@ const okLabel = computed(() => {
 watch(() => props.request, request => {
   fileList.value = []
   placement.value = request?.placement ?? 'end'
-  scope.value = request?.mode === 'split' ? 'all' : 'current'
+  scope.value = request?.pageIds ? 'selection' : request?.mode === 'split' ? 'all' : 'current'
   ranges.value = ''
   groupSize.value = 1
   validation.value = ''
@@ -65,7 +67,7 @@ function confirm(): void {
   if (props.exportTotal) { emit('prepare'); return }
   try {
     if (request.mode === 'split' && groupSize.value == null) throw new RangeError('请输入每份页数。')
-    const groups = pdfPageFilePlan(request.pages, request.reference, { scope: scope.value, ranges: ranges.value,
+    const groups = pdfPageFilePlan(request.pages, request.reference, { scope: scope.value, ranges: ranges.value, pageIds: request.pageIds,
       groupSize: request.mode === 'split' ? groupSize.value ?? undefined : undefined })
     validation.value = ''
     emit('prepare', groups)

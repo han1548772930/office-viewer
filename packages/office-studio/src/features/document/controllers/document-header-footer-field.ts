@@ -4,7 +4,9 @@ import { documentSegmentIdForHost } from '../../../api/document-segments'
 import type { DocumentBodyParagraphPosition } from '../../../api/document-body-types'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentStoryDefaultStyle, isDocumentTextBoundary } from '../model/document-story'
-import { runText, type DocumentPoint, type DocumentSelection } from '../model/document-model'
+import { documentStoryDisplayToInputOffset, projectDocumentStoryBlocks } from '../model/document-story-blocks'
+import { documentTextFieldParagraphs } from '../model/document-text-fields'
+import { runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { resolveDocumentBlockHost } from '../services/document-block-host'
 
 export const DOCUMENT_INSERT_HEADER_FOOTER_FIELD = 'doc.command.insert-header-footer-field'
@@ -48,8 +50,38 @@ function boundary(positions: readonly DocumentBodyParagraphPosition[], point: Do
   return undefined
 }
 
+function pointAt(position: DocumentBodyParagraphPosition, source: number, targets: ReturnType<typeof textTargets>): DocumentPoint | undefined {
+  const target = targets.find(item => (item.cellBlockId ?? item.blockId) === position.block.id)
+  if (!target) return undefined
+  if (!position.spans.length && source === position.start) return { ...target, offset: 0 }
+  for (const span of position.spans) {
+    if (source < span.sourceStart || source > span.sourceEnd) continue
+    const offset = source === span.sourceStart ? span.targetStart : source === span.sourceEnd ? span.targetEnd
+      : span.sourceEnd - span.sourceStart === span.targetEnd - span.targetStart ? span.targetStart + source - span.sourceStart : undefined
+    if (offset !== undefined && isDocumentTextBoundary(runText(position.block.runs), offset)) return { ...target, offset }
+  }
+  return undefined
+}
+
+/** The single-object legacy bridge cannot represent a caret inside a cached field result. */
+export function headerFooterFieldLegacyRange(model: DocumentModel, host: Extract<DocumentAuxiliaryBlockHost, { kind: 'story' }>, selected: DocumentSelection) {
+  const { content } = resolveDocumentBlockHost(model, host)
+  const projection = projectDocumentStoryBlocks(content), paragraphs = documentTextFieldParagraphs({ blocks: content.blocks! })
+  function offset(point: DocumentPoint) {
+    const paragraph = paragraphs.find(item => item.block.id === point.blockId)
+    if (!paragraph || point.cellBlockId) return undefined
+    const absolute = paragraph.absoluteStart + point.offset
+    if (projection.fields.some(item => item.absoluteStart < absolute && absolute < item.absoluteEnd
+      || item.absoluteStart === absolute && item.absoluteEnd === absolute)) return undefined
+    return documentStoryDisplayToInputOffset(projection, absolute)
+  }
+  const a = offset(selected.anchor), b = offset(selected.focus)
+  if (a === undefined || b === undefined) return undefined
+  return { start: Math.min(a, b), end: Math.max(a, b) }
+}
+
 /** Validate the published stream against the live editing session before dispatching the normal story transaction. */
-export function resolveHeaderFooterFieldAction(model: DocumentModel, host: Extract<DocumentAuxiliaryBlockHost, { kind: 'story' }>,
+export function resolveHeaderFooterFieldPlan(model: DocumentModel, host: Extract<DocumentAuxiliaryBlockHost, { kind: 'story' }>,
   page: number, active: DocumentSelection, input: DocumentHeaderFooterFieldInput) {
   assertHeaderFooterFieldInput(input)
   if (active.tableSelection || !Number.isSafeInteger(page) || page < 0) return undefined
@@ -68,15 +100,32 @@ export function resolveHeaderFooterFieldAction(model: DocumentModel, host: Extra
   if (input.expectedDataStream !== undefined && input.expectedDataStream !== body.dataStream) return undefined
   const a = boundary(positions, active.anchor), b = boundary(positions, active.focus)
   if (a === undefined || b === undefined) return undefined
-  const start = Math.min(a, b), end = Math.max(a, b)
-  if (end > body.dataStream.length - 2 || input.selection && (input.selection.startOffset !== start || input.selection.endOffset !== end)) return undefined
+  const start = input.selection?.startOffset ?? Math.min(a, b), end = input.selection?.endOffset ?? Math.max(a, b)
+  if (end > body.dataStream.length - 2) return undefined
+  let selection = active
+  if (input.selection && (start !== Math.min(a, b) || end !== Math.max(a, b))) {
+    const targets = textTargets({ blocks: view.content.blocks! })
+    const resolve = (offset: number) => {
+      const position = positions.find(item => offset >= item.start && offset <= item.end)
+      return position && pointAt(position, offset, targets)
+    }
+    const anchor = resolve(start), focus = resolve(end)
+    if (!anchor || !focus || start !== end && anchor.blockId === focus.blockId && anchor.cellBlockId === focus.cellBlockId
+      && anchor.offset === focus.offset) return undefined
+    selection = { anchor, focus }
+  }
   if (body.customRanges?.some(range => {
     if (range.rangeType !== 1 || start > range.endIndex || end <= range.startIndex) return false
     const properties = range.properties
     const locked = properties && typeof properties === 'object' ? Reflect.get(properties, 'locked') : undefined
     return locked === 1 || locked === true
   })) return undefined
-  if (input.fieldType === 'PAGE' || input.fieldType === 'NUMPAGES') return { action: 'insert-field' as const, field: input.fieldType }
-  return { action: 'insert-date-time' as const, automatic: input.automatic !== false,
+  const action = input.fieldType === 'PAGE' || input.fieldType === 'NUMPAGES' ? { action: 'insert-field' as const, field: input.fieldType }
+    : { action: 'insert-date-time' as const, automatic: input.automatic !== false,
     format: input.format ?? (input.fieldType === 'TIME' ? 'time' as const : 'short' as const) }
+  return { action, selection }
+}
+
+export function resolveHeaderFooterFieldAction(...args: Parameters<typeof resolveHeaderFooterFieldPlan>) {
+  return resolveHeaderFooterFieldPlan(...args)?.action
 }

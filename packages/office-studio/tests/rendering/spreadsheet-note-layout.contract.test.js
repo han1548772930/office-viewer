@@ -79,3 +79,12 @@ test('note resize preserves native origin, ignores sheet zoom and extends across
   const last = sheetNoteResizeAnchor(sparse, 'XFD1048576', { width: 180, height: 72 })
   assert.deepEqual(last, [16383, 0, 1048575, 0, 16383, 180, 1048575, 72])
 })
+
+test('native note origin follows its own pane and keeps the authored CSS size', () => {
+  const anchor = [3, 8, 1, 4, 5, 8, 4, 4]
+  const rect = extra => sheetNotePreviewRect(geometry, { ...viewport, ...extra }, 'A1', sheetNoteSize(geometry, anchor), anchor)
+  assert.deepEqual(rect({}), { x: geometry.headerWidth + 300, y: geometry.headerHeight + 35, width: 160, height: 72 })
+  assert.equal(rect({ scrollLeft: 26, scrollTop: 30 }).x, geometry.headerWidth + 284)
+  assert.equal(rect({ scrollTop: 30 }).y, geometry.headerHeight + 35)
+  assert.equal(sheetNotePreviewRect(geometry, viewport, 'T99', sheetNoteSize(geometry, anchor), anchor), undefined)
+})

@@ -62,6 +62,33 @@ export function sheetCellRichTextFromPublicBody(value: unknown): Record<string, 
   return runs
 }
 
+/** Image slots have no canonical text offset. Keep their own links when a
+ * font edit rebuilds the public text ranges. Never widen a text link over a slot. */
+export function sheetBodyPictureLinks(body: Record<string, unknown>): Map<number, Record<string, unknown>> {
+  const result = new Map<number, Record<string, unknown>>(), stream = textOf(body)
+  if (!Array.isArray(body.customRanges) || !stream.includes('\u0008')) return result
+  const links = body.customRanges.map(object).filter(item => item.rangeType === 0 && typeof object(item.properties).url === 'string'
+    && Number.isSafeInteger(item.startIndex) && Number.isSafeInteger(item.endIndex) && Number(item.startIndex) >= 0 && Number(item.endIndex) >= Number(item.startIndex))
+    .sort((a, b) => Number(a.startIndex) - Number(b.startIndex))
+  let cursor = 0
+  const active: Record<string, unknown>[] = []
+  for (let i = stream.indexOf('\u0008'); i !== -1; i = stream.indexOf('\u0008', i + 1)) {
+    while (cursor < links.length && Number(links[cursor]!.startIndex) <= i) active.push(links[cursor++]!)
+    while (active.length && Number(active.at(-1)!.endIndex) < i) active.pop()
+    if (active.length) result.set(i, active.at(-1)!)
+  }
+  return result
+}
+
+export function clearSheetBodyLinks(metadata: Record<string, unknown>): boolean {
+  const saved = object(metadata.publicBody), body = object(saved.body)
+  if (!Array.isArray(body.customRanges)) return false
+  const customRanges = body.customRanges.filter(item => object(item).rangeType !== 0)
+  if (customRanges.length === body.customRanges.length) return false
+  metadata.publicBody = { ...saved, body: { ...body, customRanges } }
+  return true
+}
+
 /** Current canonical runs replace known public font fields while retaining unknown source attributes. */
 export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown>, richText: ReadonlyArray<Record<string, unknown>> | null | undefined): void {
   if (!richText?.length) return
@@ -89,15 +116,25 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
       const properties: Record<string, unknown> = { ...cloneModel(object(saved.properties)), url: run.hyperlink }
       if (typeof run.hyperlinkTooltip === 'string') properties.tooltip = run.hyperlinkTooltip
       else if (typeof properties.tooltip === 'string') delete properties.tooltip
-      const previous = links.at(-1), prior = object(previous?.properties)
-      if (previous && previous.rangeId === rangeId && previous.endIndex === at(start) - 1
-        && prior.url === properties.url && prior.tooltip === properties.tooltip) previous.endIndex = at(offset - 1)
-      else links.push({ ...cloneModel(saved), startIndex: at(start), endIndex: at(offset - 1), rangeId, rangeType: 0, properties })
+      let first = start
+      for (let end = start + 1; end <= offset; end++) {
+        if (end < offset && at(end) === at(end - 1) + 1) continue
+        links.push({ ...cloneModel(saved), startIndex: at(first), endIndex: at(end - 1), rangeId, rangeType: 0, properties })
+        first = end
+      }
     }
   }
   body.textRuns = textRuns
   const otherRanges = (Array.isArray(body.customRanges) ? body.customRanges : []).filter(raw => object(raw).rangeType !== 0)
-  if (links.length || otherRanges.length) body.customRanges = [...otherRanges, ...links]
+  for (const [index, range] of sheetBodyPictureLinks(body)) links.push({ ...range, startIndex: index, endIndex: index })
+  const joined: Record<string, unknown>[] = []
+  for (const link of links.sort((left, right) => Number(left.startIndex) - Number(right.startIndex))) {
+    const previous = joined.at(-1), prior = object(previous?.properties), properties = object(link.properties)
+    if (previous && link.rangeId && previous.rangeId === link.rangeId && previous.endIndex === Number(link.startIndex) - 1
+      && prior.url === properties.url && prior.tooltip === properties.tooltip) previous.endIndex = link.endIndex
+    else joined.push(link)
+  }
+  if (joined.length || otherRanges.length) body.customRanges = [...otherRanges, ...joined]
   else delete body.customRanges
   value.body = body
 }

@@ -1,10 +1,11 @@
+import { sheetBodyPictureLinks } from './sheet-cell-body-style.ts'
 import type { SheetCellImage } from '../../domain/sheet-images.ts'
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { sheetCellImageToPublicBody, sheetCellImagesFromPublicBody } from './sheet-image-public.ts'
 
 export type SheetCellBodyAtom =
   | { kind: 'text'; text: string; start: number; end: number; textOffset: number }
-  | { kind: 'image'; image: SheetCellImage; start: number; end: number; textOffset: number; width: number; height: number }
+  | { kind: 'image'; image: SheetCellImage; link?: { hyperlink: string; hyperlinkId?: string; hyperlinkTooltip?: string }; start: number; end: number; textOffset: number; width: number; height: number }
 export interface SheetCellBodyContent { stream: string; text: string; atoms: SheetCellBodyAtom[]; images: SheetCellImage[] }
 type CellBodySource = Pick<ExcelCellView, 'image' | 'metadata'> & { formula?: string | null }
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -35,6 +36,7 @@ export function sheetCellBodyContent(cell: CellBodySource | undefined): SheetCel
   // Legacy public snapshots can omit customBlocks. Project all unbound image slots in drawing order.
   const bound = new Set(blocks.values())
   for (const image of images) if (!bound.has(image.id)) { blocks.set(stream.length, image.id); stream += '\u0008' }
+  const pictureLinks = sheetBodyPictureLinks(inner)
   const atoms: SheetCellBodyAtom[] = []
   let start = 0
   const appendText = (end: number) => {
@@ -49,7 +51,11 @@ export function sheetCellBodyContent(cell: CellBodySource | undefined): SheetCel
     if (image) {
       const drawing = record(drawings[image.id]), transform = record(drawing.transform), size = record(record(drawing.docTransform).size)
       const extent = (value: unknown, fallback: number) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100_000 ? value : fallback
-      atoms.push({ kind: 'image', image, start: index, end: index + 1, textOffset,
+      const range = pictureLinks.get(index), properties = record(range?.properties)
+      const link = typeof properties.url === 'string' ? { hyperlink: properties.url,
+        ...(typeof range?.rangeId === 'string' ? { hyperlinkId: range.rangeId } : {}),
+        ...(typeof properties.tooltip === 'string' ? { hyperlinkTooltip: properties.tooltip } : {}) } : undefined
+      atoms.push({ kind: 'image', image, ...(link ? { link } : {}), start: index, end: index + 1, textOffset,
         width: extent(transform.width ?? size.width, image.resource.width), height: extent(transform.height ?? size.height, image.resource.height) })
     }
     start = index + 1

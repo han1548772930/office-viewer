@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { AutoComplete, Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
+import { patchPdfCellStyle } from '../../features/pdf/pdf-table-formatting.ts'
 import { MAX_PDF_TABLE_CELLS, PDF_TABLE_THEMES, normalizePdfTableTheme, pdfStructuredRgb,
   type PdfBlockAlignment, type PdfTableCellStyle, type PdfTableContent, type PdfTextFill } from '../../features/pdf/pdf-structured-content.ts'
 import { updatePdfRecord } from '../../features/pdf/pdf-structured-records.ts'
@@ -133,7 +134,7 @@ function setStyle(style: PdfTableCellStyle | undefined): void {
   if (!props.editable || props.composing) return
   emit('update', { ...props.body, cells: updatePdfRecord(props.body.cells, selected.value.id, cell => ({ ...cell, style })) })
 }
-function updateStyle(change: Partial<PdfTableCellStyle>): void { setStyle({ ...selected.value.style, ...change }) }
+function updateStyle(change: Partial<PdfTableCellStyle>): void { setStyle(patchPdfCellStyle(selected.value.style, change)) }
 
 function clearTextStyle(): void {
   const { fontFamily: _family, fontSize: _size, bold: _bold, italic: _italic,
@@ -300,6 +301,8 @@ function setBorder(change: { color?: string; width?: number }): void {
           <FormItem label="填充">
             <ColorPicker :value="colorHex(cellFill)" value-format="hex" disabled-alpha allow-clear size="small" aria-label="单元格填充"
               @update:value="value => updateStyle({ fill: colorValue(value) })" @clear="updateStyle({ fill: undefined })" />
+            <Checkbox :checked="selected.style?.noFill === true" :disabled="composing || !editable" aria-label="单元格无填充"
+              @update:checked="value => updateStyle({ noFill: value || undefined })">无填充</Checkbox>
           </FormItem>
           <FormItem label="文字颜色">
             <ColorPicker :value="colorHex(selected.style?.fontColor)" value-format="hex" disabled-alpha allow-clear size="small" aria-label="单元格文字颜色"

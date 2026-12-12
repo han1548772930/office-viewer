@@ -337,6 +337,33 @@ mod tests {
     }
 
     #[test]
+    fn unbound_tc_authors_do_not_consume_notes_or_suppress_unrelated_threads() {
+        use super::{CellNote, CellThread, ThreadBudget, reconcile_legacy};
+        use std::collections::BTreeMap;
+        let root = "{10000000-0000-4000-8000-000000000002}";
+        let thread: CellThread = serde_json::from_value(json!({"row":1,"col":1,"root":{
+            "id":root,"text":"discussion","author":{"id":"{10000000-0000-4000-8000-000000000001}","displayName":"Li"}
+        },"replies":[],"resolved":false})).unwrap();
+        let orphan = CellNote { row: 2, col: 3, author: "tc={20000000-0000-4000-8000-000000000009}".into(),
+            text: "preserved".into(), visible: true, ..Default::default() };
+        let mut notes = BTreeMap::from([((2, 3), orphan.clone())]);
+        let mut budget = ThreadBudget::default();
+        let discussions = reconcile_legacy(BTreeMap::from([((1, 1), thread.clone())]), &mut notes, "sheet1", &mut budget).unwrap();
+        assert_eq!(discussions.len(), 1);
+        assert_eq!(discussions[0].root.id, root);
+        assert_eq!(notes[&(2, 3)], orphan);
+        for row in [4, 5] {
+            notes.insert((row, 0), CellNote { row, col: 0, author: format!("tc={root}"), ..Default::default() });
+        }
+        let moved = reconcile_legacy(BTreeMap::from([((1, 1), thread)]), &mut notes, "sheet1", &mut budget).unwrap();
+        assert_eq!(moved.len(), 2);
+        assert_eq!((moved[0].row, moved[1].row), (4, 5));
+        assert_eq!(moved[0].root.id, root);
+        assert_ne!(moved[1].root.id, root);
+        assert_eq!(notes, BTreeMap::from([((2, 3), orphan)]));
+    }
+
+    #[test]
     fn spreadsheetml_note_and_modern_thread_reopen_together_through_xlsx() {
         let source = r#"<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Data"><Table><Row><Cell><Data ss:Type="String">unchanged</Data><Comment ss:Author="Legacy"><Data>Legacy text</Data></Comment></Cell></Row></Table></Worksheet></Workbook>"#;
         let old = serde_json::to_value(
@@ -414,6 +441,15 @@ pub(crate) fn restore<R: Read + Seek>(
     if path.is_none() {
         return Ok(Vec::new());
     }
+    reconcile_legacy(threads, legacy, owner, budget)
+}
+
+fn reconcile_legacy(
+    threads: BTreeMap<Position, CellThread>,
+    legacy: &mut BTreeMap<Position, CellNote>,
+    owner: &str,
+    budget: &mut ThreadBudget,
+) -> Result<Vec<CellThread>, String> {
     let by_id: BTreeMap<_, _> = threads
         .values()
         .map(|thread| (thread.root.id.as_str(), (thread.row, thread.col)))
@@ -428,14 +464,15 @@ pub(crate) fn restore<R: Read + Seek>(
         else {
             return true;
         };
-        has_compatibility_anchors = true;
         let source = by_id
             .get(id.as_str())
             .copied()
             .or_else(|| threads.contains_key(&cell).then_some(cell));
-        if let Some(source) = source {
-            anchors.entry(source).or_default().push(cell);
-        }
+        // An unrelated author (or an orphaned legacy copy from another sheet)
+        // is not proof that this client synchronized a set of placeholders.
+        let Some(source) = source else { return true };
+        has_compatibility_anchors = true;
+        anchors.entry(source).or_default().push(cell);
         false
     });
     drop(by_id);

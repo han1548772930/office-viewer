@@ -70,3 +70,21 @@ export function pdfThumbnailWindow(count: number, scrollTop: number, height: num
   const visibleEnd = Math.min(count, Math.ceil((offset + viewport) / row))
   return { visibleStart, visibleEnd, start: Math.max(0, visibleStart - 3), end: Math.min(count, visibleEnd + 3) }
 }
+
+/** Resolve against physical page order once. Native sourceIndex can be null or
+ * refer to a different position after insert, rotate, duplicate or reorder. */
+export function pdfSelectedPageIndices(pages: readonly PdfPage[], ids: readonly string[]): number[] {
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > pages.length) throw new TypeError('Invalid PDF page selection.')
+  const positions = new Map(pages.map((page, index) => [page.id, index]))
+  const selected: number[] = [], used = new Set<number>()
+  const count = ids.length
+  for (let i = 0; i < count; i++) {
+    if (!Object.hasOwn(ids, i)) throw new TypeError('Invalid PDF page selection.')
+    const index = positions.get(ids[i]!)
+    if (index === undefined) throw new RangeError('PDF page not found.')
+    if (used.has(index)) throw new TypeError('Duplicate PDF page selection.')
+    used.add(index)
+    selected.push(index)
+  }
+  return selected
+}

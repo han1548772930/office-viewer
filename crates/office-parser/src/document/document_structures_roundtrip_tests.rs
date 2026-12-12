@@ -358,3 +358,16 @@ fn externally_edited_table_row_content_is_read_from_current_native_xml_before_re
     assert_eq!(part(&bytes,"word/document.xml").matches("<w:tr>").count(),10);
     assert_eq!(data["sectionLayout"][0]["geometry"]["columnCount"],2);assert_eq!(data["sectionLayout"][1]["geometry"]["columnCount"],1);
 }
+
+#[test]
+fn document_tab_settings_survive_column_group_export_with_native_precedence() {
+    let mut source = model();
+    source["metadata"] = json!({"documentStyle": {"defaultTabStop": 24.5}});
+    assert_eq!(reopen(&export(&source))["defaultTabStopTwips"], 368);
+    source["metadata"]["source"] = json!({"metadata": {"defaultTabStopTwips": 451}});
+    assert_eq!(reopen(&export(&source))["defaultTabStopTwips"], 451);
+    source["metadata"]["source"]["defaultTabStopTwips"] = json!(721);
+    assert_eq!(reopen(&export(&source))["defaultTabStopTwips"], 721);
+    source["metadata"]["source"]["defaultTabStopTwips"] = json!(0);
+    assert!(office_writer::export_docx_bytes(&source.to_string()).is_err());
+}

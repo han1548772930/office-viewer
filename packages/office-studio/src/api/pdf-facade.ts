@@ -1,3 +1,4 @@
+import { PDF_SEQUENCE_COMMANDS, pdfSequenceSnapshot, type PdfExtensionCapabilities, type PdfSequenceCommand, type PdfSequenceRequest, type PdfSequenceResult, type PdfSequenceStep } from '../features/pdf/pdf-command-sequence.ts'
 import { retainPdfMentions } from '../features/pdf/pdf-annotation-mentions.ts'
 import { pdfElementSlots, pdfElementStack, projectPdfElementStack, pdfStackProjectionOwner, validPdfElementStack, type PdfElementLayer, type PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
 export type { PdfElementLayer, PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
@@ -36,6 +37,7 @@ import type { NativePdfFormDesign, NativePdfFormField, PdfFormDesignChange, PdfF
 import { nativePdfOutlineEdits } from '../features/pdf/pdf-outline-model.ts'
 import { normalizePdfDestination } from '../features/pdf/pdf-destination.ts'
 import type { NativePdfOutlineEdit, PdfOutlineChange } from '../features/pdf/pdf-outline-model.ts'
+import { pdfSelectedPageIndices } from '../features/pdf/pdf-page-selection.ts'
 import { nativePdfDownload, pdfDownloadFileType, pdfDownloadRequiresCopy } from '../features/pdf/pdf-download-model.ts'
 import type { PdfDownloadFormat, PdfDownloadSettings } from '../features/pdf/pdf-download-model.ts'
 import { pdfDocxDocument } from '../features/pdf/pdf-docx-model.ts'
@@ -79,6 +81,8 @@ export interface PdfSubmitFormOptions extends NativePdfTaskOptions {
 }
 
 export const PDF_COMMANDS = Object.freeze({
+  runSequence: 'pdf.command.run-sequence',
+  extensionCapabilities: 'pdf.operation.extension-capabilities',
   changePages: 'pdf.command.change-pages',
   pageNumbers: 'pdf.command.page-numbers',
   changePageFrame: 'pdf.command.change-page-frame',
@@ -812,6 +816,21 @@ export class FPdf {
     catch { return false }
   }
 
+  /** Execute synchronous editing steps with their own history entries. A failed step stops the sequence. */
+  runSequence(steps: readonly PdfSequenceStep[]): PdfSequenceResult {
+    this.owner.assert(this.unit, 'view')
+    const request = pdfSequenceSnapshot({ unitId: this.unit.id, steps })
+    return this.owner.commands.executeCommandSync<PdfSequenceRequest, PdfSequenceResult | false>(PDF_COMMANDS.runSequence, request)
+      || { result: false, index: -1 }
+  }
+  getExtensionCapabilities(): PdfExtensionCapabilities {
+    this.owner.assert(this.unit, 'view')
+    const result = this.owner.commands.executeCommandSync<{ unitId: string }, PdfExtensionCapabilities | false>(
+      PDF_COMMANDS.extensionCapabilities, { unitId: this.unit.id })
+    if (!result) throw cancelPdfTask()
+    return result
+  }
+
   changePages(change: PdfPageChange): boolean {
     this.owner.assert(this.unit, 'assemble')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.changePages, { unitId: this.unit.id, change })
@@ -865,6 +884,7 @@ export class PdfUnits {
   private readonly visibleObjects = new WeakMap<PdfPage, { source: readonly NativePdfContentObject[]; objects: readonly PdfContentObject[] }>()
   private readonly sourceObjectsAfterTextEdits = new WeakMap<readonly PdfTextEdit[], readonly NativePdfContentObject[]>()
   private readonly asyncTargets = new WeakMap<object, { unit: PdfUnit; revision: number; userId: string; assertCurrent?: () => void }>()
+  private readonly sequences = new WeakSet<PdfUnit>()
   private readonly formSubmissions = new WeakMap<PdfUnit, Set<string>>()
   private readonly credentials = new WeakMap<PdfUnit, Uint8Array<ArrayBuffer>>()
   private readonly newCredentials = new WeakMap<object, { opening: Uint8Array<ArrayBuffer>; owner: Uint8Array<ArrayBuffer> }>()
@@ -905,6 +925,8 @@ export class PdfUnits {
     this.subscriptions = [
       ...Object.values(PDF_WORKBENCH_ACTIONS).map(action =>
         commands.registerCommand(action, (input: unknown) => this.workbench.run(action, input))),
+      commands.registerCommand(PDF_COMMANDS.runSequence, (request: PdfSequenceRequest) => this.runSequence(pdfSequenceSnapshot(request))),
+      commands.registerCommand(PDF_COMMANDS.extensionCapabilities, ({ unitId }: { unitId: string }) => this.extensionCapabilities(this.requireUnit(unitId))),
       commands.registerCommand(PDF_COMMANDS.changePages, ({ unitId, change }: { unitId: string; change: PdfPageChange }) => this.change(unitId, change)),
       commands.registerCommand(PDF_COMMANDS.pageNumbers, ({ unitId, change }: { unitId: string; change: PdfPageNumberChange }) =>
         this.changePageNumbers(this.requireUnit(unitId), change)),
@@ -2029,7 +2051,9 @@ export class PdfUnits {
       throw cancelPdfTask()
     }
     const unit = this.requireUnit(unitId), revision = unit.revision
-    const elementParams = commandId === PDF_COMMANDS.updateLink || commandId === PDF_COMMANDS.addLink || commandId === PDF_COMMANDS.removeLink
+    const sequenceKey = commandId === PDF_COMMANDS.runSequence ? JSON.stringify(pdfSequenceSnapshot(params)) : undefined
+    const elementParams = commandId === PDF_COMMANDS.changePages || commandId === PDF_COMMANDS.pageNumbers || commandId === PDF_COMMANDS.setFormFieldValue
+      || commandId === PDF_COMMANDS.updateLink || commandId === PDF_COMMANDS.addLink || commandId === PDF_COMMANDS.removeLink
       || commandId === PDF_COMMANDS.resetFormFields || commandId === PDF_COMMANDS.clearFormFields
       || commandId === PDF_COMMANDS.addAnnotation || commandId === PDF_COMMANDS.updateAnnotation
       || commandId === PDF_COMMANDS.moveElement || commandId === PDF_COMMANDS.moveAnnotation || commandId === PDF_COMMANDS.removeAnnotation || commandId === PDF_COMMANDS.addContentObject
@@ -2051,6 +2075,7 @@ export class PdfUnits {
       target?.assertCurrent?.()
       if (copying) { this.assert(unit, 'copy'); copying.assertCurrent() }
       if (params.unitId !== unitId || this.commands.currentUserId !== userId || unit.revision !== revision) throw cancelPdfTask()
+      if (sequenceKey !== undefined && JSON.stringify(pdfSequenceSnapshot(params)) !== sequenceKey) throw cancelPdfTask()
       if (elementParams && JSON.stringify(elementParams) !== elementKey) throw cancelPdfTask()
       if (crop && cropTarget && (crop.objectId !== cropTarget.objectId || crop.pageId !== cropTarget.pageId
         || crop.assetId !== cropTarget.assetId || crop.revision !== cropTarget.revision || crop.crop !== cropTarget.crop
@@ -2071,6 +2096,49 @@ export class PdfUnits {
     return { unitId, assertCurrent }
   }
 
+  private extensionCapabilities(unit: PdfUnit): PdfExtensionCapabilities {
+    const view = this.captureView(unit.id)
+    const permissions = {} as Record<PdfCapability, boolean>
+    for (const capability of ['view', 'edit', 'assemble', 'annotate', 'fill', 'export', 'save', 'copy', 'print'] as const) {
+      try { this.assert(unit, capability); permissions[capability] = true }
+      catch { permissions[capability] = false }
+    }
+    const enabled = (id: string) => !this.commands.getCommandDisabledReasons(id, unit.id).length
+    const commands = {} as Record<PdfSequenceCommand, boolean>
+    for (const id of PDF_SEQUENCE_COMMANDS) commands[id] = permissions[this.commandCapability(unit, id, undefined)] && enabled(id)
+    const registry = officePluginsFor(this.commands)
+    const host = registry.findService(OFFICE_PLATFORM_SERVICES.pdfFormSubmission)
+    const transport = host ?? defaultFormSubmission
+    const result: PdfExtensionCapabilities = Object.freeze({ permissions: Object.freeze(permissions), commands: Object.freeze(commands),
+      sequenceEnabled: enabled(PDF_COMMANDS.runSequence) && !this.sequences.has(unit) && Object.values(commands).some(Boolean),
+      plugins: Object.freeze(registry.installed()), services: Object.freeze({
+        uuidImageResolver: !!registry.findService(OFFICE_PLATFORM_SERVICES.pdfImageResolver),
+        ocr: !!registry.findService(OFFICE_PLATFORM_SERVICES.pdfOcr), formSubmission: host ? 'host' as const : 'browser' as const,
+        formats: Object.freeze([...transport.formats]), supportsPdfGetBody: transport.supportsPdfGetBody === true,
+      }) })
+    view.assertCurrent()
+    return result
+  }
+
+  private runSequence({ unitId, steps }: PdfSequenceRequest): PdfSequenceResult {
+    const unit = this.requireUnit(unitId), user = this.commands.currentUserId
+    if (this.sequences.has(unit)) throw new Error('PDF sequence already running.')
+    this.sequences.add(unit)
+    try {
+      for (const [index, step] of steps.entries()) {
+        try {
+          this.assert(unit, 'view')
+          if (user !== this.commands.currentUserId || this.commands.getCommandDisabledReasons(PDF_COMMANDS.runSequence, unitId).length) throw cancelPdfTask()
+          const revision = unit.revision
+          const result = this.commands.executeCommandSync<unknown, unknown>(step.id, { ...step.params, unitId })
+          if (!result) return { result: false, index }
+          if (this.units.get(unitId) !== unit || this.commands.currentUserId !== user || unit.revision !== revision + 1) throw cancelPdfTask()
+        } catch (error) { return { result: false, index, error } }
+      }
+      return { result: true, index: -1 }
+    } finally { this.sequences.delete(unit) }
+  }
+
   private commandCapability(unit: PdfUnit, commandId: string, options: unknown): PdfCapability {
     switch (commandId) {
       case PDF_COMMANDS.export:
@@ -2084,6 +2152,8 @@ export class PdfUnits {
       case PDF_COMMANDS.print: return 'print'
       case PDF_COMMANDS.readText:
       case PDF_COMMANDS.copyContentObject: return 'copy'
+      case PDF_COMMANDS.runSequence:
+      case PDF_COMMANDS.extensionCapabilities:
       case PDF_COMMANDS.search:
       case PDF_COMMANDS.layoutContent:
       case PDF_COMMANDS.layoutContentAutoFit:
@@ -3238,17 +3308,8 @@ export class PdfUnits {
     const action = pdfOutputCapability(options)
     this.assert(unit, action)
     const revision = unit.revision, userId = this.commands.currentUserId
-    let pages = unit.pages
-    if (options.pageIds !== undefined) {
-      if (!Array.isArray(options.pageIds) || !options.pageIds.length || options.pageIds.length > unit.pages.length
-        || new Set(options.pageIds).size !== options.pageIds.length) throw new TypeError('Invalid PDF export page selection.')
-      const byId = new Map(unit.pages.map(page => [page.id, page]))
-      pages = options.pageIds.map(id => {
-        const page = byId.get(id)
-        if (!page) throw new RangeError('PDF export page not found.')
-        return page
-      })
-    }
+    const base = unit.pages, ids = options.pageIds
+    const pages = ids === undefined ? base : pdfSelectedPageIndices(base, ids).map(index => base[index]!)
     const requestedName = nameValue(options.fileName ?? unit.name).replace(/[\\/:*?"<>|]/g, '_')
     const fileName = /\.pdf$/i.test(requestedName) ? requestedName : `${requestedName}.pdf`
     const controller = new AbortController()
@@ -3256,7 +3317,7 @@ export class PdfUnits {
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
       const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
-        { type: 'write', source: unit.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(pages, unit.links, unit.annotations), extraction: options.pageIds !== undefined,
+        { type: 'write', source: unit.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(pages, unit.links, unit.annotations), extraction: ids !== undefined,
           images: contentImageAssets(pages, unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, action)
@@ -3772,14 +3833,10 @@ export class PdfUnits {
       wholeWord: options.wholeWord ?? false, occurrence: options.occurrence,
       ...(options.occurrence === undefined ? { unmanagedSourceOnly: true } : {}) })
     const base = unit.pages, revision = unit.revision, userId = this.commands.currentUserId
-    if (options.pageIds !== undefined && (!Array.isArray(options.pageIds) || !options.pageIds.length
-      || options.pageIds.length > base.length || new Set(options.pageIds).size !== options.pageIds.length)) {
-      throw new TypeError('Invalid PDF replacement page selection.')
-    }
-    const selected = new Set(options.pageIds ?? base.map(page => page.id))
-    if (Array.from(selected).some(id => !base.some(page => page.id === id))
-      || edit.occurrence !== undefined && selected.size !== 1) throw new RangeError('Invalid PDF replacement page.')
-    const candidates = base.filter(page => selected.has(page.id)).map(page => {
+    const ids = options.pageIds
+    const selected = ids === undefined ? undefined : new Set(pdfSelectedPageIndices(base, ids))
+    if (edit.occurrence !== undefined && (selected?.size ?? base.length) !== 1) throw new RangeError('Invalid PDF replacement page.')
+    const candidates = base.filter((_, index) => !selected || selected.has(index)).map(page => {
       const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
       const before = pdfTextEditsBeforeObjects(page)
       const protectedSourceIds = edit.occurrence === undefined ? [] : objects.filter(object => object.kind === 'text'
@@ -4007,6 +4064,9 @@ export class FPdfPage {
   insertParagraph(options: PdfParagraphInsertOptions): FPdfParagraph { return insertPdfParagraph(this, options) }
   getLists(): readonly FPdfList[] { return getPdfLists(this) }
   insertList(options: PdfListInsertOptions): FPdfList { return insertPdfList(this, options) }
+  getContentLayout(objectId: string, options: PdfContentLayoutOptions = {}): Promise<readonly PdfContentRecordLayout[]> {
+    return this.pdf.getContentLayout(this.id, objectId, options)
+  }
   getTables(): readonly FPdfTable[] { return getPdfTables(this) }
   insertTable(options: PdfTableInsertOptions): FPdfTable { return insertPdfTable(this, options) }
   getWordArts(): readonly FPdfWordArt[] { return getPdfWordArts(this) }

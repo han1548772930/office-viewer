@@ -1,3 +1,7 @@
+import { documentImageInstanceKey } from '../src/features/document/layout/document-image-layout.ts'
+import { documentDrawingCanvasObjects } from '../src/features/document/controllers/document-drawing-canvas.ts'
+import { documentPrintSelectionPlan, projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
+import { snapshotDocumentPrintInstances } from '../src/features/document/printing/document-print-drawings.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
@@ -367,4 +371,42 @@ test('batch transforms retain reflected shear in preview geometry and the commit
     near(a.x,b.x);near(a.y,b.y)
   }
   assert.deepEqual(datum(model,'b').crop,data.crop);assert.equal(datum(model,'b').resourceId,data.resourceId)
+})
+
+
+test('selected images keep distinct column and page identities across canvas snapshots and print projection', () => {
+  const model = document(), layout = controlledLayout(model)
+  const [a, b] = layout.images
+  const left = { ...a, column: 0, repeatedHeader: true }, right = { ...left, column: 1, x: left.x + 300 }
+  const next = { ...right, page: 1 }, second = { ...b, page: 1 }
+  layout.pages.push({ ...layout.pages[0], index: 1, pageNumber: 2 })
+  layout.images = [left, right, next, b, second]
+  layout.pageContent = [[left, right, b], [next, second]].map(images => ({ images, lines: [], cells: [] }))
+  const refs = ['a', 'b'].map(id => ({ kind: 'image', id }))
+  const instances = new Map([right, second].map(image => ['image:' + image.blockId, { page: image.page, key: documentImageInstanceKey(image) }]))
+  assert.equal(documentImageInstanceKey({ ...right, x: 1, y: 2 }), instances.get('image:a').key)
+  assert.equal(documentDrawingCanvasObjects(model, layout).find(item => item.ref.id === 'a' && item.x === right.x && !item.page).key, instances.get('image:a').key)
+  const selected = documentImageBatchMembers(model, layout, ['a', 'b'], 0, instances)
+  assert.deepEqual(selected.map(item => item.rectangle), [right, second])
+  const plan = documentPrintSelectionPlan(model, undefined, undefined, 1, refs, undefined, instances)
+  instances.get('image:a').page = 1
+  instances.clear()
+  assert.deepEqual(projectDocumentPrintSelection(layout, plan).images, [right, second])
+  layout.pageContent[0].images.push({ ...right })
+  assert.throws(() => projectDocumentPrintSelection(layout, plan), error => error.code === 'DOC_PRINT_INVALID_SELECTION')
+  layout.pageContent[0].images = [left]
+  assert.throws(() => projectDocumentPrintSelection(layout, plan), error => error.code === 'DOC_PRINT_EMPTY_SELECTION')
+})
+
+test('print occurrence validation rejects unrelated, conflicting, duplicate and orphan addresses', () => {
+  const roots = new Set(['image:a', 'image:b']), key = documentImageInstanceKey({ page: 2, blockId: 'a' })
+  const entry = ['image:a', { page: 2, key }]
+  for (const map of [new Map([['image:c', { page: 2 }]]), new Map([['image:b', entry[1]]]),
+    new Map([['image:a', { page: 0, key }]]), new Map([['image:a', { page: NaN }]]),
+    new Map([['image:a', { page: 2, key: 'image:a:bad' }]]), { size: 2, *[Symbol.iterator]() { yield entry; yield entry } }]) {
+    assert.throws(() => snapshotDocumentPrintInstances(roots, map), error => error.code === 'DOC_PRINT_INVALID_SELECTION')
+  }
+  assert.throws(() => snapshotDocumentPrintInstances(roots, new Map([entry]), 2))
+  assert.deepEqual(snapshotDocumentPrintInstances(roots, new Map([entry]), 3), new Map([entry]))
+  assert.throws(() => documentPrintSelectionPlan(document(), selection, undefined, 1, undefined, undefined, new Map([entry])))
 })

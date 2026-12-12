@@ -320,3 +320,41 @@ test('a revision with a lost sheet binding only reveals cached values, including
   assert.deepEqual(row.rowColumn.removedCells[0].cell, { value: 2, dataType: 'number' })
   assert.equal(cell.formula, '=A1')
 })
+
+test('same-sheet revision return moves a complete array out of the overlap but cannot split one or overwrite sparse output', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  const range = (startCol, endCol) => ({ startCol, endCol, startRow: 0, endRow: 0 })
+  const cellMove = { locationsCurrent: true, sourceNativeSheetId: 1, sourceAddress: 'B1:D1', source: range(1, 3), destination: range(2, 4) }
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
+    { logId: 'm', revisionId: 1, kind: 'rm', nativeSheetId: 1, canReject: true, cellMove },
+  ] } }
+  const read = () => workbookReviewRows(workbook, { canView: () => true, canEdit: () => true })[0]
+  const anchor = (column, columns) => ({ ...createCell(0, column, 1), formula: `=SEQUENCE(1,${columns})`,
+    metadata: { formulaSpill: { version: 1, rows: 1, columns } } })
+  sheet.cells['0:2'] = anchor(2, 2)
+  assert.equal(read().canReject, true)
+  const candidate = cloneModel(workbook)
+  applyWorkbookRevision(candidate, workbook, read(), 'reject', 'Reviewer', 'zh-CN')
+  assert.equal(candidate.sheets[0].cells['0:1'].formula, '=SEQUENCE(1,2)')
+  sheet.cells['0:2'] = anchor(2, 4)
+  assert.equal(read().canReject, false)
+  sheet.cells['0:2'] = anchor(2, 2)
+  sheet.cells['0:0'] = anchor(0, 2)
+  assert.equal(read().canReject, false)
+})
+
+test('lost and shifted axis intervals never restore deleted cells at their former coordinates', () => {
+  const book = createBlankWorkbook(), sheet = book.sheets[0]
+  const rowColumn = { action: 'deleteRow', start: 3, end: 4, currentInterval: null }
+  book.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
+    { logId: 'a', revisionId: 2, kind: 'rrc', nativeSheetId: 1, canReject: true, rowColumn },
+  ] } }
+  const read = () => workbookReviewRows(book, { canView: () => true, canEdit: () => true })[0]
+  assert.equal(read().canLocate, false)
+  assert.equal(read().canReject, false)
+  rowColumn.currentInterval = { start: 6, end: 6 }
+  assert.equal(read().liveRange.startRow, 6)
+  assert.equal(read().canReject, false)
+  rowColumn.currentInterval = { start: 3, end: 3 }
+  assert.equal(read().canReject, true)
+})

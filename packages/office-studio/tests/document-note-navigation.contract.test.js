@@ -43,3 +43,22 @@ for (const kind of ['footnote', 'endnote']) test(`${kind} navigation retains nat
   assert.equal(adjacentDocumentNote(model, kind, 'next', { selection: at(1) }, memory), undefined)
   assert.equal(adjacentDocumentNote(model, kind, 'next', { selection: at(0) }, memory), '9')
 })
+
+test('returning to body resets both note origins before switching note kind', () => {
+  const model = createBlankDocument(), paragraph = model.blocks[0], template = paragraph.runs[0]
+  model.id = 'note-origin'
+  const marker = (kind, id) => ({ ...template, text: '', id: `ref-${id}`, metadata: { noteReference: { kind, noteId: id } } })
+  paragraph.runs = [{ ...template, text: 'A' }, marker('footnote', 'a'), { ...template, id: 'b1', text: 'B' },
+    marker('endnote', 'end'), { ...template, id: 'c1', text: 'C' }, marker('footnote', 'b')]
+  const note = id => ({ id, text: id, referenceRunId: `ref-${id}` })
+  model.footnotes = { a: note('a'), b: note('b') }; model.endnotes = { end: note('end') }
+  const memory = new DocumentNoteNavigationMemory(), point = { blockId: paragraph.id, offset: 0 }
+  const selection = { anchor: point, focus: point }
+  const visit = (noteKind, noteId) => ({ selection, host: { kind: 'note', noteKind, noteId } })
+  const end = visit('endnote', 'end')
+  memory.observe(model, visit('footnote', 'a')); memory.observe(model, end)
+  assert.equal(adjacentDocumentNote(model, 'footnote', 'next', end, memory), 'b')
+  memory.observe(model, { selection }); memory.observe(model, end)
+  assert.equal(adjacentDocumentNote(model, 'footnote', 'next', end, memory), 'a')
+  assert.equal(memory.get(model).footnote, undefined)
+})

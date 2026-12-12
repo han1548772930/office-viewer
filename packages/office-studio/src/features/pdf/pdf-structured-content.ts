@@ -106,6 +106,8 @@ export interface PdfTableCellStroke { readonly color: PdfTextFill; readonly widt
 /** Local cell typography. Text color stays in PdfTableCellStyle.fontColor. */
 export type PdfTableCellTextStyle = Omit<PdfBlockTextStyle, 'fill'>
 export interface PdfTableCellStyle extends PdfTableCellTextStyle {
+  /** Suppress palette and inherited cell backgrounds. Omit to inherit. */
+  readonly noFill?: boolean
   readonly fill?: PdfTextFill | { readonly color: PdfTextFill }
   readonly fontColor?: PdfTextFill
   readonly horizontalAlignment?: PdfBlockAlignment
@@ -260,7 +262,10 @@ function normalizeBlock(block: PdfParagraphBlock, ids: Set<string>): PdfParagrap
     ...(block.textRuns === undefined ? {} : { textRuns: normalizePdfTextRuns(block.text, block.textRuns) }) })
 }
 
-function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
+export function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
+  if (style.noFill !== undefined && typeof style.noFill !== 'boolean' || style.noFill && style.fill !== undefined) {
+    throw new TypeError('Invalid PDF cell background.')
+  }
   const { fill, fontColor, horizontalAlignment, verticalAlign, padding, borders,
     fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor } = style
   // Share bounds and boolean validation with paragraph/list typography; cell fill is a background.
@@ -276,7 +281,7 @@ function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
     if (!number(edge.width, 0, 72)) throw new TypeError('Invalid PDF table cell border width.')
     edges[side] = Object.freeze({ color: pdfStructuredRgb(edge.color), width: edge.width })
   }
-  return Object.freeze({ ...textStyle, fill: background === undefined ? undefined : pdfStructuredRgb(background),
+  return Object.freeze({ ...textStyle, ...(style.noFill && { noFill: true }), fill: background === undefined ? undefined : pdfStructuredRgb(background),
     fontColor: fontColor === undefined ? undefined : pdfStructuredRgb(fontColor), horizontalAlignment, verticalAlign,
     padding: padding && Object.freeze({ ...padding }), borders: borders && Object.freeze(edges) })
 }

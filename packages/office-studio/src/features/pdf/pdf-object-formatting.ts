@@ -47,10 +47,14 @@ export function pdfObjectFormatting(object: PdfContentObject, selection: PdfObje
     const range = pdfTableRangeAtCell(body, { row: Math.floor(index / body.columnCount), column: index % body.columnCount })
     const cell = body.cells[range.top * body.columnCount + range.left]!
     const layout = selection.tableLayout?.find(record => record.id === cell.id)
-    if (!layout?.fill || !layout.textColor) throw new RangeError('PDF table formatting requires current native cell colors.')
+    if (!layout?.textColor || !layout.fill && !layout.cellStyle?.noFill) throw new RangeError('PDF table formatting requires current native cell colors.')
+    if (layout.cellStyle) {
+      return { group, patch: {}, listStyle: cell.list ?? null, cellStyle: { ...layout.cellStyle,
+        fill: layout.fill ?? undefined, fontColor: layout.textColor } }
+    }
     const native = layout.textRuns?.[0]
     const local = { ...body.defaultCellStyle, ...cell.style }
-    return { group, patch: {}, listStyle: cell.list ?? null, cellStyle: { ...cell.style, fill: layout.fill, fontColor: layout.textColor,
+    return { group, patch: {}, listStyle: cell.list ?? null, cellStyle: { ...cell.style, fill: layout.fill ?? undefined, fontColor: layout.textColor,
       fontFamily: local.fontFamily ?? fontName, fontSize: local.fontSize ?? fontSize,
       horizontalScale: native?.horizontalScale ?? local.horizontalScale ?? horizontalScale,
       charSpacing: native?.charSpacing ?? local.charSpacing ?? charSpacing,

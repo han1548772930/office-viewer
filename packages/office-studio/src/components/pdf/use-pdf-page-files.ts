@@ -12,6 +12,7 @@ export type PdfPageFileMode = 'append' | 'extract' | 'split' | 'download'
 export interface PdfPageFileRequest {
   readonly mode: PdfPageFileMode
   readonly pages: readonly PdfPage[]
+  readonly pageIds?: readonly string[]
   readonly reference: string
   readonly placement?: PdfAppendPlacement
 }
@@ -91,7 +92,7 @@ export function usePdfPageFiles(options: {
     if (!request.value) restoreFocus?.()
   }
 
-  function open(mode: PdfPageFileMode, reference: string, placement?: PdfAppendPlacement): boolean {
+  function open(mode: PdfPageFileMode, reference: string, placement?: PdfAppendPlacement, pageIds?: readonly string[]): boolean {
     const context = capture()
     if (request.value || !permitted(context, mode) || context.revision !== context.pdf.getRevision()) return false
     const pages = context.pdf.getPages()
@@ -102,7 +103,7 @@ export function usePdfPageFiles(options: {
     warnings.value = []
     finished.value = false
     exportTotal.value = exported.value = appended.value = 0
-    request.value = { mode, pages, reference, placement }
+    request.value = { mode, pages, reference, placement, pageIds }
     return true
   }
 
@@ -149,7 +150,10 @@ export function usePdfPageFiles(options: {
     const context = owner, input = request.value
     if (!context || !input || input.mode !== 'extract' && input.mode !== 'split' || active || finished.value || readyFile.value || !current(context, input.mode)) return
     const mode = input.mode
-    if (!exportGroups && groups?.length) { exportGroups = groups; exportTotal.value = groups.length }
+    if (!exportGroups && groups?.length) {
+      exportGroups = Object.freeze(groups.map(group => Object.freeze([...group])))
+      exportTotal.value = groups.length
+    }
     const part = exportGroups?.[exported.value]
     if (!part) return
     const task = start()
@@ -173,6 +177,7 @@ export function usePdfPageFiles(options: {
     if (!context || !input || input.mode === 'append' || !file || !current(context, input.mode)) return
     try {
       officeConversionFor(context.studio).downloadFile(file, file.name, 'pdf')
+      if (owner !== context || readyFile.value !== file || !current(context, input.mode)) return
       readyFile.value = undefined
       exported.value++
       finished.value = exported.value === exportTotal.value
@@ -195,7 +200,7 @@ export function usePdfPageFiles(options: {
       }, signal, false)
       if (active !== task || !allowed()) return
       officeConversionFor(context.studio).downloadFile(file, file.name, pdfDownloadFileType(format, settings.pageIds.length).suffix)
-      close()
+      if (active === task && allowed()) close()
     } catch (reason) { failure(task, reason) }
     finally { settle(task) }
   }

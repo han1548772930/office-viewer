@@ -130,7 +130,7 @@ import {cloneModel} from '../../domain/serialization'
 import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCanvasControlAt, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, documentShapePointerGeometry,
   type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
 import { DocumentDrawingControlOwner, type DocumentDrawingControlTarget } from '../../features/document/controllers/document-drawing-controls'
-import { documentImageFrameGeometry } from '../../features/document/layout/document-image-layout'
+import { documentImageFrameGeometry, documentImageInstanceKey } from '../../features/document/layout/document-image-layout'
 import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
 import { DocumentTextPreparation, type DocumentPreparationProgress, type DocumentTextWorkerFactories } from '../../features/document/layout/document-text-preparation'
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
@@ -448,9 +448,10 @@ function rememberDrawingInstance(ref: DocumentDrawingRef, instance: DocumentDraw
 watch(() => [props.model.id, props.host] as const, ([id, host], [previousId, previousHost]) => {
   if (id !== previousId || !sameDocumentBlockHost(host, previousHost)) drawingAffinity.value = new Map()
 })
-watch(() => [props.selectedShapeId, props.selectedDrawingRefs] as const, ([shapeId, refs]) => {
+watch(() => [props.selectedShapeId, props.selectedDrawingRefs, props.selectedImageIds, props.selectedImageId] as const, ([shapeId, refs, imageIds, imageId]) => {
   const retained = new Set((refs ?? []).map(drawingRefKey))
   if (shapeId) retained.add('shape:' + shapeId)
+  for (const id of imageIds ?? (imageId ? [imageId] : [])) retained.add('image:' + id)
   drawingAffinity.value = new Map([...drawingAffinity.value].filter(([key]) => retained.has(key)))
 })
 const drawingObjects = computed(() => documentDrawingCanvasObjects(props.model, layout.value, props.host))
@@ -698,7 +699,7 @@ const selectedOleImage = computed(() => selectedImageIds.value.length === 1 && o
   .some(carrier => carrier.kind === 'document' && carrier.imageId === selectedImageIds.value[0]))
 const selectedImageMembers = computed(() => {
   if (!selectedImageIds.value.length) return []
-  try { return documentImageBatchMembers(editingModel.value, editingLayout.value, selectedImageIds.value, selectedImagePage.value) } catch { return [] }
+  try { return documentImageBatchMembers(editingModel.value, editingLayout.value, selectedImageIds.value, selectedImagePage.value, drawingAffinity.value) } catch { return [] }
 })
 const selectedImageRectangle = computed(() => selectedImageMembers.value.find(member => member.imageId === selectedImageIds.value.at(-1))?.rectangle)
 const selectedImageFrame = computed(() => selectedImageMembers.value.length > 1 ? documentImageBatchBounds(selectedImageMembers.value) : selectedImageRectangle.value)
@@ -850,7 +851,7 @@ function alignCanvasImages(align: DocumentImageAlign,ui?:DocumentDrawingUiTarget
   if (imageGeometryState.value.available && selectedImageIds.value.length > 1) imageCommand({ id: 'doc.command.align-images', members: selectedImageMembers.value, align })
 }
 function closeImageContext(target:DocumentDrawingUiTarget) { if(drawingUiCurrent(target))imageContextPoint.value=undefined }
-function selectCanvasImage(imageId: string, page: number, after?: (target: DocumentImageCanvasTarget) => void, ids: readonly string[] = [imageId], preserveSelection = false) {
+function selectCanvasImage(imageId: string, page: number, after?: (target: DocumentImageCanvasTarget) => void, ids: readonly string[] = [imageId], preserveSelection = false, occurrence?: DocumentDrawingAffinity & { id: string }) {
   const source = props.model, host = props.host && { ...props.host }, entry = documentImageEntries(editingModel.value).find(entry => entry.imageId === imageId)
   if (!entry || !ids.includes(imageId)) return
   const request = ++imageSelectionRequest
@@ -868,7 +869,8 @@ function selectCanvasImage(imageId: string, page: number, after?: (target: Docum
       || before && current?.modelRevision !== before.modelRevision || snapshot !== undefined && snapshot !== JSON.stringify(source)) return
     const target = imageTarget(imageId, ids)
     if (!target) return
-    selectedImagePage.value = page
+    if (occurrence && ids.includes(occurrence.id)) rememberDrawingInstance({ kind: 'image', id: occurrence.id }, occurrence, ids.length > 1)
+    selectedImagePage.value = drawingAffinity.value.get('image:' + imageId)?.page ?? page
     emit('image-selection', target); requestDraw()
     if (after) void nextTick(() => { if (request === imageSelectionRequest && imageTargetCurrent(target, false)) after(target) })
   })
@@ -2199,7 +2201,7 @@ function pointerDown(event: PointerEvent) {
       if (toggle || selectionPointerId.value !== event.pointerId || dragSelectionSource !== props.model || !imageTargetCurrent(target)) return
       if (ids.length > 1) {
         try {
-          const members = documentImageBatchMembers(editingModel.value, editingLayout.value, ids, imageHit.page)
+          const members = documentImageBatchMembers(editingModel.value, editingLayout.value, ids, imageHit.page, drawingAffinity.value)
           assertDocumentImageBatchMembers(editingModel.value, members)
           imageGesture.value = { target, members, rectangle: documentImageBatchBounds(members), corner: corner || undefined, rotate,
             start: coordinates, pointerId: event.pointerId, zoom: viewZoom.value }
@@ -2211,7 +2213,7 @@ function pointerDown(event: PointerEvent) {
       imageGesture.value = { target, image: { ...image }, rectangle: { ...imageHit }, corner: corner || undefined, rotate,
         start: coordinates, pageOrigin: { x: page?.x ?? 0, y: page?.y ?? 0 }, pointerId: event.pointerId, zoom: viewZoom.value, canvasResize:true }
       updateImageCursor({rectangle:imageHit,handle:imageControl?.kind})
-    }, ids, preserveSelection)
+    }, ids, preserveSelection, { id: imageHit.blockId, page: imageHit.page, key: documentImageInstanceKey(imageHit) })
     requestDraw(); return
   }
   imageSelectionRequest++; emit('image-selection', undefined); imageContextPoint.value = undefined
@@ -2298,7 +2300,7 @@ function contextMenu(event: MouseEvent) {
     event.preventDefault();cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();cancelSelectionDrag()
     const point=officeEmbedClientPoint(root,event.clientX,event.clientY),key=drawingRefKey(drawing.ref),
       mixed=(props.selectedDrawingRefs??[]).some(ref=>drawingRefKey(ref)===key)
-    rememberDrawingInstance(drawing.ref, drawing, mixed)
+    if (mixed || drawing.ref.kind !== 'image') rememberDrawingInstance(drawing.ref, drawing, mixed)
     if(mixed||drawing.ref.kind==='chart'||drawing.ref.kind==='group'){
       const refs=mixed?[...(props.selectedDrawingRefs??[])]:[drawing.ref]
       props.captureInputSession?.(source)
@@ -2316,7 +2318,7 @@ function contextMenu(event: MouseEvent) {
       const ids=selectedImageIds.value.includes(drawing.ref.id)?[...selectedImageIds.value]:[drawing.ref.id]
       emit('drawing-selection',[]);emit('shape-selection',undefined)
       if(source!==props.model)return
-      selectCanvasImage(ids.at(-1)!,drawing.page,()=>{if(contextVersion===objectContextVersion)imageContextPoint.value=point},ids,selectedImageIds.value.includes(drawing.ref.id))
+      selectCanvasImage(ids.at(-1)!,drawing.page,()=>{if(contextVersion===objectContextVersion)imageContextPoint.value=point},ids,selectedImageIds.value.includes(drawing.ref.id),{id:drawing.ref.id,page:drawing.page,key:drawing.key})
     }
     requestDraw();return
   }
@@ -2705,7 +2707,8 @@ function doubleClick(event: MouseEvent) {
         }
       }
     }
-    selectCanvasImage(imageHit.blockId, imageHit.page, target => emit('image-operation', { target, mode: 'edit' }))
+    selectCanvasImage(imageHit.blockId, imageHit.page, target => emit('image-operation', { target, mode: 'edit' }), [imageHit.blockId], false,
+      { id: imageHit.blockId, page: imageHit.page, key: documentImageInstanceKey(imageHit) })
     return
   }
   if (latexHit) { event.preventDefault(); requestLatexEdit(latexHit); return }
@@ -3229,7 +3232,16 @@ function canReplaceListSelection() {
     && selectionPointerId.value === undefined && !drawingGesture.value && !shapeGesture.value && !imageGesture.value
     && !contentControlTableDrag.value && (!tablePreview.value || tablePreview.value.resize === 'hover')
 }
-defineExpose({ canReplaceListSelection, setMarkerMode, positionTable, focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, getLayoutOwner: () => canvasOwner, isBodyComposing: () => composing.value })
+function captureDrawingInstances(refs: readonly DocumentDrawingRef[]) {
+  const result = new Map<string, DocumentDrawingAffinity>()
+  for (const ref of refs) {
+    const id = drawingRefKey(ref), preferred = drawingAffinity.value.get(id)
+    if (preferred) result.set(id, { ...preferred })
+  }
+  return result.size ? result : undefined
+}
+
+defineExpose({ captureDrawingInstances, canReplaceListSelection, setMarkerMode, positionTable, focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, getLayoutOwner: () => canvasOwner, isBodyComposing: () => composing.value })
 </script>
 
 <template>

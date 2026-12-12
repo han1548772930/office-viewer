@@ -24,6 +24,9 @@ const props = defineProps<{
   copyable?: boolean
   copyBusy?: boolean
   numberable?: boolean
+  exportable?: boolean
+  printable?: boolean
+  downloadable?: boolean
   isActionDisabled?: (action: string) => boolean
   queue: PdfRasterQueue
 }>()
@@ -283,6 +286,10 @@ onScopeDispose(() => { resetDrag(); cancelFocus() })
       <Button size="small" aria-label="向右旋转所选页" title="向右旋转所选页" :disabled="!editable || blocked(actions.rotateRight) || !selectedIds.length" @click="rotate(90)"><template #icon><RotateCw :size="16" /></template></Button>
       <Button size="small" aria-label="前移所选页" title="前移所选页" :disabled="!editable || blocked(actions.moveEarlier) || !selectedIds.length || selectedFirst <= 0" @click="step(-1)"><template #icon><ArrowLeft :size="16" /></template></Button>
       <Button size="small" aria-label="后移所选页" title="后移所选页" :disabled="!editable || blocked(actions.moveLater) || !selectedIds.length || selectedLast < 0 || selectedLast >= pages.length - 1" @click="step(1)"><template #icon><ArrowRight :size="16" /></template></Button>
+      <Button v-if="exportable" size="small" :disabled="blocked(actions.extractPages) || !selectedIds.length" @click="emit('action', actions.extractPages, { pageIds: selectedIds })">提取所选页</Button>
+      <Button v-if="exportable" size="small" :disabled="blocked(actions.splitPdf) || !selectedIds.length" @click="emit('action', actions.splitPdf, { pageIds: selectedIds })">拆分所选页</Button>
+      <Button v-if="downloadable" size="small" :disabled="blocked(actions.downloadFormats) || !selectedIds.length" @click="emit('action', actions.downloadFormats, { pageIds: selectedIds })">下载所选页</Button>
+      <Button v-if="printable" size="small" :disabled="blocked(actions.print) || !selectedIds.length" @click="emit('action', actions.print, { pageIds: selectedIds })">打印所选页</Button>
       <Button v-if="numberable" size="small" :disabled="blocked(actions.pageNumbers) || !selectedIds.length" @click="emit('action', actions.pageNumbers, { pageIds: selectedIds })">所选页页码</Button>
       <Button size="small" danger aria-label="删除所选页" title="删除所选页" :disabled="!editable || blocked(actions.remove) || !selectedIds.length || selectedIds.length === pages.length" @click="remove"><template #icon><Trash2 :size="16" /></template></Button>
     </div>

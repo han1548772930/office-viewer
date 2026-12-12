@@ -14,6 +14,29 @@ fn invalid(detail: &str) -> ExportError {
     ExportError::invalid(format!("DOCX_PARAGRAPH_TABS_INVALID: {detail}"))
 }
 
+/// Follow the same source precedence as the Docs layout context. A paragraph
+/// override cannot become the document-wide setting for unrelated paragraphs.
+pub(super) fn document_settings(model: &Value) -> Result<String, ExportError> {
+    let metadata = get(model, "metadata");
+    let source = get(metadata, "source");
+    let native = source.get("defaultTabStopTwips").filter(|v| !v.is_null())
+        .or_else(|| get(source, "metadata").get("defaultTabStopTwips"));
+    let twips = if let Some(value) = native {
+        value.as_i64().filter(|n| (1..=31680).contains(n))
+            .ok_or_else(|| invalid("document default must be 1..31680 twips"))?
+    } else {
+        let style = metadata.get("documentStyle").filter(|v| !v.is_null())
+            .unwrap_or_else(|| get(source, "documentStyle"));
+        let Some(raw) = style.get("defaultTabStop") else { return Ok(String::new()); };
+        let pixels = raw.as_f64().filter(|n| n.is_finite() && *n > 0.0 && *n <= 31680.0 / TWIPS_PER_PIXEL)
+            .ok_or_else(|| invalid("document default outside Word range"))?;
+        let value = (pixels * TWIPS_PER_PIXEL).round() as i64;
+        if value < 1 { return Err(invalid("document default rounds to zero twips")); }
+        value
+    };
+    Ok(format!("<w:defaultTabStop w:val=\"{twips}\"/>"))
+}
+
 pub(super) fn properties(
     xml: String,
     block: &Value,

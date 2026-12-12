@@ -29,3 +29,22 @@ test('a clipped destination falls back to the actual visible fragment and retain
   const result = move(1, 2)
   assert.equal(result.cell, cells[1]); assert.equal(result.fragment, strips[1])
 })
+
+test('vertical merge uses the continuation carrying the requested logical row even if the owner remains visible', () => {
+  const { cells, strips, move } = fixture()
+  for (const index of [1, 3]) cells[index].rowSpan = 2
+  strips[3].rows[0].row = 2
+  const continued = move(2, 1)
+  assert.equal(continued.cell, cells[3]); assert.equal(continued.fragment, strips[3])
+  assert.equal(move(1, 3).cell, cells[1])
+  strips[3].clip = { x: 100, y: 42, width: 80, height: 10 }
+  assert.equal(move(2, 1), undefined)
+})
+
+test('continuations from a different story cannot substitute for an active body slice', () => {
+  const { cells, strips, move } = fixture()
+  cells[1].rowSpan = cells[3].rowSpan = 2
+  strips[3].rows[0].row = 2
+  cells[3].host = strips[3].host = { kind: 'story', story: 'footer', sectionId: 'first' }
+  assert.equal(move(2, 1), undefined)
+})

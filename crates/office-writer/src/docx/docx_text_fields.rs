@@ -158,6 +158,20 @@ pub(super) fn note_marker_paragraphs(blocks: &[Value]) -> Result<Vec<Paragraph<'
     paragraphs(blocks, ParagraphScope::NoteMarkers)
 }
 
+/// Both Word stories and the main body use the same imported provenance.
+/// Explicit false is an edit. Missing state should not introduce a dirty flag.
+pub(super) fn cache_dirty(field: &Value) -> Result<Option<bool>, ExportError> {
+    let source = field.get("metadata").and_then(|metadata| metadata.get("source"));
+    let value = field.get("dirty")
+        .or_else(|| source?.get("dirty"))
+        .or_else(|| source?.get("properties")?.get("dirty"));
+    match value {
+        None => Ok(None),
+        Some(Value::Bool(dirty)) => Ok(Some(*dirty)),
+        _ => Err(ExportError::invalid("字段 dirty 必须为布尔值。")),
+    }
+}
+
 fn boolean(value: &Value, name: &str) -> Result<bool, ExportError> {
     match value.get(name) {
         Some(Value::Bool(value)) => Ok(*value),
@@ -288,7 +302,7 @@ impl TextFieldPlan {
                     }
                 }
                 boolean(entry, "locked")?;
-                boolean(entry, "dirty")?;
+                cache_dirty(entry)?;
                 boolean(entry, "containsNestedFields")?;
                 if entry
                     .get("metadata")
@@ -398,11 +412,10 @@ impl TextFieldPlan {
             let id = get(&field.value, "id").as_str().unwrap_or_default();
             let locked = boolean(&field.value, "locked")?;
             let lock_xml = if locked { " w:fldLock=\"1\"" } else { "" };
-            let dirty_xml = match field.value.get("dirty") {
+            let dirty_xml = match cache_dirty(&field.value)? {
                 None => "",
-                Some(Value::Bool(true)) => " w:dirty=\"1\"",
-                Some(Value::Bool(false)) => " w:dirty=\"0\"",
-                _ => return Err(ExportError::invalid("正文字段 dirty 必须为布尔值。")),
+                Some(true) => " w:dirty=\"1\"",
+                Some(false) => " w:dirty=\"0\"",
             };
             let code = if field.code.is_some() {
                 String::new()

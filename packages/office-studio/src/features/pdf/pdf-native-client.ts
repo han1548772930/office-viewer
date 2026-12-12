@@ -12,7 +12,7 @@ import type { NativePdfFormDesign, NativePdfFormField, PdfFormValue, PdfFormValu
 import { normalizeNativePdfFormSubmission, type NativePdfFormSubmission } from './pdf-form-submission.ts'
 import { contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_CONTENT_OBJECTS, MAX_PDF_CONTENT_TEXT, normalizeContentObject } from './pdf-content-object-model.ts'
 import { MAX_PDF_TEXT_REPLACEMENT_TARGETS, type PdfObjectReplacementTarget } from './pdf-content-replacement.ts'
-import { pdfStructuredBytes } from './pdf-structured-content.ts'
+import { normalizeCellStyle, pdfStructuredBytes, type PdfTableCellStyle } from './pdf-structured-content.ts'
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentImageFormat, PdfContentObject, PdfContentObjectInput } from './pdf-content-object-model.ts'
 import { PDF_IMAGE_MAX_SIDE } from './pdf-image-bytes.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
@@ -194,6 +194,8 @@ export interface PdfContentRecordLayout {
   readonly textBounds?: readonly [number, number, number, number]
   readonly textColor?: readonly [number, number, number]
   readonly fill?: readonly [number, number, number] | null
+  /** Resolved anchor appearance in physical points, including inherited properties. */
+  readonly cellStyle?: PdfTableCellStyle
   readonly textRuns?: readonly PdfContentTextRunLayout[]
   readonly textCarets?: readonly PdfContentTextCaretLayout[]
 }
@@ -331,8 +333,8 @@ function documentInformation(value: unknown, pageCount: number): value is PdfDoc
     && (value.readerPermissions == null || hasReaderPermissions(value.readerPermissions))
     && (value.nativeContentImportIncomplete === undefined || typeof value.nativeContentImportIncomplete === 'boolean')
     && pageLabels(value.pageLabels, pageCount)
-    && (value.ocrPages === undefined || Array.isArray(value.ocrPages) && value.ocrPages.length <= 4000
-      && value.ocrPages.every((index, order, indices) => Number.isSafeInteger(index) && index >= 0 && index < 4000
+    && (value.ocrPages === undefined || Array.isArray(value.ocrPages) && value.ocrPages.length <= pageCount
+      && Array.from(value.ocrPages).every((index, order, indices) => Number.isSafeInteger(index) && index >= 0 && index < pageCount
         && (order === 0 || index > indices[order - 1])))
     && ['title', 'subject', 'author', 'keywords', 'creator', 'producer', 'creationDate', 'modificationDate'].every(key =>
       value[key] === null || typeof value[key] === 'string' && value[key].length <= 65_536)
@@ -677,7 +679,7 @@ function requestNativePdf(
         if (!isWasmTaskMetrics(data.metrics)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF task metrics.')
         let result: NativePdfResult
         if (request.type === 'inspect') {
-          if (!Array.isArray(data.pages) || !data.pages.length || data.pages.length > 4000 || !data.pages.every(pageGeometry)
+          if (!Array.isArray(data.pages) || !data.pages.length || data.pages.length > 4000 || !Array.from(data.pages).every(pageGeometry)
             || !documentInformation(data.information, data.pages.length) || data.information.byteLength !== request.source.size
             || !nativeOutline(data.outline, data.pages.length) || !nativeLinks(data.links, data.pages.length)
             || !nativeAnnotations(data.annotations, data.pages.length) || !nativeFormFields(data.fields, data.pages.length)
@@ -815,6 +817,16 @@ function requestNativePdf(
                   || caret.offset < 0 || caret.offset > source.length || !boundary(source, caret.offset)
                   || !lineNumber(caret.line) || !caretLine(caret.bounds)) return true
               }
+            }
+            if (record.cellStyle !== undefined) {
+              if (body?.kind !== 'table' || !isWasmRecord(record.cellStyle) || !color(record.textColor)) return true
+              try {
+                const resolved = normalizeCellStyle(record.cellStyle as PdfTableCellStyle)
+                if (!resolved.fontFamily || !resolved.fontSize || !resolved.padding || !resolved.borders
+                  || !retain(512 + encoder.encode(resolved.fontFamily).length)
+                  || resolved.noFill !== true && !color(record.fill) || resolved.noFill && record.fill != null) return true
+                record.cellStyle = resolved
+              } catch { return true }
             }
             return record.textColor !== undefined && !color(record.textColor)
               || record.fill !== undefined && record.fill !== null && !color(record.fill)

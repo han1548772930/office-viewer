@@ -109,6 +109,12 @@ function contentControlScopedModel(model: DocumentModel, host?: DocumentAuxiliar
   catch (error) { if (error instanceof RangeError || error instanceof TypeError) return undefined; throw error }
 }
 
+export function documentContentControlInHost(model: DocumentModel, controlId: string, host?: DocumentAuxiliaryBlockHost) {
+  const scoped = contentControlScopedModel(model, host)
+  const matches = scoped?.contentControls?.filter(item => item.id === controlId)
+  return matches?.length === 1 && !matches[0]!.metadata?.officeStoryLockSource ? matches[0] : undefined
+}
+
 function contentControlSelectionInModel(model: DocumentModel, controlId: string): DocumentSelection | undefined {
   const matches = model.contentControls?.filter(control => control.id === controlId)
   const control = matches?.length === 1 ? matches[0] : undefined

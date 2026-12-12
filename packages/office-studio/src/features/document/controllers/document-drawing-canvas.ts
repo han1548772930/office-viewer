@@ -1,3 +1,4 @@
+import { documentImageInstanceKey } from '../layout/document-image-layout'
 import type {DocumentModel} from '../../../domain/model'
 import type {DocumentDrawingRef,DocumentShapePlacement} from '../../../domain/document-shapes'
 import {drawingAffineBounds,drawingAffineFromFrame,drawingAffinePoint,invertDrawingAffine,multiplyDrawingAffine,type DrawingAffineGeometry} from '../../../domain/drawing-affine'
@@ -65,7 +66,7 @@ export function documentDrawingCanvasObjects(model:DocumentModel,layout:Document
   for(const chart of documentLayoutCharts(layout))result.push({...chart,ref:{kind:'chart',id:chart.chart.id},groupId:chart.drawingGroupId,groupInstanceKey:chart.drawingGroupId?documentDrawingInstanceKey(chart.line,chart.glyph):undefined,placement:chart.chart.placement})
   const seen=new Set<object>();for(const image of [...layout.images,...(layout.auxiliaryContent??[]).flatMap(content=>content.images),...(layout.noteDecorations??[]).flatMap(content=>content.images)]){if(seen.has(image)||!image.objectImage)continue;seen.add(image)
     const geometry=image.localGeometry?{...image.localGeometry,matrix:multiplyDrawingAffine({a:1,b:0,c:0,d:1,e:image.x,f:image.y},image.localGeometry.matrix)}:drawingAffineFromFrame({left:image.x+(image.width-(image.paintWidth??image.width))/2,top:image.y+(image.height-(image.paintHeight??image.height))/2,width:image.paintWidth??image.width,height:image.paintHeight??image.height},image.angle??0)
-    result.push({...image,ref:{kind:'image',id:image.blockId},geometry,groupId:image.drawingGroupId})}
+    result.push({...image,ref:{kind:'image',id:image.blockId},key:documentImageInstanceKey(image),geometry,groupId:image.drawingGroupId})}
   for(const instance of documentLayoutGroupInstances(layout)){const geometry=documentGroupMemberGeometry(instance,instance.group.frame),bounds=drawingAffineBounds(geometry);result.push({ref:{kind:'group',id:instance.group.id},geometry,x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,page:instance.line.page,host:instance.line.host,clip:instance.line.clip,key:documentDrawingInstanceKey(instance.line, instance.glyph),placement:instance.group.placement})}
   const properties=documentDrawingEffectiveProperties(model)
   return result.filter(item=>sameDocumentBlockHost(item.host,host)&&properties.get(drawingRefKey(item.ref))?.visible!==false)

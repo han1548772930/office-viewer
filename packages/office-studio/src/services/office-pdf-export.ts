@@ -96,7 +96,10 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         computeClientFactory: options.computeClientFactory,
         mathWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentMath')),
         paginationWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentPagination')),
-        selection: requested.documentSelection, listSelectionRanges: requested.listSelectionRanges, drawingSelection: requested.drawingSelection, selectionHost: requested.selectionHost,
+        selection: requested.documentSelection, listSelectionRanges: requested.listSelectionRanges, selectionHost: requested.selectionHost,
+        drawingSelection: requested.drawingSelection?.map(({ kind, id }) => ({ kind, id })),
+        drawingInstances: requested.drawingSelection && new Map(requested.drawingSelection.flatMap(({ kind, id, instance }) =>
+          instance ? [[`${kind}:${id}`, instance] as const] : [])),
         settings: { ...requested.documentSettings, dpr }, permission: { documentId: model.id ?? context.unitId, userId },
         user: options.watermarkUser, instanceWatermark: options.instanceDocumentWatermark, chartThemes: options.chartThemes,
         onProgress: (stage, completed, total) => { check(); options.onProgress?.({ stage: 'loading', message: `正在准备 PDF ${stage}（${completed}/${total}）` }); check() } }, 'export')

@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentLayout, LayoutImage } from '../layout/document-layout-types'
-import { documentImageFrameGeometry, type DocumentImageFrame } from '../layout/document-image-layout'
+import { documentImageFrameGeometry, documentImageInstanceKey, type DocumentImageFrame } from '../layout/document-image-layout'
 import { documentImageEntries, patchDocumentImage, type DocumentImagePatch } from './document-image-model'
 import { drawingAffineBounds, drawingAffineFrame, multiplyDrawingAffine } from '../../../domain/drawing-affine'
 import { documentImageRelativeGeometry } from './document-image-geometry'
@@ -23,13 +23,17 @@ function number(value: unknown, label: string, minimum = -100_000, maximum = 100
   if (typeof value !== 'number' || !Number.isFinite(value) || value < minimum || value > maximum) throw new RangeError(`${label}无效。`)
   return value
 }
-export function documentImageBatchMembers(model: DocumentModel, layout: DocumentLayout, imageIds: readonly string[], preferredPage?: number): DocumentImageBatchMember[] {
+export function documentImageBatchMembers(model: DocumentModel, layout: DocumentLayout, imageIds: readonly string[], preferredPage?: number,
+  instances?: ReadonlyMap<string, { page: number; key?: string }>): DocumentImageBatchMember[] {
   if (preferredPage !== undefined && (!Number.isSafeInteger(preferredPage) || preferredPage < 0)) throw new RangeError('图片所在页无效。')
   const entries = documentImageEntries(model), ids = checkedIds(imageIds)
   return ids.map(imageId => {
     const entry = entries.find(entry => entry.imageId === imageId)
     const rectangles = layout.images.filter(rectangle => rectangle.objectImage && rectangle.blockId === imageId)
-    const rectangle = rectangles.find(rectangle => rectangle.page === preferredPage) ?? rectangles.find(rectangle => !rectangle.repeatedHeader) ?? rectangles[0]
+    const instance = instances?.get('image:' + imageId)
+    const matches = instance && rectangles.filter(item => item.page === instance.page && (instance.key === undefined || documentImageInstanceKey(item) === instance.key))
+    const rectangle = matches ? matches.length === 1 ? matches[0] : undefined
+      : rectangles.find(rectangle => rectangle.page === preferredPage) ?? rectangles.find(rectangle => !rectangle.repeatedHeader) ?? rectangles[0]
     if (!entry || !rectangle) throw new RangeError('图片尚无当前排版位置，请等待排版或重新选择。')
     const page = layout.pages[rectangle.page]
     if (!page || page.isParityBlank) throw new RangeError('图片不在可编辑的文档页中。')

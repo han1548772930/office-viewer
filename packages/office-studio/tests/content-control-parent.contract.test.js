@@ -222,3 +222,14 @@ test('selection and value recovery resolve duplicate IDs inside the active story
   assert.equal(interaction.documentContentControlSelectionAfterValueEdit({ source, controlId }, copy(source)), undefined)
   assert.equal(interaction.documentContentControlSelectionForId(source, controlId, host).anchor.blockId, 'header-p')
 })
+
+test('property and picture requests retain the selected host object and reject ambiguous identities', () => {
+  const source = fixture(), active = source.contentControls[1]
+  const other = { ...copy(active), blockId: 'stored-header', type: 'picture' }
+  source.contentControls.unshift(other)
+  assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(2), active.id), active)
+  assert.equal(interaction.documentContentControlInHost(source, active.id), active)
+  source.contentControls.push(copy(active))
+  assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(2), active.id), undefined)
+  assert.equal(interaction.documentContentControlInHost(source, active.id), undefined)
+})

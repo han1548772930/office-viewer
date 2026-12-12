@@ -345,3 +345,50 @@ fn cross_paragraph_cache_flag_is_independent_of_lock_and_instruction_runs() {
     model["blocks"][2]["metadata"]["documentTextFields"]["fields"][0]["dirty"] = json!(1);
     assert!(office_writer::export_docx_bytes(&model.to_string()).is_err());
 }
+
+#[test]
+fn native_field_reopen_uses_the_edited_word_part_and_retains_child_code_flags() {
+    use std::io::{Cursor, Read, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::{ZipArchive, ZipWriter};
+
+    let mut model = instruction_packet_model();
+    let field = &mut model["blocks"][2]["metadata"]["documentTextFields"]["fields"][0];
+    field["metadata"]["source"]["properties"] = json!({"dirty": true});
+    field["instruction"] = json!("IF  = 1 \"yes\" \"no\"");
+    field["metadata"]["source"]["instructionPacket"]["parts"][0]["xml"] = json!(concat!(
+        "<w:r><w:instrText xml:space=\"preserve\">IF </w:instrText></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"begin\" w:fldLock=\"off\" w:dirty=\"on\"/>",
+        "<w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType=\"separate\"/>",
+        "<w:t>1</w:t><w:fldChar w:fldCharType=\"end\"/>",
+        "<w:instrText xml:space=\"preserve\"> = 1 </w:instrText></w:r>"
+    ));
+    let (bytes, warnings) = office_writer::export_docx_bytes(&model.to_string()).unwrap();
+    assert!(warnings.is_empty());
+    let mut input = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        let name = entry.name().unwrap();
+        if name == "word/document.xml" {
+            let xml = String::from_utf8(data).unwrap();
+            assert!(xml.contains("w:dirty=\"1\""));
+            data = xml.replacen("w:dirty=\"1\"", "w:dirty=\"off\"", 1).into_bytes();
+        }
+        output.start_file(name, SimpleFileOptions::default()).unwrap();
+        output.write_all(&data).unwrap();
+    }
+    let edited = output.finish().unwrap().into_inner();
+    let result = parse_office_bytes(&edited, "external-field.docx").unwrap();
+    let payload = serde_json::to_value(result).unwrap();
+    let blocks = paragraphs(&payload["payload"]["data"]);
+    let field = &blocks[2]["details"]["documentTextFields"]["fields"][0];
+    assert_eq!(field["dirty"], false);
+    assert_eq!(field["locked"], true);
+    assert_eq!(visible_paragraph(blocks[0]), "Before ");
+    let parts = field["metadata"]["source"]["instructionPacket"]["parts"].as_array().unwrap();
+    assert!(parts.iter().any(|part| part["xml"].as_str().is_some_and(|xml|
+        xml.contains("w:dirty=\"on\"") && xml.contains("w:fldLock=\"off\""))));
+}

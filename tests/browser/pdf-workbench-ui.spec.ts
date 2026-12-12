@@ -473,6 +473,24 @@ test('PDF sidebar and organizer select the thumbnail transport while the viewpor
   await expect.poll(async () => (await routes()).slice(calls.length)).toContain('thumbnail')
 })
 
+test('page organizer transfers the selection to print and extraction without changing the active page or revision', async ({ page }) => {
+  await openSource(page, preciseDestinationFixture())
+  const workbench = page.locator('.pdf-workbench')
+  const read = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+  const before = await read()
+  for (const [action, title] of [['打印所选页', '打印 PDF'], ['提取所选页', '提取 PDF 页面']] as const) {
+    await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+    const organizer = page.getByRole('dialog', { name: '组织页面', exact: true })
+    await organizer.getByRole('button', { name: '第 2 页', exact: true }).click({ modifiers: ['ControlOrMeta'] })
+    await organizer.getByRole('button', { name: action, exact: true }).click()
+    const output = page.getByRole('dialog', { name: title, exact: true })
+    await expect(output.getByText('所选页面（2 页）', { exact: true })).toBeVisible()
+    await output.getByRole('button', { name: /取\s*消/u }).click()
+    await expect(output).toBeHidden()
+    expect(await read()).toBe(before)
+  }
+})
+
 test('PDF page organizer honors cancelled commands and locks before one-transaction batch edits', async ({ page }) => {
   await openSource(page, preciseDestinationFixture())
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')

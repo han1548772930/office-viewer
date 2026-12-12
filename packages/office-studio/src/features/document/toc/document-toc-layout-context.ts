@@ -20,8 +20,11 @@ export function documentTocDefaultTabStop(model: Pick<DocumentModel, 'metadata'>
 }
 
 /** One transient native TOC context serves body, cell, story and inspection layout. */
-export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'tocTitleTabOffsets' | 'tocNoTabHangIndent' | 'tocDefaultTabStop'> {
+export function documentTocLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'tocTitleTabOffsets' | 'tocNoTabHangIndent' | 'tocDefaultTabStop' | 'tabCharacterGrid'> {
   const noTabHangIndent = documentNoTabHangIndent(model)
+  const source = record(model.metadata?.source), style = record(model.metadata?.documentStyle ?? source.documentStyle)
+  const charSpace = style.charSpace, useGrid = style.gridType === 2 || style.gridType === 3
   return { tocTitleTabOffsets: documentTocTitleTabOffsets(model), tocDefaultTabStop: documentTocDefaultTabStop(model),
+    ...(useGrid && typeof charSpace === 'number' && Number.isFinite(charSpace) && charSpace > 0 ? { tabCharacterGrid: charSpace } : {}),
     ...(noTabHangIndent === undefined ? {} : { tocNoTabHangIndent: noTabHangIndent }) }
 }

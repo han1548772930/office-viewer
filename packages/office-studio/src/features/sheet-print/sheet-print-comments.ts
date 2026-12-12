@@ -2,7 +2,7 @@ import type { CellRange, WorkbookModel } from '../../domain/model.ts'
 import type { SheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { SheetCellThread } from '../../domain/sheet-cell-threads.ts'
 import type { DrawCommand, RenderRect } from '../../rendering/contracts.ts'
-import { sheetNoteSize } from '../../rendering/spreadsheet/note-layout.ts'
+import { sheetNativeNoteRect, sheetNoteSize } from '../../rendering/spreadsheet/note-layout.ts'
 import { cellAddress } from '../../rendering/spreadsheet/layout.ts'
 import { measureSpreadsheetText } from '../../rendering/spreadsheet/text-metrics.ts'
 import { sheetTextGraphemes } from '../sheet-workbench/sheet-cell-text-layout.ts'
@@ -58,9 +58,27 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
     const atEnd = plan.settings.sheets?.[sheetId]?.cellComments === 'atEnd'
     const last = group[group.length - 1]!, body = printable(last), extra: SheetPrintPage[] = []
     const seen = new Set<SheetCellNote | SheetCellThread>()
-    const items: (SheetCellNote | SheetCellThread)[] = []
-    for (const note of source.cellNotes ?? []) if (atEnd || note.visible) items.push(note)
-    if (atEnd) for (const thread of source.cellThreads ?? []) items.push(thread)
+    const items: { row: number; col: number; item: SheetCellNote | SheetCellThread; cell: CellRange }[] = []
+    const collect = (item: SheetCellNote | SheetCellThread) => {
+      const merge = geometry.mergeAt(item.row, item.col)
+      const cell = { startRow: merge?.startRow ?? item.row, endRow: merge?.endRow ?? item.row,
+        startCol: merge?.startColumn ?? item.col, endCol: merge?.endColumn ?? item.col }
+      // A merged cell's note is stored at the master. Its upper-right corner
+      // can belong to a different fragment or be followed by hidden columns.
+      const col = atEnd ? item.col : geometry.columns.nextVisible(cell.endCol, -1)
+      const row = atEnd ? item.row : geometry.rows.nextVisible(cell.startRow, 1)
+      if (row === undefined || col === undefined || row > cell.endRow || col < cell.startCol) return
+      reserve(128)
+      items.push({ item, cell, row, col })
+    }
+    for (const note of source.cellNotes ?? []) {
+      if (++work % 512 === 0) await yieldSheetPrint(task)
+      if (atEnd || note.visible) collect(note)
+    }
+    if (atEnd) for (const thread of source.cellThreads ?? []) {
+      if (++work % 512 === 0) await yieldSheetPrint(task)
+      collect(thread)
+    }
     if (!items.length) continue
     items.sort((a, b) => a.row - b.row || a.col - b.col)
     function firstRow(row: number) {
@@ -80,13 +98,10 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
       for (const fragment of page.fragments) {
         const { range, rect, sourceX, sourceY } = fragment
         for (let index = firstRow(range.startRow); index < items.length; index++) {
-          const item = items[index]!
-          if (item.row > range.endRow) break
+          const { item, cell, row, col } = items[index]!
+          if (row > range.endRow) break
           if (++work % 512 === 0) await yieldSheetPrint(task)
-          if (item.col < range.startCol || item.col > range.endCol || seen.has(item)) continue
-          const merge = geometry.mergeAt(item.row, item.col)
-          const cell = { startRow: merge?.startRow ?? item.row, endRow: merge?.endRow ?? item.row,
-            startCol: merge?.startColumn ?? item.col, endCol: merge?.endColumn ?? item.col }
+          if (col < range.startCol || col > range.endCol || seen.has(item)) continue
           const top = geometry.rows.offset(cell.startRow), right = geometry.columns.offset(cell.endCol + 1)
           if (geometry.rows.offset(cell.endRow + 1) <= top || geometry.columns.offset(cell.startCol) >= right) continue
           assertRead(sheetId, cell)
@@ -117,7 +132,13 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
             const size = sheetNoteSize(geometry, item.anchor, task.defaultNoteSize)
             const width = Math.min(size.width, body.width), height = Math.min(size.height, body.height)
             if (body.width <= 16 || body.height < lineHeight + 16) throw new SheetPrintError('SHEET_PRINT_PAGE_SIZE', '页边距没有留下批注预览空间。')
-            const box = { x: Math.min(x, body.x + body.width - width), y: Math.min(rowY, body.y + body.height - height), width, height }
+            const native = sheetNativeNoteRect(geometry, item.anchor)
+            // Keep the page and permission owner on the note cell. Only the
+            // popup origin is transformed from its separate VML marker.
+            const left = native ? rect.x + (native.x - sourceX) * page.scale : x
+            const start = native ? rect.y + (native.y - sourceY) * page.scale : rowY
+            const box = { x: Math.max(body.x, Math.min(left, body.x + body.width - width)),
+              y: Math.max(body.y, Math.min(start, body.y + body.height - height)), width, height }
             const clip = { x: box.x + 8, y: box.y + 8, width: width - 16, height: height - 16 }
             const commands = add(page, cell)
             reserve(512)

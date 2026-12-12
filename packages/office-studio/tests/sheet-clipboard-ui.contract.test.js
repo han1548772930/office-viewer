@@ -3,6 +3,8 @@ import { afterAll, beforeAll, test, vi } from 'vitest'
 import { Window } from 'happy-dom'
 import { nextTick, shallowRef } from 'vue'
 import * as sdk from '../src/index.ts'
+import { sheetPictureLinkAt, removeSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetCellImageToPublicBody } from '../src/features/sheet-images/sheet-image-public.ts'
 import * as clipboardUi from '../src/components/spreadsheet/use-sheet-clipboard.ts'
 import * as clipboardContent from '../src/features/sheet-workbench/sheet-clipboard-content.ts'
 import * as clipboardModel from '../src/features/sheet-workbench/sheet-clipboard.ts'
@@ -1435,4 +1437,59 @@ test('two author anchors to the same address remain independently editable even 
   assert.equal(a.hyperlinkId, b.hyperlinkId)
   assert.notEqual(a.hyperlinkId, c.hyperlinkId)
   assert.equal(cell.hyperlink ?? null, null)
+})
+
+test('Excel HTML combines table, row, cell and inline border components in order', () => {
+  const source = '<style>.f{border-style:solid dashed double dotted;border-width:.5pt 2px 3px}'
+    + '.r{border-color:red rgb(0, 1, 2) blue}</style><table class="f" style="text-align:center"><tr class="r">'
+    + '<td style="border-left-color:green;border-bottom-style:none">a</td><td>b</td></tr></table>'
+  const { cells } = clipboardContent.parseSheetClipboardHtml(source)
+  const { border, align } = cells['0:0'].style
+  assert.equal(align, 'center')
+  assert.deepEqual(border.top, { style: 'thin', color: 'red' })
+  assert.deepEqual(border.right, { style: 'medium-dashed', color: 'rgb(0, 1, 2)' })
+  assert.equal(border.bottom, null)
+  assert.deepEqual(border.left, { style: 'dotted', color: 'green' })
+  assert.deepEqual(cells['0:1'].style.border.bottom, { style: 'double', color: 'blue' })
+  assert.ok(cells['0:1'].authoredStyle?.border?.left == null)
+})
+
+test('Excel HTML shared borders honor merged neighbours without dropping a partly covered edge', () => {
+  const { cells } = clipboardContent.parseSheetClipboardHtml('<table><tr><td rowspan="2" style="border-right:solid red">a</td>'
+    + '<td style="border-bottom:solid red">b</td><td>c</td></tr><tr>'
+    + '<td colspan="2" style="border:1px dashed blue">d</td></tr></table>')
+  const merged = cells['1:1']
+  assert.ok(merged.style.border.left == null)
+  assert.ok(merged.authoredStyle?.border?.left == null)
+  assert.deepEqual(merged.style.border.top, { style: 'dashed', color: 'blue' })
+})
+
+test('image-only anchors survive style changes, HTML export and whole-link removal', () => {
+  const input = `<table><tr><td><a href="#A2" data-rangeid="photo" title="tip"><img alt="cat" src="${sheetImagePng}"></a></td></tr></table>`
+  const snapshot = clipboardContent.parseSheetClipboardHtml(input), cell = snapshot.cells['0:0']
+  assert.equal(cell.hyperlink, '#A2')
+  const id = cell.image.id
+  assert.deepEqual(sheetPictureLinkAt(cell, 'A1', id), { key: 'A1', pictureId: id, target: '#A2', linkId: 'photo', tooltip: 'tip', display: 'cat' })
+  assert.equal(sheetPictureLinkAt(cell, 'A1', 'removed'), undefined)
+  const table = new DOMParser().parseFromString(clipboardContent.sheetClipboardContent(snapshot).html, 'text/html').querySelector('table')
+  assert.equal(table.querySelector('a[data-rangeid="photo"] > img').getAttribute('alt'), 'cat')
+  removeSheetCellHyperlink(snapshot, 0, 0)
+  assert.equal(sheetPictureLinkAt(snapshot.cells['0:0'], 'A1', id), undefined)
+  assert.ok(!clipboardContent.sheetClipboardContent(snapshot).html.includes('<a href='))
+})
+
+test('a mixed hyperlink follows each picture sentinel while an unlinked picture splits the surrounding link', () => {
+  const img = `<img src="${sheetImagePng}">`
+  const snapshot = clipboardContent.parseSheetClipboardHtml(`<table><tr><td><a href="#A1" data-rangeid="x">a${img}b</a>${img}`
+    + `<a href="#B1" data-rangeid="y">${img}</a></td></tr></table>`)
+  const cell = snapshot.cells['0:0']
+  assert.equal(cell.hyperlink ?? null, null)
+  cell.richText[0].italic = true
+  const saved = sheetCellImageToPublicBody(cell)
+  assert.deepEqual(saved.body.customRanges.map(r => [r.rangeId, r.startIndex, r.endIndex]), [['x', 0, 2], ['y', 4, 4]])
+  const images = saved.body.customBlocks.map(block => sheetPictureLinkAt(cell, 'A1', block.blockId)?.target)
+  assert.deepEqual(images, ['#A1', undefined, '#B1'])
+  const html = clipboardContent.sheetClipboardContent(snapshot).html
+  const table = new DOMParser().parseFromString(html, 'text/html').querySelector('table')
+  assert.deepEqual([...table.querySelectorAll('img')].map(img => img.closest('a')?.getAttribute('href')), images)
 })

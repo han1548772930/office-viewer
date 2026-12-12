@@ -41,8 +41,13 @@ export class DocumentNoteNavigationMemory {
   private readonly positions = new Map<string, DocumentNoteNavigationState>()
   observe(model: DocumentModel, position: DocumentNoteNavigationPosition): void {
     const key = model.id ?? '', previous = this.positions.get(key) ?? {}
-    if (!position.host) previous.body = cloneDocumentSelection(position.selection)
-    else if (position.host.kind === 'note') previous[position.host.noteKind] = position.host.noteId
+    // Returning to the body starts a new traversal for both note kinds.
+    if (!position.host) {
+      this.positions.set(key, { body: cloneDocumentSelection(position.selection) })
+      return
+    }
+    if (position.host.kind !== 'note') return
+    previous[position.host.noteKind] = position.host.noteId
     this.positions.set(key, previous)
   }
   get(model: DocumentModel): Readonly<DocumentNoteNavigationState> { return this.positions.get(model.id ?? '') ?? {} }

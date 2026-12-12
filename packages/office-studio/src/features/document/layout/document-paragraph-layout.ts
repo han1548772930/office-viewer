@@ -86,8 +86,8 @@ export interface DocumentParagraphTabFrame { offsetPx: number; widthPx: number }
 export function documentParagraphTextTabs(block: DocumentBlock, display?: DocumentTextLayoutDisplay): DocumentParagraphTabs | undefined {
   const toc = block.metadata.documentToc
   if (toc && typeof toc === 'object' && !Array.isArray(toc) && (toc as Record<string, unknown>).role === 'entry')
-    return documentTocTitleTabs(block, display?.tocDefaultTabStop, display?.tocNoTabHangIndent)
-  return documentParagraphTabs(block, { defaultStepPx: display?.tocDefaultTabStop, noTabHangIndent: display?.tocNoTabHangIndent })
+    return documentTocTitleTabs(block, display?.tocDefaultTabStop, display?.tocNoTabHangIndent, undefined, display?.tabCharacterGrid)
+  return documentParagraphTabs(block, { tabCharacterGrid: display?.tabCharacterGrid, defaultStepPx: display?.tocDefaultTabStop, noTabHangIndent: display?.tocNoTabHangIndent })
 }
 
 /** Each fragment consumes the same source suffix once; all share one baseline. */

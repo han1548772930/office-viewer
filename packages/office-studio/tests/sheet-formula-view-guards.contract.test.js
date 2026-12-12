@@ -134,3 +134,26 @@ test('blocked and shrunk arrays do not keep stale owners in the command footprin
     assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
   }
 })
+
+for (const content of [{ value: '0' }, { value: '', image: { id: 'authored' } }, { value: '', richText: [{ text: 'X' }] }, { value: '', formula: '=1' }]) {
+  test(`dynamic spill cache does not hide independent author data ${JSON.stringify(content)}`, () => {
+    const view = fixture('dynamic'), layout = fixedArrayLayoutIndex()
+    layout.add(view.cells.C3, 2, 2); layout.publish(view.cells)
+    view.cells.C4 = content
+    assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+    assert.equal(formulaSpillContentConflict(view, [child]), undefined)
+    assert.deepEqual(sheetFormulaSpillRanges(view), [])
+    view.cells.C4 = { value: '', bold: true }
+    assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+    assert.deepEqual(sheetFormulaSpillRanges(view), [entire])
+  })
+}
+
+test('a physical cached scalar inside a native fixed array still belongs to its anchor', () => {
+  const view = fixture('fixed'), layout = fixedArrayLayoutIndex()
+  layout.add(view.cells.C3, 2, 2); layout.publish(view.cells)
+  view.cells.C4 = { value: '2' }
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+  assert.deepEqual(sheetFormulaSpillRanges(view), [entire])
+  assert.throws(() => applySheetViewClearCommand(view, [child], 'content'), /数组公式/)
+})

@@ -24,6 +24,8 @@ export interface DocumentPrintOptions extends DocumentTextWorkerFactories {
   listSelectionRanges?: readonly DocumentSelection[]
   /** Mutually exclusive with selection. Use top-level drawing references. */
   drawingSelection?: readonly DocumentDrawingRef[]
+  /** Captured physical occurrences of repeated canvas objects. Omitted for logical selections. */
+  drawingInstances?: ReadonlyMap<string, { page: number; key?: string }>
   selectionHost?: DocumentAuxiliaryBlockHost
   permission?: DocumentPermissionContext; user?: SheetWatermarkUser; instanceWatermark?: SheetWatermarkModel | null
   hostDocument?: Document; settings?: Partial<DocumentPrintSettings>; chartThemes?: ChartThemeRegistry

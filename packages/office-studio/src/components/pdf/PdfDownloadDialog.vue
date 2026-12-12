@@ -5,7 +5,7 @@ import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { pdfDownloadRequiresCopy, type PdfDownloadFormat } from '../../features/pdf/pdf-download-model.ts'
 import { pdfPageFilePlan, type PdfPageExportSelection } from './pdf-page-file-plan.ts'
 
-export interface PdfDownloadRequest { readonly pages: readonly PdfPage[]; readonly pageId: string }
+export interface PdfDownloadRequest { readonly pageIds?: readonly string[]; readonly pages: readonly PdfPage[]; readonly pageId: string }
 export interface PdfDownloadSelection {
   format: PdfDownloadFormat; pageIds: readonly string[]; dpi?: number; quality?: number; includeAnnotations?: boolean
 }
@@ -22,8 +22,10 @@ const outputs = [
   { value: 'jpg', label: 'JPG' },
 ] as const satisfies readonly { value: PdfDownloadFormat; label: string }[]
 const formats = computed(() => outputs.map(option => ({ ...option, disabled: !props.canCopy && pdfDownloadRequiresCopy(option.value) })))
-const scopes = [{ label: '全部页面', value: 'all' }, { label: '当前页', value: 'current' }, { label: '指定页码', value: 'custom' }]
-const defaults = () => ({ format: (props.canCopy ? 'txt' : 'png') as PdfDownloadFormat, scope: 'all' as PdfPageExportSelection['scope'], ranges: '',
+const scopes = computed(() => [{ label: '全部页面', value: 'all' }, { label: '当前页', value: 'current' }, { label: '指定页码', value: 'custom' },
+  ...(props.request?.pageIds ? [{ value: 'selection', label: `所选页面（${props.request.pageIds.length} 页）` }] : []),
+  { label: '奇数页', value: 'odd' }, { label: '偶数页', value: 'even', disabled: (props.request?.pages.length ?? 0) < 2 }])
+const defaults = () => ({ format: (props.canCopy ? 'txt' : 'png') as PdfDownloadFormat, scope: (props.request?.pageIds ? 'selection' : 'all') as PdfPageExportSelection['scope'], ranges: '',
   dpi: Math.max(props.minimumDpi, Math.min(150, props.maximumDpi)) as number | null, quality: 90 as number | null, includeAnnotations: true })
 const draft = ref(defaults())
 const validation = ref(''), composing = ref(false)
@@ -37,7 +39,7 @@ function confirm(): void {
   const { format, scope, ranges, dpi, quality, includeAnnotations } = draft.value
   if (pdfDownloadRequiresCopy(format) && !props.canCopy) return
   try {
-    const [pageIds] = pdfPageFilePlan(request.pages, request.pageId, { scope, ranges })
+    const [pageIds] = pdfPageFilePlan(request.pages, request.pageId, { scope, ranges, pageIds: request.pageIds })
     if (!pageIds) return
     if (rasterized.value && (dpi == null || !Number.isSafeInteger(dpi) || dpi < props.minimumDpi || dpi > props.maximumDpi
       || format === 'jpg' && (quality == null || !Number.isSafeInteger(quality) || quality < 1 || quality > 100))) {

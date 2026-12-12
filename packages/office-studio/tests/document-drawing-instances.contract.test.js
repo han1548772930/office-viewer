@@ -1,3 +1,4 @@
+import { matchesDocumentPrintDrawingInstance as matchesPrint } from '../src/features/document/printing/document-print-drawings.ts'
 import { documentShapeProjectionForInstance } from '../src/features/document/controllers/document-shape-canvas.ts'
 import { documentDrawingInstanceKey } from '../src/features/document/layout/document-drawing-group-layout.ts'
 import { projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
@@ -42,7 +43,7 @@ test('printing uses physical bitmap ownership while accepting group members on a
   const group = left.glyphs[0].shapeAtom.group
   group.charts = []
   group.images = [{ id: 'photo' }]
-  const photos = layout.lines.map(line => ({ drawingGroupId: 'g', blockId: 'photo', groupInstanceKey: documentDrawingInstanceKey(line, line.glyphs[0]) }))
+  const photos = layout.lines.map(line => ({ page: line.page, drawingGroupId: 'g', blockId: 'photo', groupInstanceKey: documentDrawingInstanceKey(line, line.glyphs[0]) }))
   left.target = { blockId: 'p' }; left.start = 0; left.end = 1; left.glyphs[0].end = 1
   const secondary = { ...left, page: 2, target: { blockId: 'q' }, glyphs: [{ offset: 0, end: 1, imageAtom: { imageId: 'photo', group } }] }
   layout.pageContent = [{ lines: [], images: [], cells: [] }, { lines: [left], images: photos, cells: [] }, { lines: [secondary], images: [], cells: [] }]
@@ -63,4 +64,16 @@ test('shape format geometry follows the clicked instance within its story and pa
   assert.equal(documentShapeProjectionForInstance(instances, 's', host, right), header)
   assert.equal(documentShapeProjectionForInstance(instances, 's', { ...host, story: 'footer' }, right), undefined)
   assert.equal(documentShapeProjectionForInstance(instances, 's'), earlier)
+})
+
+test('print capture preserves the selected occurrence of shapes, charts and mixed groups', () => {
+  const [left, right] = repeated().lines
+  const key = documentDrawingInstanceKey(right, right.glyphs[0])
+  for (const id of ['shape:s', 'chart:c', 'group:g']) {
+    const instances = new Map([[id, { page: right.page, key: id === 'group:g' ? key : `${id}:${key}` }]])
+    assert.equal(matchesPrint(instances, id, right, right.glyphs[0]), true)
+    assert.equal(matchesPrint(instances, id, left, left.glyphs[0]), false)
+    assert.equal(matchesPrint(instances, id, { ...right, page: 3 }, right.glyphs[0]), false)
+    assert.equal(matchesPrint(undefined, id, left, left.glyphs[0]), true)
+  }
 })

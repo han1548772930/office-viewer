@@ -150,7 +150,7 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
       }).join('')
     }
     return body.atoms.map(atom => atom.kind === 'text' ? textHtml(atom.text, atom.textOffset)
-      : `<img src="${escapeHtml(atom.image.resource.source)}" width="${atom.width}" height="${atom.height}" alt="${escapeHtml(atom.image.altText)}" title="${escapeHtml(atom.image.title)}">`).join('')
+      : linkText(`<img src="${escapeHtml(atom.image.resource.source)}" width="${atom.width}" height="${atom.height}" alt="${escapeHtml(atom.image.altText)}" title="${escapeHtml(atom.image.title)}">`, atom.link)).join('')
   }
   const runs = cell.richText
   const linked = runs?.length && runs.every(run => typeof run.text === 'string')
@@ -207,7 +207,11 @@ function cssDeclarations(text: string): Record<string, string> {
   let property = '', quote = '', depth = 0
   const append = (): void => {
     const separator = property.indexOf(':')
-    if (separator > 0) values[property.slice(0, separator).trim().toLowerCase()] = property.slice(separator + 1).trim().replace(/\s*!important\s*$/i, '')
+    if (separator > 0) {
+      const key = property.slice(0, separator).trim().toLowerCase()
+      const value = property.slice(separator + 1).trim().replace(/\s*!important\s*$/i, '')
+      if (!key.startsWith('border') || !expandClipboardBorder(values, key, value)) values[key] = value
+    }
     property = ''
   }
   for (let index = 0; index < text.length; index++) {
@@ -244,19 +248,46 @@ function readNumberFormatCss(text: string): string {
     })
 }
 function safeHref(value: string): string | null { return /^(?:https?:|mailto:|tel:|#)/i.test(value.trim()) ? value.trim() : null }
-function clipboardBorder(value: string): Record<string, unknown> | null | undefined {
+const clipboardEdges = ['top', 'right', 'bottom', 'left'] as const
+const borderLine = /^(?:solid|double|dotted|dashed|none|hidden)$/i
+const borderColor = /^(?:[a-z]+|#[a-f\d]{3,8}|(?:rgb|hsl)a?\([^()]*\))$/i
+/** Resolve shorthands in declaration order before combining class and inline styles. */
+function expandClipboardBorder(values: Record<string, string>, key: string, value: string): boolean {
+  const match = /^border(?:-(top|right|bottom|left))?(?:-(style|width|color))?$/.exec(key)
+  if (!match) return false
   const tokens = value.match(/(?:rgb|hsl)a?\([^()]*\)|\S+/gi) ?? []
-  let width: number | undefined, style: string | undefined, color: string | undefined
-  for (const token of tokens) {
-    const pixels = cssPixels(token)
-    if (/^(none|hidden)$/i.test(token) || pixels === 0) return null
-    if (pixels !== undefined) width = pixels
-    else if (/^(solid|double|dotted|dashed)$/i.test(token)) style = token.toLowerCase()
-    else if (!color) color = token
-    else return undefined
+  const [, edge, field] = match
+  if (field) {
+    if (!tokens.length || tokens.length > (edge ? 1 : 4)) return true
+    if (tokens.some(token => field === 'width' ? cssPixels(token) === undefined
+      : field === 'style' ? !borderLine.test(token) : !borderColor.test(token))) return true
+    const [top, right = top, bottom = top, left = right] = tokens
+    const sides = [top, right, bottom, left]
+    clipboardEdges.forEach((side, index) => {
+      if (!edge || edge === side) values[`border-${side}-${field}`] = sides[index]!
+    })
+    return true
   }
+  let width = '', style = '', color = ''
+  for (const token of tokens) {
+    if (!width && cssPixels(token) !== undefined) width = token
+    else if (!style && borderLine.test(token)) style = token
+    else if (!color && borderColor.test(token)) color = token
+    else return true
+  }
+  if (!tokens.length) return true
+  for (const side of edge ? [edge] : clipboardEdges) {
+    values[`border-${side}-style`] = style || 'none'
+    values[`border-${side}-width`] = width
+    values[`border-${side}-color`] = color
+  }
+  return true
+}
+function clipboardBorder(properties: Record<string, string>, edge: string): Record<string, unknown> | null | undefined {
+  const style = properties[`border-${edge}-style`]?.toLowerCase()
+  const size = cssPixels(properties[`border-${edge}-width`]) ?? 1, color = properties[`border-${edge}-color`]
+  if (style === 'none' || style === 'hidden' || size === 0) return null
   if (!style) return undefined
-  const size = width ?? 1
   return { style: style === 'solid' ? size > 2 ? 'thick' : size > 1 ? 'medium' : 'thin'
     : style === 'dashed' && size > 1 ? 'medium-dashed' : style, ...(color ? { color } : {}) }
 }
@@ -287,21 +318,20 @@ function styleView(properties: Record<string, string>, inherited: ExcelCellView 
     result.wrapStrategy = result.wrap ? 'wrap' : 'overflow'
   }
   if (properties['mso-number-format']) result.rawNumberFormat = readNumberFormatCss(properties['mso-number-format'])
-  for (const [name, value] of Object.entries(properties)) {
-    const side = /^border-(top|right|bottom|left)$/.exec(name)?.[1]
-    if (!side && name !== 'border') continue
-    const border = clipboardBorder(value)
+  for (const edge of clipboardEdges) {
+    const border = clipboardBorder(properties, edge)
     if (border === undefined) continue
     if (result.border === inherited.border) result.border = { ...inherited.border }
-    for (const edge of side ? [side] : ['top', 'right', 'bottom', 'left']) result.border![edge] = border && { ...border }
+    result.border![edge] = border
   }
   return result
 }
+interface ClipboardPicture { image: Element; startIndex: number; link?: { hyperlink: string; hyperlinkId: string; hyperlinkTooltip?: string } }
 function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, Record<string, string>>): {
-  text: string; runs: Record<string, unknown>[]; hyperlink: string | null; stream: string; images: Array<{ image: Element; startIndex: number }>
+  text: string; runs: Record<string, unknown>[]; hyperlink: string | null; stream: string; images: ClipboardPicture[]
 } {
   const runs: Record<string, unknown>[] = []
-  const images: Array<{ image: Element; startIndex: number }> = []
+  const images: ClipboardPicture[] = []
   let stream = ''
   const append = (run: Record<string, unknown> & { text: string }) => { runs.push(run); stream += run.text }
   type InlineLink = { hyperlink: string; hyperlinkId: string; hyperlinkTooltip?: string }
@@ -315,7 +345,7 @@ function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, 
     if (node.nodeType !== 1) return
     const element = node as Element, tag = element.tagName.toLowerCase()
     if (['script', 'style', 'iframe', 'object', 'embed', 'meta', 'link', 'title', 'base'].includes(tag)) return
-    if (tag === 'img') { images.push({ image: element, startIndex: stream.length }); stream += '\u0008'; return }
+    if (tag === 'img') { images.push({ image: element, startIndex: stream.length, link: parentLink }); stream += '\u0008'; return }
     if (tag === 'br') { append({ text: '\n', ...parentLink }); return }
     let marks = inherited
     for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) if (styles.has(name)) marks = styleView(styles.get(name)!, marks)
@@ -336,9 +366,11 @@ function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, 
   }
   walk(root, base)
   // Only a single destination covering every character can also describe the whole cell.
-  const first = runs[0]?.hyperlink
-  const hyperlink = typeof first === 'string' && runs.every(run => run.hyperlink === first
-    && run.hyperlinkId === runs[0]?.hyperlinkId && run.hyperlinkTooltip === runs[0]?.hyperlinkTooltip) ? first : null
+  const first = runs[0] ?? images[0]?.link
+  const hyperlink = typeof first?.hyperlink === 'string'
+    && runs.every(run => run.hyperlink === first.hyperlink && run.hyperlinkId === first.hyperlinkId && run.hyperlinkTooltip === first.hyperlinkTooltip)
+    && images.every(({ link }) => link && link.hyperlink === first.hyperlink && link.hyperlinkId === first.hyperlinkId
+      && link.hyperlinkTooltip === first.hyperlinkTooltip) ? first.hyperlink : null
   return { text: runs.map(run => String(run.text)).join(''), runs, hyperlink, stream, images }
 }
 function htmlTypedValue(element: Element, text: string, region: string): { value?: CellScalar; dataType?: string; formula?: string } {
@@ -378,17 +410,35 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
   }
   const styles = new Map<string, Record<string, string>>()
   for (const sheet of Array.from(parsed.querySelectorAll('style'))) {
-    for (const match of (sheet.textContent ?? '').matchAll(/\.([\w-]+)\s*\{([^{}]+)\}/g)) styles.set(match[1]!, cssDeclarations(match[2]!))
+    for (const match of (sheet.textContent ?? '').matchAll(/\.([\w-]+)\s*\{([^{}]+)\}/g)) styles.set(match[1]!, { ...styles.get(match[1]!), ...cssDeclarations(match[2]!) })
   }
   const rows = table ? Array.from((table as HTMLTableElement).rows) : []
   const sectionEnds = new Map<Element, number>()
   rows.forEach((row, index) => { if (row.parentElement) sectionEnds.set(row.parentElement, index + 1) })
-  const cells: Record<string, SpreadsheetCell> = Object.create(null), merges: SheetClipboardSnapshot['merges'] = [], occupied = new Set<string>()
+  const cells: Record<string, SpreadsheetCell> = Object.create(null), merges: SheetClipboardSnapshot['merges'] = [], occupied = new Map<string, SpreadsheetCell>()
   let rowCount = Math.max(1, rows.length), columnCount = 1
-  const append = (element: Element, row: number, col: number): void => {
-    let sourceView: ExcelCellView = toExcelCellView({ id: cellKey(row, col), row, col, value: null, formula: null, display: '', style: defaultCellStyle() })
-    for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) if (styles.has(name)) sourceView = styleView(styles.get(name)!, sourceView)
-    sourceView = styleView(cssDeclarations(element.getAttribute('style') ?? ''), sourceView)
+  function elementStyle(element: Element, parent?: Record<string, string>): Record<string, string> {
+    const style: Record<string, string> = Object.assign(Object.create(null), parent)
+    for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) Object.assign(style, styles.get(name))
+    return Object.assign(style, cssDeclarations(element.getAttribute('style') ?? ''))
+  }
+  const tableStyle = table ? elementStyle(table) : undefined
+  const append = (element: Element, row: number, col: number, rowStyle?: Record<string, string>, rowSpan = 1, colSpan = 1): SpreadsheetCell => {
+    const initial = toExcelCellView({ id: cellKey(row, col), row, col, value: null, formula: null, display: '', style: defaultCellStyle() })
+    const sourceView = styleView(elementStyle(element, rowStyle), initial)
+    // Follow the converter's upper/left ownership. Suppress a complete edge
+    // only when the adjacent cells own its entire span, including merges.
+    const border = sourceView.border
+    if (border?.top && row > 0) {
+      let covered = true
+      for (let c = col; c < col + colSpan; c++) if (!occupied.get(cellKey(row - 1, c))?.style.border?.bottom) { covered = false; break }
+      if (covered) delete border.top
+    }
+    if (border?.left && col > 0) {
+      let covered = true
+      for (let r = row; r < row + rowSpan; r++) if (!occupied.get(cellKey(r, col - 1))?.style.border?.right) { covered = false; break }
+      if (covered) delete border.left
+    }
     const inline = inlineHtmlRuns(element, sourceView, styles), typed = htmlTypedValue(element, inline.text, region)
     sourceView.value = typed.value === undefined ? inline.text : typed.value === null ? '' : String(typed.value)
     sourceView.rawValue = typed.value === undefined ? inline.text : typed.value
@@ -416,28 +466,33 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
           description: picture.altText, layoutType: 0, transform: { left: 0, top: 0, width, height }, officeSheetImage: picture }
         customBlocks.push({ startIndex, blockId: id, blockType: 0 })
       }
-      const publicBody = { id: `clipboard-body-${crypto.randomUUID()}`, body: { dataStream: `${inline.stream}\r\n`, customBlocks,
+      const customRanges = inline.images.flatMap(({ startIndex, link }) => link ? [{ startIndex, endIndex: startIndex,
+        rangeType: 0, rangeId: link.hyperlinkId, properties: { url: link.hyperlink,
+          ...(link.hyperlinkTooltip ? { tooltip: link.hyperlinkTooltip } : {}) } }] : [])
+      const publicBody = { id: `clipboard-body-${crypto.randomUUID()}`, body: { dataStream: `${inline.stream}\r\n`, customBlocks, ...(customRanges.length ? { customRanges } : {}),
         paragraphs: [{ startIndex: inline.stream.length }], sectionBreaks: [{ startIndex: inline.stream.length + 1 }] }, drawings, drawingsOrder: Object.keys(drawings) }
       synchronizeSheetCellBodyTextStyles(publicBody, cell.richText)
       applySheetPublicCellBody(cell, publicBody)
     }
-    const tooltip = inline.hyperlink && inline.runs[0]?.hyperlinkTooltip
+    const tooltip = inline.hyperlink && (inline.runs[0]?.hyperlinkTooltip ?? inline.images[0]?.link?.hyperlinkTooltip)
     cell.metadata = { ...cell.metadata, ...(typeof tooltip === 'string' && tooltip ? { hyperlinkTooltip: tooltip } : {}), clipboardHtml: element.innerHTML,
       clipboardHtmlOriginal: element.getAttribute('data-office-original-html') ?? element.innerHTML }
     cell.style.metadata = { ...cell.style.metadata, clipboardCss: element.getAttribute('style') ?? '' }
     cells[cell.id] = cell
+    return cell
   }
   if (!table) append(parsed.body, 0, 0)
   else for (const [row, element] of rows.entries()) {
+    const rowStyle = elementStyle(element, tableStyle)
     let col = 0
     for (const cell of Array.from(element.cells)) {
       while (occupied.has(cellKey(row, col))) col++
       const rowSpan = cell.rowSpan === 0 ? (sectionEnds.get(element.parentElement!) ?? rows.length) - row : cell.rowSpan, colSpan = cell.colSpan
       rowCount = Math.max(rowCount, row + rowSpan); columnCount = Math.max(columnCount, col + colSpan)
       assertSheetClipboardArea(rowCount, columnCount)
-      append(cell, row, col)
+      const current = append(cell, row, col, rowStyle, rowSpan, colSpan)
       if (rowSpan > 1 || colSpan > 1) merges.push({ startRow: row, endRow: row + rowSpan - 1, startCol: col, endCol: col + colSpan - 1 })
-      for (let r = row; r < row + rowSpan; r++) for (let c = col; c < col + colSpan; c++) occupied.add(cellKey(r, c))
+      for (let r = row; r < row + rowSpan; r++) for (let c = col; c < col + colSpan; c++) occupied.set(cellKey(r, c), current)
       col += colSpan
     }
   }

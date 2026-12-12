@@ -1,3 +1,6 @@
+import { sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
+import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
+import { clearSheetBodyLinks } from '../sheet-images/sheet-cell-body-style.ts'
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { createCell } from '../../domain/model.ts'
 import { editSheetRichTextHyperlink, sheetRichTextHyperlinks, withoutSheetRichTextHyperlink, type SheetHyperlinkSpan } from './sheet-cell-rich-text-hyperlinks.ts'
@@ -17,7 +20,7 @@ export interface SheetHyperlinkRequest {
   expectedRevision?: number; expectedHistoryGeneration?: number
 }
 export interface SheetHyperlinkHit {
-  key: string; target: string; offset?: number; linkId?: string; tooltip?: string; display: string
+  key: string; target: string; pictureId?: string; offset?: number; linkId?: string; tooltip?: string; display: string
 }
 export interface SheetHyperlinkAccess {
   insert: boolean; remove: boolean; copy: boolean; valid: boolean; open: boolean
@@ -33,6 +36,16 @@ export function sheetHyperlinkTargetIncludesSelection(target: string): boolean {
     return !!params.get('range') || !!params.get('rangeid') || !params.get('gid')
   }
   return !!query // A bare defined name can also resolve to a range.
+}
+
+/** Re-resolve by drawing identity. Text offsets cannot distinguish adjacent pictures. */
+export function sheetPictureLinkAt(cell: ExcelCellView | undefined, key: string, pictureId: string): SheetHyperlinkHit | undefined {
+  if (!cell || cell.formula) return
+  const atom = sheetCellBodyContent(cell)?.atoms.find(item => item.kind === 'image' && item.image.id === pictureId)
+  if (!atom || atom.kind !== 'image' || !atom.link?.hyperlink
+    || (atom.image.metadata?.publicDrawing as { visible?: boolean } | undefined)?.visible === false) return
+  return { key, pictureId, target: atom.link.hyperlink, tooltip: atom.link.hyperlinkTooltip,
+    linkId: atom.link.hyperlinkId, display: atom.image.altText || atom.image.title || atom.link.hyperlink }
 }
 
 /** Resolve the exact rich range again before acting. Adjacent runs can share a URL. */
@@ -209,7 +222,8 @@ export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: S
       hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
     return
   }
-  const value = draft.display || cell.display || String(cell.value ?? '') || hyperlink
+  clearSheetBodyLinks(metadata)
+  const value = cell.image && !previousText && !draft.display ? '' : draft.display || cell.display || previousText || hyperlink
   const plain = cell.richText?.map(withoutSheetRichTextHyperlink)
   const richText = plain && sheetCellRichTextMatches(plain, previousText)
     ? value === previousText ? plain : spliceSheetCellRichText(plain, previousText,
@@ -266,7 +280,7 @@ export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, c
     const next = editSheetRichTextHyperlink(cell.value, cell.richText, span, undefined, undefined,
       cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
     sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
-  } else if (cell.hyperlink || cell.richText?.some(run => run.hyperlink)) {
+  } else if (clearSheetBodyLinks(metadata) || cell.hyperlink || cell.richText?.some(run => run.hyperlink)) {
     sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null,
       ...(cell.richText ? { richText: cell.richText.map(withoutSheetRichTextHyperlink) } : {}),
       metadata: Object.keys(metadata).length ? metadata : undefined }

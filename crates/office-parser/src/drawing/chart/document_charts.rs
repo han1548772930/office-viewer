@@ -209,12 +209,18 @@ pub(super) fn read(
             root.value("date1904")
                 .is_some_and(|value| matches!(value, "1" | "true"))
         });
+    // Only the internal package relationship selected by this chart's c:externalData
+    // identifies the active workbook. An edited chart can retain earlier parts.
+    let embedded_part_name = embedded.map(|part| part.part_name.clone());
     let chart_part_name = part.part_name.clone();
     let mut author = json!({"id":id,"type":payload.kind,"data":{"fields":projected.fields,"records":projected.records,"date1904":date1904},
         "geometry":geometry,"placement":placement,"title":payload.title.unwrap_or_default(),"subtitle":payload.subtitle.unwrap_or_default(),"palette":[],
         "options":projected.options,"legend":{"visible":payload.legend,"position":payload.legend_position.unwrap_or_else(|| "bottom".into()),"font":payload.legend_font},
         "categoryField":projected.category_field,"valueFields":projected.value_fields,"seriesToCategory":projected.series_to_category,"xAxis":payload.x_axis,"yAxis":payload.y_axis,"revision":0,
         "metadata":{"officeDocumentChartSource":{"version":1,"graphicDataXml":graphic.render(),"package":package,"chartPartName":chart_part_name,"themeXml":theme_xml,"themeOverrideXml":local_theme,"nativeChartXml":source,"dataReferences":data_references,"unresolved":diagnostics}}});
+    if let Some(name) = embedded_part_name {
+        author["metadata"]["officeDocumentChartSource"]["embeddedWorkbookPartName"] = json!(name);
+    }
     if let (Some(data), Some(formatted)) = (author["data"].as_object_mut(), formatted) {
         data.extend(formatted);
     }

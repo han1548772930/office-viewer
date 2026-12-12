@@ -1,3 +1,4 @@
+import { pdfSelectedPageIndices } from './pdf-page-selection.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 
 export type PdfDownloadFormat = 'txt' | 'rtf' | 'docx' | 'pdfa' | 'jpg' | 'png'
@@ -30,15 +31,7 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
     sourceIndex, pageNumber: sourceIndex + 1, width, height, rotation,
   }))
   if (pageIds === undefined) return { format, pages: inventory, dpi, includeAnnotations, ...(quality === undefined ? {} : { quality }) }
-  if (!Array.isArray(pageIds) || !pageIds.length || pageIds.length > pages.length || new Set(pageIds).size !== pageIds.length) {
-    throw new TypeError('Invalid PDF download page selection.')
-  }
-  const byId = new Map(pages.map((page, index) => [page.id, inventory[index]!]))
-  const selected = pageIds.map(id => {
-    const page = byId.get(id)
-    if (!page) throw new RangeError('PDF download page not found.')
-    return page
-  })
+  const selected = pdfSelectedPageIndices(pages, pageIds).map(index => inventory[index]!)
   return { format, pages: selected, dpi, includeAnnotations, ...(quality === undefined ? {} : { quality }) }
 }
 

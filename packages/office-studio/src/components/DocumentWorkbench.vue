@@ -167,7 +167,7 @@ import { documentGlossaryEntries } from '../features/document/model/document-glo
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlRepeatingItemCommand, DocumentContentControlSelectionRequest } from '../features/document/commands/content-control-command-types'
 import { contentControlPictureCommandState, contentControlSignatureCommandState, contentControlRepeatingItemCommandState, contentControlValueCommandState, type ContentControlCommandOptions } from '../features/document/commands/content-control-command-state'
 import { isDocumentNativeSignatureField } from '../features/document/services/document-native-signature-field'
-import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlInteractionCurrent, documentContentControlParentSelection, documentContentControlSelectionAfterRepeatingItemEdit, documentContentControlSelectionAfterValueEdit, documentContentControlSelectionForId, type DocumentContentControlFocusToken } from '../features/document/controllers/content-control-interaction'
+import { documentContentControlInHost, captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlInteractionCurrent, documentContentControlParentSelection, documentContentControlSelectionAfterRepeatingItemEdit, documentContentControlSelectionAfterValueEdit, documentContentControlSelectionForId, type DocumentContentControlFocusToken } from '../features/document/controllers/content-control-interaction'
 import { documentContentControlTextInsertionState, documentContentControlInputForSelection, documentContentControlSelectionAfterInsertion } from '../features/document/controllers/content-control-insertion'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, resolveDocumentContentControlTextInputId } from '../features/document/services/content-control-editing'
 import { codeBlockData, type DocumentCodeBlockData } from '../features/document/code-blocks/code-blocks.ts'
@@ -188,7 +188,7 @@ import { prepareDocumentNoteMutation } from '../features/document/notes/document
 import type { DocumentNoteKind, DocumentNoteMutationRequest } from '../features/document/notes/document-note-types'
 import { DOCUMENT_NOTE_COMMANDS, mapDocumentNoteSelection } from '../api/document-note-commands'
 import { documentNoteEditState, documentNoteInsertState, documentNoteSettingsState } from '../features/document/commands/document-note-command-state'
-import { resolveHeaderFooterFieldAction, type DocumentHeaderFooterFieldInput } from '../features/document/controllers/document-header-footer-field'
+import { headerFooterFieldLegacyRange, resolveHeaderFooterFieldPlan, type DocumentHeaderFooterFieldInput } from '../features/document/controllers/document-header-footer-field'
 import { adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
@@ -493,12 +493,8 @@ const activeContentControlPopupMode = ref<DocumentContentControlPopupMode>('valu
 type DocumentPictureReplacementRequest = DocumentContentControlSelectionRequest & { api: FDocument; userId: string }
 const pictureReplacementRequest = shallowRef<DocumentPictureReplacementRequest>()
 let pendingPictureFocus: DocumentContentControlFocusToken | undefined
-const selectedContentControlId = computed(() => {
-  return selectedDocumentContentControlForSelection(editingModel.value, selection.value, activeContentControlId.value)?.id
-})
-const selectedContentControl = computed(() => selectedContentControlId.value
-  ? model.value.contentControls?.find(control => control.id === selectedContentControlId.value)
-  : undefined)
+const selectedContentControl = computed(() => selectedDocumentContentControlForSelection(editingModel.value, selection.value, activeContentControlId.value))
+const selectedContentControlId = computed(() => selectedContentControl.value?.id)
 const pageSettingsOpen = ref(false)
 const pageSettingsError = ref('')
 const pageSettingsTarget = shallowRef<{ unitId: string | undefined; api?: FDocument; adapter?: DocumentFieldCacheAdapter; historyGeneration?: number }>()
@@ -783,7 +779,7 @@ const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, a
 const watermarkEditorDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
     (model.value.watermark?.rules ?? []).flatMap(rule => documentWatermarkRuleTargets(model.value, rule))).allowed)
-const printEditor = useDocumentPrintEditor({ model: () => model.value, listSelectionRanges: () => activeListSelection.value?.ranges,
+const printEditor = useDocumentPrintEditor({ model: () => model.value, drawingInstances: refs => canvasRef.value?.captureDrawingInstances(refs), listSelectionRanges: () => activeListSelection.value?.ranges,
   selection: () => paragraphContext.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   drawings: () => selectedDrawingRefs.value.length ? selectedDrawingRefs.value : selectedShapeId.value
     ? [{ kind: 'shape' as const, id: selectedShapeId.value }] : selectedImageIds.value.map(id => ({ kind: 'image' as const, id })),
@@ -1294,11 +1290,11 @@ const modalTitle = computed(() => modalKind.value === 'link'
   : pictureReplacementRequest.value ? '更换图片' : '插入图片')
 const signatureReplacement = computed(() => {
   const request = pictureReplacementRequest.value
-  const control = request?.source.contentControls?.find(control => control.id === request.controlId)
+  const control = request && documentContentControlInHost(request.source, request.controlId, request.host)
   return !!control && isDocumentNativeSignatureField(control)
 })
 function pictureOrSignatureCommandState(source: DocumentModel, controlId: string, options: ContentControlCommandOptions) {
-  const control = source.contentControls?.find(control => control.id === controlId)
+  const control = documentContentControlInHost(source, controlId, options.host)
   return control && isDocumentNativeSignatureField(control) ? contentControlSignatureCommandState(source, controlId, options)
     : contentControlPictureCommandState(source, controlId, options)
 }
@@ -1932,9 +1928,12 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
   return true
 }
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
-  sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
+  sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false, fieldTarget?: DocumentSelection) {
+  if (fieldTarget && (editingHost.value?.kind !== 'story' || legacyStoryActive.value
+    || command.id !== 'doc.command.insert-text' && command.id !== 'doc.command.insert-page-field')) return false
+  const editSelection = fieldTarget ?? selection.value
   if (tableInputCleared.value && !legacyStoryActive.value) return false
-  const list = activeListSelection.value
+  const list = fieldTarget ? undefined : activeListSelection.value
   if (list && list.ranges.length > 1 && documentCommandSupportsListSelection(command)) {
     command = { ...command, listSelection: { markerBlockId: list.markerBlockId, mode: list.mode } }
   }
@@ -1989,8 +1988,8 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
   if ((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && !command.story && currentStoryRange.value) command = { ...command, story: currentStoryRange.value }
   const targets = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentFontCommand(command) ? []
     : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
-    : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
-    : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
+    : command.host ? permissionTargetsForSelection(editingModel.value, editSelection)
+    : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, editSelection)
   if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !topLeftParagraph && !canDocumentPermission('edit', targets)) return false
   // Clear exits the local painter session even if the content command is later cancelled.
   const clearing = command.id === 'doc.command.clear-formatting'
@@ -2002,9 +2001,9 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       return refreshStandaloneDocumentFieldCaches(command.locale, command.timestamp, feedback)
     }
     const textInput = documentContentControlCommandIsTextInput(command)
-    if (textInput && !documentContentControlCommandUsesWholeCellInput(command, selection.value)) {
-      const controlId = resolveDocumentContentControlTextInputId(editingModel.value, selection.value,
-        command.activeContentControlId ?? activeContentControlId.value)
+    if (textInput && !documentContentControlCommandUsesWholeCellInput(command, editSelection)) {
+      const controlId = resolveDocumentContentControlTextInputId(editingModel.value, editSelection,
+        fieldTarget ? undefined : command.activeContentControlId ?? activeContentControlId.value)
       command = { ...command, activeContentControlId: controlId }
     }
     const clearedStory = command.id === 'doc.command.clear-formatting' && command.story
@@ -2022,13 +2021,13 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       if (restoreFocus) scheduleInputFocus(() => location.kind === 'story' ? canvasRef.value?.focusStory(location.range.start, location.range.end) : canvasRef.value?.focus())
       return true
     }
-    const nextCommand = !documentApi && (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') ? { ...command, marks: { ...pendingMarks.value, ...command.marks } } : command
+    const nextCommand = !fieldTarget && !documentApi && (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') ? { ...command, marks: { ...pendingMarks.value, ...command.marks } } : command
     if (documentApi) {
       const globalCommand = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command) || isDocumentFontCommand(command)
       const pageInput = globalCommand ? documentApi.getInputState() : undefined
       const pageHistoryGeneration = globalCommand ? documentApi.getHistoryGeneration() : undefined
       const result: DocumentEditorCommandResult & { pasteReceipt?: string } = fromClipboard && isDocumentClipboardCommand(nextCommand)
-        ? documentApi.executeClipboardCommand(nextCommand, selection.value) : documentApi.executeCommand(nextCommand, selection.value, sourceCommandId)
+        ? documentApi.executeClipboardCommand(nextCommand, selection.value) : documentApi.executeCommand(nextCommand, editSelection, sourceCommandId)
       if (result.accepted === false) { if (feedback) feedback.error = '命令已取消。'; return false }
       if (feedback) { feedback.modelRevision = result.modelRevision; feedback.pasteReceipt = result.pasteReceipt }
       const latestPageInput = globalCommand ? documentApi.getInputState() : undefined
@@ -2058,11 +2057,11 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     } else {
       const next = cloneDocument(model.value)
       selection.value = isDocumentFontCommand(nextCommand) ? executeDocumentCommand(next, selection.value, nextCommand, permissionContext.value)
-        : applyDocumentEditorCommand(next, { unitId: next.id ?? '', selection: selection.value, command: nextCommand }, permissionContext.value)
+        : applyDocumentEditorCommand(next, { unitId: next.id ?? '', selection: editSelection, command: nextCommand }, permissionContext.value)
       if (JSON.stringify(next) !== JSON.stringify(model.value)) publish(next, command.id === 'doc.command.insert-text' || command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command) || isDocumentFontCommand(command))
     }
     if (textInput) {
-      const control = editingModel.value.contentControls?.find(control => control.id === command.activeContentControlId)
+      const control = command.activeContentControlId && documentContentControlInHost(editingModel.value, command.activeContentControlId)
       activeContentControlId.value = control && !selection.value.tableSelection && sameTarget(selection.value.anchor, selection.value.focus)
         && (selection.value.focus.cellBlockId ?? selection.value.focus.blockId) === control.blockId
         && selection.value.anchor.offset >= control.startOffset && selection.value.anchor.offset <= control.endOffset
@@ -3945,7 +3944,7 @@ function replaceSelectedPicture(image: DocumentImage | undefined): boolean {
           && selected.location.kind === 'body' && sameDocumentBlockHost(selected.location.host, host)
           && JSON.stringify(selected.location.selection) === JSON.stringify(nextSelection)) {
           activeContentControlId.value = controlId
-          const pictureBlockId = current.contentControls?.find(control => control.id === controlId)?.metadata?.pictureBlockId
+          const pictureBlockId = documentContentControlInHost(current, controlId, host)?.metadata?.pictureBlockId
           canvasRef.value?.scrollToBlock(typeof pictureBlockId === 'string' ? pictureBlockId : nextSelection.focus.blockId)
         }
       }
@@ -4447,10 +4446,13 @@ function acceptWorkbenchUiRequest(api: FDocument | undefined, request: DocumentW
       const selected = legacyStoryActive.value ? documentBlockHostSelectionFromLegacyRange(model.value, sectionId, story, range.start, range.end)
         : sameDocumentBlockHost(host, editingHost.value) ? selection.value : undefined
       if (!selected) return false
-      const action = resolveHeaderFooterFieldAction(model.value, host, location.page, selected, request.headerFooterField)
-      if (!action || !workbenchUiRequestCurrent(api, request)) return false
+      const plan = resolveHeaderFooterFieldPlan(model.value, host, location.page, selected, request.headerFooterField)
+      if (!plan || !workbenchUiRequestCurrent(api, request)) return false
+      const target = plan.selection === selected ? undefined : plan.selection
+      const legacy = target && legacyStoryActive.value ? headerFooterFieldLegacyRange(model.value, host, target) : undefined
+      if (target && legacyStoryActive.value && !legacy) return false
       const feedback = { accepted: false }
-      handleStoryAction(JSON.stringify({ ...action, requestScope: storyActionVersion.value }), feedback)
+      handleStoryAction(JSON.stringify({ ...plan.action, requestScope: storyActionVersion.value }), feedback, target, legacy)
       return feedback.accepted
     }
     case DOCUMENT_WORKBENCH_UI_COMMANDS.selectList:
@@ -4954,10 +4956,10 @@ function captureHeaderFooterDateTimeFocus(): () => void {
     })
   }
 }
-function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
+function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }, target?: DocumentSelection, legacy?: { start: number; end: number }) {
   const action = parseHeaderFooterAction(raw), currentLocation = storyLocation.value, key = storyKey.value
   if (!inputStateActive.value || !currentLocation || !key || !action || !headerFooterRequestScopeMatches({ requestScope: storyActionVersion.value }, action)) return
-  if (editingHost.value?.kind === 'story') { handleBlockStoryAction(action, currentLocation, key, feedback); return }
+  if (editingHost.value?.kind === 'story') { handleBlockStoryAction(action, currentLocation, key, feedback, target); return }
   const location = { ...currentLocation }, source = model.value, api = liveDocumentApi.value, sectionId = headerFooterSectionId.value, captureScope = storyActionVersion.value
   const targetCurrent = () => inputStateActive.value && api === liveDocumentApi.value && source.id === model.value.id
     && (!api || api.id === model.value.id) && sectionId === headerFooterSectionId.value && key === storyKey.value
@@ -5013,17 +5015,18 @@ function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
       const { start, end } = canvasRef.value?.storyRange() ?? currentStorySelection.value
       if (start !== currentStorySelection.value.start || end !== currentStorySelection.value.end) onStorySelection({ start, end })
       if (!sourceCurrent() || captureScope !== storyActionVersion.value || !rangeCurrent(start, end)) { recoverCurrentInput(); return }
-      const marks = { ...pendingMarks.value }
+      const marks = legacy ? {} : { ...pendingMarks.value }
       try {
         const date = action.action === 'insert-date-time' ? storyDateField(action.format, locale, now) : undefined
         const page = layout.value.pages[location.page]!
         const insert = action.action === 'insert-field' ? createDocumentNumericPageField(action.field, page.pageNumber, layout.value.pages.length)
           : action.automatic ? date! : date!.cachedResult
-        const caret = start + (typeof insert === 'string' ? insert.length : 1)
+        const destination = legacy ?? { start, end }
+        const caret = destination.start + (typeof insert === 'string' ? insert.length : 1)
         const input = captureStoryInputCommit(caret, source)
         if (!sourceCurrent() || captureScope !== storyActionVersion.value || !rangeCurrent(start, end)) { recoverCurrentInput(); return }
         if (api && (!input || input.range.start !== start || input.range.end !== end)) throw new Error('页眉页脚输入会话已更改，请重新输入。')
-        const result = applyHeaderFooter(replaceStoryRange(section, key, start, end, insert, source, marks), input, sectionId)
+        const result = applyHeaderFooter(replaceStoryRange(section, key, destination.start, destination.end, insert, source, marks), input, sectionId)
         if (feedback) feedback.accepted = result.accepted
         if (!result.selectionCurrent) return
         if (result.accepted) {
@@ -5039,7 +5042,7 @@ function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
   }
   if (targetCurrent()) canvasRef.value?.focusStory()
 }
-function handleBlockStoryAction(action: NonNullable<ReturnType<typeof parseHeaderFooterAction>>, location: StoryLocation, key: DocumentStoryKey, feedback?: { accepted: boolean }) {
+function handleBlockStoryAction(action: NonNullable<ReturnType<typeof parseHeaderFooterAction>>, location: StoryLocation, key: DocumentStoryKey, feedback?: { accepted: boolean }, target?: DocumentSelection) {
   if (action.action === 'navigate') {
     requestHeaderFooterOperation(DOCUMENT_HEADER_FOOTER_COMMANDS.open, { editArea: action.area === 'header' ? 'HEADER' : 'FOOTER' })
     return
@@ -5069,12 +5072,12 @@ function handleBlockStoryAction(action: NonNullable<ReturnType<typeof parseHeade
     if (!page) return
     const date = action.action === 'insert-date-time' ? storyDateField(action.format, officeLocale.value.replaceAll('_', '-'), new Date()) : undefined
     if (action.action === 'insert-date-time' && !action.automatic) {
-      const accepted = execute({ id: 'doc.command.insert-text', text: date!.cachedResult })
+      const accepted = execute({ id: 'doc.command.insert-text', text: date!.cachedResult }, true, undefined, undefined, false, target)
       if (feedback) feedback.accepted = accepted
     }
     else if (action.action === 'insert-field' || action.action === 'insert-date-time') {
       const field = action.action === 'insert-field' ? createDocumentNumericPageField(action.field, page.pageNumber, layout.value.pages.length) : date!
-      const accepted = execute({ id: 'doc.command.insert-page-field', sectionId, story: key, ...field, textStyle: { ...documentDefaultStyle(model.value).text, ...pendingMarks.value } })
+      const accepted = execute({ id: 'doc.command.insert-page-field', sectionId, story: key, ...field, textStyle: { ...documentDefaultStyle(model.value).text, ...(target ? {} : pendingMarks.value) } }, true, undefined, undefined, false, target)
       if (feedback) feedback.accepted = accepted
     }
   }

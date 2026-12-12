@@ -10,6 +10,11 @@ import { normalizeSheetPrintRange, normalizeSheetPrintSettings } from '../../she
 import { isPdfPlainRecord } from './pdf-protocol.ts'
 import { WasmProtocolError } from '../../../platform/wasm/task-protocol.ts'
 
+/** A repeated header/footer drawing can be restricted to one physical page (zero-based). */
+export type OfficePdfDrawingSelection = DocumentDrawingRef & {
+  readonly instance?: { readonly page: number; readonly key?: string }
+}
+
 export interface OfficePdfOptions {
   dpr?: 1 | 2 | 3 | 4
   /** Include searchable runs from the prepared print scene. */
@@ -22,7 +27,7 @@ export interface OfficePdfOptions {
   /** Mutually exclusive source coordinates for selection-scoped Docs output. */
   documentSelection?: DocumentSelection
   listSelectionRanges?: readonly DocumentSelection[]
-  drawingSelection?: readonly DocumentDrawingRef[]
+  drawingSelection?: readonly OfficePdfDrawingSelection[]
   selectionHost?: DocumentDrawingHost
 }
 
@@ -54,18 +59,26 @@ function documentSelection(value: unknown, allowEmptyParagraph = false): Documen
   return cloneDocumentSelection(result)
 }
 
-function drawingSelection(value: unknown): DocumentDrawingRef[] {
+function drawingSelection(value: unknown): OfficePdfDrawingSelection[] {
   if (!Array.isArray(value) || !value.length) throw new TypeError('PDF 绘图选区为空。')
   const seen = new Set<string>()
-  return value.map(item => {
-    if (!isPdfPlainRecord(item) || Object.keys(item).length !== 2 || typeof item.id !== 'string' || !item.id.trim()
+  return Array.from(value, (item): OfficePdfDrawingSelection => {
+    if (!isPdfPlainRecord(item) || Object.keys(item).some(key => !['kind', 'id', 'instance'].includes(key)) || typeof item.id !== 'string' || !item.id.trim()
       || item.kind !== 'shape' && item.kind !== 'image' && item.kind !== 'chart' && item.kind !== 'group') {
       throw new TypeError('PDF 绘图选区无效。')
     }
     const key = `${item.kind}:${item.id}`
     if (seen.has(key)) throw new TypeError('PDF 绘图选区重复。')
     seen.add(key)
-    return { kind: item.kind, id: item.id }
+    const ref: DocumentDrawingRef = { kind: item.kind, id: item.id }
+    const occurrence = item.instance
+    if (occurrence === undefined) return ref
+    if (!isPdfPlainRecord(occurrence) || Object.keys(occurrence).some(name => name !== 'page' && name !== 'key')
+      || typeof occurrence.page !== 'number' || !Number.isSafeInteger(occurrence.page) || occurrence.page < 0
+      || occurrence.key !== undefined && (typeof occurrence.key !== 'string' || !occurrence.key.trim())) {
+      throw new TypeError('PDF 绘图实例无效。')
+    }
+    return { ...ref, instance: { page: occurrence.page, ...(occurrence.key === undefined ? {} : { key: occurrence.key }) } }
   })
 }
 

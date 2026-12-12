@@ -27,6 +27,8 @@ const props = defineProps<{
   editable: boolean
   copyable?: boolean
   exportable: boolean
+  printable?: boolean
+  downloadable?: boolean
   frameEditable?: boolean
   includeAnnotations?: boolean
   viewportRegions?: ReadonlyMap<string, PdfVisiblePageRegion>
@@ -211,7 +213,9 @@ function menuItems(index: number, pageId: string, group: ReadonlySet<string>): T
     { key: actions.appendBefore, label: '从 PDF 插入到前面', disabled: props.pages.length >= 4000 },
     { key: actions.appendAfter, label: '从 PDF 插入到后面', disabled: props.pages.length >= 4000 },
   )
-  if (props.exportable) pageActions.push({ key: actions.extractPages, label: '提取页面' })
+  if (props.exportable) pageActions.push({ key: actions.extractPages, label: '提取页面' }, { key: actions.splitPdf, label: '拆分页面' })
+  if (props.downloadable) pageActions.push({ key: actions.downloadFormats, label: '下载所选页' })
+  if (props.printable) pageActions.push({ key: actions.print, label: '打印所选页' })
   return pageActions.map(item => ({ ...item, disabled: item.disabled || props.isActionDisabled?.(item.key, pageId) }))
 }
 
@@ -281,7 +285,8 @@ function executeAction(action: string, context: ThumbnailMenuContext): void {
   const batch = action === actions.rotateLeft || action === actions.rotateRight || action === actions.remove
     || action === actions.moveEarlier || action === actions.moveLater
   closeMenu()
-  emit('execute', action, pageId, batch && ids.size > 1 ? Array.from(ids) : undefined)
+  const output = action === actions.extractPages || action === actions.downloadFormats || action === actions.splitPdf || action === actions.print
+  emit('execute', action, pageId, output || batch && ids.size > 1 ? Array.from(ids) : undefined)
 }
 
 function canMove(pageId: string): boolean {
@@ -328,7 +333,7 @@ onBeforeUnmount(() => observer?.disconnect())
             :menu="menuProps(item.page.id, 'single')" @open-change="open => changeMenu(open, item.page.id, 'single')">
             <Button class="pdf-thumbnail-more" :aria-label="`${item.caption.title}，更多`"><template #icon><Ellipsis :size="16" /></template></Button>
           </Dropdown>
-          <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable"
+          <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable && !downloadable && !printable"
             :open="menuOpen === item.page.id && menuContext?.source === 'context'" @open-change="open => changeMenu(open, item.page.id)" :menu="menuProps(item.page.id)">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
                :data-pdf-page-thumbnail-active="item.page.id === currentId" :data-pdf-page-thumbnail-selected="selection.has(item.page.id)"

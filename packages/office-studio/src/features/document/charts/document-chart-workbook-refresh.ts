@@ -1,7 +1,7 @@
 import type { DocumentChartData, DocumentChartDataCell, DocumentDrawingChartDTO } from '../../../domain/document-charts'
 import type { CellRange, CellScalar, WorkbookModel } from '../../../domain/model'
 import type { OfficeParserClient } from '../../../services/wasmAdapter'
-import { assertChartPreparationMemory, consumeChartPreparation, type ChartComputePreparationContext } from '../../charts/chart-compute-lifecycle'
+import { assertChartPreparationCurrent, assertChartPreparationMemory, consumeChartPreparation, yieldChartPreparation, type ChartComputePreparationContext } from '../../charts/chart-compute-lifecycle'
 import { chartColumnName } from '../../charts/chart-settings-draft'
 import { createFormulaExpressionSession } from '../../formula/formula-engine'
 import { FormulaIterationPending } from '../../formula/formula-iteration'
@@ -229,4 +229,63 @@ export async function loadDocumentChartWorkbookData(chart: DocumentDrawingChartD
   } finally {
     parser.dispose()
   }
+}
+
+
+// Matches the DOCX drawing dependency budget in document_drawing_package.rs.
+const maxWorkbookBytes = 16 * 1024 * 1024
+function embeddedWorkbookSource(chart: DocumentDrawingChartDTO) {
+  const source = record(chart.metadata?.officeDocumentChartSource)
+  const packet = record(source?.package), path = source?.embeddedWorkbookPartName
+  if (source?.version !== 1 || packet?.version !== 1 || typeof path !== 'string' || /[\\:?#]/u.test(path)
+    || path.replace(/^\//u, '').split('/').some(segment => !segment || segment === '.' || segment === '..')
+    || !Array.isArray(packet.parts) || packet.parts.length > 2048) return
+  const name = path.split('/').at(-1)!
+  const type = /\.xlsx$/iu.test(name) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    : /\.xlsm$/iu.test(name) ? 'application/vnd.ms-excel.sheet.macroenabled.12' : undefined
+  if (!type || !canRefreshDocumentChartFromWorkbook(chart)) return
+  let encoded: string | undefined
+  const key = path.toLowerCase()
+  for (const entry of packet.parts) {
+    const part = record(entry)
+    if (typeof part?.partName !== 'string' || part.partName.toLowerCase() !== key) continue
+    if (encoded !== undefined || part.partName !== path || typeof part.contentType !== 'string'
+      || part.contentType.toLowerCase() !== type || typeof part.dataBase64 !== 'string') return
+    encoded = part.dataBase64
+  }
+  if (!encoded || encoded.length % 4 || encoded.length > Math.ceil(maxWorkbookBytes / 3) * 4) return
+  const size = encoded.length / 4 * 3 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0)
+  if (size > maxWorkbookBytes) return
+  return { name, size, encoded }
+}
+
+export function canRefreshDocumentChartFromEmbeddedWorkbook(chart: DocumentDrawingChartDTO): boolean {
+  return !!embeddedWorkbookSource(chart)
+}
+
+export async function loadDocumentChartEmbeddedWorkbookData(chart: DocumentDrawingChartDTO,
+  createParser: () => OfficeParserClient, region: string,
+  context: ChartComputePreparationContext & { unitId?: string; baseRevision?: number } = {}): Promise<DocumentChartData> {
+  assertChartPreparationCurrent(context)
+  const source = embeddedWorkbookSource(chart)
+  if (!source) throw new RangeError('没有可刷新的嵌入工作簿。')
+  const { name, size, encoded } = source
+  return loadDocumentChartWorkbookData(chart, { name, size, async arrayBuffer() {
+    assertChartPreparationCurrent(context)
+    const step = 256 * 1024
+    assertChartPreparationMemory(size + Math.min(step, encoded.length) * 4, context)
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (let start = 0; start < encoded.length; start += step) {
+      if (start) await yieldChartPreparation(context)
+      const block = encoded.slice(start, start + step)
+      if (start + step < encoded.length && block.includes('=')) throw new TypeError('嵌入工作簿编码无效。')
+      const decoded = atob(block)
+      if (btoa(decoded) !== block) throw new TypeError('嵌入工作簿编码无效。')
+      for (let i = 0; i < decoded.length; i++) bytes[offset++] = decoded.charCodeAt(i)
+    }
+    if (offset !== size) throw new TypeError('嵌入工作簿长度无效。')
+    assertChartPreparationCurrent(context)
+    return bytes.buffer
+  } }, createParser, region, context)
 }

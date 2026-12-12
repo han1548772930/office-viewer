@@ -26,7 +26,7 @@ import { planChartEditPanelRoute, type ChartEditPanelNavigation, type ChartEditP
 import type { ChartConfig } from '../../features/charts/chart-engine'
 import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/client'
 import { createOfficeParserClient, type OfficeParserClient } from '../../services/wasmAdapter'
-import { canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData } from '../../features/document/charts/document-chart-workbook-refresh'
+import { canRefreshDocumentChartFromEmbeddedWorkbook, canRefreshDocumentChartFromWorkbook, loadDocumentChartEmbeddedWorkbookData, loadDocumentChartWorkbookData } from '../../features/document/charts/document-chart-workbook-refresh'
 import DocumentChartDataGrid from './DocumentChartDataGrid.vue'
 import DocumentShapePlacementControl from './DocumentShapePlacementControl.vue'
 const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; dataPreparing?: boolean; error?: string; inserting?: boolean;
@@ -52,7 +52,7 @@ function cancelWorkbookSource(): void {
   workbookSource = undefined
   sourceLoading.value = false
 }
-watch(() => [props.open, props.chart, props.disabled, props.userId, props.region, props.parserFactory], cancelWorkbookSource, { flush: 'sync' })
+watch(() => [props.open, props.chart, props.disabled, props.userId, props.region, props.parserFactory, props.unitId], cancelWorkbookSource, { flush: 'sync' })
 watch(() => [props.computeClientFactory, props.unitId], () => {
   controller?.abort(); computer.dispose(); computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
   session.value++
@@ -185,7 +185,7 @@ function openDataGrid(): void {
     error.value = ''
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
-function chooseWorkbookSource(file: File): false {
+function chooseWorkbookSource(file?: File): false {
   const chart = draft.value, factory = props.parserFactory ?? createOfficeParserClient
   if (!chart || !settings.value || controlsDisabled.value || !canRefreshDocumentChartFromWorkbook(chart)) return false
   const abort = new AbortController(), originalSettings = settings.value
@@ -198,8 +198,11 @@ function chooseWorkbookSource(file: File): false {
     }
     props.assertGridAccess('edit')
   }
-  void loadDocumentChartWorkbookData(chart, file, factory, props.region ?? 'zh-CN',
-    { signal: abort.signal, unitId: props.unitId, baseRevision: chart.revision, assertCurrent })
+  const context = { signal: abort.signal, unitId: props.unitId, baseRevision: chart.revision, assertCurrent }
+  const region = props.region ?? 'zh-CN'
+  const loading = file ? loadDocumentChartWorkbookData(chart, file, factory, region, context)
+    : loadDocumentChartEmbeddedWorkbookData(chart, factory, region, context)
+  void loading
     .then(data => { assertCurrent(); replaceGridData(documentChartWithSettings({ ...chart, data }, originalSettings)) })
     .catch(reason => { if (workbookSource === abort && !abort.signal.aborted) error.value = reason instanceof Error ? reason.message : String(reason) })
     .finally(() => { if (workbookSource === abort) { workbookSource = undefined; sourceLoading.value = false } })
@@ -252,6 +255,7 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
             <FormItem>
               <Space wrap>
                 <Button ref="gridButton" :disabled="controlsDisabled || dataEdited && preparing" @click="openDataGrid"><template #icon><Sheet :size="14" /></template>编辑数据表</Button>
+                <Button v-if="canRefreshDocumentChartFromEmbeddedWorkbook(draft)" :disabled="controlsDisabled" @click="chooseWorkbookSource()">从嵌入工作簿更新</Button>
                 <Upload v-if="canRefreshDocumentChartFromWorkbook(draft)" accept=".xlsx,.xlsm,.xlsb,.xls,.ods" :show-upload-list="false"
                   :disabled="controlsDisabled" :before-upload="chooseWorkbookSource">
                   <Button :disabled="controlsDisabled" :loading="sourceLoading"><template #icon><FolderOpen :size="14" /></template>从工作簿更新并嵌入</Button>

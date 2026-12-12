@@ -1,3 +1,4 @@
+import { documentBlockHostId } from '../model/document-block-host'
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentImagePosition } from '../images/document-image-model'
 import type { LayoutImage, LayoutLine, LayoutRect, LayoutPage, LayoutColumn } from './document-layout-types'
@@ -47,6 +48,14 @@ export function documentImageBox(image: DocumentImage, available: number, maximu
   const scale = (image.wrappingStyle ?? 'inline') === 'inline'
     ? Math.max(0.000001, Math.min(1, Math.max(1, available) / width, Math.max(1, maximumHeight) / height)) : 1
   return { width: width * scale, height: height * scale, paintWidth: paintWidth * scale, paintHeight: paintHeight * scale }
+}
+
+/** A viewport can translate or clip a repeated image without changing its print
+ * occurrence. Use the physical flow address, never screen coordinates or src. */
+export function documentImageInstanceKey(image: LayoutImage): string {
+  return `image:${image.blockId}:` + JSON.stringify([image.page, image.host ? documentBlockHostId(image.host) : null,
+    image.sectionFragment, image.column, image.tableCellId, !!image.repeatedHeader, image.sectionId, image.tableRootId,
+    image.anchor?.startOffset, image.anchor?.endOffset])
 }
 
 /** Bitmap objects share their source glyph's baseline, host and UTF-16 address. */

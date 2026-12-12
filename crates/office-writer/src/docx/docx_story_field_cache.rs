@@ -49,17 +49,11 @@ pub(super) fn is_locked(field: &Value) -> Result<bool, ExportError> {
 
 /// A missing flag must stay missing. An explicit false overrides imported provenance.
 pub(super) fn dirty_attribute(field: &Value) -> Result<&'static str, ExportError> {
-    let source = get(get(field, "metadata"), "source");
-    let value = field
-        .get("dirty")
-        .filter(|v| !v.is_null())
-        .or_else(|| source.get("dirty"));
-    match value {
-        None | Some(Value::Null) => Ok(""),
-        Some(Value::Bool(true)) => Ok(" w:dirty=\"true\""),
-        Some(Value::Bool(false)) => Ok(" w:dirty=\"false\""),
-        _ => Err(ExportError::invalid("页眉页脚字段 dirty 标记无效。")),
-    }
+    Ok(match super::super::text_fields::cache_dirty(field)? {
+        None => "",
+        Some(true) => " w:dirty=\"true\"",
+        Some(false) => " w:dirty=\"false\"",
+    })
 }
 
 fn children<'a>(
@@ -363,4 +357,15 @@ mod tests {
         let field = json!({ "locked": false, "metadata": { "source": { "locked": true } } });
         assert!(!is_locked(&field).unwrap());
     }
+
+    #[test]
+    fn public_properties_are_fallback_only_for_story_field_cache_state() {
+        let mut field = json!({ "metadata": { "source": { "properties": { "dirty": true } } } });
+        assert_eq!(dirty_attribute(&field).unwrap(), " w:dirty=\"true\"");
+        field["metadata"]["source"]["dirty"] = json!(false);
+        assert_eq!(dirty_attribute(&field).unwrap(), " w:dirty=\"false\"");
+        field["dirty"] = Value::Null;
+        assert!(dirty_attribute(&field).is_err());
+    }
+
 }

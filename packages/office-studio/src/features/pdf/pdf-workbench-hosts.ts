@@ -27,7 +27,7 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (pageId !== undefined && (typeof pageId !== 'string' || !pageId)
     || objectId !== undefined && (typeof objectId !== 'string' || !objectId.trim() || objectId.length > 256)
     || pageIds !== undefined && (!Array.isArray(pageIds) || !pageIds.length || pageIds.length > 4000
-      || pageIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(pageIds).size !== pageIds.length)
+      || Array.from(pageIds).some(id => typeof id !== 'string' || !id.trim()) || new Set(pageIds).size !== pageIds.length)
     || index !== undefined && !Number.isSafeInteger(index)
     || preserveScroll !== undefined && typeof preserveScroll !== 'boolean'
     || openPanel !== undefined && typeof openPanel !== 'boolean'
@@ -39,7 +39,7 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
     || layout !== undefined && layout !== 'single' && layout !== 'continuous'
     || widgetPoint !== undefined && (!Array.isArray(widgetPoint) || widgetPoint.length !== 2
       || !Array.from(widgetPoint).every(n => Number.isSafeInteger(n) && n >= 0 && n <= 0x7fffffff))
-    || at !== undefined && (!Array.isArray(at) || at.length !== 2 || !at.every(point => Number.isFinite(point) && point >= 0 && point <= 1))
+    || at !== undefined && (!Array.isArray(at) || at.length !== 2 || !Array.from(at).every(point => Number.isFinite(point) && point >= 0 && point <= 1))
     || rows !== undefined && (!Number.isSafeInteger(rows) || rows < 1)
     || columns !== undefined && (!Number.isSafeInteger(columns) || columns < 1)
     || selectionStart !== undefined && (!Number.isSafeInteger(selectionStart) || selectionStart < 0)

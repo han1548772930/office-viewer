@@ -218,6 +218,7 @@ pub(super) struct CellStyle<'spec> {
     pub baseline: Option<PdfTextBaseline>,
     pub text_background_color: Option<Option<[f64; 3]>>,
     pub fill: Option<[f64; 3]>,
+    pub no_fill: bool,
     pub font_color: Option<[f64; 3]>,
     pub horizontal_alignment: Option<PdfContentAlignment>,
     pub vertical_align: Option<PdfTableVerticalAlign>,
@@ -241,7 +242,13 @@ impl<'spec> CellStyle<'spec> {
         self.strikeout = style.strikeout.or(self.strikeout);
         self.baseline = style.baseline.or(self.baseline);
         self.text_background_color = style.text_background_color.or(self.text_background_color);
-        self.fill = style.fill.or(self.fill);
+        if style.no_fill == Some(true) {
+            self.no_fill = true;
+            self.fill = None;
+        } else if style.fill.is_some() {
+            self.no_fill = false;
+            self.fill = style.fill;
+        }
         self.font_color = style.font_color.or(self.font_color);
         self.horizontal_alignment = style.horizontal_alignment.or(self.horizontal_alignment);
         self.vertical_align = style.vertical_align.or(self.vertical_align);

@@ -142,3 +142,18 @@ test('a transformed control uses its local center and a grouped control uses its
   assert.deepEqual(timeline.drawingGeometry, geometry)
   assert.equal(timeline.layout.width, 110)
 })
+
+test('members of one native group use separate markers and a rotated frame may start at zero', () => {
+  const { book, input } = fixture()
+  const geometry = e => ({ width: 80, height: 60, matrix: { a: 1, b: 0, c: 0, d: 1, e, f: 60 } })
+  input.drawings[0].drawingGeometry = geometry(10)
+  input.drawings[2].drawingGeometry = geometry(410)
+  input.drawings[1].anchorType = 'both'
+  input.drawings[1].frame = { x: 0, y: 0, width: 80 * 9525, height: 40 * 9525, rotation: 5400000 }
+  importNativeSlicerControls(book, input)
+  const [first, rotated, last] = book.slicers
+  assert.ok(first.drawing.from.column < last.drawing.from.column)
+  assert.ok(first.drawing.to.column < last.drawing.to.column)
+  assert.ok(Math.abs(rotated.drawingGeometry.matrix.e - 60) < 1e-8)
+  assert.ok(Math.abs(rotated.drawingGeometry.matrix.f + 20) < 1e-8)
+})

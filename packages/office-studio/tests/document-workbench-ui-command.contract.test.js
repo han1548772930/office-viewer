@@ -326,3 +326,18 @@ test('list select uses the document editor owner, validates modes and isolates p
   handle.dispose()
   assert.equal(getActiveDocumentListSelection(state.studio), undefined)
 })
+
+test('header and footer field facade preserves the exact segment and refuses invalid fields before delivery', async () => {
+  const state = fixture(), bound = owner(state)
+  const input = { fieldType: 'NUMPAGES', segmentId: 'header', segmentPage: 2,
+    selection: { startOffset: 1, endOffset: 3 }, expectedDataStream: 'abc\r\n' }
+  assert.equal(state.document.insertHeaderFooterField(input), true)
+  assert.equal(await state.invokeAsync(UI.insertHeaderFooterField, input), true)
+  input.selection.endOffset = 4
+  assert.deepEqual(bound.requests.map(item => item.headerFooterField.selection.endOffset), [3, 3])
+  assert.throws(() => state.document.insertHeaderFooterField({ fieldType: 'UNKNOWN' }))
+  assert.throws(() => state.invoke(UI.outline, input))
+  assert.equal(bound.requests.length, 2)
+  bound.handle.dispose()
+  assert.equal(state.document.insertHeaderFooterField(input), false)
+})

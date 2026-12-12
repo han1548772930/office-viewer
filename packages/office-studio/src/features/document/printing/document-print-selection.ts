@@ -13,7 +13,7 @@ import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { documentModelForBlockHost, resolveDocumentBlockHost } from '../services/document-block-host'
 import { documentDrawingInstanceKey } from '../layout/document-drawing-group-layout'
 import type { DocumentShapeLayoutGroup } from '../layout/document-shape-layout'
-import { DocumentPrintError } from './document-print-task'
+import { DocumentPrintError, type DocumentPrintOptions } from './document-print-task'
 
 function invalid(): never {
   throw new DocumentPrintError('DOC_PRINT_INVALID_SELECTION', '请选择有效的文字、表格单元格或绘图后再打印。')
@@ -25,10 +25,11 @@ const projected = new WeakSet<DocumentLayout>()
 export function isDocumentPrintSelectionLayout(layout: DocumentLayout): boolean { return projected.has(layout) }
 
 /** Resolve against the source snapshot, without the editor's nearest-point recovery. */
-export function documentPrintSelectionPlan(source: DocumentModel, selection?: DocumentSelection, host?: DocumentAuxiliaryBlockHost, currentPage?: number, drawingSelection?: readonly DocumentDrawingRef[], listSelectionRanges?: readonly DocumentSelection[]) {
+export function documentPrintSelectionPlan(source: DocumentModel, selection?: DocumentSelection, host?: DocumentAuxiliaryBlockHost, currentPage?: number, drawingSelection?: readonly DocumentDrawingRef[], listSelectionRanges?: readonly DocumentSelection[], drawingInstances?: DocumentPrintOptions['drawingInstances']) {
   const model = host ? documentModelForBlockHost(source, host) : source
   if (host && host.kind !== 'note' && (currentPage === undefined || !Number.isSafeInteger(currentPage) || currentPage < 1)) invalid()
-  const drawings = drawingSelection === undefined ? undefined : documentPrintDrawings(source, drawingSelection, host)
+  if (drawingInstances !== undefined && drawingSelection === undefined) invalid()
+  const drawings = drawingSelection === undefined ? undefined : documentPrintDrawings(source, drawingSelection, host, drawingInstances, currentPage)
   let legacy: { range: PrintSpan; sourceHost: DocumentAuxiliaryBlockHost; target: TextTarget } | undefined
   const cells = new Set<string>(), blocks = new Set<string>(), ranges = new Map<string, PrintSpan>()
   if (listSelectionRanges !== undefined) {
@@ -98,7 +99,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   const selectedGroups = new Map<string, { group: DocumentShapeLayoutGroup; members: Set<string> }>()
   const projectLine = (line: LayoutLine): LayoutLine[] => {
     if (plan.drawings) {
-      const glyphs = line.glyphs.filter(plan.drawings.glyph)
+      const glyphs = line.glyphs.filter(glyph => plan.drawings!.glyph(glyph, line))
       if (!glyphs.length) return []
       const result = { ...line, glyphs }
       delete result.marker
@@ -141,8 +142,9 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
     }
     return [result]
   }
-  const projectContent = (content: Pick<LayoutPageContent, 'lines' | 'images' | 'cells'>) => {
+  const projectContent = (content: Pick<LayoutPageContent, 'lines' | 'images' | 'cells'>, page: number) => {
     const lines = content.lines.flatMap(projectLine)
+    if (plan.drawings && lines.some(line => line.page !== page)) invalid()
     // A logical group may span paragraphs. Its bitmap copies belong to the
     // physical primary glyph, even when several copies share a printed page.
     const groups = new Map<string, Set<string>>()
@@ -157,7 +159,8 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
       }
     }
     const images = content.images.filter(image => {
-      if (plan.drawings && !plan.drawings.image(image.blockId, image.drawingGroupId)) return false
+      if (plan.drawings && !plan.drawings.image(image)) return false
+      if (plan.drawings && image.page !== page) invalid()
       if (image.drawingGroupId) {
         const instances = groups.get(image.drawingGroupId)
         return !!instances && (image.groupInstanceKey === undefined || instances.has(image.groupInstanceKey))
@@ -171,12 +174,12 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
     const cells = content.cells.filter(cell => cell.cellId && plan.cells.has(cell.cellId) || cell.tableId && plan.blocks.has(cell.tableId))
     return { lines, cells, images, dividers: [], columnSeparators: [], containers: [], tableFragments: [], structureFragments: [], sourceBreaks: [] }
   }
-  const pageContent = layout.pageContent.map(content => projectContent(plan.host ? { lines: [], cells: [], images: [] } : content))
+  const pageContent = layout.pageContent.map((content, page) => projectContent(plan.host ? { lines: [], cells: [], images: [] } : content, page))
   const matches = (page: number, host: DocumentAuxiliaryBlockHost) => sameDocumentBlockHost(plan.host, host)
     && (host.kind === 'note' || page + 1 === plan.currentPage)
   const auxiliaryContent: LayoutAuxiliaryContent[] = (layout.auxiliaryContent ?? []).flatMap(item => {
     if (!matches(item.page, item.host)) return []
-    const selected = projectContent(item)
+    const selected = projectContent(item, item.page)
     return selected.lines.length || selected.images.length || selected.cells.length ? [{ ...item, ...selected }] : []
   })
   if (plan.host?.kind === 'story' && plan.legacy && !auxiliaryContent.length) {
@@ -200,7 +203,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   }
   const noteDecorations = (layout.noteDecorations ?? []).flatMap(item => {
     if (!matches(item.page, { kind: 'noteDecoration', noteKind: item.noteKind, decoration: item.kind })) return []
-    const selected = projectContent(item)
+    const selected = projectContent(item, item.page)
     return selected.lines.length || selected.images.length || selected.cells.length ? [{ ...item, ...selected }] : []
   })
   for (const { group, members } of selectedGroups.values()) {

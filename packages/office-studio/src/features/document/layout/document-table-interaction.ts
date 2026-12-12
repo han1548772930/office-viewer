@@ -239,22 +239,42 @@ export function documentTableSelectionFocusCell(layout: DocumentLayout, selectio
  * A missing target on that slice resumes the ordinary page-affinity search. */
 export function documentTableKeyboardDestination(layout: DocumentLayout, selection: DocumentSelection,
   focus: { row: number; column: number }, active?: LayoutTableFragment) {
-  const local = active && documentTableSelectionFocusCell(layout, selection, focus, active)
-  const cell = local ?? documentTableSelectionFocusCell(layout, selection, focus)
-  if (!cell) return
-  // The repeated strip and the following body share flow coordinates. The
-  // target strip can change without changing the page, column or logical table.
-  const owns = (item: LayoutTableFragment) => item.tableId === cell.tableId
-    && item.page === cell.page && item.sectionId === cell.sectionId && item.sectionFragment === cell.sectionFragment
-    && item.column === cell.column && item.depth === (cell.depth ?? 0) && sameDocumentBlockHost(item.host, cell.host)
-    && !!item.repeatedHeader === !!cell.repeatedHeader
-    && item.rows.some(row => row.row === focus.row)
-  const fragment = active && owns(active) ? active : layout.tableFragments?.find(owns)
-    ?? layout.tableFragments?.find(item => item.tableId === cell.tableId && item.page === cell.page
-      && item.sectionId === cell.sectionId && item.sectionFragment === cell.sectionFragment && item.column === cell.column
-      && item.depth === (cell.depth ?? 0) && sameDocumentBlockHost(item.host, cell.host)
-      && !!item.repeatedHeader === !!cell.repeatedHeader && item.rows.some(row => row.row === cell.row))
-  return { cell, fragment }
+  const view = selection.tableSelection
+  if (!view) return
+  const fragments = layout.tableFragments?.filter(item => item.tableId === view.tableId)
+  if (!fragments?.length) {
+    const cell = active && documentTableSelectionFocusCell(layout, selection, focus, active)
+      || documentTableSelectionFocusCell(layout, selection, focus)
+    return cell ? { cell, fragment: undefined } : undefined
+  }
+  // A vertically merged owner can be present on every continuation while the
+  // requested logical row is visible in just one of those fragments.
+  const candidates = fragments.flatMap(fragment => {
+    if (active && active.tableId === view.tableId && !sameDocumentBlockHost(active.host, fragment.host)) return []
+    const row = documentTableFragmentRows(fragment).find(item => item.row === focus.row)
+    if (!row) return []
+    const sameColumn = active && fragment.page === active.page && fragment.column === active.column
+      && fragment.sectionId === active.sectionId && fragment.sectionFragment === active.sectionFragment
+      && fragment.depth === active.depth
+    const rank = fragment === active ? 0 : sameColumn ? 1 : fragment.page === view.pageAffinity ? 2 : fragment.repeatedHeader ? 4 : 3
+    return [{ fragment, row, rank }]
+  }).sort((left, right) => left.rank - right.rank)
+  for (const { fragment, row } of candidates) {
+    const visible = documentTableVisibleRect(fragment)
+    const cells = layout.pageContent?.[fragment.page]?.cells ?? layout.cells
+    for (const cell of cells) {
+      if (cell.tableId !== view.tableId || cell.row === undefined || cell.columnIndex === undefined
+        || cell.page !== fragment.page || cell.column !== fragment.column || cell.sectionId !== fragment.sectionId
+        || cell.sectionFragment !== fragment.sectionFragment || (cell.depth ?? 0) !== fragment.depth
+        || !!cell.repeatedHeader !== !!fragment.repeatedHeader || !sameDocumentBlockHost(cell.host, fragment.host)
+        || focus.row < cell.row || focus.row >= cell.row + (cell.rowSpan ?? 1)
+        || focus.column < cell.columnIndex || focus.column >= cell.columnIndex + (cell.colSpan ?? 1)) continue
+      const rect = documentTableVisibleRect(cell)
+      if (Math.min(rect.y + rect.height, row.visibleBottom) <= Math.max(rect.y, row.visibleTop)
+        || Math.min(visible.x + visible.width, rect.x + rect.width) <= Math.max(visible.x, rect.x)) continue
+      return { cell, fragment }
+    }
+  }
 }
 
 export function documentTableAxisSelection(model: DocumentModel, tableId: string, kind: DocumentTableViewSelection['kind'],

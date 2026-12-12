@@ -76,7 +76,7 @@ function setViewGeometry(workbook: WorkbookModel, view: SlicerModel, native: Sou
   const frameX = nativeX === undefined ? undefined : nativeX / EMU_PER_CSS_PIXEL
   const frameY = nativeY === undefined ? undefined : nativeY / EMU_PER_CSS_PIXEL
   const anchorType = native.anchorType === 'none' || native.anchorType === 'position' ? native.anchorType : 'both'
-  const useFrame = anchorType === 'none' || !!frame.rotation && (frameX !== 0 || frameY !== 0)
+  const useFrame = anchorType === 'none' || !!frame.rotation && integer(frame.width, 1) !== undefined && integer(frame.height, 1) !== undefined
   const left = useFrame ? frameX ?? markerX : markerX ?? frameX
   const top = useFrame ? frameY ?? markerY : markerY ?? frameY
   if (left === undefined || top === undefined) return false
@@ -99,7 +99,11 @@ function setViewGeometry(workbook: WorkbookModel, view: SlicerModel, native: Sou
   const bounds = view.drawingGeometry ? drawingAffineBounds(view.drawingGeometry) : { left, top, width, height }
   view.layout = { ...bounds, left: bounds.left + GRID_HEADER_WIDTH, top: bounds.top + GRID_HEADER_HEIGHT }
   const placement = captureSlicerDrawing(workbook, view, view.layout, anchorType)
-  view.drawing = { ...placement, keepRatio: typeof native.keepRatio === 'boolean' ? native.keepRatio : placement.keepRatio, from: from ?? placement.from, to: to ?? placement.to, zIndex: integer(native.order) }
+  view.drawing = { ...placement, keepRatio: typeof native.keepRatio === 'boolean' ? native.keepRatio : placement.keepRatio,
+    // The outer group's markers span all its children. A flattened child must
+    // own its own cell markers on the first save and on subsequent resizes.
+    from: native.drawingGeometry ? placement.from : from ?? placement.from,
+    to: native.drawingGeometry ? placement.to : to ?? placement.to, zIndex: integer(native.order) }
   view.position = { row: view.drawing.from.row, column: view.drawing.from.column }
   view.size = { rows: Math.max(1, view.drawing.to.row - view.position.row), columns: Math.max(1, view.drawing.to.column - view.position.column) }
   return true

@@ -147,7 +147,9 @@ export function buildDefaultPdfTableThemes(palette: PdfTableThemePalette = DEFAU
 /** Later regions override earlier regions; border patches retain unrelated sides. */
 export function mergePdfTableCellStyle(current: PdfTableCellStyle | undefined, patch: PdfTableCellStyle): PdfTableCellStyle {
   const present = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined))
-  return { ...current, ...present, ...(patch.borders ? { borders: { ...current?.borders, ...patch.borders } } : {}) }
+  return { ...current, ...present,
+    ...(patch.noFill ? { fill: undefined } : patch.fill !== undefined && current?.noFill ? { noFill: undefined } : {}),
+    ...(patch.borders ? { borders: { ...current?.borders, ...patch.borders } } : {}) }
 }
 export function pdfTableThemeRegions(options: PdfTableThemeOptions, row: number, column: number, rowCount: number, columnCount: number): readonly PdfTableThemeRegion[] {
   const active = new Set<PdfTableThemeRegion>(['wholeTable'])

@@ -2907,23 +2907,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 .is_some_and(|fields| !fields.is_empty())
         })
     });
-    let tab_default = get(
-        get(get(&model, "metadata"), "source"),
-        "defaultTabStopTwips",
-    );
-    let tab_settings = if tab_default.is_null() {
-        String::new()
-    } else {
-        let value = tab_default
-            .as_i64()
-            .filter(|value| (1..=31680).contains(value))
-            .ok_or_else(|| {
-                ExportError::invalid(
-                    "DOCX default tab stop must be an integer between 1 and 31680 twips",
-                )
-            })?;
-        format!("<w:defaultTabStop w:val=\"{value}\"/>")
-    };
+    let tab_settings = paragraph_tabs::document_settings(&model)?;
     let compatibility_settings = compatibility::settings(&model)?;
     let mail_merge_settings = mail_merge::settings(&model, &mut context.package)?;
     let tracking_settings = context.revisions.tracking_settings();

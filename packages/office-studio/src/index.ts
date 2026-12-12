@@ -50,6 +50,7 @@ export { SHEET_SLICER_INSERT_DIALOG, bindSheetSlicerUiHost, type SheetSlicerUiHo
   type SheetSlicerInsertTarget, type SheetSlicerResolvedTarget, type SheetSlicerInsertSelection } from './api/sheet-slicer-ui-commands.ts'
 export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
   type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
+export { PDF_SEQUENCE_COMMANDS, type PdfExtensionCapabilities, type PdfSequenceCommand, type PdfSequenceRequest, type PdfSequenceStep, type PdfSequenceResult } from './features/pdf/pdf-command-sequence.ts'
 export { FPdf, FPdfPage, PDF_COMMANDS, type PdfSubmitFormOptions, type PdfElementLayer, type PdfElementSlot, type FPdfPageElement } from './api/pdf-facade.ts'
 export type { PdfContentLayoutOptions, PdfContentAutoFitOptions, PdfContentAutoFitLayout, PdfImageInsertOptions,
   PdfImageStampOptions, PdfImageStampCommandParams, PdfImageInsertCommandParams } from './api/pdf-facade.ts'
@@ -327,6 +328,7 @@ export type { DocumentContentControlUiRequest, DocumentContentControlUiCommandId
 export { DOCUMENT_TABLE_UI_COMMANDS, DOCUMENT_TABLE_VIEWPORT_COMMANDS, getDocumentTableHorizontalViewport, bindDocumentTableEditor, isDocumentTableUiCommand } from './api/document-table-ui-commands.ts'
 export type { DocumentTableUiRequest, DocumentTableUiCommandId, DocumentTableUiInput,
   DocumentTableUiPropertiesKind, DocumentTableViewportCommandId, DocumentTableHorizontalViewport } from './api/document-table-ui-commands.ts'
+export { DOCUMENT_INSERT_HEADER_FOOTER_FIELD, type DocumentHeaderFooterFieldInput } from './features/document/controllers/document-header-footer-field.ts'
 export { getActiveDocumentListSelection, type DocumentListSelectionSnapshot, DOCUMENT_WORKBENCH_UI_COMMANDS, bindDocumentWorkbenchUiEditor, isDocumentWorkbenchUiCommand } from './api/document-workbench-ui-commands.ts'
 export type { DocumentWorkbenchUiInput, DocumentWorkbenchUiRequest, DocumentWorkbenchUiEditor,
   DocumentWorkbenchUiCommandId } from './api/document-workbench-ui-commands.ts'
@@ -384,7 +386,7 @@ export { DocumentCustomXmlError, normalizeDocumentCustomXmlParts, canonicalDocum
   DOCUMENT_CUSTOM_XML_MAX_XPATH_LENGTH } from './domain/document-custom-xml'
 export { CONTENT_HISTORY_COMMANDS, CONTENT_HISTORY_COMMAND_IDS, ContentHistoryCanceledError, contentHistoryCommandAction, resolveContentHistoryTarget,
   type ContentHistoryCommandInput, type ContentHistoryDirection, type ContentHistoryTarget } from './api/content-history-commands.ts'
-export type { OfficePdfOptions } from './features/import-export/pdf/pdf-options'
+export type { OfficePdfOptions, OfficePdfDrawingSelection } from './features/import-export/pdf/pdf-options'
 export {
   FBlob,
   FChart,

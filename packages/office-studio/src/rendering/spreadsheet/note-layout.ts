@@ -23,15 +23,19 @@ type NoteAnchor = NonNullable<SheetCellNote['anchor']>
 const defaultSize = normalizeDefaultNoteSize()
 
 /** VML x:Anchor uses whole pixel offsets into the unzoomed sparse axes. */
+export function sheetNativeNoteRect(geometry: Pick<SpreadsheetGeometry, 'rows' | 'columns'>, anchor?: NoteAnchor) {
+  if (!anchor) return
+  const { columns, rows } = geometry
+  const x = columns.offset(anchor[0]) + anchor[1], y = rows.offset(anchor[2]) + anchor[3]
+  const width = Math.round(columns.offset(anchor[4]) + anchor[5] - x)
+  const height = Math.round(rows.offset(anchor[6]) + anchor[7] - y)
+  if (width > 0 && height > 0) return { x, y, width, height }
+}
+
 export function sheetNoteSize(geometry: Pick<SpreadsheetGeometry, 'rows' | 'columns'>, anchor?: NoteAnchor,
   fallback: NoteSize = defaultSize): NoteSize {
-  if (anchor) {
-    const { columns, rows } = geometry
-    const width = Math.round(columns.offset(anchor[4]) + anchor[5] - columns.offset(anchor[0]) - anchor[1])
-    const height = Math.round(rows.offset(anchor[6]) + anchor[7] - rows.offset(anchor[2]) - anchor[3])
-    if (width > 0 && height > 0) return { width, height }
-  }
-  return { ...fallback }
+  const rect = sheetNativeNoteRect(geometry, anchor)
+  return rect ? { width: rect.width, height: rect.height } : { ...fallback }
 }
 
 function noteEdge(axis: SpreadsheetGeometry['columns'], cell: number, delta: number, size: number, limit: number): [number, number] | undefined {
@@ -63,11 +67,20 @@ export function sheetNoteResizeAnchor(geometry: SpreadsheetGeometry, key: string
 }
 
 /** The popup uses CSS pixels. Only its anchor follows sheet zoom and frozen pane clipping. */
-export function sheetNotePreviewRect(geometry: SpreadsheetGeometry, viewport: GridViewport, key: string, size = defaultSize) {
+export function sheetNotePreviewRect(geometry: SpreadsheetGeometry, viewport: GridViewport, key: string, size = defaultSize, native?: NoteAnchor) {
   const gap = 8, { width, height } = size
   if (viewport.width < width + 2 * gap || viewport.height < height + 2 * gap) return
   const anchor = sheetValidationCellVisibleRect(geometry, viewport, key)
   if (!anchor) return
+  if (native && sheetNativeNoteRect(geometry, native)) {
+    // A VML note may start in a different pane from its author cell.
+    const start = geometry.cellRect(native[2], native[0], viewport, false)
+    const x = start.x + native[1] * viewport.zoom, y = start.y + native[3] * viewport.zoom
+    if (x + width > geometry.headerWidth && y + height > geometry.headerHeight && x < viewport.width && y < viewport.height) {
+      return { x: Math.max(gap, Math.min(x, viewport.width - width - gap)),
+        y: Math.max(gap, Math.min(y, viewport.height - height - gap)), width, height }
+    }
+  }
   const y = anchor.y + height > viewport.height ? anchor.y + anchor.height - height : anchor.y
   return { x: Math.max(gap, Math.min(anchor.x + anchor.width, viewport.width - width - gap)),
     y: Math.max(gap, Math.min(y, viewport.height - height - gap)), width, height }

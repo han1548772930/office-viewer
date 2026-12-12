@@ -37,16 +37,17 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
   if (!record) return object
   if (body.kind === 'table') {
     const cell = body.cells.find(cell => cell.id === id)!
-    const style = { ...body.defaultCellStyle, ...cell.style }, fill = style.fill
+    const style = layout?.cellStyle ?? { ...body.defaultCellStyle, ...cell.style }, fill = style.fill
     return { ...object, body, text: cell.text, alignment: style.horizontalAlignment ?? object.alignment,
       fontName: style.fontFamily ?? object.fontName, fontSize: style.fontSize ?? object.fontSize,
+      horizontalScale: style.horizontalScale ?? object.horizontalScale, charSpacing: style.charSpacing ?? object.charSpacing,
       bold: style.bold ?? object.bold, italic: style.italic ?? object.italic,
       underline: style.underline ?? object.underline, strikeout: style.strikeout ?? object.strikeout,
       baseline: style.baseline ?? object.baseline,
       textBackgroundColor: style.textBackgroundColor === undefined ? object.textBackgroundColor
         : style.textBackgroundColor === null ? null : pdfStructuredRgb(style.textBackgroundColor),
       textColor: layout?.textColor ?? (style.fontColor ? pdfStructuredRgb(style.fontColor) : object.textColor),
-      fill: layout?.fill !== undefined ? layout.fill : fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
+      fill: style.noFill ? null : layout?.fill !== undefined ? layout.fill : fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
   }
   const block = body.kind === 'paragraph' ? body.blocks.find(block => block.id === id)! : body.items.find(item => item.id === id)!
   const style = selection ? pdfTextRecordStyleAt(block, selection.start, selection.start === selection.end ? 'backward' : 'forward') : block.textStyle

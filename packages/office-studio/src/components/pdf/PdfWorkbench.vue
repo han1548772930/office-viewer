@@ -11,7 +11,7 @@ import { officeConversionFor } from '../../api/office-conversion.ts'
 import { pdfServerUnitsFor } from '../../api/pdf-server-facade.ts'
 import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObject, type PdfContentObjectInput, type PdfPoint, type PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
-import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
+import { pdfSelectedPageIndices, stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import { projectPdfLinkMove, type PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
 import { isPaintDestination, pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
@@ -348,7 +348,7 @@ const nativeAppendEnabled = computed(() => canOrganizePages.value && pages.value
 const nativeExportEnabled = computed(() => canExport.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.export, unitId.value).length)
 const nativeDownloadEnabled = computed(() => canExport.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.downloadAs, unitId.value).length)
 const downloadRequest = computed(() => pageFileDialog.value?.mode === 'download'
-  ? { pages: pageFileDialog.value.pages, pageId: pageFileDialog.value.reference } : undefined)
+  ? { pages: pageFileDialog.value.pages, pageId: pageFileDialog.value.reference, pageIds: pageFileDialog.value.pageIds } : undefined)
 const outlineEditable = computed(() => canOrganizePages.value && canView.value && (['global', 'unit', 'left-sidebar'] as const).every(part => extensions.value?.isUIVisible(part) !== false))
 const outlineEditEnabled = computed(() => outlineEditable.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.editOutline, unitId.value).length)
 const outlineEdit = usePdfOutlineEdit({
@@ -1765,10 +1765,29 @@ function openPageTool(action: PdfWorkbenchAction, pageId: string, available: () 
   return true
 }
 
-function openPageFiles(action: PdfWorkbenchAction, mode: PdfPageFileMode, id: string, placement?: PdfAppendPlacement): boolean {
-  return openPageTool(action, id,
-    () => mode === 'append' ? nativeAppendEnabled.value : mode === 'download' ? nativeDownloadEnabled.value : nativeExportEnabled.value,
-    () => pageFiles.open(mode, id, placement))
+function preparePageOutput(action: PdfWorkbenchAction, pageIds: readonly string[] | undefined, available: () => boolean): boolean {
+  const owner = canvasInteractionOwner.value, reading = currentId.value, organizer = organizerOpen.value
+  const current = () => owner === canvasInteractionOwner.value && reading === currentId.value && organizer === organizerOpen.value
+    && !otherModalOpen.value && commandHost.current() && !actionLocked(action) && available()
+  if (!current()) return false
+  const before = pages.value.map(page => page.id)
+  if (pageIds !== undefined) {
+    try { pdfSelectedPageIndices(pages.value, pageIds) } catch { return false }
+  }
+  if (!prepareCurrentInput() || !current() || pages.value.length !== before.length
+    || !pages.value.every((page, index) => page.id === before[index])) return false
+  if (organizer) closePageOrganizer()
+  return !modalOpen.value && owner === canvasInteractionOwner.value && reading === currentId.value && !actionLocked(action) && available()
+}
+
+function openPageFiles(action: PdfWorkbenchAction, mode: PdfPageFileMode, id: string, placement?: PdfAppendPlacement, pageIds?: readonly string[]): boolean {
+  if (mode === 'append') return openPageTool(action, id, () => nativeAppendEnabled.value, () => pageFiles.open(mode, id, placement))
+  if (!preparePageOutput(action, pageIds, () => (mode === 'download' ? nativeDownloadEnabled.value : nativeExportEnabled.value)
+    && pages.value.some(page => page.id === id)) || !pageFiles.open(mode, id, placement, pageIds)) return false
+  if (drawingLink.value) cancelLink(false)
+  content.stop()
+  annotation.stop()
+  return true
 }
 
 function openPageNumbers(selectedPageIds?: readonly string[]): boolean {
@@ -2130,10 +2149,8 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
   if (otherModalOpen.value || organizerOpen.value && !organizerActions.has(command) || actionLocked(command)) return false
   if (params.pageId !== undefined && !pages.value.some(page => page.id === params.pageId)) return false
   if (command === actions.print || command === actions.quickPrint) {
-    const owner = canvasInteractionOwner.value, page = currentId.value
-    if (!printReady() || !prepareCurrentInput() || canvasInteractionOwner.value !== owner || currentId.value !== page
-      || modalOpen.value || actionLocked(command)) return false
-    return command === actions.print ? openPrintDialog() : quickPrint(showAnnotations.value)
+    if (!preparePageOutput(command, params.pageIds, printReady)) return false
+    return command === actions.print ? openPrintDialog(params.pageIds) : quickPrint(showAnnotations.value, params.pageIds)
   }
   if (command === actions.copyText || command === actions.copy || command === actions.cut || command === actions.paste) {
     const page = currentId.value, objectId = selectedObject.value?.id
@@ -2440,9 +2457,9 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.appendPdf: return openPageFiles(command, 'append', params.pageId ?? currentId.value, 'end')
     case actions.appendBefore: return openPageFiles(command, 'append', params.pageId ?? currentId.value, 'before')
     case actions.appendAfter: return openPageFiles(command, 'append', params.pageId ?? currentId.value, 'after')
-    case actions.extractPages: return openPageFiles(command, 'extract', params.pageId ?? currentId.value)
-    case actions.splitPdf: return openPageFiles(command, 'split', params.pageId ?? currentId.value)
-    case actions.downloadFormats: return openPageFiles(command, 'download', params.pageId ?? currentId.value)
+    case actions.extractPages: return openPageFiles(command, 'extract', params.pageId ?? currentId.value, undefined, params.pageIds)
+    case actions.splitPdf: return openPageFiles(command, 'split', params.pageId ?? currentId.value, undefined, params.pageIds)
+    case actions.downloadFormats: return openPageFiles(command, 'download', params.pageId ?? currentId.value, undefined, params.pageIds)
     case actions.cropPage:
     case actions.pageSize: {
       const id = params.pageId ?? currentId.value
@@ -2623,6 +2640,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
 }
 
 const organizerActions = new Set<PdfWorkbenchAction>([
+  actions.print, actions.extractPages, actions.splitPdf, actions.downloadFormats,
   actions.closeOrganizer, actions.goToPage, actions.setZoom, actions.pageNumbers, actions.insertBefore, actions.insertAfter,
   actions.copyPage,
   actions.rotateLeft, actions.rotateRight, actions.moveEarlier, actions.moveLater, actions.movePage, actions.remove, actions.reorderPages,
@@ -3483,7 +3501,7 @@ defineExpose({ save, saveCopy, focus })
             :locked="actionLocked(actions.thumbnails)" @close="execute(actions.thumbnails)">
             <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" :mobile="studio.pdfMobilePagePanel" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
               :viewport-regions="visiblePageRegions"
-              :queue="queue" :editable="canOrganizePages" :copyable="nativeCopyEnabled" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
+              :queue="queue" :editable="canOrganizePages" :copyable="nativeCopyEnabled" :exportable="nativeExportEnabled" :downloadable="nativeDownloadEnabled" :printable="printEnabled && !printBlocked" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
               :begin-zoom="beginThumbnailZoom" :navigate-region="navigateThumbnailRegion" :navigate-page="selectThumbnailPage"
               :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
               @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
@@ -3611,7 +3629,7 @@ defineExpose({ save, saveCopy, focus })
         @zoom="zoom => execute(actions.setZoom, { zoom })" @zoom-step="delta => execute(delta < 0 ? actions.zoomOut : actions.zoomIn)" />
       <WorkbenchUIPart part="custom-footer" :unit-id="unitId" />
       <PdfPageOrganizer :page-labels="sourceInformation?.pageLabels" :interaction-owner="canvasInteractionOwner" :interaction-current="organizerInteractionCurrent" :open="organizerOpen && canView" :pdf="pdf" :pages="pages" :active-id="currentId" :revision="revision" :queue="queue"
-        :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :copyable="nativeCopyEnabled" :copy-busy="pageCopyBusy" :numberable="canEditContent" :is-action-disabled="actionLocked"
+        :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :copyable="nativeCopyEnabled" :copy-busy="pageCopyBusy" :numberable="canEditContent" :exportable="nativeExportEnabled" :downloadable="nativeDownloadEnabled" :printable="printEnabled && !printBlocked" :is-action-disabled="actionLocked"
         @close="execute(actions.closeOrganizer)" @closed="pageOrganizerClosed" @open-page="id => execute(actions.goToPage, { pageId: id })"
         @action="execute" />
       <PdfHistoryDialog v-if="remotePdf?.session" :open="versionsOpen && canView" :owner="historyOwner" :locale="studio.regionalSettings.locale.value"

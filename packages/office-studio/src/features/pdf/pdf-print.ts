@@ -2,6 +2,8 @@ import type { PdfPage } from './pdf-page-plan.ts'
 import type { PdfRenderedPage } from './pdf-native-client.ts'
 import { documentPrintPageRanges } from '../document/printing/document-print-task.ts'
 
+import { pdfSelectedPageIndices } from './pdf-page-selection.ts'
+
 const pointsPerMillimeter = 72 / 25.4
 export const PDF_PRINT_PAPER_SIZES = {
   A3: { width: 297 * pointsPerMillimeter, height: 420 * pointsPerMillimeter },
@@ -15,7 +17,9 @@ export const PDF_PRINT_PAPER_SIZES = {
 } as const
 
 export interface PdfPrintOptions {
-  scope?: 'all' | 'current' | 'odd' | 'even' | 'custom'
+  /** Physical pages by stable ID, in the requested order. Required for selection. */
+  pageIds?: readonly string[]
+  scope?: 'selection' | 'all' | 'current' | 'odd' | 'even' | 'custom'
   currentPageId?: string
   pageRanges?: string
   copies?: number
@@ -42,9 +46,13 @@ const PRINT_MEMORY = 384 * 1024 * 1024
 const PAGE_LIMIT = 4000
 
 export function pdfPrintPages(pages: readonly PdfPage[], options: PdfPrintOptions): readonly PdfPage[] {
-  const scope = options.scope ?? 'all'
+  const scope = options.scope ?? (options.pageIds === undefined ? 'all' : 'selection')
+  if (options.pageIds !== undefined && scope !== 'selection') throw new TypeError('Conflicting PDF page selections.')
   let selected: PdfPage[]
   switch (scope) {
+    case 'selection':
+      selected = pdfSelectedPageIndices(pages, options.pageIds ?? []).map(index => pages[index]!)
+      break
     case 'all': selected = pages.slice(); break
     case 'current': {
       const current = pages.find(page => page.id === options.currentPageId)

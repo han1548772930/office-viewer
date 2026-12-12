@@ -3,6 +3,7 @@ import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.t
 import { pdfDefaultElementInsertionPlacement, type PdfElementInsertionPreset } from '../features/pdf/pdf-content-placement.ts'
 import { withPdfTextInsertionDefaults } from '../features/pdf/pdf-content-text-defaults.ts'
 import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput, type PdfContentObjectInsertion } from '../features/pdf/pdf-content-object-model.ts'
+import { patchPdfCellStyle } from '../features/pdf/pdf-table-formatting.ts'
 import { newPdfTable, nextPdfRecordId, pdfStructuredRgb, PDF_TABLE_THEMES,
   type PdfBlockTextStyle, type PdfListContent, type PdfListItem, type PdfListItemInput, type PdfListKind, type PdfListPreset,
   type PdfParagraphBlock, type PdfParagraphBlockInput, type PdfParagraphContent, type PdfParagraphStyle,
@@ -46,6 +47,7 @@ export interface PdfTableInsertOptions extends PdfPageElementPlacement, PdfTable
 }
 
 type StructuredPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'moveContentObject' | 'removeContentObject'>
+  & Partial<Pick<FPdfPage, 'getContentLayout' | 'getRevision'>>
 
 export function pdfElementPageSize(page: Pick<FPdfPage, 'getGeometry'>): readonly [number, number] {
   const { width, height, rotation } = page.getGeometry()
@@ -446,6 +448,8 @@ export class FPdfTableCell {
   getId(): string { return this.id }
   getText(): string { return this.getData().text }
   getStyle(): Readonly<PdfTableCellStyle> { return this.getData().style ?? Object.freeze({}) }
+  /** Native appearance after applying the table theme, defaults and local overrides. */
+  getResolvedStyle(): Promise<Readonly<PdfTableCellStyle>> { return this.table.getResolvedCellStyle(this.id) }
   getTextStyle(): Readonly<PdfTableCellTextStyle> {
     const { fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor } = this.getStyle()
     return Object.freeze({ fontFamily, fontSize, horizontalScale, charSpacing, bold, italic, underline, strikeout, baseline, textBackgroundColor })
@@ -453,7 +457,7 @@ export class FPdfTableCell {
   getListStyle(): PdfTextListStyle | null { return this.table.getTextListStyle(this.id) }
   setListStyle(style: PdfTextListStyle | null): this { this.table.setTextListStyle(this.id, style); return this }
   setText(text: string): this { this.table.updateCell(this.id, cell => ({ ...cell, text })); return this }
-  setStyle(style: PdfTableCellStyle): this { this.table.updateCell(this.id, cell => ({ ...cell, style: { ...cell.style, ...style } })); return this }
+  setStyle(style: PdfTableCellStyle): this { this.table.updateCell(this.id, cell => ({ ...cell, style: patchPdfCellStyle(cell.style, style) })); return this }
   /** Removes local appearance overrides so the cell uses its table theme and inherited text style. */
   clearStyle(): this { this.table.updateCell(this.id, ({ style: _style, ...cell }) => cell); return this }
   /** Sets typography without changing the cell background, text color, margins or borders. */
@@ -485,6 +489,19 @@ export class FPdfTable extends FPdfStructuredElement<PdfTableContent> {
   protected readonly kind = 'table'
   getRowCount(): number { return this.getData().body.rowCount }
   getColumnCount(): number { return this.getData().body.columnCount }
+  async getResolvedCellStyle(id: string): Promise<Readonly<PdfTableCellStyle>> {
+    if (!this.page.getContentLayout || !this.page.getRevision) throw new Error('PDF table layout is unavailable.')
+    const revision = this.page.getRevision()
+    const table = this.getData().body
+    const index = table.cells.findIndex(cell => cell.id === id)
+    if (index < 0) throw new RangeError('PDF table cell no longer exists.')
+    const anchor = this.getCell(Math.floor(index / table.columnCount), index % table.columnCount).getId()
+    const records = await this.page.getContentLayout(this.getId())
+    if (revision !== this.page.getRevision()) throw new Error('PDF table changed during layout.')
+    const style = records.find(record => record.id === anchor)?.cellStyle
+    if (!style) throw new Error('PDF table cell style is unavailable.')
+    return style
+  }
   getCell(row: number, column: number): FPdfTableCell {
     const table = this.getData().body
     pdfTableIndex(table, row, column)

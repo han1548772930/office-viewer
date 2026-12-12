@@ -268,6 +268,9 @@ pub struct PdfTableCellStyle {
     pub text_background_color: Option<Option<[f64; 3]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 3]>,
+    /// Suppress inherited and palette fills without painting opaque white.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_fill: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_color: Option<[f64; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -628,6 +631,7 @@ fn cell_style(style: &PdfTableCellStyle) -> Result<(), PdfError> {
     text_font(style.font_family.as_deref(), style.font_size)?;
     if !style.horizontal_scale.is_none_or(f64::is_finite)
         || !style.char_spacing.is_none_or(f64::is_finite)
+        || style.no_fill == Some(true) && style.fill.is_some()
         || !style.fill.is_none_or(rgb)
         || !style.font_color.is_none_or(rgb)
         || !style.text_background_color.flatten().is_none_or(rgb)

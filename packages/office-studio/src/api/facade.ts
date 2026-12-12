@@ -4655,18 +4655,22 @@ export class FDocument {
       } } : {}),
     }))
   }
+  /** Insert at the live header/footer selection. Stale selections are refused by the owning editor. */
+  insertHeaderFooterField(input: import('../features/document/controllers/document-header-footer-field.ts').DocumentHeaderFooterFieldInput): boolean {
+    return this.executeWorkbenchUiCommand(DOCUMENT_WORKBENCH_UI_COMMANDS.insertHeaderFooterField, input)
+  }
   selectList(params: import('../features/document/commands/document-list-marker.ts').DocumentListRangeRequest) {
     return this.executeWorkbenchUiCommand(DOCUMENT_WORKBENCH_UI_COMMANDS.selectList, params)
   }
   getListSelection() { return getActiveDocumentListSelection(this.api, this.id) }
   /** Runs a cancellable synchronous workbench operation for this document. */
   executeWorkbenchUiCommand(id: Exclude<DocumentWorkbenchUiCommandId, typeof DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen>, params: DocumentWorkbenchUiInput = {}): boolean {
-    const input = this.uiCommandParams(params, documentWorkbenchUiInput)
+    const input = this.uiCommandParams(params, raw => documentWorkbenchUiInput(raw, id))
     return this.api.executeCommandSync<DocumentWorkbenchUiInput, boolean>(id, input)
   }
   /** Runs workbench operations including the browser's asynchronous fullscreen request. */
   executeWorkbenchUiCommandAsync(id: DocumentWorkbenchUiCommandId, params: DocumentWorkbenchUiInput = {}): Promise<boolean> {
-    const input = this.uiCommandParams(params, documentWorkbenchUiInput)
+    const input = this.uiCommandParams(params, raw => documentWorkbenchUiInput(raw, id))
     return this.api.executeCommand<DocumentWorkbenchUiInput, boolean>(id, input)
   }
   /** Local UI owner for story navigation and the fixed desktop context ribbon. */

@@ -96,7 +96,7 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
     const context = requested.permission ?? { documentId: input.id ?? '', userId: 'local-user' }
     assertDocumentPermission(input.permissionRules ?? [], context, outputAction)
     const settings = normalizeDocumentPrintSettings(requested.settings), model = cloneDocument(input)
-    const selectionPlan = settings.scope === 'selection' ? documentPrintSelectionPlan(model, requested.selection, requested.selectionHost, settings.currentPage, requested.drawingSelection, requested.listSelectionRanges) : undefined
+    const selectionPlan = settings.scope === 'selection' ? documentPrintSelectionPlan(model, requested.selection, requested.selectionHost, settings.currentPage, requested.drawingSelection, requested.listSelectionRanges, requested.drawingInstances) : undefined
     if (selectionPlan && requested.listSelectionRanges) {
       const targets = requested.listSelectionRanges.flatMap(range => permissionTargetsForSelection(selectionPlan.model, range))
       assertDocumentPermission(model.permissionRules ?? [], context, 'view', targets)

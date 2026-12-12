@@ -1,10 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import { createPdfRasterQueue } from '../src/components/pdf/pdf-raster-queue.ts'
-import { pdfThumbnailWindow, pdfThumbnailReveal, dropPdfPageSelection, pdfThumbnailSelection, reconcilePdfThumbnailSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
+import { pdfPageFilePlan } from '../src/components/pdf/pdf-page-file-plan.ts'
+import { nativePdfDownload } from '../src/features/pdf/pdf-download-model.ts'
+import { pdfPrintPages } from '../src/features/pdf/pdf-print.ts'
+import { pdfSelectedPageIndices, pdfThumbnailWindow, pdfThumbnailReveal, dropPdfPageSelection, pdfThumbnailSelection, reconcilePdfThumbnailSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
 describe('PDF organizer selected-page movement', () => {
   const pages: PdfPage[] = ['a', 'b', 'c', 'd', 'e'].map((id, sourceIndex) => ({ id, sourceIndex, width: 200, height: 300, rotation: 0 }))
+  it('keeps requested physical pages through grouping, download and reversed print copies after reorder', () => {
+    const moved = [...pages].reverse(), pageIds = ['b', 'e', 'c']
+    expect(pdfSelectedPageIndices(moved, pageIds)).toEqual([3, 0, 2])
+    expect(nativePdfDownload('docx', moved, { pageIds }).pages.map(p => p.pageNumber)).toEqual([4, 1, 3])
+    expect(pdfPageFilePlan(moved, 'a', { scope: 'selection', pageIds, ranges: '', groupSize: 2 })).toEqual([['b', 'e'], ['c']])
+    expect(pdfPageFilePlan(moved, 'a', { scope: 'even', ranges: '' })).toEqual([['d', 'b']])
+    expect(pdfPrintPages(moved, { pageIds, reverse: true, copies: 2 }).map(p => p.id)).toEqual(['c', 'e', 'b', 'c', 'e', 'b'])
+    expect(pageIds).toEqual(['b', 'e', 'c'])
+  })
+  it('never expands invalid or missing selection into a whole-document job', () => {
+    for (const pageIds of [[], new Array<string>(1), ['a', 'a'], ['a', 'missing']]) {
+      expect(() => nativePdfDownload('pdfa', pages, { pageIds })).toThrow()
+      expect(() => pdfPrintPages(pages, { scope: 'selection', pageIds })).toThrow()
+    }
+    expect(() => pdfPrintPages(pages, { scope: 'selection' })).toThrow()
+    expect(() => pdfPrintPages(pages, { scope: 'all', pageIds: ['a'] })).toThrow()
+  })
   it('initially selects the active page and keeps a surviving group when the reading page changes', () => {
     const initial = reconcilePdfThumbnailSelection(pages, new Set(), '', 'b')
     expect([...initial.ids]).toEqual(['b'])

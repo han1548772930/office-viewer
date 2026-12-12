@@ -717,31 +717,121 @@ fn drawing(node: &Element, name: &str) -> bool {
     node.is(DRAWING, name) || node.is(STRICT_DRAWING, name)
 }
 
-fn find_graphic_frame(node: &Element) -> Option<(&Element, Kind, &Element)> {
-    if xdr(node, "graphicFrame") {
-        let shape = descendant(node, &|node| drawing(node, "graphicData"))?;
-        let control = shape
-            .children
-            .iter()
-            .find_map(|node| Some((Kind::from_drawing(node)?, node)))?;
-        return Some((node, control.0, control.1));
+fn control_frame(node: &Element) -> Option<(Kind, &Element)> {
+    if !xdr(node, "graphicFrame") {
+        return None;
     }
-    // A fallback picture can coexist with an x14/x15 Choice.
-    node.children.iter().find_map(find_graphic_frame)
+    descendant(node, &|part| drawing(part, "graphicData"))?
+        .children.iter().find_map(|part| Some((Kind::from_drawing(part)?, part)))
+}
+
+fn is_anchor(node: &Element) -> bool {
+    ["twoCellAnchor", "oneCellAnchor", "absoluteAnchor"].iter().any(|name| xdr(node, name))
+}
+
+fn control_branch(node: &Element) -> Option<&Element> {
+    node.children.iter().filter(|child| child.is(MC, "Choice"))
+        .chain(node.children.iter().filter(|child| child.is(MC, "Fallback")))
+        .find(|branch| descendant(branch, &|child| control_frame(child).is_some()).is_some())
+}
+
+struct ControlFrame<'a> {
+    anchor: &'a Element,
+    frame: &'a Element,
+    kind: Kind,
+    control: &'a Element,
+    fallback: Option<&'a Element>,
+}
+
+fn collect_controls<'a>(
+    node: &'a Element,
+    anchor: Option<&'a Element>,
+    fallback: Option<&'a Element>,
+    frames: &mut Vec<ControlFrame<'a>>,
+) -> Result<(), String> {
+    if let Some((kind, control)) = control_frame(node) {
+        let anchor = anchor.ok_or("XLSX_SLICER_INVALID: native control lacks a drawing anchor")?;
+        if frames.len() >= MAX_CONTROL_PARTS {
+            return Err("XLSX_SLICER_LIMIT: too many controls in one drawing anchor".into());
+        }
+        frames.push(ControlFrame { anchor, frame: node, kind, control, fallback });
+    } else if node.is(MC, "AlternateContent") {
+        if let Some(branch) = control_branch(node) {
+            let sibling = node.children.iter().find(|child| child.is(MC, "Fallback") && !std::ptr::eq(*child, branch));
+            let start = frames.len();
+            collect_controls(branch, anchor, sibling, frames)?;
+            // A single alternate picture cannot supply the position of every child of a group.
+            if frames.len() > start + 1 {
+                for frame in &mut frames[start..] {
+                    if frame.fallback.zip(sibling).is_some_and(|(a, b)| std::ptr::eq(a, b)) {
+                        frame.fallback = None;
+                    }
+                }
+            }
+        }
+    } else {
+        let anchor = if is_anchor(node) { Some(node) } else { anchor };
+        for child in &node.children {
+            collect_controls(child, anchor, fallback, frames)?;
+        }
+    }
+    Ok(())
 }
 
 impl NativeSlicerSource {
-    pub(crate) fn owns_drawing(&self, drawing_path: &str, anchor: &Element) -> bool {
-        let Some((_, kind, control)) = find_graphic_frame(anchor) else {
-            return false;
-        };
-        let Some(name) = attribute(control, "name") else {
-            return false;
-        };
-        self.drawings.iter().any(|drawing| {
-            drawing.owner == drawing_path && drawing.kind == kind && drawing.name == name
-        })
+    // Remove owned frames and their own compatibility branches only. Keep an
+    // anchor with other pictures, charts or shapes for the regular group reader.
+    pub(crate) fn remove_controls(&self, path: &str, drawing: &mut Element) {
+        let names: BTreeSet<_> = self.drawings.iter().filter(|item| item.owner == path)
+            .map(|item| (item.kind.record_name(), item.name.as_str())).collect();
+        if !names.is_empty() {
+            prune_controls(drawing, &names);
+        }
     }
+}
+
+fn prune_controls(node: &mut Element, names: &BTreeSet<(&str, &str)>) -> bool {
+    if let Some((kind, control)) = control_frame(node) {
+        return attribute(control, "name").is_some_and(|name| names.contains(&(kind.record_name(), name)));
+    }
+    if node.is(MC, "AlternateContent") {
+        let selected = control_branch(node).and_then(|branch| {
+            node.children.iter().position(|child| std::ptr::eq(child, branch))
+        });
+        return selected.is_some_and(|index| prune_controls(&mut node.children[index], names));
+    }
+    if !(is_anchor(node) || xdr(node, "wsDr") || xdr(node, "grpSp") || node.is(MC, "Choice") || node.is(MC, "Fallback")) {
+        return false;
+    }
+    let mut removed = false;
+    let mut retained = Vec::new();
+    for (index, child) in node.children.iter_mut().enumerate() {
+        if prune_controls(child, names) {
+            removed = true;
+            retained.push(None);
+        } else {
+            retained.push(Some(index));
+        }
+    }
+    if !removed {
+        return false;
+    }
+    let mut next = 0;
+    for slot in retained.iter_mut().flatten() {
+        *slot = next;
+        next += 1;
+    }
+    let mut keep = retained.iter();
+    node.children.retain(|_| keep.next().is_some_and(Option::is_some));
+    node.content.retain_mut(|part| match part {
+        xml::Content::Child(index) => match retained[*index] {
+            Some(new) => { *index = new; true }
+            None => false,
+        },
+        _ => true,
+    });
+    !node.children.iter().any(|child| is_anchor(child) || child.is(MC, "AlternateContent")
+        || ["sp", "cxnSp", "pic", "graphicFrame", "grpSp", "contentPart"].iter().any(|name| xdr(child, name)))
 }
 
 // The group and frame already own their world offset. Applying the outer
@@ -778,93 +868,91 @@ fn drawing_anchors(
                 || node.is(MC, "AlternateContent")))
     })?;
     for (order, outer) in fragments.into_iter().enumerate() {
-        let Some((frame, kind, control)) = find_graphic_frame(&outer) else {
+        let mut frames = Vec::new();
+        collect_controls(&outer, None, None, &mut frames)?;
+        if frames.is_empty() {
             continue;
-        };
-        let anchor = descendant(&outer, &|node| {
-            ["twoCellAnchor", "oneCellAnchor", "absoluteAnchor"]
-                .iter()
-                .any(|name| xdr(node, name))
-        })
-        .ok_or("XLSX_SLICER_INVALID: native control lacks a drawing anchor")?;
-        let marker = |name| {
-            anchor
+        }
+        let xml = outer.render();
+        budget.include(xml.len().saturating_mul(frames.len()))?;
+        for ControlFrame { anchor, frame, kind, control, fallback } in frames {
+            let marker = |name| {
+                anchor
+                    .children
+                    .iter()
+                    .find(|node| xdr(node, name))
+                    .and_then(axis_marker)
+            };
+            let authored = frame
                 .children
                 .iter()
-                .find(|node| xdr(node, name))
-                .and_then(axis_marker)
-        };
-        let authored = frame
-            .children
-            .iter()
-            .find(|node| xdr(node, "xfrm") || drawing(node, "xfrm"));
-        let fallback = descendant(&outer, &|node| node.is(MC, "Fallback"))
-            .and_then(|node| descendant(node, &|node| drawing(node, "xfrm")));
-        let transform = authored
-            .filter(|node| {
-                node.children.iter().any(|node| {
-                    drawing(node, "ext")
-                        && number::<i64>(node, "cx").is_some_and(|value| value > 0)
-                        && number::<i64>(node, "cy").is_some_and(|value| value > 0)
+                .find(|node| xdr(node, "xfrm") || drawing(node, "xfrm"));
+            let fallback = fallback
+                .and_then(|node| descendant(node, &|node| drawing(node, "xfrm")));
+            let transform = authored
+                .filter(|node| {
+                    node.children.iter().any(|node| {
+                        drawing(node, "ext")
+                            && number::<i64>(node, "cx").is_some_and(|value| value > 0)
+                            && number::<i64>(node, "cy").is_some_and(|value| value > 0)
+                    })
                 })
-            })
-            .or(fallback)
-            .or(authored);
-        let off = anchor
-            .children
-            .iter()
-            .find(|node| xdr(node, "pos"))
-            .or_else(|| {
-                transform.and_then(|node| node.children.iter().find(|node| drawing(node, "off")))
+                .or(fallback)
+                .or(authored);
+            let off = anchor
+                .children
+                .iter()
+                .find(|node| xdr(node, "pos"))
+                .or_else(|| {
+                    transform.and_then(|node| node.children.iter().find(|node| drawing(node, "off")))
+                });
+            let ext = anchor
+                .children
+                .iter()
+                .find(|node| xdr(node, "ext"))
+                .or_else(|| {
+                    transform.and_then(|node| node.children.iter().find(|node| drawing(node, "ext")))
+                });
+            let anchor_type = match (anchor.name.as_str(), attribute(anchor, "editAs")) {
+                ("absoluteAnchor", _) | (_, Some("absolute")) => "none",
+                ("oneCellAnchor", _) | (_, Some("oneCell")) => "position",
+                _ => "both",
+            };
+            let properties = descendant(frame, &|node| xdr(node, "cNvPr"));
+            let locks = descendant(frame, &|node| xdr(node, "cNvGraphicFramePr"))
+                .and_then(|node| node.children.iter().find(|child| drawing(child, "graphicFrameLocks")));
+            let drawing_geometry = grouped_control(anchor, frame, false)?;
+            result.push(NativeDrawing {
+                drawing_geometry,
+                keep_ratio: locks.and_then(|node| boolean(node, "noChangeAspect")),
+                kind,
+                office_sheet_id,
+                name: required_attribute(control, "name")?,
+                owner: path.to_owned(),
+                order,
+                anchor_type,
+                title: properties.and_then(|node| string(node, "title")),
+                description: properties.and_then(|node| string(node, "descr")),
+                visible: properties
+                    .and_then(|node| boolean(node, "hidden"))
+                    .map(|hidden| !hidden),
+                selectable: locks
+                    .and_then(|locks| boolean(locks, "noSelect"))
+                    .map(|locked| !locked),
+                from: marker("from"),
+                to: marker("to"),
+                frame: NativeFrame {
+                    x: off.and_then(|node| number(node, "x")),
+                    y: off.and_then(|node| number(node, "y")),
+                    width: ext.and_then(|node| number(node, "cx")),
+                    height: ext.and_then(|node| number(node, "cy")),
+                    rotation: transform.and_then(|node| number(node, "rot")),
+                    flip_h: transform.and_then(|node| boolean(node, "flipH")),
+                    flip_v: transform.and_then(|node| boolean(node, "flipV")),
+                },
+                xml: xml.clone(),
             });
-        let ext = anchor
-            .children
-            .iter()
-            .find(|node| xdr(node, "ext"))
-            .or_else(|| {
-                transform.and_then(|node| node.children.iter().find(|node| drawing(node, "ext")))
-            });
-        let anchor_type = match (anchor.name.as_str(), attribute(anchor, "editAs")) {
-            ("absoluteAnchor", _) | (_, Some("absolute")) => "none",
-            ("oneCellAnchor", _) | (_, Some("oneCell")) => "position",
-            _ => "both",
-        };
-        let properties = descendant(frame, &|node| xdr(node, "cNvPr"));
-        let locks = descendant(frame, &|node| xdr(node, "cNvGraphicFramePr"))
-            .and_then(|node| node.children.iter().find(|child| drawing(child, "graphicFrameLocks")));
-        let drawing_geometry = grouped_control(anchor, frame, false)?;
-        let xml = outer.render();
-        budget.include(xml.len())?;
-        result.push(NativeDrawing {
-            drawing_geometry,
-            keep_ratio: locks.and_then(|node| boolean(node, "noChangeAspect")),
-            kind,
-            office_sheet_id,
-            name: required_attribute(control, "name")?,
-            owner: path.to_owned(),
-            order,
-            anchor_type,
-            title: properties.and_then(|node| string(node, "title")),
-            description: properties.and_then(|node| string(node, "descr")),
-            visible: properties
-                .and_then(|node| boolean(node, "hidden"))
-                .map(|hidden| !hidden),
-            selectable: locks
-                .and_then(|locks| boolean(locks, "noSelect"))
-                .map(|locked| !locked),
-            from: marker("from"),
-            to: marker("to"),
-            frame: NativeFrame {
-                x: off.and_then(|node| number(node, "x")),
-                y: off.and_then(|node| number(node, "y")),
-                width: ext.and_then(|node| number(node, "cx")),
-                height: ext.and_then(|node| number(node, "cy")),
-                rotation: transform.and_then(|node| number(node, "rot")),
-                flip_h: transform.and_then(|node| boolean(node, "flipH")),
-                flip_v: transform.and_then(|node| boolean(node, "flipV")),
-            },
-            xml,
-        });
+        }
     }
     Ok(())
 }

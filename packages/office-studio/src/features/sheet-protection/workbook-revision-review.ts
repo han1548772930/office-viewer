@@ -11,7 +11,7 @@ import { resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritanc
 import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
 import { sheetFormulaSpillRanges } from '../sheet-workbench/sheet-formula-spill-protection.ts'
 import { indexFixedFormulaRanges } from '../formula/formula-fixed-array.ts'
-import { sheetCommandRangeIndexIntersections, type SheetRangeIndexNode } from '../sheet-workbench/sheet-range-command.ts'
+import { sheetCommandRangeIndexIntersections, subtractSheetCommandRange, type SheetRangeIndexNode } from '../sheet-workbench/sheet-range-command.ts'
 import { revisionCellHasContent, workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
 
 export type WorkbookRevisionAction = 'accept' | 'reject'
@@ -137,6 +137,11 @@ function axisRange(sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof 
 
 function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof workbookRevisionAxisEdit>>, access: WorkbookReviewAccess): boolean {
   if (!entry.canReject || sheet.metadata?.officeAxisIdentity || !access.canEdit(sheet, sheetAxisStructureAffectedRange(sheet, edit))) return false
+  // A migrated interval can still be located. Restored cell addresses, however,
+  // belong to the original coordinates. Only an unchanged interval is reversible.
+  const current = entry.rowColumn?.currentInterval
+  if (current === null || current && (current.start !== edit.start
+    || current.end !== (edit.kind === 'delete' ? edit.start + edit.count - 1 : edit.start))) return false
   const operation = edit.axis === 'row' ? edit.kind === 'insert' ? 'insertRows' : 'deleteRows'
     : edit.kind === 'insert' ? 'insertColumns' : 'deleteColumns'
   if (nativeSheetRestriction(sheet.nativeProtection, operation)) return false
@@ -194,7 +199,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
   // Query once per sheet in this review pass. A cell can be reserved by an
   // array even when its own XML element was omitted from the workbook.
   const footprints = new Map<SpreadsheetSheet, { ranges: CellRange[]; index?: SheetRangeIndexNode }>()
-  function overlapsArray(sheet: SpreadsheetSheet, range: CellRange, allowAnchor = false) {
+  function overlapsArray(sheet: SpreadsheetSheet, range: CellRange, allow?: 'anchor' | 'whole') {
     let data = footprints.get(sheet)
     if (!data) {
       const ranges = sheetFormulaSpillRanges(sheet)
@@ -208,7 +213,10 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       && item.startCol <= range.endCol && item.endCol >= range.startCol)
     for (const id of sheetCommandRangeIndexIntersections(data.index, range)) {
       const item = data.ranges[id]!
-      if (!allowAnchor || item.startRow !== range.startRow || item.startCol !== range.startCol) return true
+      if (allow === 'anchor' && item.startRow === range.startRow && item.startCol === range.startCol) continue
+      if (allow === 'whole' && range.startRow <= item.startRow && range.endRow >= item.endRow
+        && range.startCol <= item.startCol && range.endCol >= item.endCol) continue
+      return true
     }
     return false
   }
@@ -253,10 +261,12 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
     const canRestoreMove = canAccept && entry.canReject && !!moveTargets && !!movedSource && !!sheet
       && !movedSource.metadata?.officeAxisIdentity && !sheet.metadata?.officeAxisIdentity
       && workbookRevisionMoveCanReturn(movedSource, moveTargets)
-      && !overlapsArray(movedSource, moveTargets.source)
+      && !overlapsArray(sheet, moveTargets.destination, 'whole')
+      && !(movedSource === sheet ? subtractSheetCommandRange(moveTargets.source, moveTargets.destination) : [moveTargets.source])
+        .some(range => overlapsArray(movedSource, range))
     const canReject = canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis
       ? canRestoreAxis(entry, workbook, sheet, axis, access) && (axis.kind !== 'delete' || !!scope && !overlapsArray(sheet, scope))
-      : !hideFormula && !!target && canRestoreCell(entry, workbook, sheet, target) && !overlapsArray(sheet, target.range, true)))
+      : !hideFormula && !!target && canRestoreCell(entry, workbook, sheet, target) && !overlapsArray(sheet, target.range, 'anchor')))
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
       cellStyles: entry.cellStyles && { ...entry.cellStyles },
       ...(entry.cellStyles ? { styleChanges: changesFor(entry.cellStyles) } : {}),

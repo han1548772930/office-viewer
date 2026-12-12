@@ -5,7 +5,7 @@ import { drawingAffineFromFrame } from '../src/domain/drawing-affine.ts'
 import { createDocumentChartGridWorkbook, readDocumentChartGridWorkbook } from '../src/features/document/charts/document-chart-grid.ts'
 import { normalizeDocumentCharts, setDocumentChartAtom } from '../src/features/document/charts/document-chart-model.ts'
 import { documentChartReplacementPatch } from '../src/features/document/charts/document-chart-settings.ts'
-import { refreshDocumentChartFromWorkbook } from '../src/features/document/charts/document-chart-workbook-refresh.ts'
+import { canRefreshDocumentChartFromEmbeddedWorkbook, loadDocumentChartEmbeddedWorkbookData, refreshDocumentChartFromWorkbook } from '../src/features/document/charts/document-chart-workbook-refresh.ts'
 import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
@@ -178,4 +178,34 @@ test('a changed grid commits via one document transaction and follows edit permi
     assert.equal(history.undo.length, baseline)
     assert.equal(document.getModel().charts[0].data.records[0][1], 1)
   } finally { studio.dispose() }
+})
+
+
+test('refresh reads only the active embedded package into a draft and releases the worker on error', async () => {
+  const { chart, workbook } = refreshFixture()
+  const source = chart.metadata.officeDocumentChartSource
+  const part = { partName: 'word/embeddings/Metrics.xlsx', dataBase64: 'AQIDBA==',
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+  Object.assign(source, { version: 1, package: { version: 1, parts: [{ ...part, partName: 'word/embeddings/older.xlsx', dataBase64: 'AA==' }, part] } })
+  assert.equal(canRefreshDocumentChartFromEmbeddedWorkbook(chart), false)
+  source.embeddedWorkbookPartName = part.partName
+  let disposed = 0
+  const factory = () => ({ async parse(file) {
+    assert.equal(file.name, 'Metrics.xlsx')
+    assert.equal(file.size, 4)
+    assert.deepEqual([...new Uint8Array(await file.arrayBuffer())], [1, 2, 3, 4])
+    return { kind: 'workbook', model: workbook, fileName: file.name }
+  }, dispose() { disposed++ } })
+  const data = await loadDocumentChartEmbeddedWorkbookData(chart, factory, 'en-US')
+  assert.equal(data.records[0][1], 0.75)
+  assert.equal(chart.data.records[0][1], 0.25)
+  await assert.rejects(loadDocumentChartEmbeddedWorkbookData(chart, factory, 'en-US', { memoryBudgetBytes: 2 }))
+  part.dataBase64 = 'AQI!BA=='
+  await assert.rejects(loadDocumentChartEmbeddedWorkbookData(chart, factory, 'en-US'))
+  await assert.rejects(loadDocumentChartEmbeddedWorkbookData(chart, factory, 'en-US', { signal: AbortSignal.abort() }))
+  assert.equal(disposed, 3)
+  source.package.parts.push({ ...part })
+  assert.equal(canRefreshDocumentChartFromEmbeddedWorkbook(chart), false)
+  source.embeddedWorkbookPartName = 'https://example.invalid/Metrics.xlsx'
+  assert.equal(canRefreshDocumentChartFromEmbeddedWorkbook(chart), false)
 })

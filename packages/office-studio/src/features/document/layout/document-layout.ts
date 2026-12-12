@@ -206,7 +206,8 @@ export function caretRect(layout: DocumentLayout, point: DocumentPoint): LayoutR
   }
   const rawX = documentVisualCaretForPoint(line, point).x
   const image = line.pictureInputAnchorImageId ? layout.images.find(image => image.blockId === line.pictureInputAnchorImageId
-    && image.page === line.page && image.tableCellId === line.tableCellId && !!image.repeatedHeader === !!line.repeatedHeader) : undefined
+    && image.page === line.page && image.tableCellId === line.tableCellId && !!image.repeatedHeader === !!line.repeatedHeader
+    && image.sectionFragment === line.sectionFragment && image.column === line.column) : undefined
   const clip = image ? line.clip ? intersectTableRect(image, line.clip) : image : line.clip
   const width = clip ? Math.min(1.3, Math.max(0, clip.width)) : 1.3
   // At an exact-width cell's trailing edge the caret still occupies a visible
