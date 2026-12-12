@@ -37,7 +37,7 @@ import { bindSheetExternalFormulaPicks, sheetExternalFormulaSources } from '../a
 import { useSheetExternalLinks } from './spreadsheet/use-sheet-external-links.ts'
 import SheetCellNoteDialog from './spreadsheet/SheetCellNoteDialog.vue'
 import SheetCellThreadDialog from './spreadsheet/SheetCellThreadDialog.vue'
-import { bindSheetCellNoteEditor, changeSheetCellNote, SHEET_CELL_NOTE_COMMANDS, sheetCellNoteRange, toggleSheetCellNoteVisibility,
+import { bindSheetCellNoteEditor, changeSheetCellNote, executeSheetCellNoteEdit, SHEET_CELL_NOTE_COMMANDS, sheetCellNoteRange, toggleSheetCellNoteVisibility,
   type SheetCellNoteChange, type SheetCellNoteTarget } from '../api/sheet-cell-note-commands'
 import SheetThreadPanel from './spreadsheet/SheetThreadPanel.vue'
 import { sheetThreadPanelMark } from '../features/sheet-workbench/sheet-thread-panel.ts'
@@ -779,7 +779,13 @@ const canOpenFindPanel = computed(() => workbenchActive.value && !!activeSheet.v
 // Selection/comment expansion uses only merges and axes. Building the text
 // overflow index here would subscribe this second geometry to every cell.
 const selectionMergeGeometry = computed(() => activeSheet.value ? new SpreadsheetGeometry({ ...activeSheet.value, cells: {} }) : undefined)
-const cellNoteSession = shallowRef<{ studio?: OfficeStudio; target: SheetCellNoteTarget; note?: SheetCellNote; key: string; anchors: string[] }>()
+type CellNoteSession = { id: number; studio?: OfficeStudio; target: SheetCellNoteTarget; note?: SheetCellNote; key: string; anchors: string[] }
+const cellNoteSession = shallowRef<CellNoteSession>()
+let cellNoteEpoch = 0, publishingCellNote: CellNoteSession | undefined
+const cellNotePlacement = computed(() => {
+  const owner = cellNoteSession.value
+  if (owner && owner.anchors.length <= 1) return spreadsheetCanvas.value?.cellNotePlacement(owner.target.sheetId, owner.key)
+})
 const cellNoteError = ref('')
 const cellNoteAccess = computed(() => selectedNoteAccess(selectedKey.value))
 const cellNoteLocks = computed(() => {
@@ -3037,6 +3043,17 @@ const threadPanelRows = computed(() => {
   return rows.sort((a, b) => Number(a.thread.resolved) - Number(b.thread.resolved) || a.index - b.index
     || a.thread.row - b.thread.row || a.thread.col - b.thread.col)
 })
+const panelThreadSession = shallowRef<typeof cellThreadSession.value>()
+const activePanelThread = computed(() => {
+  const session = cellThreadSession.value
+  if (!threadPanelOpen.value || !canOpenThreadPanel.value || !session?.thread || session.thread.resolved
+    || session.studio !== props.studio || !cellNoteCurrent(session.target)) return
+  const { sheetId } = session.target, rootId = session.thread.root.id
+  const visible = threadPanelRows.value.some(row => row.sheetId === sheetId && row.thread.root.id === rootId
+    && !row.thread.resolved && row.thread.row === session.target.row && row.thread.col === session.target.col)
+  return visible ? { sheetId, rootId, fromPanel: session === panelThreadSession.value } : undefined
+})
+watch([cellThreadSession, threadPanelOpen], () => { panelThreadSession.value = undefined }, { flush: 'sync' })
 const hoveredThread = shallowRef<{ sheetId: string; rootId: string }>()
 const threadMark = computed(() => hoveredThread.value && !editingKey.value && !cellNoteSession.value
   ? sheetThreadPanelMark(threadPanelRows.value, activeSheetId.value, hoveredThread.value, cellThreadSession.value?.thread?.root.id) : undefined)
@@ -3053,7 +3070,11 @@ function openThreadPanelRow(sheetId: string, rootId: string): void {
   selectCell(row.key, false, true)
   if (!current()) return
   void nextTick(() => { if (current() && cellThreadSession.value?.thread?.root.id === rootId) spreadsheetCanvas.value?.ensureVisible(row.key) })
+  const prior = cellThreadSession.value
   showCellComment(SHEET_CELL_THREAD_COMMANDS.open, { sheetId, key: row.key })
+  const session = cellThreadSession.value
+  if (session && session !== prior && session.thread?.root.id === rootId && session.target.sheetId === sheetId
+    && current() && cellNoteCurrent(session.target)) panelThreadSession.value = session
 }
 const workbenchUiHost = computed(() => props.studio && !props.studio.isDisposed && workbook.value.id && props.studio.getWorkbookModel(workbook.value.id)
   ? props.studio.workbenchUiHost(workbook.value.id) : undefined)
@@ -6298,16 +6319,35 @@ function cellNoteCurrent(target: SheetCellNoteTarget): boolean {
     && (target.expectedHistoryGeneration === undefined || target.expectedHistoryGeneration === current.expectedHistoryGeneration)
     && (target.expectedUserId === undefined || target.expectedUserId === current.expectedUserId)
 }
+function sameCellNote(a?: SheetCellNote, b?: SheetCellNote): boolean {
+  return a === b || !!a && !!b && a.row === b.row && a.col === b.col && a.author === b.author && a.text === b.text
+    && a.visible === b.visible && a.nativeText === b.nativeText && a.anchor?.join() === b.anchor?.join()
+}
+function readCellNoteSession(target: SheetCellNoteTarget, id: number): CellNoteSession | undefined {
+  if (!cellNoteCurrent(target)) return
+  const api = props.studio, previous = cellNoteSession.value, thread = cellThreadSession.value, epoch = cellNoteEpoch
+  const info = selectedNoteAccess(cellAddress(target.row, target.col))
+  if (!info?.open) return
+  const context = Object.freeze(noteTarget(info.row, info.col)), key = cellAddress(info.row, info.col)
+  const book = api?.getWorkbookModel(context.unitId)
+  const note = api && book ? api.executeCommandSync<SheetCellNoteTarget, SheetCellNote | undefined>(SHEET_CELL_NOTE_COMMANDS.read, context) : info.note
+  // BeforeCommandExecute can cancel a read. CommandExecuted can change the user,
+  // open a different editor, replace the workbook or revoke access synchronously.
+  if ((note !== undefined && !note) || api !== props.studio || epoch !== cellNoteEpoch || previous !== cellNoteSession.value
+    || thread !== cellThreadSession.value || !cellNoteCurrent(context) || api?.getWorkbookModel(context.unitId) !== book
+    || (api && api.currentUserId !== context.expectedUserId)) return
+  const latest = selectedNoteAccess(key)
+  if (!latest?.open || latest.row !== context.row || latest.col !== context.col || !sameCellNote(note, latest.note)) return
+  return { id, studio: api, target: context, note, key,
+    anchors: sheetCellCommentsInRange(latest.sheet.cellNotes, latest.range).map(item => cellAddress(item.row, item.col)) }
+}
 function openCellNoteTarget(target: SheetCellNoteTarget): boolean {
-  if (!cellNoteCurrent(target)) return false
-  const key = cellAddress(target.row, target.col), info = selectedNoteAccess(key)
-  if (!info?.open) return false
-  const context = noteTarget(info.row, info.col), api = props.studio
-  const note = api?.getWorkbookModel(context.unitId) ? api.executeCommandSync<SheetCellNoteTarget, SheetCellNote | undefined>(SHEET_CELL_NOTE_COMMANDS.read, context) : info.note
+  const session = readCellNoteSession(target, cellNoteEpoch + 1)
+  if (!session) return false
   closeCellThread()
+  cellNoteEpoch = session.id
   cellNoteError.value = ''
-  cellNoteSession.value = { studio: api, target: context, note, key: cellAddress(info.row, info.col),
-    anchors: sheetCellCommentsInRange(info.sheet.cellNotes, info.range).map(item => cellAddress(item.row, item.col)) }
+  cellNoteSession.value = session
   return true
 }
 function openCellThreadTarget(target: SheetCellNoteTarget): boolean {
@@ -6316,6 +6356,8 @@ function openCellThreadTarget(target: SheetCellNoteTarget): boolean {
   if (!info?.open) return false
   const context = noteTarget(info.row, info.col), api = props.studio
   const thread = api?.getWorkbookModel(context.unitId) ? api.executeCommandSync<SheetCellNoteTarget, SheetCellThread | undefined>(SHEET_CELL_THREAD_COMMANDS.read, context) : info.thread
+  if (api !== props.studio || !cellNoteCurrent(context) || thread?.root.id !== info.thread?.root.id
+    || !selectedThreadAccess(cellAddress(info.row, info.col))?.open) return false
   closeCellNote()
   cellThreadError.value = ''
   cellThreadSession.value = { studio: api, target: context, thread, key: cellAddress(info.row, info.col),
@@ -6344,18 +6386,41 @@ function cellCommentRequestMatches(target: SheetCellNoteTarget, params?: unknown
     && (!('expectedHistoryGeneration' in params) || params.expectedHistoryGeneration === undefined || params.expectedHistoryGeneration === target.expectedHistoryGeneration)
     && (!('expectedUserId' in params) || params.expectedUserId === undefined || params.expectedUserId === target.expectedUserId)
 }
-function closeCellNote(): void { cellNoteSession.value = undefined; cellNoteError.value = '' }
+function closeCellNote(id?: number, restoreFocus = false): void {
+  if (id !== undefined && cellNoteSession.value?.id !== id) return
+  const epoch = ++cellNoteEpoch
+  cellNoteSession.value = undefined
+  cellNoteError.value = ''
+  if (restoreFocus) void nextTick(() => {
+    if (epoch === cellNoteEpoch && workbenchActive.value && !cellThreadSession.value && !editingKey.value) spreadsheetCanvas.value?.focus()
+  })
+}
+onDeactivated(() => closeCellNote())
+onUnmounted(() => closeCellNote())
 function closeCellThread(): void { cellThreadSession.value = undefined; cellThreadError.value = '' }
 type SheetCellNoteContextCommand = typeof SHEET_CELL_NOTE_COMMANDS['remove' | 'toggleVisibility']
 function publishCellNote(target: SheetCellNoteTarget, commandId: SheetCellNoteContextCommand | typeof SHEET_CELL_NOTE_COMMANDS.set,
-  change?: SheetCellNoteChange): boolean {
+  change?: SheetCellNoteChange, owner?: CellNoteSession): boolean {
   const api = props.studio
   if (!cellNoteCurrent(target) || api?.getCommandDisabledReasons(commandId, target.unitId).length) return false
   if (api?.getWorkbookModel(target.unitId)) {
-    if (!api.executeCommandSync(commandId, change ? { ...target, change } : target)) return false
+    if (owner) {
+      const outcome = executeSheetCellNoteEdit(api, target, change, () => cellNoteSession.value === owner
+        && api === props.studio && cellNoteCurrent(target) && selectedNoteAccess(owner.key)?.editable === true)
+      if (outcome !== 'saved') {
+        if (outcome === 'stale') closeCellNote(owner.id)
+        return false
+      }
+    } else if (!api.executeCommandSync(commandId, change ? { ...target, change } : target)) return false
+    const committed = noteTarget(target.row, target.col)
     const result = api.getWorkbookModel(target.unitId)
     if (result && workbenchActive.value && workbook.value.id === target.unitId && props.studio === api && userId.value === target.expectedUserId) {
-      applyExternalWorkbook(readStudioWorkbookView(result, api)); commitHistory({ prepared: true, syncSelection: false })
+      applyExternalWorkbook(readStudioWorkbookView(result, api))
+      commitHistory({ prepared: true, syncSelection: false, current: owner ? () => props.studio === api && cellNoteCurrent(committed) : undefined })
+    }
+    if (owner && (!result || props.studio !== api || !cellNoteCurrent(committed) || api.getWorkbookModel(target.unitId) !== result)) {
+      closeCellNote(owner.id)
+      return false
     }
   } else {
     const candidate = applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
@@ -6366,9 +6431,15 @@ function publishCellNote(target: SheetCellNoteTarget, commandId: SheetCellNoteCo
       ? toggleSheetCellNoteVisibility(sheet, range, target)
       : changeSheetCellNote(sheet, range, userId.value, change, target)
     if (!changed) return false
+    const generation = standaloneInputGeneration
     applyCommandWorkbook({ ...workbook.value, sheets: workbook.value.sheets.map(item => item.id === target.sheetId
       ? { ...item, cellNotes: sheet.cellNotes, rowCount: sheet.rowCount ?? item.rowCount, columnCount: sheet.columnCount ?? item.columnCount } : item) })
-    commitHistory({ prepared: true, syncSelection: false })
+    const view = workbook.value
+    commitHistory({ prepared: true, syncSelection: false, current: owner ? () => view === workbook.value && cellNoteSession.value === owner : undefined })
+    if (owner && (view !== workbook.value || standaloneInputGeneration !== generation + 2)) {
+      closeCellNote(owner.id)
+      return false
+    }
   }
   return true
 }
@@ -6388,17 +6459,56 @@ function applyContextCellNote(commandId: SheetCellNoteContextCommand, params: un
     return false
   }
 }
-function applyCellNote(change?: SheetCellNoteChange): void {
+function applyCellNote(id: number, change?: SheetCellNoteChange, keepOpen = false): boolean {
   const session = cellNoteSession.value
-  if (!session || !cellNoteCurrent(session.target) || session.studio !== props.studio || !selectedNoteAccess(session.key)?.editable) { closeCellNote(); return }
+  if (!session || session.id !== id || publishingCellNote) return false
+  const { target } = session
+  const access = selectedNoteAccess(session.key)
+  if (!cellNoteCurrent(target) || session.studio !== props.studio || !access?.editable || access.row !== target.row || access.col !== target.col
+    || !sameCellNote(session.note, access.note)) { closeCellNote(id); return false }
   const commandId = change ? SHEET_CELL_NOTE_COMMANDS.set : SHEET_CELL_NOTE_COMMANDS.remove
   const unchanged = change && session.note && change.text === session.note.text && (change.visible ?? session.note.visible) === session.note.visible
+    && (!change.anchor || change.anchor.join() === session.note.anchor?.join())
+  publishingCellNote = session
   try {
-    if ((unchanged || publishCellNote(session.target, commandId, change)) && cellNoteSession.value === session) closeCellNote()
+    if (!unchanged && !publishCellNote(target, commandId, change, session)) {
+      if (cellNoteSession.value === session) cellNoteError.value = '批注未能保存。'
+      return false
+    }
+    if (cellNoteSession.value !== session || session.studio !== props.studio) return false
+    if (!keepOpen || !change) { closeCellNote(id, true); return true }
+    const next = noteTarget(target.row, target.col)
+    if (target.unitId !== next.unitId || target.sheetId !== next.sheetId || target.expectedUserId !== next.expectedUserId) {
+      closeCellNote(id); return false
+    }
+    const renewed = readCellNoteSession(next, id)
+    if (!renewed?.note || renewed.key !== session.key || renewed.note.text !== change.text
+      || (change.anchor && renewed.note.anchor?.join() !== change.anchor.join())
+      || renewed.note.visible !== (change.visible ?? session.note?.visible ?? false) || !selectedNoteAccess(session.key)?.editable) {
+      closeCellNote(id); return false
+    }
+    cellNoteError.value = ''
+    cellNoteSession.value = renewed
+    return true
   } catch (error) {
     if (cellNoteSession.value === session) cellNoteError.value = error instanceof Error ? error.message : '批注未能保存。'
+    return false
+  } finally {
+    publishingCellNote = undefined
+    if (cellNoteSession.value === session && !cellNoteCurrent(target)) closeCellNote(id)
   }
 }
+watch(() => {
+  const session = cellNoteSession.value
+  if (!session) return
+  return [session, editingKey.value, editComposing.value, session.studio?.isDisposed,
+    !session.studio?.isDisposed && session.studio?.getWorkbookModel(session.target.unitId) && session.studio.getWorkbookRevision(session.target.unitId),
+    selectedKey.value, JSON.stringify(selectedRanges.value)] as const
+}, (state, previous) => {
+  if (!state || state[0] === publishingCellNote) return
+  const session = state[0]
+  if (!cellNoteCurrent(session.target) || (previous?.[0] === session && (state[5] !== previous[5] || state[6] !== previous[6]))) closeCellNote(session.id)
+}, { flush: 'sync' })
 function applyCellThread(change: SheetCellThreadChange): void {
   if (publishingCellThread) return
   const session = cellThreadSession.value
@@ -6435,7 +6545,9 @@ watch(() => [props.studio, workbook.value.id, workbenchActive.value] as const, (
 }, { immediate: true })
 watch(() => [props.studio, workbook.value, activeSheetId.value, workbenchActive.value, userId.value, contextReadOnly.value, sparklineSourceEpoch.value], () => {
   const session = cellNoteSession.value
-  if (session && (session.studio !== props.studio || !cellNoteCurrent(session.target) || !selectedNoteAccess(session.key)?.open)) closeCellNote()
+  if (session && (session.studio !== props.studio || userId.value !== session.target.expectedUserId
+    || activeSheetId.value !== session.target.sheetId || !workbenchActive.value
+    || (session !== publishingCellNote && (!cellNoteCurrent(session.target) || !selectedNoteAccess(session.key)?.open)))) closeCellNote(session.id)
   const thread = cellThreadSession.value
   if (!publishingCellThread && thread && (thread.studio !== props.studio || !cellNoteCurrent(thread.target) || !selectedThreadAccess(thread.key)?.open)) closeCellThread()
 }, { flush: 'sync' })
@@ -7080,7 +7192,8 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
       :pivot-table-selector-available="studio && workbook.id ? pivotChartUi.canOpenPivotTableSelector.value : undefined"
-      :thread-panel-mark="threadMark" :cell-note-locks="cellNoteLocks" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
+      :thread-panel-mark="threadMark" :cell-note-locks="cellNoteLocks" :cell-note-editor-key="cellNoteSession?.key"
+      :open-note-preview="key => showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
       :pivot-controls-blocked="sheetPivotChartUiBlocked() || pivotFilterBusy || pivotCollapseBusy || Boolean(pivotFilterSession) || pivotRangePreviewActive"
       @pivot-command="executeCanvasPivotCommand"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
@@ -7271,13 +7384,13 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :busy="externalLinksBusy" :error="externalLinksError" :can-open-source="Boolean(studio)" :startup="externalLinksStartup"
       :resolver-available="externalLinksResolverAvailable" @close="externalLinksUi.close"
       @closed="workbenchActive && spreadsheetCanvas?.focus()" @run="externalLinksUi.run" />
-    <SheetCellNoteDialog :open="!!cellNoteSession" :address="cellNoteSession?.key" :note="cellNoteSession?.note" :anchors="cellNoteSession?.anchors ?? []"
-      :editable="!!cellNoteSession && selectedNoteAccess(cellNoteSession.key)?.editable === true" :error="cellNoteError"
-      :save-locked="cellNoteLocks?.set" :remove-locked="cellNoteLocks?.remove"
-      @select="key => showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" @close="closeCellNote"
-      @closed="workbenchActive && !cellThreadSession && spreadsheetCanvas?.focus()" @save="applyCellNote" @remove="applyCellNote()" />
+    <SheetCellNoteDialog v-if="cellNoteSession" :key="cellNoteSession.id" :owner="cellNoteSession.id" :placement="cellNotePlacement"
+      :address="cellNoteSession.key" :note="cellNoteSession.note" :anchors="cellNoteSession.anchors" :apply="applyCellNote"
+      :editable="selectedNoteAccess(cellNoteSession.key)?.editable === true" :error="cellNoteError"
+      :save-locked="cellNoteLocks?.set" :remove-locked="cellNoteLocks?.remove" :placeholder="translate('sheets-note-ui.note.placeholder', '在此输入')"
+      @select="(id, key) => cellNoteSession?.id === id && showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" @close="closeCellNote" />
     <SheetThreadPanel :open="threadPanelOpen && canOpenThreadPanel" :title="translate('sheet.comments.panel-title', '评论管理')"
-      :rows="threadPanelRows" :user-id="userId" :active-sheet-id="activeSheetId" :locale="officeLocale" :can-add="!!cellThreadAccess?.editable"
+      :rows="threadPanelRows" :active-thread="activePanelThread" :user-id="userId" :active-sheet-id="activeSheetId" :locale="officeLocale" :can-add="!!cellThreadAccess?.editable"
       @close="threadPanelOpen = false" @select="openThreadPanelRow" @hover="hoveredThread = $event" @add="executeRibbon(SHEET_CELL_THREAD_COMMANDS.add)" />
     <SheetCellThreadDialog :open="!!cellThreadSession" :address="cellThreadSession?.key" :thread="cellThreadSession?.thread"
       :anchors="cellThreadSession?.anchors ?? []" :people="cellThreadPeople" :user-id="userId"

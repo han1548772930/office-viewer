@@ -18,7 +18,7 @@ vi.mock('../src/features/document/printing/document-print-scene.ts', () => ({
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 function printHost() {
-  const captured = [], expired = [], revoked = [], decoded = []
+  const captured = [], expired = [], revoked = [], decoded = [], papers = [], styles = []
   let frame, activeFrame, grayscaleFrame, printed = 0
   const element = () => ({
     style: { setProperty() {} }, dataset: {}, setAttribute() {}, append() {}, appendChild() {}, remove() { this.removed = true },
@@ -33,6 +33,13 @@ function printHost() {
     toBlob(done) { encode(grayscaleFrame, done) },
   }
   const createElement = tag => {
+    if (tag === 'section') {
+      const section = element()
+      section.style.setProperty = (name, value) => { section.style[name] = value }
+      papers.push(section)
+      return section
+    }
+    if (tag === 'style') { const css = element(); styles.push(css); return css }
     if (tag === 'canvas') return grayscale
     if (tag === 'img') return { ...element(), async decode() { decoded.push(this.src) } }
     if (tag === 'iframe') {
@@ -54,7 +61,7 @@ function printHost() {
     },
   })
   vi.stubGlobal('URL', { createObjectURL: () => `blob:page-${captured.length}`, revokeObjectURL: url => revoked.push(url) })
-  return { captured, expired, revoked, decoded, dispose, document: { createElement, body: element() },
+  return { captured, expired, revoked, decoded, papers, styles, dispose, document: { createElement, body: element() },
     printed: () => printed, frame: () => frame }
 }
 
@@ -95,4 +102,19 @@ test('PDF export preparation cannot be sent to the system print dialog', async (
   await assert.rejects(printPages(host, 'color', {}, 'export'), { code: 'DOC_PRINT_INVALID_SETTINGS' })
   assert.equal(host.frame(), undefined)
   assert.equal(host.printed(), 0)
+})
+
+
+test('non-contiguous output retains independent paper sizes, logical restarts and reversed copies', async () => {
+  const host = printHost()
+  await outputDocumentPrint({ model: { name: 'mixed' }, residentBytes: 0,
+    pages: [{ index: 4, pageNumber: 1, width: 420, height: 240 }, { index: 1, pageNumber: 2, width: 240, height: 420 }],
+    settings: { copies: 2, dpr: 1, color: 'color' }, outputAction: 'print', beginPrint() {}, options: { hostDocument: host.document } })
+  assert.deepEqual(host.captured, [5, 2, 5, 2])
+  assert.deepEqual(host.papers.map(section => [section.dataset.physicalPage, section.dataset.logicalPage, section.style.page]), [
+    ['5', '1', 'office_doc_paper_0'], ['2', '2', 'office_doc_paper_1'], ['5', '1', 'office_doc_paper_0'], ['2', '2', 'office_doc_paper_1'],
+  ])
+  assert.match(host.styles[0].textContent, /@page office_doc_paper_0\{size:420px 240px/)
+  assert.match(host.styles[0].textContent, /@page office_doc_paper_1\{size:240px 420px/)
+  assert.deepEqual(host.revoked, host.decoded)
 })

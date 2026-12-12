@@ -140,7 +140,7 @@ fn native_tabs(original: &Element, block: &Value) -> Result<Option<Element>, Str
         };
         let leader = match get(stop, "leader").as_str() {
             None => "none",
-            Some(value @ ("none" | "dot" | "hyphen" | "underscore" | "middleDot")) => value,
+            Some(value @ ("none" | "dot" | "hyphen" | "underscore" | "heavy" | "middleDot")) => value,
             _ => return Err(invalid("a native directory tab leader is unsupported")),
         };
         let mut node = previous

@@ -31,6 +31,7 @@ export interface SheetPrintSceneResources {
   prepareConditionalPage?(page: SheetPrintPage): Promise<ConditionalFormatFormulaReader>
   checkboxState?(sheetId: string, row: number, column: number): { checked: boolean } | undefined
   overlayCommands?: ReadonlyMap<string, readonly DrawCommand[]>
+  commentCommands?(page: SheetPrintPage): readonly DrawCommand[]
   nativeErrorText?: ReadonlyMap<string, string>
   nativeHeaders?: ReadonlyMap<string, PreparedNativePrintHeader>
   watermark(page: SheetPrintPage): SheetWatermarkRasterTile | undefined
@@ -56,7 +57,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
   if (!sheet) throw new SheetPrintError('SHEET_PRINT_SOURCE', '分页对应的工作表不存在。')
   const { geometry } = sheet, commands: DrawCommand[] = [{ kind: 'rect', x: 0, y: 0, width: page.size.w, height: page.size.h, fill: '#ffffff' }],
     drawings = createSheetDrawingScene(resources.workbook, page.sheetId), drawingOrder = drawingPaintOrder(drawings)
-  if (resources.prepareConditionalPage && !options.conditionalFormatFormulas && sheet.sheet.conditionalFormats?.some(rule => conditionalRuleExpressions(rule).length)) {
+  if (page.fragments.length && resources.prepareConditionalPage && !options.conditionalFormatFormulas && sheet.sheet.conditionalFormats?.some(rule => conditionalRuleExpressions(rule).length)) {
     throw new SheetPrintError('SHEET_PRINT_STALE', '打印页面的条件格式公式尚未准备。')
   }
   let cells = 0
@@ -94,6 +95,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
     }
     assertSheetPrintTask(options)
   }
+  for (const command of resources.commentCommands?.(page) ?? []) commands.push(command)
   const fieldContext = { page, workbookName: resources.workbook.name, now: resources.now, locale: resources.locale }, nativeHeader = resources.nativeHeaders?.get(page.sheetId)
   commands.push(...(nativeHeader ? nativePrintHeaderCommands(fieldContext, nativeHeader,
     page.sheetNumber - (resources.plan.settings.sheets?.[page.sheetId]?.firstPageNumber ?? 1), resources.imageSource) : sheetPrintHeaderFooterCommands(fieldContext)))

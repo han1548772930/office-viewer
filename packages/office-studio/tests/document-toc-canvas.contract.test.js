@@ -295,7 +295,7 @@ test('leader measurement cannot paint past the aligned page digits when repeated
 })
 
 test('a native right stop uses twips from the column origin, including a retained tab that disagrees with instruction options', () => {
-  for (const [native, leader, character] of [['dot', 'dots', '.'], ['hyphen', 'dashes', '-'], ['underscore', 'underline', '_'], ['middleDot', 'middleDots', '·'], ['none', 'none', '']]) {
+  for (const [native, leader, character] of [['dot', 'dots', '.'], ['hyphen', 'dashes', '-'], ['underscore', 'underline', '_'], ['heavy', 'heavy', '•'], ['middleDot', 'middleDots', '·'], ['none', 'none', '']]) {
     const { model, entries } = fixture({ labels: ['Alpha'], options: { rightAlignPageNumbers: false } }), entry = entries[0]
     entry.runs[0].text = 'Alpha\t9'; entry.style.indentStart = 24; entry.style.align = 'right'
     entry.metadata.source = { details: { style: { tabStops: [{ alignment: 'right', leader: native, positionTwips: 4800 }], retained: 'original' } } }
@@ -311,7 +311,7 @@ test('a native right stop uses twips from the column origin, including a retaine
 })
 
 test('unsupported native stop data is retained and does not turn into a configured dot leader', () => {
-  for (const stop of [{ alignment: 'right', leader: 'heavy', positionTwips: 4800 },
+  for (const stop of [{ alignment: 'right', leader: 'unknown', positionTwips: 4800 },
     { alignment: 'right', leader: 'dot', positionTwips: -1 }, { alignment: 'right', leader: 'dot', positionTwips: 4800.5 }]) {
     const { model, entries } = fixture({ labels: ['Alpha'] }), entry = entries[0]
     entry.metadata.source = { details: { style: { tabStops: [stop] }, xml: '<w:tabs/>' } }

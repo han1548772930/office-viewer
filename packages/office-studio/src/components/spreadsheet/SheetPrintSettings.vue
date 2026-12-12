@@ -165,8 +165,10 @@ function applyHeader(value: SheetPrintRenderConfig['headerFooterSetting']) {
           <Select :id="formId + '-comments'" :value="local?.cellComments ?? 'none'" :options="commentOptions" :disabled="disabled"
             @change="setLocal({ cellComments: $event })" />
         </FormItem>
-        <Alert v-if="local?.cellComments && local.cellComments !== 'none'" type="warning" show-icon
-          title="批注打印位置可保存到 XLSX。当前浏览器输出尚不支持，请选择不打印批注后再预览或打印。" />
+        <Alert v-if="local?.cellComments === 'asDisplayed'" type="info" show-icon
+          title="按单元格位置打印已固定显示的批注。长文本可能被裁剪，完整内容和线程评论可选择工作表末尾。" />
+        <Alert v-else-if="local?.cellComments === 'atEnd'" type="info" show-icon
+          title="在工作表末尾分页列出打印范围中的批注、线程评论和回复。" />
         <FormItem label="错误值打印为" :html-for="formId + '-errors'"><Select :id="formId + '-errors'" aria-label="错误值打印为"
           :value="local?.printErrors ?? 'displayed'" :options="printErrorOptions" :disabled="disabled" @change="setLocal({ printErrors: $event })" /></FormItem>
         <FormItem label="起始页码"><InputNumber :value="local?.firstPageNumber ?? 1" :min="1" :max="32767" @change="$event !== null && setLocal({ firstPageNumber: Number($event) })" /></FormItem>

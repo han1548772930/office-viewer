@@ -1,4 +1,4 @@
-import { onDeactivated, onScopeDispose, ref, watch } from 'vue'
+import { getCurrentInstance, onDeactivated, onScopeDispose, ref, watch } from 'vue'
 
 export function useSheetNotePreview(selection: () => string | undefined, hover: () => string | undefined,
   available: (address: string) => boolean) {
@@ -23,7 +23,8 @@ export function useSheetNotePreview(selection: () => string | undefined, hover: 
     }, 100)
   }, { flush: 'sync' })
   watch(() => selected.value && available(selected.value), valid => { if (!valid) selected.value = undefined }, { flush: 'sync' })
-  onDeactivated(reset)
+  watch(() => temporary.value && available(temporary.value), valid => { if (!valid) clearHover() }, { flush: 'sync' })
+  if (getCurrentInstance()) onDeactivated(reset)
   onScopeDispose(reset)
   return { selected, temporary, clearHover, reset }
 }

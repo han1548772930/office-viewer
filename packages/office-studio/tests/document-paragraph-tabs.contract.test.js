@@ -152,7 +152,7 @@ test('Canvas text uses the same ordinary tab position as layout, caret and hit t
 })
 
 test('unsupported active stops and RTL remain unresolved instead of becoming guessed default destinations', () => {
-  for (const stop of [{ alignment: 'num', positionTwips: 900 }, { alignment: 'left', positionTwips: 900, leader: 'heavy' },
+  for (const stop of [{ alignment: 'num', positionTwips: 900 }, { alignment: 'left', positionTwips: 900, leader: 'unknown' },
     { alignment: 'left', positionTwips: -0x80000001 }, { alignment: 'left', positionTwips: 0.5 }]) {
     const { paragraph } = fixture('A\tB', [stop]), before = structuredClone(paragraph)
     assert.equal(documentParagraphTabs(paragraph), undefined); assert.deepEqual(paragraph, before)
@@ -171,4 +171,18 @@ test('TOC page ownership remains ahead of the generic grid and unsupported TOC t
   assert.deepEqual([...documentParagraphTextTabs(paragraph).offsets], [1])
   paragraph.metadata.source.details.officeParagraphTabs.stops = [{ alignment: 'num', positionTwips: 900 }]
   assert.equal(documentParagraphTextTabs(paragraph), undefined)
+})
+
+for (const native of [true, false]) test(`heavy leader keeps its tab destination and one source offset, native=${native}`, () => {
+  const { model, paragraph } = fixture('A\tB', native ? [{ positionTwips: 900, alignment: 'left', leader: 'heavy' }] : [])
+  if (!native) paragraph.metadata.univerBodyParagraphSource = { version: 1, paragraph: { paragraphStyle: {
+    tabStops: [{ offset: 60, alignment: 1, leader: 5 }],
+  } } }
+  const layout = layoutDocument(model, measurer), line = layout.lines.find(value => value.target.blockId === paragraph.id)
+  const tab = line.glyphs.find(item => item.text === '\t')
+  assert.equal(tab.tab.positionPx, 60)
+  assert.equal(tab.tab.leaderText, '••••••')
+  assert.equal(tab.end - tab.offset, 1)
+  close(caretRect(layout, { ...line.target, offset: 2 }).x, tab.x + tab.width)
+  assert.equal(runText(paragraph.runs), 'A\tB')
 })

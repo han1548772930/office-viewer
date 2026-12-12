@@ -6,7 +6,7 @@ import { createParagraph } from '../src/features/document/model/document-model.t
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { sceneFromDocument } from '../src/features/document/rendering/document-scene.ts'
 import { normalizeDocumentPrintSettings, assertDocumentPrintTask, waitForDocumentPrint } from '../src/features/document/printing/document-print-task.ts'
-import { selectDocumentPrintPages } from '../src/features/document/printing/document-print-preparation.ts'
+import { documentPrintImageSources, selectDocumentPrintPages } from '../src/features/document/printing/document-print-preparation.ts'
 import { documentPrintPageTargets, assertDocumentPrintPages } from '../src/features/document/printing/document-print-permissions.ts'
 import { documentWatermarkPageAnchors } from '../src/features/document/watermark/document-watermark-page-anchors.ts'
 import { createSheetWatermark } from '../src/features/sheet-watermark/sheet-watermark-model.ts'
@@ -130,4 +130,38 @@ test('only verified native story associations restore original links and malform
   applyImportedDocumentWatermark(model, input); assert.equal(model.sectionHeaderFooters.second.storyLinkToPrevious.header, true)
   const before = copy(model); input.storyLinks[0].sectionIndex = 900
   assert.throws(() => applyImportedDocumentWatermark(model, input)); assert.deepEqual(model, before)
+})
+
+
+test('print and export cover both ancestors of a visible image and skip requests for a hidden group', () => {
+  const model = fixture(), layout = layoutDocument(model, measurer), page = layout.pages[0]
+  const frame = { width: 20, height: 20, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } }
+  model.drawingState = { version: 1, revision: 1, rootOrder: [{ kind: 'group', id: 'outer' }], groups: [
+    { id: 'outer', members: [{ kind: 'group', id: 'inner' }], frame },
+    { id: 'inner', members: [{ kind: 'image', id: 'photo' }], frame },
+  ] }
+  layout.pageContent[0].images.push({ page: 0, blockId: 'photo', src: 'group-source' })
+  layout.pageContent[1].images.push({ page: 1, blockId: 'elsewhere', src: 'other-page' })
+  const sources = () => [...documentPrintImageSources(model, layout, [page])]
+  assert.deepEqual(sources(), ['group-source'])
+  for (const targetId of ['outer', 'inner']) {
+    model.permissionRules = [{ id: 'deny-group', scope: 'entity', targetId, action: 'view', effect: 'deny', userIds: [] }]
+    for (const action of ['print', 'export']) assert.throws(() => assertDocumentPrintPages(model, layout, [page], context, action), { code: 'DOCUMENT_PERMISSION_DENIED' })
+  }
+  model.drawingState.groups[0].visible = false
+  assert.deepEqual(sources(), [])
+  assert.doesNotThrow(() => assertDocumentPrintPages(model, layout, [page], context))
+  layout.pageContent[0].images.push({ page: 0, blockId: 'visible-copy', src: 'group-source' })
+  assert.deepEqual(sources(), ['group-source'])
+})
+
+test('a standalone continuation notice requires access to the decoration and its source note', () => {
+  const model = fixture(), layout = layoutDocument(model, measurer)
+  model.footnotes = { fn: { id: 'fn', text: 'continued' } }
+  layout.noteDecorations = [{ page: 0, kind: 'continuationNotice', noteKind: 'footnote', sourceNoteId: 'fn', lines: [], cells: [], images: [], dividers: [], tableFragments: [] }]
+  for (const targetId of ['noteDecoration:footnote:continuationNotice:active', 'footnote:fn']) {
+    model.permissionRules = [{ id: 'deny-note', scope: 'entity', targetId, action: 'view', effect: 'deny', userIds: [] }]
+    assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context), { code: 'DOCUMENT_PERMISSION_DENIED' })
+    assert.doesNotThrow(() => assertDocumentPrintPages(model, layout, [layout.pages[1]], context))
+  }
 })

@@ -32,7 +32,7 @@ import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf
 import type { PdfPageNumberChange, PdfPageNumberTarget } from '../../features/pdf/pdf-page-numbering.ts'
 import type { PdfChartData } from '../../features/pdf/pdf-chart.ts'
 import type { PdfAnnotationKind, PdfAnnotationBounds } from '../../features/pdf/pdf-annotation-model.ts'
-import { PDF_BUILTIN_STAMPS } from '../../features/pdf/pdf-stamps.ts'
+import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP } from '../../features/pdf/pdf-stamps.ts'
 import { provideWorkbenchRegionalSettings } from '../../i18n/office-i18n.ts'
 import WorkbenchRibbon from '../../platform/ribbon/WorkbenchRibbon.vue'
 import WorkbenchUIPart from '../../platform/ribbon/WorkbenchUIPart.vue'
@@ -1912,7 +1912,7 @@ function runAnnotationTool(kind: PdfAnnotationKind, command: PdfWorkbenchAction,
   const page = currentId.value
   const permitted = () => !!page && page === currentId.value && (!params.pageId || params.pageId === page)
     && !modalOpen.value && canEditAnnotations.value && !actionLocked(command) && (!isPdfMarker(kind) || canCopy.value)
-  if (!permitted() || (kind === 'stamp' && params.stampName !== undefined
+  if (!permitted() || (kind === 'stamp' && params.stampName !== undefined && params.stampName !== PDF_CUSTOM_TEXT_STAMP
     && !PDF_BUILTIN_STAMPS.some(stamp => stamp.name === params.stampName))) return false
   if (kind === 'stamp' && !visiblePageCenter()) return false
   if (!prepareCurrentInput() || !permitted()) return false
@@ -3006,13 +3006,16 @@ function stampItem(disabled: boolean): RibbonItem {
     ...item(actions.annotationStamp, '图章', Stamp, disabled
       || !!props.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, unitId.value).length, true),
     type: 'split', tooltip: last ? `插入图章 · ${last.label}` : undefined,
-    children: PDF_STAMP_GROUPS.map(group => ({
-      id: `${actions.annotationStamp}.${group.id}`, title: group.title, type: 'menu',
+    children: [...PDF_STAMP_GROUPS.map(group => ({
+      id: `${actions.annotationStamp}.${group.id}`, title: group.title, type: 'menu' as const,
       children: PDF_BUILTIN_STAMPS.filter(stamp => stamp.group === group.id).map(stamp => ({
-        id: `${actions.annotationStamp}.${stamp.name}`, title: stamp.label, type: 'button', commandId: actions.annotationStamp,
+        id: `${actions.annotationStamp}.${stamp.name}`, title: stamp.label, type: 'button' as const, commandId: actions.annotationStamp,
         swatch: annotationHex(stamp.color), activated: stamp.name === lastStamp.value, params: { unitId: unitId.value, stampName: stamp.name },
       })),
-    })),
+    })), {
+      id: `${actions.annotationStamp}.${PDF_CUSTOM_TEXT_STAMP}`, title: '自定义文字图章', type: 'button' as const, commandId: actions.annotationStamp,
+      params: { unitId: unitId.value, stampName: PDF_CUSTOM_TEXT_STAMP },
+    }],
   }
 }
 

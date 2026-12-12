@@ -326,14 +326,14 @@ function moveAxis(table: DocumentTable, grid: DocumentTableGrid, axis: 'row' | '
 }
 
 function editCellAppearance(grid: DocumentTableGrid, owner: DocumentTableGridCell, range: DocumentTableCellRange,
-  edit: (style: DocumentCell['style']) => void): void {
+  edit: (style: DocumentCell['style'], row: number) => void): void {
   const parts = documentTableAppearanceSlots(grid, owner)
-  if (!parts) { edit(owner.cell.style); return }
+  if (!parts) { edit(owner.cell.style, owner.row); return }
   parts.forEach((part, index) => {
     const row = owner.row + Math.floor(index / owner.colSpan), column = owner.column + index % owner.colSpan
     if (row < range.startRow || row > range.endRow || column < range.startColumn || column > range.endColumn) return
-    edit(part.appearance!)
-    if (index === 0) edit(owner.cell.style)
+    edit(part.appearance!, row)
+    if (index === 0) edit(owner.cell.style, row)
   })
 }
 
@@ -1110,7 +1110,11 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
       break
     }
     case 'doc.command.table-distribute-columns': {
-      const widths = documentTableProjectedColumns(grid, documentTableReferenceWidth(model, block.id))
+      // Only a sparse grid needs the host to resolve its missing tracks. A complete
+      // grid remains in source units even when tblW scales it on the canvas.
+      const available = documentTableReferenceWidth(model, block.id)
+      const widths = table.style?.nativeGridTwips || !table.columnWidths?.length
+        ? documentTableProjectedColumns(grid, available) : documentTableColumnWidths(table, grid.columnCount, available)
       const selectedWidths = widths.slice(range.startColumn, range.endColumn + 1)
       const width = Math.max(1, selectedWidths.reduce((sum, value) => sum + value, 0) / selectedWidths.length)
       if (selectedWidths.some(value => value !== width)) {
@@ -1155,13 +1159,13 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
         assertDocumentTableMarginPatch(command.marginPatch)
         const patch = Object.fromEntries(Object.entries(command.marginPatch).filter(([, value]) => value !== undefined))
         if (command.scope === 'table') { table.style ??= {}; table.style.cellMargin = { ...documentTableCellMargin(table), ...patch } }
-        else for (const owner of selected()) editCellAppearance(grid, owner, range, style => {
+        else for (const owner of selected()) editCellAppearance(grid, owner, range, (style, row) => {
           if (!style.margin || style.marginSides) {
             const direct = DOCUMENT_TABLE_BORDER_SIDES.filter(side => style.marginSides?.includes(side) || side in patch)
             if (direct.length === DOCUMENT_TABLE_BORDER_SIDES.length) delete style.marginSides
             else style.marginSides = direct
           }
-          style.margin = { ...documentTableCellMargin(table, { ...owner.cell, style }), ...patch }
+          style.margin = { ...documentTableCellMargin(table, { ...owner.cell, style }, row), ...patch }
         })
       } else {
         if (command.margin === undefined) throw new TypeError('表格边距值缺失')
@@ -1326,6 +1330,20 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
   assertDocumentPermission(before.permissionRules ?? [], context, 'edit', [...permissionTargetsForChangedBlocks(before, model), ...afterTargets, ...changedCellTargets])
   const view = selection.tableSelection
   if (view && afterGrid && view.tableId === target.blockId
+    && (command.id === 'doc.command.table-insert-row' || command.id === 'doc.command.table-insert-column')) {
+    // Shift each original endpoint. Inserting just outside the selected table
+    // keeps the old cells selected, even when they no longer fill a whole axis.
+    const row = command.id === 'doc.command.table-insert-row'
+    const start = row ? 'startRow' : 'startColumn', end = row ? 'endRow' : 'endColumn'
+    const explicit = command.id === 'doc.command.table-insert-row' ? command.row : command.column
+    const at = (explicit ?? target.range[command.position === 'before' ? start : end]) + (command.position === 'after' ? 1 : 0)
+    const amount = count(command.count), range = { ...view.range }
+    if (range[start] >= at) range[start] += amount
+    if (range[end] >= at) range[end] += amount
+    const next = createDocumentTableViewSelection(model, target.blockId, range, view.kind, undefined, result.selection)
+    return { model, selection: next, changed: JSON.stringify(before) !== JSON.stringify(model) }
+  }
+  if (view && afterGrid && view.tableId === target.blockId
     && (command.id === 'doc.command.table-delete-rows' || command.id === 'doc.command.table-delete-columns')) {
     const range = documentTableSelectionAfterDeletion(view, command.id === 'doc.command.table-delete-rows' ? 'row' : 'column', target.range, afterGrid)
     const whole = range.startRow === 0 && range.startColumn === 0 && range.endRow === afterGrid.rowCount - 1 && range.endColumn === afterGrid.columnCount - 1
@@ -1370,7 +1388,7 @@ function pasteCellStyle(grid: DocumentTableGrid, owner: DocumentTableGridCell): 
   const style = cloneModel(owner.cell.style)
   delete style.marginSides
   return { ...style, fill: documentTableCellFill(grid.table, owner.cell),
-    margin: documentTableCellMargin(grid.table, owner.cell), borders: documentTableCellBorders(grid, owner) }
+    margin: documentTableCellMargin(grid.table, owner.cell, owner.row), borders: documentTableCellBorders(grid, owner) }
 }
 
 function pasteDestinationStyle(cell: DocumentCell): DocumentPasteDestinationStyle {
@@ -1466,7 +1484,7 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
         const right = destinationGrid.cellAt(row, column + owner.colSpan - 1)!, bottom = destinationGrid.cellAt(row + owner.rowSpan - 1, column)!
         delete owner.cell.style.marginSides
         owner.cell.style = { ...owner.cell.style, fill: documentTableCellFill(destinationTable, previous.cell),
-          margin: documentTableCellMargin(destinationTable, previous.cell), verticalAlign: previous.cell.style.verticalAlign ?? 'top',
+          margin: documentTableCellMargin(destinationTable, previous.cell, row), verticalAlign: previous.cell.style.verticalAlign ?? 'top',
           borders: { top: documentTableCellBorder(destinationGrid, previous, 'top'), left: documentTableCellBorder(destinationGrid, previous, 'left'),
             right: documentTableCellBorder(destinationGrid, right, 'right'), bottom: documentTableCellBorder(destinationGrid, bottom, 'bottom') } }
         const previousIndex = (row - previous.row) * previous.colSpan + column - previous.column

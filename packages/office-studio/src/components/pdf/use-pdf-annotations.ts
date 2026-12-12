@@ -4,7 +4,7 @@ import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAnnotationKind, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
-import { PDF_BUILTIN_STAMPS, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
+import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
 import { annotationRgb, isPdfMarker, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import { transformPdfAnnotation } from '../../features/pdf/pdf-annotation-transform.ts'
 import { pdfStampBounds, pdfStampDate } from './pdf-stamp-tools.ts'
@@ -162,6 +162,14 @@ export function usePdfAnnotations(options: {
 
   function placeStamp(point: PdfPoint, requested: unknown): boolean {
     const owner = capture()
+    if (requested === PDF_CUSTOM_TEXT_STAMP) {
+      if (!owner || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
+      const bounds = pdfStampBounds('SB_Approved', point, owner.page)
+      if (!bounds) return false
+      mode.value = null
+      return open(owner, { kind: 'stamp', style: pdfAnnotationStyle('stamp'),
+        input: { kind: 'stamp', stampName: PDF_CUSTOM_TEXT_STAMP, bounds, author: owner.userId } })
+    }
     const stamp = PDF_BUILTIN_STAMPS.find(entry => entry.name === (requested ?? lastStamp.value))
     if (!owner || !stamp || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
     const bounds = pdfStampBounds(stamp.name, point, owner.page), previousMode = mode.value, previousRequest = request.value

@@ -32,7 +32,7 @@ export function documentTableRowBoxes(grid: DocumentTableGrid, traditional: bool
     const frame: DocumentTableFrame | undefined = spaced ? {} : undefined
     const row: DocumentTableRowBox = { spacing: documentTableRowSpacing(grid.table, index), boundaryTop: 0, boundaryBottom: 0, top: 0, bottom: 0, topWidth: 0, bottomWidth: 0, frame }
     for (const owner of owners) {
-      const margin = documentTableCellMargin(grid.table, owner.cell)
+      const margin = documentTableCellMargin(grid.table, owner.cell, index)
       const top = owner.row === index ? authoredCellBorder(grid, owner, 'top') : defaults?.insideHorizontal
       const bottom = owner.row + owner.rowSpan === index + 1
         ? owner.cell.style.borders?.bottom ?? (index === grid.rowCount - 1 ? defaults?.bottom : defaults?.insideHorizontal) : defaults?.insideHorizontal
@@ -96,7 +96,7 @@ export function documentTableRowHeightInset(rows: DocumentTableRowBox[] | undefi
  * reserve one unit of editable space before positioning the text and controls. */
 export function documentTableCellBox(grid: DocumentTableGrid, owner: DocumentTableGridCell,
   width = Number.POSITIVE_INFINITY, rows?: DocumentTableRowBox[], traditional = false): DocumentTableCellBox {
-  const margin = documentTableCellMargin(grid.table, owner.cell)
+  const margin = documentTableCellMargin(grid.table, owner.cell, owner.row)
   const spacing = documentTableRowSpacing(grid.table, owner.row), last = owner.row + owner.rowSpan - 1
   let spacingInsets: DocumentTableCellMargin | undefined
   if (spacing !== undefined) {

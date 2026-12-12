@@ -49,6 +49,25 @@ describe('code native tabs', () => {
     })
   }
 
+  test('same-position clears hide a bar and an unsupported stop before laying out native code', () => {
+    const stops = [{ alignment: 'bar', positionTwips: 750 }, { alignment: 'left', leader: 'future', positionTwips: 1200 },
+      { alignment: 'clear', positionTwips: 750 }, { alignment: 'clear', positionTwips: 1200 },
+      { alignment: 'decimal', positionTwips: 1500 }]
+    const p = paragraph(stops, '12.3'), grid = documentCodeTabGrid(p, 4, 40, 'en-US', true)
+    assert.equal(grid.barsPx, undefined)
+    assert.deepEqual(grid.stopsPx, [100])
+    assert.equal(grid.implicitDecimal, true)
+    assert.deepEqual(documentCodeNativeTabSource(p, 4).stops, stops)
+  })
+
+  test('a later bar replaces a decimal stop and a restored right stop owns the leader', () => {
+    const p = paragraph([{ alignment: 'decimal', positionTwips: 750 }, { alignment: 'bar', positionTwips: 750 },
+      { alignment: 'clear', positionTwips: 1500 }, { alignment: 'right', leader: 'heavy', positionTwips: 1500 }], 'i\tAB')
+    const grid = documentCodeTabGrid(p, 4, 40)
+    assert.deepEqual(grid.barsPx, [50]); assert.deepEqual(grid.stopsPx, [100]); assert.equal(grid.decimal, undefined)
+    assert.equal(fields(p)[0].right, 100); assert.equal(fields(p)[0].tab.tab.leader, 'heavy')
+  })
+
   test('native right, center and left stops align the entire following field and retain one UTF-16 tab', () => {
     const p = paragraph([{ alignment: 'right', positionTwips: 1500 }, { alignment: 'center', positionTwips: 2400 }, { alignment: 'left', positionTwips: 3300 }])
     const result = fields(p)
@@ -57,7 +76,7 @@ describe('code native tabs', () => {
     assert.equal(p.runs.map(run => run.text).join(''), 'i\tAB\tCD\tE')
   })
 
-  test.each([['dot', 'dots', '.'], ['hyphen', 'dashes', '-'], ['underscore', 'underline', '_'], ['middleDot', 'middleDots', '·']])('native %s leaders fill only the tab advance', (native, leader, character) => {
+  test.each([['dot', 'dots', '.'], ['hyphen', 'dashes', '-'], ['underscore', 'underline', '_'], ['heavy', 'heavy', '•'], ['middleDot', 'middleDots', '·']])('native %s leaders fill only the tab advance', (native, leader, character) => {
     const p = paragraph([{ alignment: 'right', leader: native, positionTwips: 1500 }], 'i\tAB'), item = fields(p)[0]
     assert.equal(item.right, 100); assert.equal(item.tab.tab.leader, leader)
     assert.ok(item.tab.tab.leaderText.length > 0); assert.ok([...item.tab.tab.leaderText].every(value => value === character))

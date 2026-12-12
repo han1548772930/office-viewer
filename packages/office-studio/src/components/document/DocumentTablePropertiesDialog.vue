@@ -89,7 +89,7 @@ watch(() => [props.open, props.tableId, props.kind, props.range.startRow, props.
     : table.style?.offsetY ? defaultDocumentTablePositioning(table.style) : undefined
   const inherited = documentTableCommonValue(props.kind === 'cell' ? owners.map(owner => !owner.cell.style.margin) : [!table.style?.cellMargin])
   form.inheritMargin = inherited.value; mixed.inheritMargin = inherited.mixed
-  const margins = props.kind === 'cell' ? owners.map(owner => documentTableCellMargin(table, owner.cell)) : [documentTableCellMargin(table)]
+  const margins = props.kind === 'cell' ? owners.map(owner => documentTableCellMargin(table, owner.cell, owner.row)) : [documentTableCellMargin(table)]
   for (const side of DOCUMENT_TABLE_BORDER_SIDES) { const value = documentTableCommonValue(margins.map(margin => margin[side])); form.margin[side] = value.value; mixed.margin[side] = value.mixed }
   form.headerCount = table.headerRowCount ?? 0; form.column = column; form.type = props.type ?? config?.type ?? 'text'
   form.options = (config?.dropdownOptions ?? []).map(option => ({ ...option }))

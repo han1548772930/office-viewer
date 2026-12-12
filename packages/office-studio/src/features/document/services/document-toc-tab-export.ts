@@ -15,7 +15,7 @@ export interface DocumentTocExportTab {
   offset: number
   positionPx: number
   alignment: 'left' | 'center' | 'right' | 'decimal'
-  leader: 'none' | 'dots' | 'dashes' | 'underline' | 'middleDots'
+  leader: 'none' | 'dots' | 'dashes' | 'underline' | 'heavy' | 'middleDots'
 }
 export interface DocumentTocTabExportEntry {
   paragraphId: string

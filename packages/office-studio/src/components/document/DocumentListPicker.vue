@@ -26,7 +26,7 @@ function popupContainer(trigger: HTMLElement) { return trigger.parentElement ?? 
 function restart() {
   if (props.disabled) return
   const start = numbering.value.start
-  if (!composing.value && props.canRestart && typeof start === 'number' && Number.isSafeInteger(start) && start >= 0 && start <= 2147483647) emit('execute', 'doc.command.restart-list-numbering', { start })
+  if (!composing.value && props.canRestart && typeof start === 'number' && Number.isSafeInteger(start) && start >= 1 && start <= 2147483647) emit('execute', 'doc.command.restart-list-numbering', { start })
 }
 function onNumberingKeydown(event: KeyboardEvent) {
   if ((event.key === 'Enter' || event.key === 'Escape') && (composing.value || event.isComposing || event.keyCode === 229)) {
@@ -57,8 +57,8 @@ const cards = computed(() => listPickerPresets[props.kind].map(preset => ({
         </FormItem>
       </Form>
       <Form v-if="kind === 'numbered'" class="doc-numbering-restart" :model="numbering" :disabled="disabled" layout="vertical" @finish="restart">
-        <FormItem label="起始编号" name="start" :rules="[{ required: true, type: 'integer', min: 0, max: 2147483647 }]">
-          <InputNumber v-model:value="numbering.start" :min="0" :max="2147483647" :precision="0" :disabled="disabled || !canRestart" aria-label="起始编号"
+        <FormItem label="起始编号" name="start" :rules="[{ required: true, type: 'integer', min: 1, max: 2147483647 }]">
+          <InputNumber v-model:value="numbering.start" :min="1" :max="2147483647" :precision="0" :disabled="disabled || !canRestart" aria-label="起始编号"
             @compositionstart="composing = true" @compositionend="composing = false" />
         </FormItem>
         <Button html-type="submit" :disabled="disabled || !canRestart || composing">重新编号</Button>

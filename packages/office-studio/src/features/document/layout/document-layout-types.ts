@@ -39,7 +39,7 @@ export interface LayoutFlowLocation {
   /** Horizontal content clip relative to the item, before clipping to its parent cell. */
   tableInnerClip?: { left: number; width: number }
 }
-export type LayoutTabLeader = 'none' | 'dots' | 'dashes' | 'underline' | 'middleDots'
+export type LayoutTabLeader = 'none' | 'dots' | 'dashes' | 'underline' | 'heavy' | 'middleDots'
 /** A transient destination in wrapped text; right is CSS px from the line's text origin.
  * Omitted alignment retains the existing right-aligned page-tab contract. */
 export interface LayoutRightTabStop { offset: number; right?: number; leader: LayoutTabLeader; alignment?: 'left' | 'right' }

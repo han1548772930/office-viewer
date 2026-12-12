@@ -6,6 +6,7 @@ import type { SheetDrawingRef, SheetDrawingShapeDTO } from '../../domain/sheet-d
 import type { SheetShapePatch } from '../../features/sheet-shapes/sheet-shape-authoring.ts'
 import { sheetLayerShapeType, type SheetDrawingObjectEntry, type SheetDrawingPropertiesPatch } from '../../features/sheet-drawings/sheet-drawing-properties.ts'
 import { layerKey, sheetLayerPanel, sheetLayerTextPatch, type SheetLayerFilter, type SheetLayerSection } from '../../features/sheet-drawings/sheet-layer-panel.ts'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import { sheetLayerLocales } from '../../i18n/sheets/locales/layers.ts'
 
 const props = defineProps<{ open: boolean; captureEdit?: () => () => boolean; locale?: string; shapes?: readonly SheetDrawingShapeDTO[]; objects?: readonly SheetDrawingObjectEntry[];
@@ -17,6 +18,7 @@ const emit = defineEmits<{
   arrange: [id: string, type: 'forward' | 'backward']; 'object-arrange': [ref: SheetDrawingRef, type: 'forward' | 'backward']
 }>()
 const { token } = theme.useToken()
+const nameInput = useSheetMenuComposition()
 const labels = computed(() => sheetLayerLocales[props.locale ?? 'zh-CN'] ?? sheetLayerLocales['en-US']!)
 const query = ref(''), filter = ref<SheetLayerFilter>('all')
 const collapsed = ref(new Set<SheetLayerSection>())
@@ -35,7 +37,7 @@ function select(entry: SheetDrawingObjectEntry, event: MouseEvent) {
   emit('select', entry.ref, event.ctrlKey || event.metaKey)
 }
 watch(() => props.open, open => {
-  if (!open) { query.value = ''; filter.value = 'all'; collapsed.value.clear() }
+  if (!open) { nameInput.reset(); query.value = ''; filter.value = 'all'; collapsed.value.clear() }
 })
 function patch(entry: SheetDrawingObjectEntry, value: SheetDrawingPropertiesPatch) {
   if (props.disabled || !props.open || !entry.available) return
@@ -82,7 +84,7 @@ function commit(event: FocusEvent, field: 'name' | 'description') {
   if (input.value !== (field === 'name' ? currentName.value : entry.description ?? '')) resets.value[field]++
 }
 function enter(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || event.target && composing.has(event.target)) return
+  if (nameInput.blocked(event) || event.target && composing.has(event.target)) return
   event.preventDefault(); (event.target as HTMLElement)?.blur()
 }
 </script>
@@ -109,16 +111,18 @@ function enter(event: KeyboardEvent) {
             <component :is="collapsed.has(section.id) ? ChevronRight : ChevronDown" :size="14" />{{ section.id === 'floating' ? labels.sectionFloating : labels.sectionCanvas }}
           </Button>
           <template v-if="!panel.showHeaders || !collapsed.has(section.id)">
-            <div v-for="entry in section.rows" :key="layerKey(entry.ref)" class="layer-row" :style="{ paddingInlineStart: `${entry.depth * 14}px` }">
-              <Button class="layer-label" :type="panel.keys.has(layerKey(entry.ref)) ? 'primary' : 'text'" :aria-pressed="panel.keys.has(layerKey(entry.ref))"
+            <div v-for="entry in section.rows" :key="layerKey(entry.ref)" class="layer-row"
+              :class="{ 'layer-selected': panel.keys.has(layerKey(entry.ref)), 'layer-disabled': !entry.available }"
+              :style="{ paddingInlineStart: `${entry.depth * 14 + 4}px` }" @click.self="select(entry, $event)">
+              <Button class="layer-label" type="text" :title="panel.names.get(layerKey(entry.ref))" :aria-pressed="panel.keys.has(layerKey(entry.ref))"
                 :disabled="!entry.available" @click="event => select(entry, event)">{{ panel.names.get(layerKey(entry.ref)) }}</Button>
               <Tooltip :title="entry.selectable === false ? labels.unlockHint : labels.lockHint">
-                <Button type="text" :aria-label="entry.selectable === false ? labels.unlock : labels.lock" :disabled="disabled || !entry.available" @click="patch(entry, { selectable: entry.selectable === false })">
+                <Button type="text" :aria-pressed="entry.selectable === false" :aria-label="entry.selectable === false ? labels.unlock : labels.lock" :disabled="disabled || !entry.available" @click="patch(entry, { selectable: entry.selectable === false })">
                   <component :is="entry.selectable === false ? Lock : Unlock" :size="16" />
                 </Button>
               </Tooltip>
               <Tooltip :title="entry.visible === false ? labels.show : labels.hide">
-                <Button type="text" :aria-label="entry.visible === false ? labels.show : labels.hide" :disabled="disabled || !entry.available" @click="patch(entry, { visible: entry.visible === false })">
+                <Button type="text" :aria-pressed="entry.visible === false" :aria-label="entry.visible === false ? labels.show : labels.hide" :disabled="disabled || !entry.available" @click="patch(entry, { visible: entry.visible === false })">
                   <component :is="entry.visible === false ? EyeOff : Eye" :size="16" />
                 </Button>
               </Tooltip>
@@ -130,7 +134,7 @@ function enter(event: KeyboardEvent) {
         <strong>{{ labels.details }}</strong>
         <FormItem :label="labels.name">
           <Input :key="`${resets.name}:${currentName}`" :default-value="currentName" :aria-label="labels.nameInput" :data-layer-owner="layerKey(current.ref)" :data-original="current.name ?? ''"
-            :disabled="disabled || !current.available" @focus="focus" @blur="event => commit(event, 'name')" @keydown.enter="enter" />
+            :disabled="disabled || !current.available" @focus="focus" @blur="event => commit(event, 'name')" @compositionstart="nameInput.start" @compositionend="nameInput.end" @keydown.enter="enter" />
         </FormItem>
         <FormItem :label="labels.description">
           <Input.TextArea :key="`${resets.description}:${current.description ?? ''}`" :default-value="current.description ?? ''" :rows="3" :aria-label="labels.description" :placeholder="labels.descriptionPlaceholder"
@@ -145,7 +149,11 @@ function enter(event: KeyboardEvent) {
 .sheet-layers { display: flex; height: 100%; min-height: 0; flex-direction: column; gap: 8px; }
 .sheet-layers :deep(.ant-form-item) { margin: 0; }
 .layer-rows { flex: 1 1 auto; overflow-y: auto; min-height: 64px; }
-.layer-row { display: grid; grid-template-columns: minmax(0, 1fr) 28px 28px; align-items: center; gap: 4px; }
+.layer-row { display: grid; grid-template-columns: minmax(0, 1fr) 28px 28px; align-items: center; gap: 4px; cursor: pointer; border-radius: 4px; }
+.layer-row.layer-disabled { cursor: not-allowed; }
+.layer-row:not(.layer-disabled):hover { background: v-bind('token.colorFillTertiary'); }
+.layer-row.layer-selected, .layer-row.layer-selected:hover { background: v-bind('token.colorPrimaryBg'); }
+.layer-row.layer-selected :deep(.layer-label), .layer-row :deep(.ant-btn:not(.layer-label)[aria-pressed="true"]) { color: v-bind('token.colorPrimaryText'); }
 .layer-row :deep(.ant-btn:not(.layer-label)) { padding: 0; width: 28px; height: 28px; }
 .layer-label { justify-content: flex-start; overflow: hidden; }
 .layer-label :deep(span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -306,7 +306,7 @@ fn code_context_reaches_nested_table_quote_paragraphs_once_without_a_second_metr
 #[test]
 fn supported_native_right_center_and_leaders_preserve_xml_without_an_unsupported_canvas_warning() {
     for alignment in ["left", "center", "right"] {
-        for leader in ["none", "dot", "hyphen", "underscore", "middleDot"] {
+        for leader in ["none", "dot", "hyphen", "underscore", "heavy", "middleDot"] {
             let mut input = model("i\tAB");
             native(&mut input);
             let metadata = &mut input["blocks"][0]["children"][0]["metadata"];
@@ -350,7 +350,7 @@ fn raw_native_leader_values_hidden_by_a_parser_fallback_are_still_reported_and_r
     let xml = format["propertiesXml"]
         .as_str()
         .unwrap()
-        .replace("w:val=\"left\"", "w:val=\"left\" w:leader=\"heavy\"");
+        .replace("w:val=\"left\"", "w:val=\"left\" w:leader=\"unknown\"");
     format["propertiesXml"] = json!(xml);
     let (bytes, warnings) = export(&input);
     assert!(
@@ -358,5 +358,21 @@ fn raw_native_leader_values_hidden_by_a_parser_fallback_are_still_reported_and_r
             .iter()
             .any(|warning| warning.code == "DOCX_CODE_NATIVE_TABS_CANVAS_DIFFERENCE")
     );
-    assert!(part(&bytes, "word/document.xml").contains("w:leader=\"heavy\""));
+    assert!(part(&bytes, "word/document.xml").contains("w:leader=\"unknown\""));
+}
+
+#[test]
+fn code_cleared_leader_is_preserved_but_no_longer_an_active_canvas_difference() {
+    let mut source = model("a\tb");
+    native(&mut source);
+    let metadata = &mut source["blocks"][0]["children"][0]["metadata"];
+    let stops = json!([{"alignment":"left","leader":"future","positionTwips":900},
+        {"alignment":"clear","positionTwips":900}]);
+    metadata["source"]["details"]["style"]["tabStops"] = stops.clone();
+    metadata["officeCodeTabSource"]["stops"] = stops;
+    metadata["source"]["details"]["sourceFormat"]["propertiesXml"] = json!(r#"<w:pPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tabs><w:tab w:val="left" w:leader="future" w:pos="900"/><w:tab w:val="clear" w:pos="900"/></w:tabs></w:pPr>"#);
+    let (bytes, warnings) = export(&source);
+    let xml = part(&bytes, "word/document.xml");
+    assert!(xml.contains("w:leader=\"future\"") && xml.contains("w:val=\"clear\""));
+    assert!(!warnings.iter().any(|warning| warning.code == "DOCX_CODE_NATIVE_TABS_CANVAS_DIFFERENCE"));
 }

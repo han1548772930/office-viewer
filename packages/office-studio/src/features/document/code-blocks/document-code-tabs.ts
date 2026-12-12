@@ -32,7 +32,7 @@ export interface DocumentCodeTabGrid {
 }
 export interface DocumentCodeNativeTabStop {
   positionPx: number; alignment: 'left' | 'center' | 'right' | 'decimal'
-  leader: 'none' | 'dots' | 'dashes' | 'underline' | 'middleDots'
+  leader: 'none' | 'dots' | 'dashes' | 'underline' | 'heavy' | 'middleDots'
 }
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -93,6 +93,18 @@ export function documentCodeNativeTabSource(block: DocumentBlock, tabSize: numbe
   return { version: 1, tabSize, font, stops: source.stops, direction: documentCodeNativeDirection(block), defaultStopTwips: source.defaultStopTwips }
 }
 
+// Resolve declarations before interpreting leader support, decimal alignment or bars.
+// Keep the raw sequence for the native baseline and lossless write-back.
+function effectiveCodeStops(raw: readonly unknown[]): Record<string, unknown>[] {
+  const byPosition = new Map<number, Record<string, unknown>>(), unresolved: Record<string, unknown>[] = []
+  for (const value of raw) {
+    const stop = record(value), position = stop.positionTwips
+    if (typeof position === 'number' && Number.isSafeInteger(position)) byPosition.set(position, stop)
+    else unresolved.push(stop)
+  }
+  return [...byPosition.values(), ...unresolved].filter(stop => stop.alignment !== 'clear' && stop.clear !== true)
+}
+
 export function documentCodeTabGrid(block: DocumentBlock, tabSize: number, measuredStepPx: number, locale?: string, nativeTable = false): DocumentCodeTabGrid {
   // A native bar is paragraph decoration, independent of the code font/grid.
   const baseline = record(block.metadata.officeCodeTabSource), raw = sourceStops(block)
@@ -100,11 +112,12 @@ export function documentCodeTabGrid(block: DocumentBlock, tabSize: number, measu
   const sameNative = baseline.version === 1 && sourceFormat.version === 1 && typeof sourceFormat.propertiesXml === 'string'
     && Array.isArray(baseline.stops) && JSON.stringify(baseline.stops) === JSON.stringify(raw)
     && (baseline.direction ?? 'ltr') === documentCodeNativeDirection(block)
+  const active = effectiveCodeStops(raw)
   const bars = documentCodeNativeDirection(block) === 'ltr' && sameNative
-    ? [...new Set(raw.flatMap(value => { const stop = record(value); return stop.alignment === 'bar' && typeof stop.positionTwips === 'number'
+    ? [...new Set(active.flatMap(stop => { return stop.alignment === 'bar' && typeof stop.positionTwips === 'number'
       && Number.isSafeInteger(stop.positionTwips) && stop.positionTwips >= 0 ? [stop.positionTwips / 15] : [] }))].sort((a, b) => a - b) : []
   const source = documentCodeNativeTabSource(block, tabSize)
-  const positioned = raw.filter(value => !['clear', 'bar'].includes(String(record(value).alignment))), text = block.runs.map(run => run.text).join('')
+  const positioned = active.filter(stop => stop.alignment !== 'bar'), text = block.runs.map(run => run.text).join('')
   const implicit = nativeTable && sameNative && positioned.length === 1 && record(positioned[0]).alignment === 'decimal'
     && (record(positioned[0]).leader === undefined || record(positioned[0]).leader === 'none')
     && text.length > 0 && !/[\t\r]/u.test(text)
@@ -113,19 +126,16 @@ export function documentCodeTabGrid(block: DocumentBlock, tabSize: number, measu
   if (current && current.direction !== 'rtl') {
     const stops: DocumentCodeNativeTabStop[] = []
     let supported = true
-    for (const value of current.stops) {
-      const stop = record(value)
-      if (stop.alignment === 'clear') continue
-      if (stop.alignment === 'bar') continue
+    for (const stop of positioned) {
       const alignment = stop.alignment === 'start' ? 'left' : stop.alignment === 'end' ? 'right' : stop.alignment
       const leader = stop.leader === undefined || stop.leader === 'none' ? 'none' : stop.leader === 'dot' ? 'dots'
-        : stop.leader === 'hyphen' ? 'dashes' : stop.leader === 'underscore' ? 'underline' : stop.leader === 'middleDot' ? 'middleDots' : undefined
+        : stop.leader === 'hyphen' ? 'dashes' : stop.leader === 'underscore' ? 'underline' : stop.leader === 'heavy' ? 'heavy' : stop.leader === 'middleDot' ? 'middleDots' : undefined
       if (alignment !== 'left' && alignment !== 'center' && alignment !== 'right' && alignment !== 'decimal' || leader === undefined
         || typeof stop.positionTwips !== 'number' || !Number.isSafeInteger(stop.positionTwips) || stop.positionTwips < 0) { supported = false; break }
       stops.push({ positionPx: stop.positionTwips / 15, alignment, leader })
     }
     if (supported) {
-      const resolved = [...new Map(stops.map(stop => [stop.positionPx, stop])).values()].sort((a, b) => a.positionPx - b.positionPx)
+      const resolved = stops.sort((a, b) => a.positionPx - b.positionPx)
       return { stepPx: measuredStepPx, stopsPx: resolved.map(stop => stop.positionPx), nativeStops: resolved, defaultStepPx: current.defaultStopTwips / 15,
         ...(bars.length ? { barsPx: bars } : {}), ...(resolved.some(stop => stop.alignment === 'decimal') ? { decimal: documentCodeDecimalFormat(locale) } : {}),
         ...(implicit ? { implicitDecimal: true } : {}) }

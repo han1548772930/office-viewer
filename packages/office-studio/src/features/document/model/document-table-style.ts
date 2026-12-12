@@ -71,16 +71,20 @@ export function assertDocumentTableColumnType(config: DocumentTableColumnTypeCon
   }
 }
 
-export function documentTableCellMargin(table: DocumentTable, cell?: DocumentCell): DocumentTableCellMargin {
-  const base = table.style?.cellMargin ?? DOCUMENT_TABLE_DEFAULT_MARGIN
+export function documentTableCellMargin(table: DocumentTable, cell?: DocumentCell, row?: number): DocumentTableCellMargin {
+  const base = { ...(table.style?.cellMargin ?? DOCUMENT_TABLE_DEFAULT_MARGIN) }
+  const defaults = row === undefined ? undefined : table.rows[row]?.cellMargin
+  if (defaults) for (const side of DOCUMENT_TABLE_BORDER_SIDES) {
+    const value = defaults[side]
+    if (value !== undefined) base[side] = value
+  }
   const margin = cell?.style.margin, direct = cell?.style.marginSides
   assertDocumentTableMargin(base)
-  if (!margin) return { ...base }
+  if (!margin) return base
   assertDocumentTableMargin(margin)
   if (!direct) return { ...margin }
-  const result = { ...base }
-  for (const side of direct) result[side] = margin[side]
-  return result
+  for (const side of direct) base[side] = margin[side]
+  return base
 }
 
 export function documentTableCellFill(table: DocumentTable, cell: DocumentCell): string {

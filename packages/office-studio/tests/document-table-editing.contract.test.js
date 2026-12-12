@@ -685,3 +685,110 @@ test('pinning through a vertical merge changes row flags only and supports undo'
   assert.equal(table.getHeaderRowCount(), 0)
   assert.deepEqual(sourceOf(document.getModel()).rows, before)
 })
+
+test('distributing part of a scaled grid preserves the outside tracks and native cell widths', () => {
+  const input = fixture(2, 4), source = sourceOf(input)
+  source.columnWidths = [40, 50, 90, 20]
+  source.style = { ...source.style, preferredWidth: { type: 'dxa', value: 6000 } }
+  source.rows[0].cells[0].style.preferredWidth = { type: 'pct', value: 20 }
+  source.rows[0].cells[1].style.preferredWidth = { type: 'dxa', value: 750 }
+  const { document, table } = open(input)
+  assert.equal(table.distributeColumns(1, 2), true)
+  const result = sourceOf(document.getModel())
+  assert.deepEqual(result.columnWidths, [40, 70, 70, 20])
+  assert.deepEqual(result.style.preferredWidth, source.style.preferredWidth)
+  assert.deepEqual(result.rows[0].cells[0].style.preferredWidth, { type: 'pct', value: 20 })
+  assert.deepEqual(result.rows[0].cells[1].style.preferredWidth, { type: 'dxa', value: 1050 })
+  document.undo()
+  assert.deepEqual(sourceOf(document.getModel()).columnWidths, source.columnWidths)
+  document.redo()
+  assert.equal(table.getColumnWidth(2), 70)
+})
+
+test('distribution uses stored heights and the command minimum even across covered rows', () => {
+  const input = continuationFixture(), source = sourceOf(input)
+  Object.assign(source.rows[0], { heightRule: 'exact', height: 1.5, allowSplit: false })
+  delete source.rows[1].height
+  source.rows[1].heightRule = 'auto'
+  const { document, table } = open(input)
+  assert.equal(table.distributeRows(0, 2), true)
+  assert.deepEqual(table.getRowHeight(0), { heightRule: 'atLeast', height: 1, allowSplit: false })
+  assert.equal(table.getRowHeight(1).height, 1)
+  assert.equal(sourceOf(document.getModel()).rows[0].cells[0].rowSpan, 2)
+  document.undo()
+  assert.equal(table.getRowHeight(0).height, 1.5)
+  assert.equal(table.getRowHeight(1).heightRule, 'auto')
+})
+
+test('Facade row and column headers retain covered slots while ordinary selection spans the owner', () => {
+  const input = fixture(3, 3), source = sourceOf(input)
+  Object.assign(source.rows[0].cells[0], { rowSpan: 2, colSpan: 2 })
+  source.rows[0].cells.splice(1, 1)
+  source.rows[1].cells.splice(0, 2)
+  const { document, table } = open(input)
+  const selection = () => document.getInputState().location.selection.tableSelection
+  assert.equal(table.selectRow(1), true)
+  assert.equal(selection().kind, 'row')
+  assert.deepEqual(selection().range, rect(1, 0, 1, 2))
+  assert.equal(table.selectColumn(1), true)
+  assert.equal(selection().kind, 'column')
+  assert.deepEqual(selection().range, rect(0, 1, 2, 1))
+  assert.equal(table.selectCell(1, 1), true)
+  assert.equal(selection().kind, 'cell')
+  assert.deepEqual(selection().range, rect(0, 0, 1, 1))
+  assert.equal(table.selectRange(rect(2, 2, 1, 1)), true)
+  assert.deepEqual(selection().range, rect(0, 0, 2, 2))
+  assert.equal(selection().kind, 'table')
+  assert.throws(() => table.selectRange(rect(0, 1, -1, 0)), RangeError)
+  assert.equal(selection().kind, 'table')
+})
+
+test('structural selection kinds distinguish whole, single and explicitly selected headers', () => {
+  const document = fixture(1, 2)
+  assert.equal(view(document, rect(0, 0)).tableSelection.kind, 'cell')
+  assert.equal(view(document, rect(0, 0, 0, 1), 'cell').tableSelection.kind, 'table')
+  assert.equal(view(document, rect(0, 0, 0, 1), 'row').tableSelection.kind, 'row')
+  assert.equal(view(document, rect(0, 0), 'column').tableSelection.kind, 'column')
+})
+
+test('inserting before selected rows keeps both text endpoints on the original paragraphs', () => {
+  const document = fixture(3, 2), selected = view(document, rect(1, 0, 2, 1), 'row', 2)
+  const before = copy(selected)
+  const next = execute(document, selected, { id: 'doc.command.table-insert-row', position: 'before' })
+  assert.deepEqual(next.tableSelection.range, rect(3, 0, 4, 1))
+  assert.equal(next.tableSelection.kind, 'row')
+  assert.equal(next.tableSelection.pageAffinity, undefined)
+  assert.equal(next.anchor.cellBlockId, before.anchor.cellBlockId)
+  assert.equal(next.focus.cellBlockId, before.focus.cellBlockId)
+  assert.equal(next.anchor.row, 3)
+  assert.equal(next.focus.row, 4)
+})
+
+test('insertion at a table boundary does not select the new column, while insertion inside shifts the far end', () => {
+  const document = fixture(2, 3), selected = view(document, rect(0, 0, 1, 2), 'table')
+  const next = execute(document, selected, { id: 'doc.command.table-insert-column', column: 0, count: 1, position: 'before' })
+  assert.equal(next.tableSelection.kind, 'range')
+  assert.deepEqual(next.tableSelection.range, rect(0, 1, 1, 3))
+  const interior = execute(document, next, { id: 'doc.command.table-insert-column', column: 1, count: 2, position: 'after' })
+  assert.deepEqual(interior.tableSelection.range, rect(0, 1, 1, 5))
+  assert.equal(interior.anchor.col, 1)
+  assert.equal(interior.focus.col, 5)
+})
+
+test('native row margins keep sparse defaults separate from explicit cell sides and table edits', () => {
+  const document = fixture(1, 1)
+  const input = { details: { rowCount: 1, columnCount: 1, columnWidths: [100],
+    nativeTableProperties: { version: 1, rows: [{ tableExceptions: { cellMarginTwips: { leftTwips: 0, bottomTwips: 60 } },
+      cells: [{ columnIndex: 0, directMarginTwips: { bottomTwips: 30 } }] }] } },
+    children: [{ type: 'table_cell', content: 'cell', details: { rowIndex: 0, columnIndex: 0, rowSpan: 1, style: {} } }] }
+  const source = normalizeDocumentTable(input, 'table', (raw, id) => paragraph(id, raw.content))
+  source.style.cellMargin = { top: 8, right: 8, bottom: 8, left: 8 }
+  model.findDocumentBlock(document, 'table').metadata.table = source
+  assert.deepEqual(source.rows[0].cellMargin, { left: 0, bottom: 4 })
+  const api = open(document)
+  assert.deepEqual(api.table.getCellMargin(0, 0), { top: 8, right: 8, bottom: 2, left: 0 })
+  api.table.setCellMargin(rect(0, 0), null)
+  assert.deepEqual(api.table.getCellMargin(0, 0), { top: 8, right: 8, bottom: 4, left: 0 })
+  api.document.undo()
+  assert.equal(api.table.getCellMargin(0, 0).bottom, 2)
+})

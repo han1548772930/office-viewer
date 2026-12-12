@@ -3524,6 +3524,29 @@ test('partial PDF image redaction scrubs the editable source through undo, redo 
   })).toEqual({ erased: [0, 0, 0, 0], left: 90 })
 })
 
+test('partial rectangle redaction retains editable fragments through history and native reopening', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 500 }), target = pdf.getPageByIndex(0)!
+    target.addContentObject({ kind: 'rectangle', stroke: null, fill: [0, .25, .5], bounds: [.1, .2, .5, .6] })
+    const rects = () => pdf.getPageByIndex(0)!.getContentObjects().filter(item => item.kind === 'rectangle')
+    const id = rects()[0]!.id
+    const applied = await pdf.applyRedactions([{ pageId: target.getId(), regions: [{ x: .2, y: .3, width: .1, height: .1 }] }])
+    const ids = rects().map(item => item.id), undo = pdf.undo(), original = rects().map(item => item.id)
+    const redo = pdf.redo(), after = rects().map(item => item.id)
+    return { applied, undo, redo, unique: new Set(ids).size, first: ids[0] === id,
+      restored: original.length === 1 && original[0] === id, repeated: JSON.stringify(ids) === JSON.stringify(after) }
+  })
+  expect(result).toEqual({ applied: true, undo: true, redo: true, unique: 4, first: true, restored: true, repeated: true })
+  await saveAndReopenPdf(page, page.locator('.pdf-workbench .pdf-viewport'))
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const target = officeAPI.getActivePdf()!.getPageByIndex(0)!
+    const pieces = target.getContentObjects().filter(item => item.kind === 'rectangle')
+    return { count: pieces.length, emptyCenter: pieces.every(({ bounds: [l, t, r, b] }) => r <= .200001 || l >= .299999 || b <= .300001 || t >= .399999),
+      editable: target.updateContentObject(pieces[1]!.id, { fill: [.5, .25, 0] }) }
+  })).toEqual({ count: 4, emptyCenter: true, editable: true })
+})
+
 test('PDF author redaction removes hidden and visible records together and retains editable neighbours', async ({ page }) => {
   await page.goto('/')
   const result = await evaluateWorkbench(page, async ({ officeAPI }) => {

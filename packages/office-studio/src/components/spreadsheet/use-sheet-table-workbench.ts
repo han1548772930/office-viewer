@@ -209,11 +209,14 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
     return { owner: id, guides: range ? [{ source: 0, range: {
       startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol,
     } }] : [], replacing: 0, canSelect: () => pending.value === owner && open.value && picking.value && canSubmit.value && id === targetOwner(owner),
-      onPreview: value => { if (auxiliary.value !== undefined) pickRange(id, value) } }
+      onPreview: value => pickRange(id, value) }
   })
   function pickRange(id: string, range: GridRange): void {
     const owner = pending.value
     if (!owner || !open.value || !picking.value || !canSubmit.value || id !== targetOwner(owner)) return
+    // A drag started in the main input opens the same helper as the range button.
+    // Keep its owner until pointer-up so intermediate moves cannot overwrite the parent.
+    if (auxiliary.value === undefined) auxiliary.value = draft.value
     writeDraft(formatValidationRange({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }))
   }
   watch(() => options.state().studio, studio => { subscription?.dispose(); subscription = studio?.events.addEvent('SheetTableSelectorRequested', requested) }, { immediate: true, flush: 'sync' })

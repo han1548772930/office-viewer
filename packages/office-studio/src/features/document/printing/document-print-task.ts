@@ -1,4 +1,6 @@
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../../domain/sheet-watermark'
+import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import type { DocumentSelection } from '../model/document-model'
 import type { DocumentPermissionContext } from '../permissions/document-permissions'
 import type { ChartThemeRegistry } from '../../charts/chart-theme-registry'
 import { assertDocumentWatermarkJson } from '../watermark/document-watermark-model'
@@ -9,12 +11,15 @@ export const DOCUMENT_PRINT_COMMAND = 'doc.command.print'
 export const DOCUMENT_PRINT_RANGE_MAX_LENGTH = DOCUMENT_PHYSICAL_FRAME_LIMIT * 12
 
 export interface DocumentPrintSettings {
-  scope: 'all' | 'pages' | 'current' | 'custom'; startPage: number; endPage: number; currentPage: number
+  scope: 'all' | 'pages' | 'current' | 'custom' | 'selection'; startPage: number; endPage: number; currentPage: number
   pageRanges?: string
   copies: number; reverse: boolean; color: 'color' | 'grayscale'; dpr: number
 }
 export interface DocumentPrintOptions extends DocumentTextWorkerFactories {
   signal?: AbortSignal; deadline?: number; isCurrent?: () => boolean; maxWorkingBytes?: number
+  /** Required only for selection output. Source coordinates belong to this model snapshot. */
+  selection?: DocumentSelection
+  selectionHost?: DocumentAuxiliaryBlockHost
   permission?: DocumentPermissionContext; user?: SheetWatermarkUser; instanceWatermark?: SheetWatermarkModel | null
   hostDocument?: Document; settings?: Partial<DocumentPrintSettings>; chartThemes?: ChartThemeRegistry
   onProgress?(stage: 'fonts' | 'layout' | 'media' | 'render', completed: number, total: number): void
@@ -27,8 +32,7 @@ export class DocumentPrintError extends Error {
      this.name = 'DocumentPrintError' }
 }
 
-// ONLYOFFICE web-apps f79972a4, apps/documenteditor/main/app/controller/Print.js:98-135
-// accepts single pages, intervals and open ends in the physical-page field.
+// Physical page numbers are independent of logical PAGE field resets.
 export function documentPrintPageRanges(value: unknown, pageCount = DOCUMENT_PHYSICAL_FRAME_LIMIT): Array<{ start: number; end: number }> {
   const invalid = () => new DocumentPrintError('DOC_PRINT_INVALID_RANGE', '请输入有效的物理页码范围，如 1,3-5,8-。')
   if (typeof value !== 'string' || !value || value.length > DOCUMENT_PRINT_RANGE_MAX_LENGTH) throw invalid()
@@ -49,7 +53,7 @@ export function normalizeDocumentPrintSettings(value: unknown = {}, pageCount?: 
   assertDocumentWatermarkJson(value)
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['scope', 'startPage', 'endPage', 'currentPage', 'pageRanges', 'copies', 'reverse', 'color', 'dpr'].includes(key))) throw new DocumentPrintError('DOC_PRINT_INVALID_SETTINGS', '文档打印设置字段无效。')
   const settings: DocumentPrintSettings = { scope: 'all', startPage: 1, endPage: 1, currentPage: 1, copies: 1, reverse: false, color: 'color', dpr: 2, ...value }
-  if (!['all', 'pages', 'current', 'custom'].includes(settings.scope) || !['color', 'grayscale'].includes(settings.color) || typeof settings.reverse !== 'boolean'
+  if (!['all', 'pages', 'current', 'custom', 'selection'].includes(settings.scope) || !['color', 'grayscale'].includes(settings.color) || typeof settings.reverse !== 'boolean'
     || [settings.startPage, settings.endPage, settings.currentPage].some(page => !Number.isSafeInteger(page) || page < 1 || page > DOCUMENT_PHYSICAL_FRAME_LIMIT)
     || settings.endPage < settings.startPage || !Number.isSafeInteger(settings.copies) || settings.copies < 1 || settings.copies > 999
     || ![1, 2, 3, 4].includes(settings.dpr)) throw new DocumentPrintError('DOC_PRINT_INVALID_SETTINGS', '文档打印页码、份数或质量设置无效。')

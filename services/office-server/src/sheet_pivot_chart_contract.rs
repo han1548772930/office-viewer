@@ -11,7 +11,7 @@ fn by_id<'a>(model: &'a Value, key: &str) -> Result<BTreeMap<&'a str, &'a Value>
     let mut result = BTreeMap::new();
     let Some(items) = model.get(key) else { return Ok(result) };
     for item in items.as_array().ok_or_else(|| ApiError::invalid("Invalid workbook collection."))? {
-        let id = item["id"].as_str().filter(|id| !id.is_empty())
+        let id = item["id"].as_str().filter(|id| !id.trim().is_empty())
             .ok_or_else(|| ApiError::invalid("Missing chart or report identity."))?;
         if result.insert(id, item).is_some() {
             return Err(ApiError::invalid("Duplicate chart or report identity."));
@@ -28,6 +28,14 @@ fn valid_area(range: &Value) -> bool {
     axis("startRow", "endRow", 1_048_576) && axis("startCol", "endCol", 16_384)
 }
 
+fn inside_sheet(sheet: &Value, row: &Value, col: &Value) -> bool {
+    let inside = |index: &Value, name: &str, limit: u64| {
+        let Some(index) = index.as_u64() else { return false };
+        index < limit && sheet.get(name).is_none_or(|size| size.as_u64().is_some_and(|n| index < n))
+    };
+    inside(row, "rowCount", 1_048_576) && inside(col, "columnCount", 16_384)
+}
+
 fn projected_range(chart: &Value, report: &Value, owned: bool) -> bool {
     let source = &chart["source"];
     let sheet = source.get("sheetId").unwrap_or(&chart["sheetId"]);
@@ -37,10 +45,10 @@ fn projected_range(chart: &Value, report: &Value, owned: bool) -> bool {
     if owned {
         return sheet == &report["source"]["subUnitId"] && range == &report["source"]["range"];
     }
-    if sheet != &anchor["subUnitId"] { return false; }
+    if sheet != &anchor["subUnitId"] || range["startRow"] != anchor["row"]
+        || range["startCol"] != anchor["col"] { return false; }
     if !report["outputRange"].is_null() { return range == &report["outputRange"]; }
-    range["startRow"] == anchor["row"] && range["endRow"] == anchor["row"]
-        && range["startCol"] == anchor["col"] && range["endCol"] == anchor["col"]
+    range["endRow"] == anchor["row"] && range["endCol"] == anchor["col"]
 }
 
 fn same_projection(left: &Value, right: &Value) -> bool {
@@ -105,9 +113,17 @@ pub(crate) fn transition(before: &Value, after: &Value) -> Result<()> {
         let report = report.ok_or_else(invalid)?;
         let data = report["source"]["subUnitId"].as_str().ok_or_else(invalid)?;
         let retained_source = old.is_some() && prior.is_some_and(|old| old["source"] == report["source"]);
+        let anchor = &report["anchor"];
+        let output_sheet = anchor["subUnitId"].as_str().and_then(|id| sheets.get(id)).ok_or_else(invalid)?;
+        let input_range = &report["source"]["range"];
+        let projection = &source["range"];
         if !matches!(source["orientation"].as_str(), Some("columns" | "rows"))
             || !sheets.contains_key(host)
-            || !report["anchor"]["subUnitId"].as_str().is_some_and(|id| sheets.contains_key(id))
+            || !inside_sheet(output_sheet, &anchor["row"], &anchor["col"])
+            || (!owned && !inside_sheet(output_sheet, &projection["endRow"], &projection["endCol"]))
+            || sheets.get(data).is_some_and(|sheet| {
+                !inside_sheet(sheet, &input_range["endRow"], &input_range["endCol"])
+            })
             || (!sheets.contains_key(data) && !retained_source)
             || !valid_area(&report["source"]["range"])
             || report["anchor"]["unitId"] != after["id"] || report["source"]["unitId"] != after["id"]
@@ -130,7 +146,7 @@ mod tests {
         let original = json!({"kind":"workbook","id":"book","sheets":[{"id":"data"},{"id":"host"}],
             "charts":[{"id":"chart","sheetId":"host","source":{"sheetId":"data","range":area,"orientation":"columns"},
                 "ownedPivot":{"id":"report","source":{"unitId":"book","subUnitId":"data","range":area},
-                    "anchor":{"unitId":"book","subUnitId":"host"}}}]});
+                    "anchor":{"unitId":"book","subUnitId":"host","row":0,"col":0}}}]});
         transition(&serde_json::Value::Null, &original).unwrap();
         let mut detached = original.clone();
         detached["sheets"].as_array_mut().unwrap().remove(0);
@@ -150,6 +166,32 @@ mod tests {
         assert!(transition(&original, &changed).is_err());
         changed["charts"][0]["ownedPivot"] = serde_json::Value::Null;
         assert!(transition(&original, &changed).is_err());
+    }
+
+    #[test]
+    fn first_upload_checks_data_and_output_dimensions_independently() {
+        let area = json!({"startRow":0,"endRow":2,"startCol":0,"endCol":1});
+        let book = json!({"kind":"workbook","id":"book","sheets":[
+            {"id":"input","rowCount":3,"columnCount":2},
+            {"id":"report","rowCount":3,"columnCount":2},{"id":"dashboard"}],
+            "pivotTables":[{"id":"p","source":{"unitId":"book","subUnitId":"input","range":area},
+                "anchor":{"unitId":"book","subUnitId":"report","row":0,"col":0},"outputRange":area}],
+            "charts":[{"id":"chart","sheetId":"dashboard","pivotTableId":"p",
+                "source":{"sheetId":"report","range":area,"orientation":"columns"}}]});
+        let empty = serde_json::Value::Null;
+        transition(&empty, &book).unwrap();
+        for index in [0_usize, 1] {
+            let mut changed = book.clone();
+            changed["sheets"][index]["rowCount"] = json!(2);
+            assert!(transition(&empty, &changed).is_err());
+        }
+        let mut moved = book.clone();
+        moved["pivotTables"][0]["anchor"]["col"] = json!(1);
+        assert!(transition(&empty, &moved).is_err());
+        assert!(transition(&book, &moved).is_err());
+        moved["pivotTables"][0]["outputRange"] = json!(null);
+        moved["charts"][0]["source"]["range"] = json!({"startRow":0,"endRow":0,"startCol":1,"endCol":1});
+        transition(&empty, &moved).unwrap();
     }
 
     #[test]

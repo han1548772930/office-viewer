@@ -92,7 +92,8 @@ test('canvas range picking is bound to its table request and rejects one-row dra
     const first = h.controller.rangeCanvas.value
     assert.ok(first)
     h.controller.pickRange(first.owner, { startRow: 3, endRow: 3, startColumn: 3, endColumn: 4 })
-    assert.equal(h.controller.draft.value, 'D4:E4')
+    assert.equal(h.controller.auxiliary.value, 'D4:E4')
+    assert.equal(h.controller.draft.value, 'A1:B3')
     assert.match(h.controller.validation.value, /两行/)
     assert.equal(h.controller.confirm('D4:E4'), false)
     assert.deepEqual(h.model(), before); assert.equal(h.history(), 0)
@@ -105,6 +106,8 @@ test('canvas range picking is bound to its table request and rejects one-row dra
     h.controller.pickRange(first.owner, { startRow: 3, endRow: 5, startColumn: 3, endColumn: 4 })
     assert.equal(h.controller.draft.value, 'A1:B3')
     h.controller.pickRange(second.owner, { startRow: 3, endRow: 5, startColumn: 3, endColumn: 4 })
+    assert.equal(h.controller.auxiliary.value, 'D4:E6')
+    h.controller.closeAuxiliary(true)
     assert.equal(h.controller.draft.value, 'D4:E6')
     assert.equal(h.controller.validation.value, '')
     assert.equal(h.controller.confirm('D4:E6'), true)
@@ -240,5 +243,24 @@ test('auxiliary acceptance applies a valid changed resize once and rejects inval
     c.openAuxiliary(); c.updateDraft('A1:B5'); c.closeAuxiliary(true); c.closeAuxiliary(true)
     assert.equal(c.open.value, false); assert.deepEqual(h.model().tables[0].range, { ...range, endRow: 4 })
     assert.equal(h.history(), depth + 1); h.book.undo(); assert.deepEqual(h.model().tables, before.tables)
+  } finally { h.dispose() }
+})
+
+test('a drag from the focused range editor opens the helper without losing the live pointer or accepting a cancelled drag', () => {
+  const h = host(), c = h.controller
+  try {
+    c.openSelector(); c.confirm('A1:B3')
+    const depth = h.history(), id = h.model().tables[0].id
+    c.openResize(id)
+    const first = c.rangeCanvas.value, next = { startRow: 0, endRow: 5, startColumn: 0, endColumn: 1 }
+    first.onPreview({ ...next, endRow: 0 })
+    assert.equal(c.auxiliary.value, 'A1:B1'); assert.equal(first.canSelect(next), true)
+    first.onPreview(next); assert.equal(c.auxiliary.value, 'A1:B6'); assert.equal(c.draft.value, 'A1:B3')
+    c.closeAuxiliary(false); c.beginPick(); c.pickRange(first.owner, next)
+    assert.equal(c.auxiliary.value, undefined); assert.equal(h.history(), depth)
+    c.pickRange(c.rangeCanvas.value.owner, next)
+    c.closeAuxiliary(true); first.onPreview(next)
+    assert.equal(c.open.value, false); assert.equal(h.history(), depth + 1)
+    assert.equal(h.model().tables[0].range.endRow, 5)
   } finally { h.dispose() }
 })

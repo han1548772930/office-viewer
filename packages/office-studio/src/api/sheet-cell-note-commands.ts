@@ -1,6 +1,7 @@
+import type { HistorySavepoint } from '../platform/history/history-types'
 import type { OfficeStudio } from './office-studio'
 import type { CellRange, SpreadsheetSheet } from '../domain/model'
-import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteCell } from '../domain/sheet-cell-notes'
+import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteCell, type SheetCellNote } from '../domain/sheet-cell-notes'
 import { cloneModel } from '../domain/serialization'
 import { sheetCellCommentAt } from '../domain/sheet-cell-threads'
 import { assertNativeSheetOperation } from '../features/sheet-protection/sheet-native-capabilities'
@@ -16,7 +17,28 @@ export interface SheetCellNoteTarget {
   unitId: string; sheetId: string; row: number; col: number
   expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string
 }
-export interface SheetCellNoteChange { text: string; visible?: boolean }
+export interface SheetCellNoteChange { text: string; visible?: boolean; anchor?: SheetCellNote['anchor'] }
+
+// This capability lives only for the synchronous editor invocation. Public command
+// payloads, listeners, snapshots and the boolean Facade return type stay unchanged.
+type NoteWriteOwner = { current: () => boolean; receipt?: HistorySavepoint; started: boolean }
+const noteWrites = new WeakMap<SheetCellNoteTarget, NoteWriteOwner>()
+export function executeSheetCellNoteEdit(api: OfficeStudio, target: SheetCellNoteTarget, change: SheetCellNoteChange | undefined,
+  current: () => boolean): 'saved' | 'stale' | 'rejected' {
+  if (!current()) return 'stale'
+  const input = Object.freeze({ ...target, ...(change ? { change: Object.freeze({ ...change, ...(change.anchor ? { anchor: Object.freeze([...change.anchor]) } : {}) }) } : {}) })
+  const owner: NoteWriteOwner = { current, started: false }
+  noteWrites.set(input, owner)
+  try {
+    const command = change ? SHEET_CELL_NOTE_COMMANDS.set : SHEET_CELL_NOTE_COMMANDS.remove
+    if (api.executeCommandSync<typeof input, boolean>(command, input) !== true) return 'rejected'
+    const { receipt } = owner
+    if (!receipt || api.isDisposed || api.currentUserId !== target.expectedUserId || receipt.unitId !== target.unitId
+      || target.expectedRevision === undefined || api.getWorkbookRevision(target.unitId) !== target.expectedRevision + 1) return 'stale'
+    const live = api.editor.history.captureSavepoint(target.unitId)
+    return live.generation === receipt.generation && live.revision === receipt.revision ? 'saved' : 'stale'
+  } finally { noteWrites.delete(input) }
+}
 
 type NoteOwner = (target: SheetCellNoteTarget) => boolean
 const editorOwners = new WeakMap<OfficeStudio, Map<string, NoteOwner>>()
@@ -47,10 +69,13 @@ export function changeSheetCellNote(sheet: SpreadsheetSheet, range: CellRange, a
   }
   if (change && (typeof change.text !== 'string' || change.text.length > SHEET_CELL_NOTE_TEXT_LIMIT && change.text !== prior?.text
     || change.visible !== undefined && typeof change.visible !== 'boolean')) throw new TypeError('批注文字或显示状态无效。')
-  if (!change && !prior || change && prior && prior.text === change.text && prior.visible === (change.visible ?? prior.visible)) return false
+  const anchor = change?.anchor === undefined ? prior?.anchor : change.anchor
+  if (change?.anchor !== undefined && !Array.isArray(change.anchor)) throw new TypeError('批注锚点无效。')
+  if (!change && !prior || change && prior && prior.text === change.text && prior.visible === (change.visible ?? prior.visible)
+    && (prior.anchor === anchor || (anchor?.length === 8 && anchor.every((part, i) => part === prior.anchor?.[i])))) return false
   const records = (sheet.cellNotes ?? []).filter(note => note !== prior)
   if (change) records.push({ row, col, author: prior?.author ?? author, text: change.text, visible: change.visible ?? prior?.visible ?? false,
-    ...(prior?.anchor ? { anchor: prior.anchor } : {}), ...(prior?.nativeText && change.text === prior.text ? { nativeText: prior.nativeText } : {}) })
+    ...(anchor ? { anchor } : {}), ...(prior?.nativeText && change.text === prior.text ? { nativeText: prior.nativeText } : {}) })
   sheet.cellNotes = normalizeSheetCellNotes(records)
   if (change) {
     sheet.rowCount = Math.max(sheet.rowCount ?? 0, row + 1)
@@ -101,11 +126,19 @@ export function registerSheetCellNoteCommands(api: OfficeStudio): void {
   })
   const write = (target: SheetCellNoteTarget, label: string,
     mutate: (sheet: SpreadsheetSheet, range: CellRange, user: string) => boolean) => {
+    const owner = noteWrites.get(target)
+    if (owner?.started) return false
+    if (owner) owner.started = true
     const context = captureSheetCellCommentTarget(api, target)
-    context.check(true)
+    const assertCurrent = () => {
+      context.check(true)
+      if (owner && !owner.current()) throw new Error('批注编辑会话已失效。')
+    }
+    assertCurrent()
     return api.commitWorkbook(target.unitId, label, draft => {
       mutate(draft.sheets.find(sheet => sheet.id === target.sheetId)!, context.range, context.user)
-    }, { expectedRevision: context.revision, expectedHistoryGeneration: context.generation, assertCurrent: () => context.check(true), recalculate: false })
+    }, { expectedRevision: context.revision, expectedHistoryGeneration: context.generation, assertCurrent, recalculate: false,
+      onHistoryCommitted: owner ? receipt => { owner.receipt = receipt } : undefined })
   }
   api.registerCommand(SHEET_CELL_NOTE_COMMANDS.set, (input: SheetCellNoteTarget & { change: SheetCellNoteChange }) => {
     if (!input?.change) throw new TypeError('缺少批注编辑内容。')

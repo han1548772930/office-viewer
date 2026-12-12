@@ -423,7 +423,7 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
       const saved = record(authoredRows[index]), cells = array(saved.cells)
       if (cells.length !== row.cells.length) throw new RangeError('文档表格来源的锚点数量不一致')
       row.id = id(saved.id, row.id)
-      Object.assign(row, Object.fromEntries(Object.entries(saved).filter(([key]) => !['id', 'cells', 'height', 'heightRule', 'allowSplit', 'cellSpacing', 'defaultCellSpacing', 'borderDefaults', 'style'].includes(key))))
+      Object.assign(row, Object.fromEntries(Object.entries(saved).filter(([key]) => !['id', 'cells', 'height', 'heightRule', 'allowSplit', 'cellSpacing', 'defaultCellSpacing', 'cellMargin', 'borderDefaults', 'style'].includes(key))))
       row.style = retainedStyle(saved.style, row.style ?? {})
       row.cells.forEach(cell => {
         const saved = cells.map(record).find(saved => integer(saved.columnIndex, '来源列索引') === cell.columnIndex)
@@ -493,13 +493,21 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
     const fallback = saved ? spacing(saved.defaultCellSpacing) : nativeSpacing(exceptions)
     if (direct !== undefined) row.cellSpacing = direct
     if (fallback !== undefined) row.defaultCellSpacing = fallback
+    // Older authored snapshots do not carry row defaults. Keep the native
+    // exception in that case, independently of direct tcMar overrides.
+    const authoredMargins = saved?.cellMargin
+    const rawMargin = record(authoredMargins ?? exceptions.cellMarginTwips)
+    const rowMargin = margin(rawMargin, authoredMargins == null)!
+    const explicit = sides.filter(side => rawMargin[authoredMargins == null ? `${side}Twips` : side] != null)
+    if (explicit.length) row.cellMargin = Object.fromEntries(explicit.map(side => [side, rowMargin[side]]))
     const edges = saved ? saved.borderDefaults : exceptions.borders
     if (edges != null) row.borderDefaults = borders(edges, true, true)
     const defaults = Object.fromEntries(borderSides.flatMap(side => {
       const value = row.borderDefaults?.[side]
       return value ? [[side, borderBaseline(value)]] : []
     }))
-    const exceptionSource = propertySource(exceptions.nativeProperties, { tblCellSpacing: fallback ?? null, tblBorders: defaults })
+    const exceptionSource = propertySource(exceptions.nativeProperties, { tblCellSpacing: fallback ?? null, tblBorders: defaults,
+      tblCellMar: row.cellMargin ? sides.map(side => row.cellMargin?.[side] ?? null) : null })
     if (row.style) delete row.style.nativeTableExceptions
     if (exceptionSource) row.style = { ...row.style, nativeTableExceptions: exceptionSource }
     const nativeSource = propertySource(actual.nativeProperties,

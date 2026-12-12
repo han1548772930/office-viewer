@@ -46,13 +46,13 @@ pub(super) fn checked_appearance(
     document: &Document,
     page: ObjectId,
     spec: &PdfContentObjectSpec,
-    image: NativeImage,
+    image: Option<NativeImage>,
     original: ObjectId,
     budget: &mut usize,
 ) -> Result<Stream, PdfError> {
     let actual = document.get_object(original)?.as_stream()?;
     let placement = ObjectPlacement::new(document, page, spec)?;
-    let expected = object_form(document, page, spec, &placement, Some(image), budget)?;
+    let expected = object_form(document, page, spec, &placement, image, budget)?;
     charge(budget, expected.content.len())?;
     let dict = &actual.dict;
     if dict.iter().any(|(key, _)| !matches!(key.as_slice(),
@@ -122,7 +122,7 @@ pub(crate) fn clean_image_crops(document: &mut Document, working: usize, limit: 
             if source.crop != image.crop { return Err(CONFLICT); }
             if image.crop == FULL { continue; }
             if spec.locked { return Err(CONFLICT); }
-            let appearance = checked_appearance(document, page, &spec, native, form, &mut budget)?;
+            let appearance = checked_appearance(document, page, &spec, Some(native), form, &mut budget)?;
             source.uses.push(CropUse { page, layer: layer_id, index, original: form, appearance });
         }
     }

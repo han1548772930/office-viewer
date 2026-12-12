@@ -599,7 +599,7 @@ const typedControls = computed(() => {
     const config = table.columnTypes?.[owner.column]
     if (!config || config.type !== 'checkbox' && config.type !== 'dropdown') return []
     if (owner.row < Math.max(table.headerRowCount ?? 0, table.titleRow ? 1 : 0)) return []
-    const rectangle = documentTableTypedControlRect(cell, cell.contentMargin ?? documentTableCellMargin(table, owner.cell), config.type,
+    const rectangle = documentTableTypedControlRect(cell, cell.contentMargin ?? documentTableCellMargin(table, owner.cell, owner.row), config.type,
       zoom, viewport, fragments.value)
     if (!rectangle) return []
     const blocks = owner.cell.mergeOrigin

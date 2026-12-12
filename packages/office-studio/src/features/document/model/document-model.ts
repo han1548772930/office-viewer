@@ -131,6 +131,8 @@ export interface DocumentTableRow {
   allowSplit?: boolean
   /** Row-level exceptions override individual table defaults. */
   borderDefaults?: DocumentTableBorders
+  /** Sparse tblPrEx defaults, in CSS px. Omitted sides inherit from tblPr. */
+  cellMargin?: Partial<DocumentTableCellMargin>
   cellSpacing?: number
   defaultCellSpacing?: number
   style?: Record<string, unknown>
@@ -957,7 +959,7 @@ function documentTableHtml(table: DocumentTable): string {
     const properties = documentTableRowProperties(table, rowIndex)
     const rowStyles = [properties.height ? 'height:' + properties.height + 'px' : '', !properties.allowSplit ? 'break-inside:avoid' : ''].filter(Boolean)
     const cells = row.cells.map((cell, cellIndex) => {
-      const owner = grid.storedCell(rowIndex, cellIndex)!, margin = documentTableCellMargin(table, cell)
+      const owner = grid.storedCell(rowIndex, cellIndex)!, margin = documentTableCellMargin(table, cell, rowIndex)
       const borders = documentTableCellBorders(grid, owner)
       const styles = ['background:' + documentTableCellFill(table, cell),
         'vertical-align:' + (cell.style.verticalAlign === 'center' ? 'middle' : cell.style.verticalAlign ?? 'top')]

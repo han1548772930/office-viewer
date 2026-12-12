@@ -35,21 +35,26 @@ pub(super) fn read_margins(target: &mut Value, properties: Option<&Node>) {
     let Some(margin) = properties.and_then(|node| word_child(node, "tcMar")) else {
         return;
     };
+    if let Some(sides) = physical_margins(margin) {
+        target["directMarginTwips"] = sides;
+    }
+}
+
+fn physical_margins(margin: &Node) -> Option<Value> {
     let mut result = json!({});
     for node in &margin.children {
         let side = node.name.as_str();
         if !matches!(side, "top" | "right" | "bottom" | "left") || !word(node, side) {
-            return;
+            return None;
         }
         let width = match word_attribute(node, "type").unwrap_or("dxa") {
             "dxa" => measurement(node),
             "nil" => Some(0),
             _ => None,
         };
-        let Some(width) = width else { return };
-        result[format!("{side}Twips")] = json!(width);
+        result[format!("{side}Twips")] = json!(width?);
     }
-    target["directMarginTwips"] = result;
+    Some(result)
 }
 
 pub(super) fn read_row(
@@ -66,6 +71,9 @@ pub(super) fn read_row(
     let raw = source_child(row, native, "tblPrEx");
     let mut defaults = json!({"nativeProperties":property(raw, "tblPrEx", xml, scope)});
     read_spacing(&mut defaults, Some(exception));
+    if let Some(sides) = word_child(exception, "tblCellMar").and_then(physical_margins) {
+        defaults["cellMarginTwips"] = sides;
+    }
     if let Some(borders) = word_child(exception, "tblBorders") {
         for name in ["top", "right", "bottom", "left", "insideH", "insideV"] {
             let Some(edge) = word_child(borders, name) else {

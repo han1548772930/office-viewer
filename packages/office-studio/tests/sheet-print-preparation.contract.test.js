@@ -207,7 +207,8 @@ test('explicitly disabling legacy notes preserves the native error substitution 
     const migrated = restoreLegacySheetPrintFit(settings, workbook.sheets)
     assert.equal(migrated.sheets.s.cellComments, position)
     assert.equal(migrated.sheets.s.printErrors, 'dash')
-    await assert.rejects(prepareSheetPrint(workbook, migrated), /SHEET_PRINT_NATIVE_CELL_COMMENTS/)
+    const empty = await prepareSheetPrint(workbook, migrated)
+    try { assert.equal(empty.plan.pages.length, 1) } finally { empty.dispose() }
     migrated.sheets.s.cellComments = 'none'
     const recovered = restoreLegacySheetPrintFit(migrated, workbook.sheets)
     assert.equal(recovered.sheets.s.cellComments, 'none')
@@ -218,8 +219,45 @@ test('explicitly disabling legacy notes preserves the native error substitution 
   }
 })
 
-test('author-enabled note output is guarded even without any imported pageSetup', async () => {
-  const { workbook, settings } = sample()
-  settings.sheets = { s: { cellComments: 'atEnd' } }
-  await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_CELL_COMMENTS/)
+function commentLabels(prepared, page) {
+  const output = createSheetPrintPageScene(prepared, page)
+  try { return output.scene.commands.filter(item => item.kind === 'text').map(item => item.text) }
+  finally { output.dispose() }
+}
+test('as displayed prints pinned notes in scope and rechecks permission before painting', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.cellNotes = [{ row: 0, col: 0, author: 'user', visible: true, text: 'pinned' },
+    { row: 1, col: 0, author: 'user', visible: false, text: 'hidden' },
+    { row: 2, col: 0, author: 'user', visible: true, text: 'outside' }]
+  settings.sheets = { s: { cellComments: 'asDisplayed', printAreas: [{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 }] } }
+  let allowed = true
+  const prepared = await prepareSheetPrint(workbook, settings, { assertPrintTargets() { if (!allowed) throw new Error('revoked') } })
+  try {
+    const page = prepared.plan.pages[0], labels = commentLabels(prepared, page)
+    assert.ok(labels.includes('pinned')); assert.ok(!labels.includes('hidden') && !labels.includes('outside'))
+    allowed = false
+    assert.throws(() => commentLabels(prepared, page), /revoked/)
+  } finally { prepared.dispose() }
+})
+test('at end paginates long notes and thread replies once per sheet with repeated titles and a bounded page count', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.cellNotes = [{ row: 0, col: 0, author: 'user', visible: false, text: 'one note\n' + 'long\n'.repeat(180) + 'last line' }]
+  const author = { displayName: 'Me', id: 'a' }
+  sheet.cellThreads = [{ row: 2, col: 0, resolved: false, root: { author, id: 'r', text: 'discussion' }, replies: [{ author, id: 'm', text: 'answer' }] }]
+  settings.layout.maxRowsEachPage = 2
+  settings.sheets = { s: { firstPageNumber: 4, repeatRows: { start: 0, end: 0 }, cellComments: 'atEnd',
+    printAreas: [{ startRow: 0, endRow: 3, startCol: 0, endCol: 0 }] } }
+  const prepared = await prepareSheetPrint(workbook, settings)
+  try {
+    const pages = prepared.plan.pages, extra = pages.filter(page => !page.fragments.length)
+    const labels = extra.flatMap(page => commentLabels(prepared, page))
+    assert.ok(extra.length >= 3); assert.equal(labels.filter(text => text === 'one note').length, 1)
+    assert.equal(labels.filter(text => text === 'long').length, 180)
+    assert.ok(labels.includes('last line')); assert.ok(labels.includes('discussion')); assert.ok(labels.includes('answer'))
+    assert.ok(pages.every((page, index) => page.sheetNumber === 4 + index && page.total === pages.length))
+    await assert.rejects(prepareSheetPrint(workbook, settings, { maxPages: pages.length - 1 }), /SHEET_PRINT_LIMIT/)
+    const controller = new AbortController()
+    await assert.rejects(prepareSheetPrint(workbook, settings, { signal: controller.signal,
+      assertPrintTargets() { controller.abort() } }), { name: 'AbortError' })
+  } finally { prepared.dispose() }
 })

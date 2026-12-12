@@ -7,6 +7,8 @@
 //! This adaptation uses inverse affine coordinates and pixel-area intersection,
 //! bounded decoders, and fresh native streams instead of C++ renderer state.
 
+mod colour_space;
+mod filters;
 mod indexed;
 mod lzw;
 mod predictor;
@@ -165,14 +167,12 @@ fn samples(
     if pixels > MAX_PIXELS {
         return Err(PdfError::Limit);
     }
-    let color = stream.dict.get_deref(b"ColorSpace", document)?.as_name()?;
+    let (color, channels) = colour_space::resolve(
+        document, stream.dict.get(b"ColorSpace")?, budget,
+    )?;
     let mut inverted = [false; 4];
-    let (channels, mut erased) = match color {
-        b"DeviceGray" => (1, [0; 4]),
-        b"DeviceRGB" => (3, [0; 4]),
-        b"DeviceCMYK" => (4, [0, 0, 0, maximum]),
-        _ => return Err(UNSUPPORTED),
-    };
+    let mut erased = [0; 4];
+    if channels == 4 { erased[3] = maximum; }
     // ISO 32000-1 8.9.3. Each row starts at a byte boundary. Keep both
     // bytes of 16-bit components, including the unselected low-order byte.
     let stride = (width * channels * bits).div_ceil(8);
@@ -181,7 +181,7 @@ fn samples(
     let mut dictionary = dictionary! {
         "Type" => "XObject", "Subtype" => "Image", "Width" => width as i64,
         "Height" => height as i64, "BitsPerComponent" => bits as i64,
-        "ColorSpace" => Object::Name(color.to_vec()),
+        "ColorSpace" => color,
     };
     if let Ok(mask) = stream.dict.get(b"Mask") {
         let (_, value) = document.dereference(mask)?;
@@ -228,12 +228,14 @@ fn samples(
     }
     // PDF image samples are already in native row order; JPEG EXIF orientation
     // is intentionally ignored because the page CTM determines placement.
+    let terminal = filters::terminal(stream, budget)?;
+    let stream = terminal.as_ref().unwrap_or(stream);
     let filters = if stream.dict.has(b"Filter") {
         stream.filters()?
     } else {
         Vec::new()
     };
-    let bytes = if filters.as_slice() == [b"DCTDecode".as_slice()] {
+    let bytes = if matches!(filters.as_slice(), [name] if matches!(*name, b"DCTDecode" | b"DCT")) {
         predictor::validate_jpeg(stream)?;
         if channels == 4 || bits != 8 { return Err(UNSUPPORTED); }
         let mut decoder = JpegDecoder::new(Cursor::new(&stream.content));
@@ -251,7 +253,7 @@ fn samples(
         }
         decoder.decode().map_err(|_| UNSUPPORTED)?
     } else {
-        predictor::decode(stream, width, height, channels, bits, budget)?
+        predictor::decode_terminal(stream, width, height, channels, bits, budget)?
     };
     if bytes.len() != size {
         return Err(PdfError::Invalid(
@@ -402,7 +404,9 @@ fn redact_image(
     regions: &RegionSet,
     budget: &mut ImageBudget,
 ) -> Result<Stream, PdfError> {
-    if matches!(stream.dict.get_deref(b"ColorSpace", document)?, Object::Array(_)) {
+    if let Object::Array(space) = stream.dict.get_deref(b"ColorSpace", document)?
+        && matches!(space.first(), Some(Object::Name(name)) if name == b"Indexed")
+    {
         return indexed::rewrite(document, stream, ctm, regions, budget);
     }
     let image = samples(document, stream, budget, false)?;

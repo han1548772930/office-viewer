@@ -13,7 +13,7 @@ function record(value: unknown): Record<string, unknown> {
 
 function nativeLeader(value: unknown): LayoutTabLeader | undefined {
   return value === undefined || value === 'none' ? 'none' : value === 'dot' ? 'dots' : value === 'hyphen' ? 'dashes'
-    : value === 'underscore' ? 'underline' : value === 'middleDot' ? 'middleDots' : undefined
+    : value === 'underscore' ? 'underline' : value === 'heavy' ? 'heavy' : value === 'middleDot' ? 'middleDots' : undefined
 }
 
 /** Fixed paragraph-style inheritance replaces stops by position before clear

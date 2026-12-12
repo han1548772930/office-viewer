@@ -110,7 +110,7 @@ export function documentTableClipboardData(model: DocumentModel, selection: Docu
     materializeDocumentTablePasteSlots(grid, { ...owner, cell })
     delete cell.style.marginSides
     cell.style = { ...cell.style, fill: documentTableCellFill(table, owner.cell),
-      margin: documentTableCellMargin(table, owner.cell), borders: documentTableCellBorders(grid, owner) }
+      margin: documentTableCellMargin(table, owner.cell, owner.row), borders: documentTableCellBorders(grid, owner) }
   }
   // Remove trailing edges first so leading coordinates still refer to the original grid.
   if (range.endRow + 1 < grid.rowCount) deleteDocumentTableRows(cropped, documentTableGrid(cropped), range.endRow + 1, grid.rowCount - 1)

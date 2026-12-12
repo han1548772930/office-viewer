@@ -187,6 +187,40 @@ describe('numbering model', () => {
   const documentWith = blocks => ({ ...createBlankDocument(), id: 'numbering-command-document', blocks })
   const caret = block => ({ anchor: { blockId: block.id, offset: 0 }, focus: { blockId: block.id, offset: 0 } })
 
+  function presetItem(id, listId, level, preset = 'ORDER_LIST') {
+    return { ...createParagraph(id), id, type: 'numbered', level, list: { id: listId, preset } }
+  }
+
+  test.each(['parent', 'other-list', 'checklist'])('restart covers a nested tail across plain text and stops at %s', boundary => {
+    const start = presetItem('nested', 'a', 1), child = presetItem('child', 'a', 2), next = presetItem('next', 'a', 1)
+    const end = boundary === 'parent' ? presetItem('end', 'a', 0) : boundary === 'other-list' ? presetItem('end', 'b', 1)
+      : { ...createParagraph('end'), id: 'end', type: 'checklist', checklist: { listId: 'check', checked: false } }
+    const later = presetItem('later', 'a', 1), model = documentWith([start, child, createParagraph('gap'), next, end, later])
+    model.permissionRules = [{ id: 'locked', scope: 'paragraph', targetId: later.id, action: 'edit', effect: 'deny', userIds: [] }]
+    assert.equal(canRestartDocumentNumbering(model, caret(start)), true)
+    executeDocumentCommand(model, caret(start), { id: 'doc.command.restart-list-numbering', start: 3 })
+    const markers = paragraphListMarkers(model.blocks)
+    assert.equal(markers.get('nested').marker, 'c.'); assert.equal(markers.get('next').marker, 'd.')
+    assert.equal(blockNumberingId(child), blockNumberingId(start)); assert.equal(blockNumberingId(next), blockNumberingId(start))
+    assert.notEqual(blockNumberingId(start), 'a'); assert.equal(blockNumberingId(later), 'a')
+  })
+
+  test('continue takes the nearest ordered sibling and its preset, skipping deeper items and bullets', () => {
+    const first = presetItem('first', 'a', 0, 'ORDER_LIST_3'), deep = presetItem('deep', 'b', 1)
+    const bullet = { ...presetItem('bullet', 'c', 0, 'BULLET_LIST'), type: 'bullet' }
+    const current = presetItem('current', 'd', 0), model = documentWith([first, deep, bullet, current])
+    assert.equal(canContinueDocumentNumbering(model, caret(current)), true)
+    executeDocumentCommand(model, caret(current), { id: 'doc.command.continue-list-numbering' })
+    assert.deepEqual(current.list, first.list); assert.equal(paragraphListMarkers(model.blocks).get('current').marker, 'B.')
+    assert.equal(blockNumberingId(deep), 'b'); assert.equal(canContinueDocumentNumbering(model, caret(current)), false)
+  })
+
+  test('a deeper preset paragraph cannot continue the parent without a preceding sibling', () => {
+    const item = presetItem('child', 'b', 1), model = documentWith([presetItem('parent', 'a', 0), item])
+    assert.equal(canContinueDocumentNumbering(model, caret(item)), false)
+    assert.throws(() => executeDocumentCommand(model, caret(item), { id: 'doc.command.continue-list-numbering' }))
+  })
+
   test('restarting a consecutive instance detaches its future paragraphs from the original counter', () => {
     const numbering = consecutiveDefinition()
     const blocks = [0, 1, 0, 1].map((level, index) => listed(`consecutive-${index}`, level, numbering))

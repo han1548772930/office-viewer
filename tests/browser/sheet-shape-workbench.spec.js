@@ -159,3 +159,32 @@ test('clearing a layer name restores its searchable type label without persistin
   await page.evaluate(() => window.sheetDrawingFixture.undo())
   await expect(name).toHaveValue('First')
 })
+
+test('layer padding selects the row, separate lock and visibility actions preserve focus ownership', async () => {
+  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('button', { name: '图层', exact: true }).click()
+  const panel = page.locator('.sheet-layers')
+  const row = panel.locator('.layer-row').filter({ has: page.getByRole('button', { name: 'First', exact: true }) })
+  const before = await state()
+  await row.click({ position: { x: 2, y: 12 } })
+  const name = panel.getByRole('textbox', { name: '对象名称', exact: true })
+  await expect(name).toHaveValue('First')
+  await name.fill('输入候选')
+  await name.evaluate(input => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+  })
+  await expect(name).toBeFocused()
+  assert.equal((await state()).history.undo, before.history.undo)
+  await name.fill('First')
+  await panel.getByRole('button', { name: 'Second', exact: true }).click()
+  const controls = row.locator('button:not(.layer-label)')
+  for (const index of [0, 1]) {
+    await expect(controls.nth(index)).toHaveAttribute('aria-pressed', 'false')
+    await controls.nth(index).click()
+    await expect(controls.nth(index)).toHaveAttribute('aria-pressed', 'true')
+    await expect(name).toHaveValue('Second')
+  }
+  assert.equal((await state()).history.undo, before.history.undo + 2)
+})

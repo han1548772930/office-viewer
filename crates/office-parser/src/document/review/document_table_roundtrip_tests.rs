@@ -1601,3 +1601,26 @@ fn repeat_header_stops_at_declared_row_inside_a_vertical_merge() {
     assert_eq!(raw["children"][0]["details"]["rowSpan"], 2);
     assert_eq!(raw["children"][1]["details"]["style"]["vMergeContinuation"], true);
 }
+
+#[test]
+fn row_default_margins_are_sparse_and_do_not_become_direct_cell_margins() {
+    let mut document = model();
+    let table = &mut document["blocks"][0]["metadata"]["table"];
+    table["rows"][0]["cellMargin"] = json!({"left":0,"bottom":2.5});
+    table["rows"][1]["cellMargin"] = json!({"right":12});
+    let bytes = export(&document);
+    let native = native_table(&part(&bytes, "word/document.xml"));
+    let mut rows = native.children.iter().filter(|node| node.name == "tr");
+    let first = rows.next().unwrap();
+    let defaults = first.child("tblPrEx").unwrap().child("tblCellMar").unwrap();
+    assert_eq!(defaults.child("left").unwrap().attribute("w"), Some("0"));
+    assert_eq!(defaults.child("bottom").unwrap().attribute("w"), Some("38"));
+    assert!(defaults.child("right").is_none());
+    assert!(first.child("tc").unwrap().child("tcPr").unwrap().child("tcMar").is_none());
+    let last = rows.next().unwrap().child("tblPrEx").unwrap().child("tblCellMar").unwrap();
+    assert_eq!(last.child("right").unwrap().attribute("w"), Some("180"));
+    let parsed = reopen(&bytes);
+    let records = &tables(&parsed)[0]["details"]["nativeTableProperties"]["rows"];
+    assert_eq!(records[0]["tableExceptions"]["cellMarginTwips"], json!({"leftTwips":0,"bottomTwips":38}));
+    assert_eq!(records[1]["tableExceptions"]["cellMarginTwips"], json!({"rightTwips":180}));
+}

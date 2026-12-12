@@ -139,7 +139,7 @@ import type { SheetDrawingCommandInput } from '../../api/sheet-drawing-commands.
 import SheetValidationCellControl from './SheetValidationCellControl.vue'
 import type { SheetValidationCellEntry, SheetValidationCellPopup } from './use-sheet-validation-cell.ts'
 import type { SheetValidationDropdownUiOptions } from '../../features/sheet-validation/validation-dropdown-ui.ts'
-import { sheetNotePreviewRect, sheetNoteSelectionKey } from '../../rendering/spreadsheet/note-layout.ts'
+import { sheetNotePreviewRect, sheetNoteResizeAnchor, sheetNoteSelectionKey, sheetNoteSize } from '../../rendering/spreadsheet/note-layout.ts'
 import { useSheetNotePreview } from './use-sheet-note-preview.ts'
 import { sheetValidationCellControlRect, sheetValidationCellVisibleRect } from '../../rendering/spreadsheet/validation-cell-layout.ts'
 import SheetCheckboxValidationOverlay from './SheetCheckboxValidationOverlay.vue'
@@ -183,6 +183,7 @@ interface PivotCanvasProps {
   pivotControlDisabled?: (pivotTableId: string, kind: SheetPivotTableCanvasControl['kind']) => boolean
 }
 const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; cellNoteLocks?: SheetCellNoteMenuLocks;
+  cellNoteEditorKey?: string; openNotePreview?: (key: string) => void;
   threadPanelMark?: { row: number; column: number };
   hyperlinkEditor?: SheetLinkAnchor; hyperlinkLabels?: SheetHyperlinkLabels; hyperlinkAccess?: (key: string, target?: string) => SheetHyperlinkAccess | undefined;
   activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; protectionPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
@@ -815,14 +816,34 @@ watch([() => props.sheet.id, () => props.workbookId, () => props.currentUserId, 
 watch([() => viewport.value.scrollTop, () => viewport.value.scrollLeft, () => viewport.value.zoom], () => {
   hoveredNoteAddress.value = undefined
 }, { flush: 'sync' })
+function cellNotePlacement(sheetId: string, key: string) {
+  const host = root.value, point = parseAddress(key)
+  if (!host || !point || sheetId !== props.sheet.id || geometry.value.page || props.editingKey || composing.value
+    || !canViewCellNote(point.row, point.column)) return
+  const layout = geometry.value, anchorKey = sheetNoteSelectionKey(layout, key)
+  const note = anchorKey && cellNotesByAddress.value.get(anchorKey)?.find(item => item.row === point.row && item.col === point.column)
+  const anchor = note ? note.anchor : undefined
+  const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor))
+  if (rect) return { host, rect, resize: (width: number, height: number) => sheetNoteResizeAnchor(layout, key, { width, height }, anchor) }
+}
+const editingNoteAnchor = computed(() => props.cellNoteEditorKey && sheetNoteSelectionKey(geometry.value, props.cellNoteEditorKey))
+function activateNotePreview(row: number, col: number) {
+  if (props.cellNoteLocks?.open || props.editingKey || composing.value || !canViewCellNote(row, col)) return
+  const selection = root.value?.ownerDocument.getSelection()
+  if (selection && !selection.isCollapsed && selection.anchorNode?.parentElement?.closest('.cell-note-preview')) return
+  const area = root.value?.ownerDocument.activeElement
+  if (area instanceof HTMLTextAreaElement && area.closest('.cell-note-preview') && area.selectionStart !== area.selectionEnd) return
+  props.openNotePreview?.(cellAddress(row, col))
+}
 const notePreviews = computed(() => {
   if (!cellNotesByAddress.value.size || props.editingKey || composing.value || geometry.value.page) return []
   const activeKey = notePreview.temporary.value ?? notePreview.selected.value
   return validationCellPositions.value.flatMap(({ row, column }) => {
     const key = cellAddress(row, column), notes = cellNotesByAddress.value.get(key)
     const note = notes?.find(item => item.visible) ?? (activeKey === key ? notes?.[0] : undefined)
-    if (!note || !canViewCellNote(row, column)) return []
-    const rect = sheetNotePreviewRect(geometry.value, viewport.value, key)
+    if (editingNoteAnchor.value === key || !note || !canViewCellNote(row, column)) return []
+    const rect = sheetNotePreviewRect(geometry.value, viewport.value, key, sheetNoteSize(geometry.value, note.anchor))
+      ?? sheetNotePreviewRect(geometry.value, viewport.value, key)
     return rect ? [{ key, note, style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } }] : []
   })
 })
@@ -2163,6 +2184,7 @@ function ensureRichEditorCaretVisible(): void {
   scrollRichEditor(left, top)
 }
 function onEditorSelectionCapture(event: Event): void {
+  if (event.target instanceof Element && event.target.closest('.cell-note-editor')) return
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   nativeInput.capture(event, 'selection')
   const target = event.target
@@ -2216,6 +2238,7 @@ function updateRichTextPointer(position: { x: number; y: number }): void {
   else if (!outside) stopRichTextDragScroll()
 }
 function onEditorPointerDownCapture(event: PointerEvent): void {
+  if (event.target instanceof Element && event.target.closest('.cell-note-editor')) return
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (event.target instanceof Element && event.target.closest('.sheet-filter-header')) return
   onEditorFillPointerDown(event)
@@ -2973,6 +2996,7 @@ function onTextAreaChange(event: Event): void {
   if (event.target instanceof HTMLTextAreaElement) onEditValueChange(event.target.value)
 }
 function onNativeInputCapture(event: Event): void {
+  if (event.target instanceof Element && event.target.closest('.cell-note-editor')) return
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
@@ -2984,6 +3008,7 @@ function onNativeInputCapture(event: Event): void {
   void nextTick(ensureRichEditorCaretVisible)
 }
 function onBeforeInputCapture(event: InputEvent): void {
+  if (event.target instanceof Element && event.target.closest('.cell-note-editor')) return
   if (!officeEmbedHasInnerBoundary(root.value, event.target)) nativeInput.capture(event, 'beforeinput')
 }
 function onRootKeyup(event: KeyboardEvent): void {
@@ -3078,7 +3103,7 @@ function onShapeHandleFocusOut(event: FocusEvent): void {
 function onWheel(event: WheelEvent) {
   if (!active || event.defaultPrevented || officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target instanceof Element ? event.target : undefined
-  const preview = target?.closest('.cell-note-preview')
+  const preview = target?.closest('.cell-note-preview, .cell-note-editor')
   if (preview?.contains(preview.ownerDocument.activeElement)) return
   if (active && event.ctrlKey && !props.editingKey && root.value?.contains(document.activeElement)
     && (preview || !target?.closest('input, textarea, [role="slider"]'))) {
@@ -3426,7 +3451,7 @@ defineSlots<{ hyperlink?(props: { anchor: ReturnType<typeof sheetHyperlinkAnchor
 async function prepareScreenshot(range?: CellRange): Promise<void> {
   await Promise.all([sparklineSamples.ensurePrepared(range), conditionalStatistics.ensurePrepared(), conditionalExpressions.ensurePrepared(range)])
 }
-defineExpose({ openTableSettings, captureLinkSelection, focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
+defineExpose({ cellNotePlacement, openTableSettings, captureLinkSelection, focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
   getViewport: () => { syncScrollViewport(); return { ...viewport.value } },
   restoreScrollPosition,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
@@ -3814,7 +3839,8 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     <SheetValidationFeedbackPopup v-if="hoveredValidationPosition && hoveredValidationFeedback" :key="`invalid:${hoveredValidationFeedback.key}`"
       :feedback="hoveredValidationFeedback" :position="hoveredValidationPosition" mode="invalid" :input-owner="validationInputOwner ?? ''" :composing="composing" />
     <div v-for="{ key, note, style } in notePreviews" :key="`note:${sheet.id}:${key}`" class="cell-note-preview" :style="style"
-      :data-sheet-note="key" :data-pinned="note.visible" @pointerdown.stop @pointermove.stop @pointerup.stop @dblclick.stop @contextmenu.stop
+      :data-sheet-note="key" :data-pinned="note.visible" @click.stop="activateNotePreview(note.row, note.col)"
+      @keydown.enter.prevent="!$event.isComposing && $event.keyCode !== 229 && activateNotePreview(note.row, note.col)" @pointerdown.stop @pointermove.stop @pointerup.stop @dblclick.stop @contextmenu.stop
       @keydown.stop @keyup.stop @copy.stop @cut.stop @paste.stop>
       <Input.TextArea :aria-label="`批注 ${key}`" :title="note.author || undefined" :value="note.text" read-only />
     </div>

@@ -298,19 +298,45 @@ function numberingCommandPlan(model: DocumentModel, selection: DocumentSelection
   const first = selectedTargets(model, selection)[0], block = first && blockAtPoint(model, first)
   if (!first || !orderedNumberingParagraph(block)) return
   const targets = textTargets(model), index = targets.findIndex(target => sameTarget(target, first)), id = blockNumberingId(block)
-  const affected = id ? targets.slice(index).filter(target => {
-    const candidate = blockAtPoint(model, target)
-    return candidate && candidate.type !== 'checklist' && blockHasNumbering(candidate) && blockNumberingId(candidate) === id
-  }) : legacyNumberingTargets(model, block).filter(target => targets.findIndex(candidate => sameTarget(candidate, target)) >= index)
+  if (index < 0) return
+  if (!id) {
+    const legacy = legacyNumberingTargets(model, block), start = legacy.findIndex(target => sameTarget(target, first))
+    return start < 0 ? undefined : { block, targets: legacy.slice(start) }
+  }
+  const affected: TextTarget[] = [], level = blockNumberingLevelIndex(block)
+  // A native consecutive series has one counter across all depths. Ordinary
+  // lists stop at a parent or another list, but may span plain paragraphs.
+  const consecutive = blockNumberingDefinition(block)?.abstract.consecutiveNumbering === true
+  for (let position = index; position < targets.length; position++) {
+    const target = targets[position]!, candidate = blockAtPoint(model, target)
+    if (!candidate || !blockHasNumbering(candidate)) continue
+    if (candidate.type === 'checklist' || blockNumberingId(candidate) !== id) {
+      if (consecutive) continue
+      break
+    }
+    if (!consecutive && blockNumberingLevelIndex(candidate) < level) break
+    affected.push(target)
+  }
   return { block, targets: affected }
 }
 
 function precedingCompatibleNumbering(model: DocumentModel, block: DocumentBlock): DocumentBlock | undefined {
-  const targets = textTargets(model), current = targets.findIndex(target => blockAtPoint(model, target) === block), key = numberingStyleKey(block)
+  const targets = textTargets(model), current = targets.findIndex(target => blockAtPoint(model, target) === block)
+  const level = blockNumberingLevelIndex(block), key = numberingStyleKey(block)
+  const native = blockNumberingDefinition(block), preset = blockListPreset(block)
+  let nativeFallback: DocumentBlock | undefined
   for (let index = current - 1; index >= 0; index--) {
     const candidate = blockAtPoint(model, targets[index]!)
-    if (orderedNumberingParagraph(candidate) && numberingStyleKey(candidate) === key) return candidate
+    if (!orderedNumberingParagraph(candidate)) continue
+    if (blockNumberingLevelIndex(candidate) === level) {
+      if (preset && blockListPreset(candidate) || numberingStyleKey(candidate) === key) return candidate
+    }
+    // Imported multilevel headings and continuous Office counters can share a
+    // definition with a previous parent even when no sibling exists yet.
+    if (!nativeFallback && native && (block.type === 'heading' || native.abstract.consecutiveNumbering === true)
+      && numberingStyleKey(candidate) === key) nativeFallback = candidate
   }
+  return nativeFallback
 }
 
 function sameNumberingSequence(model: DocumentModel, previous: DocumentBlock, block: DocumentBlock): boolean {

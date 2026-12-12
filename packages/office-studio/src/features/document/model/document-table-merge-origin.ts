@@ -109,7 +109,7 @@ export function materializeDocumentTablePasteSlots(grid: DocumentTableGrid, owne
     const row = owner.row + Math.floor(index / owner.colSpan), column = owner.column + index % owner.colSpan
     const style = part.appearance!
     const cell: DocumentCell = { id: part.id, blocks: [], style, columnIndex: column, rowSpan: 1, colSpan: 1 }
-    style.margin = documentTableCellMargin(grid.table, cell)
+    style.margin = documentTableCellMargin(grid.table, cell, row)
     delete style.marginSides
     style.fill = documentTableCellFill(grid.table, cell)
     style.borders = documentTableCellBorders(grid, { ...owner, row, column, cell, rowSpan: 1, colSpan: 1 })

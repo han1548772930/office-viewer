@@ -67,7 +67,7 @@ export function documentParagraphTabs(block: DocumentBlock, options: DocumentPar
     if (stop.alignment === 'bar') { bars.add(positionPx); continue }
     const alignment = stop.alignment === undefined || stop.alignment === 'start' ? 'left' : stop.alignment === 'end' ? 'right' : stop.alignment
     const leader = stop.leader === undefined || stop.leader === 'none' ? 'none' : stop.leader === 'dot' ? 'dots'
-      : stop.leader === 'hyphen' ? 'dashes' : stop.leader === 'underscore' ? 'underline' : stop.leader === 'middleDot' ? 'middleDots' : undefined
+      : stop.leader === 'hyphen' ? 'dashes' : stop.leader === 'underscore' ? 'underline' : stop.leader === 'heavy' ? 'heavy' : stop.leader === 'middleDot' ? 'middleDots' : undefined
     if (!['left', 'center', 'right', 'decimal'].includes(String(alignment)) || leader === undefined) return undefined
     stops.set(positionPx, { positionPx, alignment: alignment as DocumentCodeNativeTabStop['alignment'], leader })
   }

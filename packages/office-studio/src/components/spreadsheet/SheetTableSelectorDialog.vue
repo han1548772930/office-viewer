@@ -1,27 +1,32 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal } from 'antdv-next'
 import { sheetSingleRangeLocales } from '../../i18n/sheets/locales/single-range.ts'
 import { Grid2X2 } from 'lucide-vue-next'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme.ts'
 import { sheetTableControlHost } from './use-sheet-table-workbench.ts'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 
 const props = defineProps<{ open: boolean; locale: string; auxiliary: boolean; draft: string; validation: string; error: string; canSubmit: boolean; picking: boolean; submit(range: string): boolean }>()
 const emit = defineEmits<{ cancel: []; closed: []; 'update:draft': [value: string]; 'begin-pick': []; 'stop-pick': []; auxiliary: [] }>()
 const host = inject(sheetTableControlHost, undefined)
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
-const style = useRibbonTheme(), composing = ref(false)
+const style = useRibbonTheme(), input = useSheetMenuComposition()
+const { composing } = input
 const { renderDialog, startDrag, resetDrag } = useSheetDialogDrag(() => props.open && props.canSubmit && !composing.value)
-watch(() => props.open, open => { if (open) { composing.value = false; resetDrag() } }, { immediate: true })
-const disabled = computed(() => props.auxiliary || !props.canSubmit || composing.value || !props.draft.trim())
+watch(() => props.open, () => { input.reset(); resetDrag() }, { immediate: true })
+watch(composing, active => { if (!active) beginPick() })
+const disabled = computed(() => !props.open || props.auxiliary || !props.canSubmit || composing.value || !props.draft.trim())
 function confirm(): void { if (!disabled.value) props.submit(props.draft.trim()) }
 function cancel(): void { if (!props.auxiliary && !composing.value) emit('cancel') }
-function beginPick(): void { if (props.open && props.canSubmit && !composing.value) emit('begin-pick') }
+function beginPick(): void { if (props.open && !props.auxiliary && props.canSubmit && !composing.value) emit('begin-pick') }
 function togglePick(): void { if (props.canSubmit && !composing.value) emit('auxiliary') }
-function startComposition(): void { composing.value = true; emit('stop-pick') }
-function endComposition(): void { composing.value = false; beginPick() }
+function startComposition(): void { input.start(); emit('stop-pick') }
+function keydown(event: KeyboardEvent) {
+  if ((event.key === 'Enter' || event.key === 'Escape') && input.blocked(event)) event.stopPropagation()
+}
 </script>
 
 <template>
@@ -30,10 +35,10 @@ function endComposition(): void { composing.value = false; beginPick() }
     :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }"
     :focusable="{ trap: false, focusTriggerAfterClose: false }" :modal-render="renderDialog" @cancel="cancel">
     <template #title><span class="sheet-table-selector-title" @pointerdown="startDrag">{{ host?.resizing() ? t('sheet.table.selectRange', '选择表格范围') : t('sheet.table.create', '创建表格') }}</span></template>
-    <Form layout="vertical" class="sheet-table-selector" @submit.prevent="confirm">
+    <Form layout="vertical" class="sheet-table-selector" @keydown.capture="keydown" @submit.prevent="confirm">
       <FormItem :label="t('sheet.table.range', '表格范围')" name="range">
         <Input :value="draft" :auto-focus="true" :disabled="!canSubmit || auxiliary" :aria-label="t('sheet.table.range', '表格范围')"
-          @update:value="value => emit('update:draft', value)" @focus="beginPick" @compositionstart="startComposition" @compositionend="endComposition">
+          @update:value="value => emit('update:draft', value)" @focus="beginPick" @compositionstart="startComposition" @compositionend="input.end">
           <template #suffix>
             <Button type="text" size="small" :disabled="!canSubmit || composing || auxiliary" :aria-pressed="picking"
               :aria-label="t('sheets-formula-ui.rangeSelector.buttonTooltip', (sheetSingleRangeLocales[locale] ?? sheetSingleRangeLocales['en-US']!).buttonTooltip)" @pointerdown.prevent @click="togglePick"><Grid2X2 :size="16" /></Button>

@@ -1,6 +1,6 @@
 ﻿import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { sheetThreadPanelMark, sheetThreadPanelRows } from '../src/features/sheet-workbench/sheet-thread-panel.ts'
+import { sheetThreadPanelMark, sheetThreadPanelRows, sheetThreadTargetRow } from '../src/features/sheet-workbench/sheet-thread-panel.ts'
 import { SpreadsheetGeometry } from '../src/rendering/spreadsheet/layout.ts'
 import { threadPanelMarkCommands } from '../src/rendering/spreadsheet/thread-panel-mark.ts'
 
@@ -30,4 +30,17 @@ test('a panel hover cannot mark a different sheet, a resolved thread or a revoke
   assert.equal(commands.length, 4)
   assert.equal(new Set(commands.map(item => JSON.stringify(item.clip))).size, 4)
   assert.ok(commands.every(item => item.stroke === '#FFBD37' && item.strokeWidth === 1 && item.fill === 'rgba(255, 189, 55, 0.35)'))
+})
+
+test('solved cards form one section after authorized open comments and preserve order inside each section', () => {
+  const mixed = [rows[2], rows[1], rows[0]]
+  const filtered = sheetThreadPanelRows(mixed, 'all', 'all', 'a', 'me')
+  assert.deepEqual(filtered, [rows[1], rows[0], rows[2]])
+  assert.deepEqual(sheetThreadPanelRows(mixed, 'all', 'concern_me', 'b', 'me'), [rows[0], rows[2]])
+  assert.equal(mixed[0], rows[2])
+  const target = { sheetId: 'a', rootId: 'root' }
+  assert.equal(sheetThreadTargetRow(filtered, target), rows[0])
+  assert.equal(sheetThreadTargetRow(filtered, { ...target, sheetId: 'b' }), undefined)
+  assert.equal(sheetThreadTargetRow(filtered, { sheetId: 'b', rootId: 'third' }), undefined)
+  assert.equal(sheetThreadTargetRow([], target), undefined)
 })

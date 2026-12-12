@@ -141,6 +141,7 @@ impl Metrics {
                 "dots" => "dot",
                 "dashes" => "hyphen",
                 "underline" => "underscore",
+                "heavy" => "heavy",
                 "middleDots" => "middleDot",
                 _ => return Err(error("a directory tab leader is unsupported")),
             };

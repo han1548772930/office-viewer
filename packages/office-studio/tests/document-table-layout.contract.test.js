@@ -3097,3 +3097,14 @@ test('a vertical merge across the first header repeats only the leading flagged 
   assert.equal(layout.lines.filter(line => line.target.cellBlockId === 'crossing-header-p-0-1').length, 1 + copies.length)
   assert.equal(table.rows[0].cells[0].rowSpan, 2)
 })
+
+test('row margin exceptions move only the affected text and explicit zero takes precedence', () => {
+  const block = tableBlock('margins', 2, 2), table = tableForBlock(block)
+  table.rows[1].cellMargin = { left: 12, top: 0 }
+  table.rows[1].cells[1].style.margin = { left: 0, right: 0, top: 0, bottom: 0 }
+  table.rows[1].cells[1].style.marginSides = ['left']
+  const layout = layoutDocument(documentWith([block]), measurer)
+  const line = (row, column) => layout.pages[0].lines.find(item => item.tableCellId === table.rows[row].cells[column].id)
+  assert.equal(line(1, 0).x - line(0, 0).x, 8)
+  assert.equal(line(1, 1).x - line(0, 1).x, -4)
+})

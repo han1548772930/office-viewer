@@ -198,6 +198,9 @@ const DEFAULT_AXIS: ChartAxisOptions = { scaleType: 'linear' }
  * settings and asynchronous creation share this exact model contract. */
 export function createChartDefinition(workbook: WorkbookModel, sheetId: string, config: ChartConfig, id = randomId('chart')): ChartModel {
   const model = normalizeChartDefinition(workbook, sheetId, config, id)
+  if (model.ownedPivot && workbook.charts?.some(chart => chart.ownedPivot?.id === model.ownedPivot!.id)) {
+    throw new TypeError('独立透视图报告 ID 已存在。')
+  }
   validateChartGradientAuthoring(model.type, model.options)
   return model
 }
@@ -209,13 +212,39 @@ export function createChartSettingsSourceDefinition(workbook: WorkbookModel, she
   return normalizeChartDefinition(workbook, sheetId, config, id)
 }
 
+// Settings may inspect an existing owned report. Only insertion claims a new report ID.
+function validatePivotChartProjection(workbook: WorkbookModel, sheetId: string, config: ChartConfig, source: ChartSource): void {
+  const owned = config.ownedPivot !== undefined
+  const key = owned ? config.ownedPivot?.id : config.pivotTableId
+  if (owned === (config.pivotTableId !== undefined) || typeof key !== 'string' || !key.trim()) {
+    throw new TypeError('透视图必须引用一个有效的关联或独立报告。')
+  }
+  const matches = workbook.pivotTables?.filter(table => table.id === key) ?? []
+  if (matches.length !== (owned ? 0 : 1) || (!owned && workbook.charts?.some(chart => chart.ownedPivot?.id === key))) {
+    throw new TypeError('透视图报告不存在或 ID 重复。')
+  }
+  const report = config.ownedPivot ?? matches[0]!
+  if (!report.source || !report.anchor || report.source.unitId !== workbook.id || report.anchor.unitId !== workbook.id
+    || (owned && report.anchor.subUnitId !== sheetId)) throw new TypeError('透视图报告不属于当前工作簿或宿主。')
+  const { row, col, subUnitId } = report.anchor
+  const host = requireSheet(workbook, subUnitId)
+  const cell = normalizeRange({ startRow: row, endRow: row, startCol: col, endCol: col })
+  validateSourceInSheet(cell, host)
+  const data = normalizeRange(report.source.range)
+  validateSourceInSheet(data, requireSheet(workbook, report.source.subUnitId))
+  const expected = owned ? data : normalizeRange(report.outputRange ?? cell)
+  if (!owned) validateSourceInSheet(expected, host)
+  if ((!owned && (expected.startRow !== row || expected.startCol !== col))
+    || (source.sheetId ?? sheetId) !== (owned ? report.source.subUnitId : subUnitId)
+    || !equivalentModelData(source.range, expected)) throw new TypeError('透视图来源与报告范围或工作表不一致。')
+}
+
 function normalizeChartDefinition(workbook: WorkbookModel, sheetId: string, config: ChartConfig, id: string): ChartModel {
   const sheet = requireSheet(workbook, sheetId)
   const source = normalizeSource(config.source)
-  if (config.pivotTableId && config.ownedPivot) throw new TypeError('透视图表不能同时拥有链接和独立报告。')
-  if (config.ownedPivot && (config.ownedPivot.source.unitId !== workbook.id || config.ownedPivot.anchor.unitId !== workbook.id
-    || config.ownedPivot.anchor.subUnitId !== sheetId)) throw new TypeError('独立透视图表报告不属于当前工作簿和宿主。')
-  if (!config.pivotTableId && !config.ownedPivot) validateSourceInSheet(source.range, source.sheetId ? requireSheet(workbook, source.sheetId) : sheet)
+  if (config.pivotTableId !== undefined || config.ownedPivot !== undefined) {
+    validatePivotChartProjection(workbook, sheetId, config, source)
+  } else validateSourceInSheet(source.range, source.sheetId ? requireSheet(workbook, source.sheetId) : sheet)
   const type = config.type
   validateChartType(type)
   const position = config.positionCell === undefined ? normalizeSize(config.position, 'chart position', true)
@@ -253,7 +282,6 @@ function normalizeChartDefinition(workbook: WorkbookModel, sheetId: string, conf
   }
   validateAxis(model.xAxis, 'xAxis')
   validateAxis(model.yAxis, 'yAxis')
-  if (model.pivotTableId && !workbook.pivotTables?.some((pivot) => pivot.id === model.pivotTableId)) throw new Error(`Pivot table not found: ${model.pivotTableId}`)
   return model
 }
 

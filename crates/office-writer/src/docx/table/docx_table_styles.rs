@@ -107,9 +107,35 @@ fn fill<'a>(style: &'a Value) -> Result<Option<&'a str>, ExportError> {
     Ok(color_value(style, "fill")?.or(color_value(style, "background")?))
 }
 
-pub(super) fn margins(table: &Value, cell: Option<&Value>) -> Result<[f64; 4], ExportError> {
-    let base = margin_values(get(get(table, "style"), "cellMargin"))?;
-    let Some(cell) = cell else { return Ok(base) };
+fn row_margins(row: &Value) -> Result<[Option<f64>; 4], ExportError> {
+    let margin = get(row, "cellMargin");
+    let mut values = [None; 4];
+    if margin.is_null() {
+        return Ok(values);
+    }
+    let Some(map) = margin.as_object() else {
+        return Err(ExportError::invalid("DOCX row margins must be an object"));
+    };
+    if map.keys().any(|key| !SIDES.contains(&key.as_str())) {
+        return Err(ExportError::invalid("DOCX row margin side is invalid"));
+    }
+    for (index, side) in SIDES.iter().enumerate() {
+        let value = number(margin, side, false)?;
+        if value.is_some_and(|width| width < 0.0) {
+            return Err(ExportError::invalid("DOCX row margin cannot be negative"));
+        }
+        values[index] = value;
+    }
+    Ok(values)
+}
+
+pub(super) fn margins(table: &Value, row: usize, cell: &Value) -> Result<[f64; 4], ExportError> {
+    let mut base = margin_values(get(get(table, "style"), "cellMargin"))?;
+    for (index, value) in row_margins(&table["rows"][row])?.into_iter().enumerate() {
+        if let Some(width) = value {
+            base[index] = width;
+        }
+    }
     let style = get(cell, "style");
     let mask = margin_mask(style)?;
     if get(style, "margin").is_null() {
@@ -250,7 +276,7 @@ fn patch_cell_sides(
 
     let changed = |index: usize| {
         let side = SIDES[index];
-        if name == "tcMar" {
+        if matches!(name, "tcMar" | "tblCellMar") {
             !same_measurements(&saved[index], &current[index])
         } else {
             !same_measurements(&saved[side], &current[side])
@@ -403,11 +429,11 @@ fn properties(
         {
             continue;
         }
-        if matches!(name, "tcMar" | "tcBorders")
+        if (matches!(name, "tcMar" | "tcBorders") || tag == "tblPrEx" && name == "tblCellMar")
             && !rewrites.iter().any(|value| value.as_str() == Some(name))
             && let Some(saved) = baseline.and_then(|value| value.get(name))
             && (name == "tcBorders" && saved.is_object()
-                || name == "tcMar" && (saved.is_null()
+                || matches!(name, "tcMar" | "tblCellMar") && (saved.is_null()
                     || saved.as_array().is_some_and(|array| array.len() == SIDES.len())))
         {
             patch_cell_sides(&mut root, name, saved, &current, &xml)?;
@@ -557,7 +583,9 @@ pub(super) fn row_exceptions(
 ) -> Result<String, ExportError> {
     let source = get(get(row, "style"), "nativeTableExceptions");
     let defaults = get(row, "borderDefaults");
-    if source.is_null() && defaults.is_null() && get(row, "defaultCellSpacing").is_null() {
+    let margins = row_margins(row)?;
+    let has_margin = margins.iter().any(Option::is_some);
+    if !has_margin && source.is_null() && defaults.is_null() && get(row, "defaultCellSpacing").is_null() {
         return Ok(String::new());
     }
     if !defaults.is_null() && !defaults.is_object() {
@@ -582,6 +610,16 @@ pub(super) fn row_exceptions(
         vec![
             spacing_property(row, "defaultCellSpacing")?,
             ("tblBorders", edges, Value::Object(values), false),
+            (
+                "tblCellMar",
+                if has_margin {
+                    margin_xml("tblCellMar", margins.map(Option::unwrap_or_default), margins.map(|v| v.is_some()))
+                } else {
+                    String::new()
+                },
+                if has_margin { json!(margins) } else { Value::Null },
+                false,
+            ),
         ],
     )
 }
@@ -867,7 +905,7 @@ fn cell_properties(
         format!(r#"<w:textDirection w:val="{direction}"/>"#)
     };
     let align = enum_value(style, "verticalAlign", &["top", "center", "bottom"], "top")?;
-    let cell_margin = margins(table, Some(cell))?;
+    let cell_margin = margins(table, row_index, cell)?;
     let mask = margin_mask(style)?;
     let direct: [Option<f64>; 4] = std::array::from_fn(|i| mask[i].then_some(cell_margin[i]));
     let margin = style

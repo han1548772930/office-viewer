@@ -776,7 +776,8 @@ const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, a
 const watermarkEditorDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
     (model.value.watermark?.rules ?? []).flatMap(rule => documentWatermarkRuleTargets(model.value, rule))).allowed)
-const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
+const printEditor = useDocumentPrintEditor({ model: () => model.value,
+  selection: () => paragraphContext.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
   pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()), chartThemes: () => chartThemes.value })
 const outlineToggleDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || !canViewDocument.value || !chrome.value.leftSidebar

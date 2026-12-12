@@ -263,13 +263,18 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
       if (repeatedRows?.repeat && repeatedColumns?.repeat) targets.push({ sheetId: source.id, range: { startRow: repeatedRows.start, endRow: repeatedRows.end, startCol: repeatedColumns.start, endCol: repeatedColumns.end } })
       context.onProgress?.('layout', areaIndex + 1, requested.length); await yieldSheetPrint(context)
   }
+  numberSheetPrintPages(pages, settings)
+  if (!pages.length) throw new SheetPrintError('SHEET_PRINT_EMPTY', '没有可见的打印内容。')
+  assertSheetPrintTask(context); return { pages, sheets, sourceSheets: view.sheets, settings, targets }
+}
+
+export function numberSheetPrintPages(pages: SheetPrintPage[], settings: SheetPrintSettings) {
   const totals = new Map<string, number>(), counters = new Map<string, number>()
   for (const page of pages) totals.set(page.sheetId, (totals.get(page.sheetId) ?? 0) + 1)
-  for (const page of pages) {
+  for (const [position, page] of pages.entries()) {
+    page.number = position + 1
     const index = counters.get(page.sheetId) ?? 0; counters.set(page.sheetId, index + 1)
     page.total = pages.length; page.sheetTotal = totals.get(page.sheetId)!; page.sheetNumber = (settings.sheets?.[page.sheetId]?.firstPageNumber ?? 1) + index
     if (settings.sheets?.[page.sheetId]?.firstPageNumber !== undefined) page.number = page.sheetNumber
   }
-  if (!pages.length) throw new SheetPrintError('SHEET_PRINT_EMPTY', '没有可见的打印内容。')
-  assertSheetPrintTask(context); return { pages, sheets, sourceSheets: view.sheets, settings, targets }
 }

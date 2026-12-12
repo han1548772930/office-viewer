@@ -10,7 +10,7 @@ import {
   type DocumentTableCellMargin, type DocumentTableColumnTypeConfig, type DocumentTableViewSelection,
 } from '../features/document/model/document-model'
 import {
-  assertDocumentTableRange, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
+  assertDocumentTableRange, documentTableGrid, documentTableWholeRange,
   type DocumentTableCellRange, type DocumentTableGridCell,
 } from '../features/document/model/document-table-grid'
 import {
@@ -254,7 +254,7 @@ export class FDocumentTable {
     const ids = documentTableDescendantIds(documentTableCellBlocks(owner.cell))
     return flattenDocumentBody(this.model()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId)).map(segment => segment.text).join('\n')
   }
-  getCellMargin(row: number, column: number): DocumentTableCellMargin | null { const owner = this.owner(row, column), source = this.source(); return owner && source ? documentTableCellMargin(source, owner.cell) : null }
+  getCellMargin(row: number, column: number): DocumentTableCellMargin | null { const owner = this.owner(row, column), source = this.source(); return owner && source ? documentTableCellMargin(source, owner.cell, owner.row) : null }
   getCellMarginOverride(row: number, column: number): DocumentTableCellMargin | null { const margin = this.owner(row, column)?.cell.style.margin; return margin ? { ...margin } : null }
   getDefaultCellMargin(): DocumentTableCellMargin { return documentTableCellMargin(this.source() ?? { rows: [] }) }
   getDefaultCellMarginOverride(): DocumentTableCellMargin | null { const margin = this.source()?.style?.cellMargin; return margin ? { ...margin } : null }
@@ -300,9 +300,13 @@ export class FDocumentTable {
   }
   selectRange(range: DocumentTableCellRange, kind: DocumentTableViewSelection['kind'] = 'range'): boolean {
     assertDocumentTableRequestData(range)
-    const grid = this.grid(); assertDocumentTableRange(grid, range)
+    const grid = this.grid()
+    const ordered = { startRow: Math.min(range.startRow, range.endRow), endRow: Math.max(range.startRow, range.endRow),
+      startColumn: Math.min(range.startColumn, range.endColumn), endColumn: Math.max(range.startColumn, range.endColumn) }
+    if (![range.startRow, range.endRow, range.startColumn, range.endColumn].every(Number.isSafeInteger)) throw new RangeError('表格选区超出逻辑网格')
+    assertDocumentTableRange(grid, ordered)
     const scope = this.scope(), current = documentTableApiSelection(this.document, scope)
-    return this.document.setInputSelection(createDocumentTableViewSelection(scope.model, this.tableId, expandDocumentTableRange(grid, range), kind,
+    return this.document.setInputSelection(createDocumentTableViewSelection(scope.model, this.tableId, ordered, kind,
       current.tableSelection?.pageAffinity, current), undefined, scope.host && { ...scope.host })
   }
   selectTable(): boolean { const range = this.getTableRange(); return range ? this.selectRange(range, 'table') : false }

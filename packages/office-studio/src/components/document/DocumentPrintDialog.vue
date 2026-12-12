@@ -35,7 +35,8 @@ function print() {
     <Form v-if="request" :model="draft" layout="vertical" :disabled="disabled" @submit.prevent="print" @compositionstart="composition = true" @compositionend="composition = false">
       <Alert v-if="readonlyReason" type="warning" :title="readonlyReason" show-icon />
       <FormItem label="打印范围"><Select v-model:value="draft.scope" aria-label="文档打印范围" @update:value="localError = ''"
-        :options="[{ value: 'all', label: `全部物理页（共 ${request.pageCount} 页）` }, { value: 'current', label: `当前物理页（第 ${draft.currentPage} 页）` }, { value: 'pages', label: '指定物理页范围' }, { value: 'custom', label: '自定义页码' }]" /></FormItem>
+        :options="[{ value: 'all', label: `全部物理页（共 ${request.pageCount} 页）` }, { value: 'current', label: `当前物理页（第 ${draft.currentPage} 页）` }, { value: 'pages', label: '指定物理页范围' }, { value: 'custom', label: '自定义页码' }, { value: 'selection', label: request.auxiliarySelection ? '所选页眉、页脚或注释内容' : '所选正文或表格', disabled: !request.canPrintSelection }]" /></FormItem>
+      <Alert v-if="draft.scope === 'selection'" type="info" :title="request.auxiliarySelection ? '仅打印当前页的所选页眉、页脚或分隔区。注释正文选区可跨页，保留水印。' : '按原页位置打印所选正文或单元格，保留水印，省略页眉、页脚及注释正文。'" show-icon />
       <div v-if="draft.scope === 'pages'" class="print-range">
         <FormItem label="起始页"><InputNumber v-model:value="draft.startPage" :min="1" :max="request.pageCount" :precision="0" aria-label="文档打印起始页" /></FormItem>
         <FormItem label="结束页"><InputNumber v-model:value="draft.endPage" :min="draft.startPage" :max="request.pageCount" :precision="0" aria-label="文档打印结束页" /></FormItem>

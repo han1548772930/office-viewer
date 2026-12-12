@@ -20,7 +20,7 @@ import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLink
 import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
 import { annotationThread, authoredPdfInkIds, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
-import { isPdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
+import { isPdfBuiltinStamp, PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../features/pdf/pdf-stamps.ts'
 import { applyPdfFormOverrides, displayedPdfFormField, emptyPdfFormValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
   pdfFormOverrides, pdfFormTabOrder, samePdfFormValue, validPdfFieldId, validatePdfFieldValue } from '../features/pdf/pdf-form-model.ts'
 import { displayedPdfFormActions, nativePdfResetTargets, preparePdfFormSubmission, type NativePdfFormSubmission, type PdfFormAction,
@@ -2288,7 +2288,9 @@ export class PdfUnits {
     const native = this.nativeAnnotations(unit, page)
     const normalized = normalizeAnnotation(input?.kind === 'stamp' && input.stampName === undefined
       ? { ...input, stampName: 'SB_Draft' } : input)
-    if (normalized.kind === 'stamp' && !isPdfBuiltinStamp(normalized.stampName)) throw new TypeError('Unknown PDF stamp preset.')
+    if (normalized.kind === 'stamp' && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
+      if (!validPdfStampText(normalized.content)) throw new TypeError('自定义图章需要 1 至 127 个字符的单行文字。')
+    } else if (normalized.kind === 'stamp' && !isPdfBuiltinStamp(normalized.stampName)) throw new TypeError('Unknown PDF stamp preset.')
     if (normalized.parentId) {
       const parent = visibleAnnotations(page, native).find(annotation => annotation.id === normalized.parentId)
       if (!parent || parent.locked || parent.readOnly || parent.visible === false || normalized.reviewState !== undefined && parent.parentId) throw new RangeError('PDF annotation parent not found.')
@@ -2346,7 +2348,9 @@ export class PdfUnits {
       && (normalized.frame?.angle || normalized.frame?.flipX || normalized.frame?.flipY)) {
       throw new RangeError('Missing or invalid PDF stamp appearance.')
     }
-    if (normalized.kind === 'stamp' && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
+    if (normalized.kind === 'stamp' && normalized.stampName === PDF_CUSTOM_TEXT_STAMP) {
+      if (!validPdfStampText(normalized.content)) throw new TypeError('自定义图章需要 1 至 127 个字符的单行文字。')
+    } else if (normalized.kind === 'stamp' && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
       throw new TypeError('Unknown PDF stamp preset.')
     }
     const updated: PdfAuthoredAnnotation = Object.freeze({ ...normalized, id, rotation: page.rotation })

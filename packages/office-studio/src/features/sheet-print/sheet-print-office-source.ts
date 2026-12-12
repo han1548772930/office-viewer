@@ -23,7 +23,7 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
     if (local?.[key] === true) codes.add(code)
     if (local?.[key] === false) codes.delete(code)
   }
-  if (local?.cellComments === 'atEnd' || local?.cellComments === 'asDisplayed') codes.add('SHEET_PRINT_NATIVE_CELL_COMMENTS')
+  if (local?.cellComments !== undefined) codes.delete('SHEET_PRINT_NATIVE_CELL_COMMENTS')
   const rawBaseline = metadata.diagnosticBaseline ?? metadata.baseline
   const baseline = record(rawBaseline) ? rawBaseline : {}, perSheet = settings.sheets?.[sheetId]
   const layout = { ...settings.layout, ...perSheet?.layout }, render = { ...settings.render, ...perSheet?.render }

@@ -10,6 +10,27 @@ fn error(message: &str) -> ExportError {
     super::error(message)
 }
 
+// Use the same last declaration as Canvas. Unknown positions cannot mask one another.
+fn effective_stops<T>(mut entries: Vec<T>, position: impl Fn(&T) -> Option<i64>) -> Vec<T> {
+    let mut seen = std::collections::HashSet::new();
+    entries.reverse();
+    entries.retain(|entry| position(entry).is_none_or(|key| seen.insert(key)));
+    entries.reverse();
+    entries
+}
+
+fn native_declarations(stops: &Value) -> Vec<&Value> {
+    effective_stops(stops.as_array().into_iter().flatten().collect::<Vec<&Value>>(), |stop| {
+        get(stop, "positionTwips").as_i64()
+    })
+}
+
+fn xml_declarations(tabs: &super::super::source_xml::Element) -> Vec<&super::super::source_xml::Element> {
+    effective_stops(tabs.children().filter(|node| node.is_word("tab")).collect::<Vec<_>>(), |node| {
+        node.attribute("pos").and_then(|value| value.parse().ok())
+    })
+}
+
 pub(super) fn project(
     blocks: &mut [Value],
     config: &Value,
@@ -103,7 +124,8 @@ pub(super) fn project(
         }
         if has_tabs && current {
             let stops = get(get(get(block, "metadata"), "officeCodeTabSource"), "stops");
-            if stops.as_array().into_iter().flatten().any(|stop| {
+            if native_declarations(stops).into_iter().any(|stop| {
+                get(stop, "clear").as_bool() != Some(true) &&
                 get(stop, "alignment").as_str() != Some("clear")
                     && (!matches!(
                         get(stop, "alignment").as_str(),
@@ -111,7 +133,7 @@ pub(super) fn project(
                     ) || get(stop, "leader").as_str().is_some_and(|value| {
                         !matches!(
                             value,
-                            "none" | "dot" | "hyphen" | "underscore" | "middleDot"
+                            "none" | "dot" | "hyphen" | "underscore" | "heavy" | "middleDot"
                         )
                     }) || !get(stop, "positionTwips")
                         .as_i64()
@@ -120,10 +142,9 @@ pub(super) fn project(
                 warnings.push(ExportWarning::new("DOCX_CODE_NATIVE_TABS_CANVAS_DIFFERENCE","Unsupported native code tab alignment or leader is preserved; its full Canvas alignment is not established."));
             }
         }
-        let stops = metrics::native_stops(block)
-            .as_array()
+        let stops = native_declarations(metrics::native_stops(block))
             .into_iter()
-            .flatten()
+            .filter(|stop| get(stop, "clear").as_bool() != Some(true))
             .filter(|stop| !matches!(get(stop, "alignment").as_str(), Some("bar" | "clear")))
             .collect::<Vec<_>>();
         let implicit_decimal = native_table
@@ -186,9 +207,7 @@ pub(super) fn properties(
     }
     if get(config, "preserveTabs").as_bool() == Some(true) {
         let unsupported = root.child("tabs").is_some_and(|tabs| {
-            tabs.children()
-                .filter(|stop| stop.is_word("tab"))
-                .any(|stop| {
+            xml_declarations(tabs).into_iter().any(|stop| {
                     stop.attribute("val") != Some("clear")
                         && (!matches!(
                             stop.attribute("val"),
@@ -196,7 +215,7 @@ pub(super) fn properties(
                         ) || stop.attribute("leader").is_some_and(|value| {
                             !matches!(
                                 value,
-                                "none" | "dot" | "hyphen" | "underscore" | "middleDot"
+                                "none" | "dot" | "hyphen" | "underscore" | "heavy" | "middleDot"
                             )
                         }) || !stop
                             .attribute("pos")
@@ -214,10 +233,9 @@ pub(super) fn properties(
         let positioned = root
             .child("tabs")
             .map(|tabs| {
-                tabs.children()
+                xml_declarations(tabs).into_iter()
                     .filter(|stop| {
-                        stop.is_word("tab")
-                            && !matches!(stop.attribute("val"), Some("bar" | "clear"))
+                        !matches!(stop.attribute("val"), Some("bar" | "clear"))
                     })
                     .collect::<Vec<_>>()
             })
@@ -264,15 +282,14 @@ pub(super) fn properties(
         false,
     )
     .map_err(ExportError::invalid)?;
-    let bars = tabs
-        .children()
-        .filter(|node| node.is_word("tab") && node.attribute("val") == Some("bar"))
+    let live = xml_declarations(&tabs);
+    let bars = live.iter().copied()
+        .filter(|node| node.attribute("val") == Some("bar"))
         .cloned()
         .collect::<Vec<_>>();
-    let inherited_bars = metrics::native_stops(block)
-        .as_array()
+    let inherited_bars = native_declarations(metrics::native_stops(block))
         .into_iter()
-        .flatten()
+        .filter(|stop| get(stop, "clear").as_bool() != Some(true))
         .filter(|stop| get(stop, "alignment").as_str() == Some("bar"))
         .filter_map(|stop| get(stop, "positionTwips").as_i64());
     if bars
@@ -290,7 +307,8 @@ pub(super) fn properties(
     }
     let previous = tabs
         .children()
-        .filter(|node| node.is_word("tab") && node.attribute("val") != Some("bar"))
+        .filter(|node| node.is_word("tab") && (node.attribute("val") != Some("bar")
+            || !live.iter().any(|active| std::ptr::eq(*active, *node))))
         .cloned()
         .collect::<Vec<_>>();
     if previous.len() > count
@@ -313,11 +331,7 @@ pub(super) fn properties(
     );
     // w:tabs is additive across the style hierarchy. Cancel inherited source
     // stops which would otherwise interrupt the newly measured paragraph grid.
-    for stop in metrics::native_stops(block)
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
+    for stop in native_declarations(metrics::native_stops(block)) {
         if get(stop, "alignment").as_str() == Some("bar") {
             continue;
         }

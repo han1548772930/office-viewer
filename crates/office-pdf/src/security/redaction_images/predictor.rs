@@ -3,7 +3,7 @@
 use flate2::{Decompress, FlushDecompress, Status};
 use lopdf::{Object, Stream};
 
-use super::{ImageBudget, UNSUPPORTED, lossless_bytes};
+use super::{ImageBudget, UNSUPPORTED, lossless_bytes, lzw};
 use crate::document::page_tree::PdfError;
 
 fn decode_params(stream: &Stream) -> Option<&Object> {
@@ -19,15 +19,24 @@ pub(super) fn validate_jpeg(stream: &Stream) -> Result<(), PdfError> {
     Ok(())
 }
 
+struct Parameters {
+    predictor: i64,
+    lzw_early_change: Option<usize>,
+}
+
 fn parameters(
     stream: &Stream,
     width: usize,
     channels: usize,
     bits: usize,
-) -> Result<i64, PdfError> {
-    let Some(parameters) = decode_params(stream) else { return Ok(1) };
-    let filters = stream.filters()?;
-    if filters.len() != 1 || !matches!(filters[0], b"FlateDecode" | b"Fl") {
+) -> Result<Parameters, PdfError> {
+    let filters = if stream.dict.has(b"Filter") { stream.filters()? } else { Vec::new() };
+    let single = filters.len() == 1;
+    let lzw = single && matches!(filters[0], b"LZWDecode" | b"LZW");
+    let Some(parameters) = decode_params(stream) else {
+        return Ok(Parameters { predictor: 1, lzw_early_change: lzw.then_some(1) });
+    };
+    if !lzw && !(single && matches!(filters[0], b"FlateDecode" | b"Fl")) {
         return Err(UNSUPPORTED);
     }
     let parameters = parameters.as_dict()?;
@@ -35,7 +44,7 @@ fn parameters(
         !matches!(
             key.as_slice(),
             b"Predictor" | b"Colors" | b"BitsPerComponent" | b"Columns"
-        )
+        ) && !(lzw && key.as_slice() == b"EarlyChange")
     }) {
         return Err(UNSUPPORTED);
     }
@@ -53,11 +62,18 @@ fn parameters(
     {
         return Err(UNSUPPORTED);
     }
-    Ok(predictor)
+    let lzw_early_change = if lzw {
+        let early = number(b"EarlyChange", 1)?;
+        if !matches!(early, 0 | 1) { return Err(UNSUPPORTED); }
+        Some(early as usize)
+    } else {
+        None
+    };
+    Ok(Parameters { predictor, lzw_early_change })
 }
 
-/// The caller has already charged the sample grid. Inflate in place with
-/// one additional byte to detect excess output, then compact PNG row tags.
+/// The caller has charged the sample grid. Decode the compressed stream before
+/// restoring differences, then compact any PNG row tags in the same buffer.
 pub(super) fn decode(
     stream: &Stream,
     width: usize,
@@ -66,23 +82,43 @@ pub(super) fn decode(
     bits: usize,
     budget: &mut ImageBudget,
 ) -> Result<Vec<u8>, PdfError> {
-    let predictor = parameters(stream, width, channels, bits)?;
+    let terminal = super::filters::terminal(stream, budget)?;
+    decode_terminal(terminal.as_ref().unwrap_or(stream), width, height, channels, bits, budget)
+}
+
+pub(super) fn decode_terminal(
+    stream: &Stream,
+    width: usize,
+    height: usize,
+    channels: usize,
+    bits: usize,
+    budget: &mut ImageBudget,
+) -> Result<Vec<u8>, PdfError> {
+    let Parameters { predictor, lzw_early_change } = parameters(stream, width, channels, bits)?;
     let stride = (width * channels * bits).div_ceil(8);
     let size = stride.checked_mul(height).ok_or(PdfError::Limit)?;
-    if predictor == 1 {
+    if predictor == 1 && lzw_early_change.is_none() {
         return lossless_bytes(stream, size);
     }
-    let tags = if predictor == 2 { 0 } else { height };
-    budget.bytes_left = budget.bytes_left.checked_sub(tags + 1).ok_or(PdfError::Limit)?;
-    let mut data = vec![0; size + tags + 1];
-    let mut decoder = Decompress::new(true);
-    let status = decoder.decompress(&stream.content, &mut data, FlushDecompress::Finish)
-        .map_err(|_| UNSUPPORTED)?;
-    if status != Status::StreamEnd || decoder.total_in() != stream.content.len() as u64
-        || decoder.total_out() != (size + tags) as u64
-    {
-        return Err(UNSUPPORTED);
-    }
+    let tags = if predictor >= 10 { height } else { 0 };
+    let expected = size.checked_add(tags).ok_or(PdfError::Limit)?;
+    budget.bytes_left = budget.bytes_left.checked_sub(tags).ok_or(PdfError::Limit)?;
+    let mut data = if let Some(early) = lzw_early_change {
+        lzw::decode(&stream.content, expected, early, budget)?
+    } else {
+        budget.bytes_left = budget.bytes_left.checked_sub(1).ok_or(PdfError::Limit)?;
+        let mut inflated = vec![0; expected.checked_add(1).ok_or(PdfError::Limit)?];
+        let mut decoder = Decompress::new(true);
+        let status = decoder.decompress(&stream.content, &mut inflated, FlushDecompress::Finish)
+            .map_err(|_| UNSUPPORTED)?;
+        if status != Status::StreamEnd || decoder.total_in() != stream.content.len() as u64
+            || decoder.total_out() != expected as u64
+        {
+            return Err(UNSUPPORTED);
+        }
+        inflated
+    };
+    if predictor == 1 { return Ok(data); }
     if predictor == 2 {
         for row in data[..size].chunks_exact_mut(stride) {
             tiff_row(row, width, channels, bits);
@@ -226,6 +262,102 @@ mod tests {
         assert!(invalid(&stream));
         stream.content.truncate(stream.content.len() - 2);
         assert!(invalid(&stream));
+    }
+
+    #[test]
+    fn lzw_restores_samples_before_tiff_and_png_filters() {
+        let sample = [0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01];
+        let mut stream = Stream::new(dictionary! { "Filter" => "LZWDecode" }, sample.to_vec());
+        let mut budget = ImageBudget::new(1 << 20);
+        assert_eq!(decode(&stream, 5, 2, 1, 8, &mut budget).unwrap(), b"-----A---B");
+        stream.dict.set("DecodeParms", dictionary! {
+            "Predictor" => 2, "EarlyChange" => 0, "Columns" => 5,
+        });
+        assert_eq!(decode(&stream, 5, 2, 1, 8, &mut budget).unwrap(),
+            [45, 90, 135, 180, 225, 65, 110, 155, 200, 10]);
+        stream.dict.set("DecodeParms", dictionary! { "EarlyChange" => 2 });
+        assert!(decode(&stream, 5, 2, 1, 8, &mut budget).is_err());
+        stream.dict.set("DecodeParms", dictionary! { "Predictor" => 15, "Columns" => 4 });
+        assert!(decode(&stream, 4, 2, 1, 8, &mut budget).is_err());
+        // CLEAR, Sub, 1, 2, EOD (five 9-bit words).
+        stream.set_content(vec![0x80, 0x00, 0x40, 0x20, 0x28, 0x08]);
+        stream.dict.set("DecodeParms", dictionary! { "Predictor" => 15, "Columns" => 2 });
+        assert_eq!(decode(&stream, 2, 1, 1, 8, &mut budget).unwrap(), [1, 3]);
+    }
+
+    #[test]
+    fn palette_predictor_uses_lookup_dimensions_independent_of_image_samples() {
+        let mut document = Document::with_version("1.7");
+        let mut palette = predicted(2, 4, 1, 8, &[11, 11, 11, 11]);
+        for key in [b"Type".as_slice(), b"Subtype", b"Width", b"Height", b"BitsPerComponent"] {
+            palette.dict.remove(key);
+        }
+        let id = document.add_object(palette);
+        let mut source = predicted(15, 3, 1, 2, &[0, 0x6c, 0, 0x5c]);
+        source.dict.set("ColorSpace", vec![Object::Name(b"Indexed".to_vec()),
+            Object::Name(b"DeviceGray".to_vec()), Object::Integer(3), Object::Reference(id)]);
+        let mut regions = RegionSet::new(0);
+        regions.push(RedactionRegion::from_rect(12.0, 12.0, 18.0, 18.0, None));
+        let result = rewrite_image(&document, &source, [30.0, 0.0, 0.0, 20.0, 0.0, 0.0],
+            &regions, &mut ImageBudget::new(1_048_576)).unwrap();
+        assert_eq!(result.image.get_plain_content_with_limit(8).unwrap(), [0x4c, 0x5c]);
+        let colors = result.image.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+        assert_eq!(colors[3].as_str().unwrap(), &[0, 22, 0, 44]);
+    }
+
+    fn wrap_hex(mut stream: Stream) -> Stream {
+        let name = stream.dict.get(b"Filter").unwrap().as_array().unwrap()[0].clone();
+        let params = stream.dict.get(b"DecodeParms").unwrap().as_array().unwrap()[0].clone();
+        stream.dict.set("Filter", vec![Object::Name(b"ASCIIHexDecode".to_vec()), name]);
+        stream.dict.set("DecodeParms", vec![Object::Null, params]);
+        let mut bytes = Vec::new();
+        for byte in &stream.content { write!(bytes, "{byte:02X}").unwrap(); }
+        bytes.push(b'>');
+        stream.set_content(bytes);
+        stream
+    }
+
+    #[test]
+    fn transport_parameters_follow_their_filter_and_share_the_image_budget() {
+        let mut stream = wrap_hex(predicted(15, 2, 1, 8, &[1, 3, 4, 2, 1, 2]));
+        let read = |source: &Stream| decode(source, 2, 2, 1, 8, &mut ImageBudget::new(1 << 20));
+        assert_eq!(read(&stream).unwrap(), [3, 7, 4, 9]);
+        assert!(decode(&stream, 2, 2, 1, 8, &mut ImageBudget::new(64)).is_err());
+        let mut params = stream.dict.get(b"DecodeParms").unwrap().as_array().unwrap().clone();
+        params.swap(0, 1);
+        stream.dict.set("DecodeParms", params);
+        assert!(read(&stream).is_err());
+        stream.dict.set("DecodeParms", vec![Object::Null]);
+        assert!(read(&stream).is_err());
+        let stream = Stream::new(dictionary! {
+            "Filter" => vec![Object::Name(b"ASCIIHexDecode".to_vec()), Object::Name(b"RunLengthDecode".to_vec()),
+                Object::Name(b"LZWDecode".to_vec())],
+            "DecodeParms" => vec![Object::Null, Object::Null, Object::Dictionary(dictionary! {
+                "Predictor" => 15, "Columns" => 2,
+            })],
+        }, b"0580004020280880>".to_vec());
+        assert_eq!(decode(&stream, 2, 1, 1, 8, &mut ImageBudget::new(1 << 20)).unwrap(), [1, 3]);
+    }
+
+    #[test]
+    fn wrapped_image_and_palette_are_scrubbed_before_reencoding() {
+        let mut document = Document::with_version("1.7");
+        let mut palette = wrap_hex(predicted(2, 4, 1, 8, &[11, 11, 11, 11]));
+        for key in [b"Type".as_slice(), b"Subtype", b"Width", b"Height", b"BitsPerComponent"] {
+            palette.dict.remove(key);
+        }
+        let id = document.add_object(palette);
+        let mut source = wrap_hex(predicted(15, 3, 1, 2, &[0, 0x6c, 0, 0x5c]));
+        source.dict.set("ColorSpace", vec![Object::Name(b"Indexed".to_vec()),
+            Object::Name(b"DeviceGray".to_vec()), Object::Integer(3), Object::Reference(id)]);
+        let mut regions = RegionSet::new(0);
+        regions.push(RedactionRegion::from_rect(12.0, 12.0, 18.0, 18.0, None));
+        let result = rewrite_image(&document, &source, [30.0, 0.0, 0.0, 20.0, 0.0, 0.0],
+            &regions, &mut ImageBudget::new(1_048_576)).unwrap();
+        assert_eq!(result.image.get_plain_content_with_limit(8).unwrap(), [0x4c, 0x5c]);
+        let colors = result.image.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+        assert_eq!(colors[3].as_str().unwrap(), &[0, 22, 0, 44]);
+        assert!(!result.image.dict.has(b"DecodeParms"));
     }
 
     #[test]

@@ -327,7 +327,7 @@ pub(super) fn projection_cells(
             let width = widths[anchor.column..anchor.column + anchor.col_span]
                 .iter()
                 .sum::<i64>();
-            let margins = styles::margins(table, Some(anchor.cell))?;
+            let margins = styles::margins(table, row, anchor.cell)?;
             let inner = (width - ((margins[1] + margins[3]) * 15.0).round() as i64).max(1);
             output.push(ProjectionCell {
                 row,
@@ -672,7 +672,7 @@ pub(super) fn write(
                 )?;
                 let cell_start = contents.len();
                 contents.push_str(&format!("<w:tc>{properties}"));
-                let margins = styles::margins(table, Some(anchor.cell))?;
+                let margins = styles::margins(table, row_index, anchor.cell)?;
                 let inner_width =
                     (width - ((margins[1] + margins[3]) * 15.0).round() as i64).max(1);
                 let blocks = if continuation {

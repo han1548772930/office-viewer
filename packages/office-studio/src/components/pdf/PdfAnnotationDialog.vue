@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Alert, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Checkbox, Select } from 'antdv-next'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from '../../features/pdf/pdf-content-object-model.ts'
 import { annotationHex, annotationRgb, PDF_ANNOTATION_LABELS, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
+import { PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../../features/pdf/pdf-stamps.ts'
 import type { PdfAnnotationDialogRequest } from './use-pdf-annotations.ts'
 
 const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string; locked?: boolean }>()
@@ -14,9 +15,11 @@ const supportsStroke = computed(() => props.request && !['text', 'stamp'].includ
 const independent = computed(() => supportsStroke.value && props.request?.kind !== 'ink')
 const composing = ref(false)
 const validation = ref('')
+const customStamp = computed(() => (props.request?.annotation ?? props.request?.input)?.stampName === PDF_CUSTOM_TEXT_STAMP)
 const title = computed(() => {
   const request = props.request
   if (!request) return '批注设置'
+  if (customStamp.value) return request.annotation ? '编辑文字图章' : '自定义文字图章'
   if (request.annotation) return `编辑${PDF_ANNOTATION_LABELS[request.kind]}`
   if (request.input?.parentId) return '回复便签'
   if (request.input) return `添加${PDF_ANNOTATION_LABELS[request.kind]}`
@@ -41,6 +44,10 @@ watch(() => props.request, request => {
 function confirm(): void {
   if (!props.request || composing.value || props.locked) return
   const { color, opacity, lineWidth, content } = draft.value
+  if (customStamp.value && !validPdfStampText(content)) {
+    validation.value = '请输入 1 至 127 个字符的单行文字。'
+    return
+  }
   const rgb = annotationRgb(color)
   if (!rgb || opacity == null || !Number.isFinite(opacity) || opacity < 0 || opacity > 100 || lineWidth == null
     || !Number.isFinite(lineWidth) || lineWidth < 0 || lineWidth > 72) {
@@ -99,8 +106,9 @@ function confirm(): void {
         <FormItem label="连接"><Select v-model:value="stroke.join" aria-label="连接" :options="[{ value: 'miter', label: '尖角' }, { value: 'round', label: '圆角' }, { value: 'bevel', label: '斜角' }]" /></FormItem>
         <FormItem v-if="stroke.join === 'miter'" label="尖角限制"><InputNumber v-model:value="stroke.miter" aria-label="尖角限制" :min="1" :max="1000000" /></FormItem>
       </template>
-      <FormItem v-if="lineWidthEnabled" label="线宽"><InputNumber v-model:value="draft.lineWidth" aria-label="批注线宽" :min="0" :max="72" :step="0.5" suffix="pt" /></FormItem>
-      <FormItem v-if="editableContent" label="内容"><Input.TextArea v-model:value="draft.content" aria-label="批注内容" :rows="5" :maxlength="Math.max(16000, request.annotation?.content.length ?? 0)" /></FormItem>
+      <FormItem v-if="lineWidthEnabled && !customStamp" label="线宽"><InputNumber v-model:value="draft.lineWidth" aria-label="批注线宽" :min="0" :max="72" :step="0.5" suffix="pt" /></FormItem>
+      <FormItem v-if="customStamp" label="图章文字"><Input v-model:value="draft.content" aria-label="图章文字" /></FormItem>
+      <FormItem v-else-if="editableContent" label="内容"><Input.TextArea v-model:value="draft.content" aria-label="批注内容" :rows="5" :maxlength="Math.max(16000, request.annotation?.content.length ?? 0)" /></FormItem>
       <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />
     </Form>
   </Modal>

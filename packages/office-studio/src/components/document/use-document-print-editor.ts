@@ -3,13 +3,16 @@ import type { FDocument } from '../../api/facade'
 import type { DocumentPrintEditorHandle } from '../../api/document-print-editors'
 import type { DocumentModel } from '../../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark'
-import { resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
+import { selectionCollapsed, type DocumentSelection } from '../../features/document/model/document-model'
+import type { DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
+import { cloneDocumentSelection } from '../../features/document/model/document-table-selection'
+import { resolveDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { printDocumentModel, normalizeDocumentPrintSettings, type DocumentPrintSettings } from '../../features/document/services/document-print'
 import type { DocumentPrintDialogRequest } from './document-print-dialog-types'
 import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
 
-interface Pending { source: DocumentModel; api?: FDocument; revision?: number; history?: number; input?: number; output?: number; chartThemes?: ChartThemeRegistry; themeRevision: number; user: string; request: DocumentPrintDialogRequest }
-export function useDocumentPrintEditor(context: { model(): DocumentModel; api(): FDocument | undefined; permission(): DocumentPermissionContext;
+interface Pending { selectionHost?: DocumentAuxiliaryBlockHost; selection?: DocumentSelection; source: DocumentModel; api?: FDocument; revision?: number; history?: number; input?: number; output?: number; chartThemes?: ChartThemeRegistry; themeRevision: number; user: string; request: DocumentPrintDialogRequest }
+export function useDocumentPrintEditor(context: { model(): DocumentModel; selection?(): { model: DocumentModel; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost } | undefined; api(): FDocument | undefined; permission(): DocumentPermissionContext;
   composing(): boolean; user(): SheetWatermarkUser; instance(): SheetWatermarkModel | null | undefined; pageIndex(): number; pageCount(): number; focus(): void; chartThemes?(): ChartThemeRegistry | undefined }) {
   const pending = shallowRef<Pending>(), busy = ref(false), error = ref(''), progress = ref('')
   let controller: AbortController | undefined, binding: DocumentPrintEditorHandle | undefined, generation = 0, mounted = false
@@ -40,8 +43,17 @@ export function useDocumentPrintEditor(context: { model(): DocumentModel; api():
     if (settings !== undefined) normalizeDocumentPrintSettings(settings)
     const copied = settings === undefined ? undefined : { ...settings }
     const source = context.model(), api = context.api(), chartThemes = context.chartThemes?.(), pageCount = Math.max(1, context.pageCount()), currentPage = Math.min(pageCount, context.pageIndex() + 1)
-    const request = { key: ++generation, name: source.name, pageCount, settings: normalizeDocumentPrintSettings({ startPage: 1, endPage: pageCount, currentPage, ...copied }) }
-    pending.value = { source, api, revision: api?.getModelRevision(), history: api?.getHistoryGeneration(), input: api?.getInputState()?.generation,
+    const selected = context.selection?.(), range = selected?.selection
+    let selection: DocumentSelection | undefined
+    if (selected && range && !selectionCollapsed(range)) {
+      try {
+        const targets = permissionTargetsForSelection(selected.model, range)
+        if (resolveDocumentPermission(source.permissionRules ?? [], context.permission(), 'view', targets).allowed) selection = cloneDocumentSelection(range)
+      } catch { /* A stale table range cannot become a print request. */ }
+    }
+    if (copied?.scope === 'selection' && !selection) return false
+    const request = { key: ++generation, name: source.name, pageCount, canPrintSelection: !!selection, auxiliarySelection: !!selected?.host, settings: normalizeDocumentPrintSettings({ startPage: 1, endPage: pageCount, currentPage, ...copied }) }
+    pending.value = { source, api, selection, selectionHost: selected?.host && { ...selected.host }, revision: api?.getModelRevision(), history: api?.getHistoryGeneration(), input: api?.getInputState()?.generation,
       output: api?.outputPermissionGeneration, chartThemes, themeRevision: chartThemes?.revision.value ?? 0, user: context.permission().userId, request }
     error.value = ''; progress.value = ''; return true
   }
@@ -52,7 +64,8 @@ export function useDocumentPrintEditor(context: { model(): DocumentModel; api():
     busy.value = true; error.value = ''
     try {
       state.api?.assertCanPrint()
-      await printDocumentModel(state.source, { computeClientFactory: state.api && (() => state.api!.createComputeClient()), mathWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentMath')), paginationWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentPagination')), settings, signal: task.signal, user, permission, instanceWatermark: instance, chartThemes: state.chartThemes,
+      if (settings.scope === 'selection' && !state.selection) throw new Error('当前没有可打印的正文或表格选区。')
+      await printDocumentModel(state.source, { ...(settings.scope === 'selection' ? { selection: state.selection, selectionHost: state.selectionHost } : {}), computeClientFactory: state.api && (() => state.api!.createComputeClient()), mathWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentMath')), paginationWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentPagination')), settings, signal: task.signal, user, permission, instanceWatermark: instance, chartThemes: state.chartThemes,
         isCurrent: () => !task.signal.aborted && current(state),
         onProgress(stage, completed, total) { if (pending.value === state) progress.value = `${({ fonts: '准备字体', layout: '分页', media: '准备图片', render: '绘制页面' })[stage]} ${completed}/${total}` },
         beforePrint() { state.api?.assertCanPrint(); if (pending.value === state) progress.value = '正在打开浏览器打印对话框…' } })

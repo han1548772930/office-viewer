@@ -1,3 +1,4 @@
+import type { SheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { GridRange, GridViewport, SpreadsheetGeometry } from './layout.ts'
 import { cellAddress, parseAddress } from './layout.ts'
 import { sheetValidationCellVisibleRect } from './validation-cell-layout.ts'
@@ -17,9 +18,53 @@ export function sheetNoteSelectionKey(geometry: SpreadsheetGeometry, key: string
   return cellAddress(merge?.startRow ?? cell.row, merge?.startColumn ?? cell.column)
 }
 
+type NoteAnchor = NonNullable<SheetCellNote['anchor']>
+type NoteSize = { width: number; height: number }
+const defaultSize: NoteSize = { width: 160, height: 72 }
+
+/** VML x:Anchor uses whole pixel offsets into the unzoomed sparse axes. */
+export function sheetNoteSize(geometry: Pick<SpreadsheetGeometry, 'rows' | 'columns'>, anchor?: NoteAnchor,
+  fallback: NoteSize = defaultSize): NoteSize {
+  if (anchor) {
+    const { columns, rows } = geometry
+    const width = Math.round(columns.offset(anchor[4]) + anchor[5] - columns.offset(anchor[0]) - anchor[1])
+    const height = Math.round(rows.offset(anchor[6]) + anchor[7] - rows.offset(anchor[2]) - anchor[3])
+    if (width > 0 && height > 0) return { width, height }
+  }
+  return { ...fallback }
+}
+
+function noteEdge(axis: SpreadsheetGeometry['columns'], cell: number, delta: number, size: number, limit: number): [number, number] | undefined {
+  const coordinate = axis.offset(cell) + delta + size
+  if (!Number.isFinite(coordinate) || coordinate < 0) return
+  // The note can extend past the authored data. The index continues at its
+  // default size there, up to the last representable XLSX cell.
+  let low = cell, high = limit
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (axis.offset(middle + 1) <= coordinate) low = middle + 1
+    else high = middle
+  }
+  const offset = Math.round(coordinate - axis.offset(low))
+  if (offset < 0 || offset > 0xffff_ffff || low === cell && offset <= delta) return
+  return [low, offset]
+}
+
+/** Keep an imported top-left corner intact. New notes start just after the merged cell. */
+export function sheetNoteResizeAnchor(geometry: SpreadsheetGeometry, key: string, size: NoteSize, prior?: NoteAnchor): NoteAnchor | undefined {
+  const cell = parseAddress(key)
+  if (!cell || !Number.isSafeInteger(size.width) || !Number.isSafeInteger(size.height) || size.width <= 0 || size.height <= 0) return
+  const merge = geometry.mergeAt(cell.row, cell.column)
+  const left = prior?.[0] ?? Math.min(16_383, (merge?.endColumn ?? cell.column) + 1), dx = prior?.[1] ?? 0
+  const top = prior?.[2] ?? merge?.startRow ?? cell.row, dy = prior?.[3] ?? 0
+  const right = noteEdge(geometry.columns, left, dx, size.width, 16_383)
+  const bottom = noteEdge(geometry.rows, top, dy, size.height, 1_048_575)
+  if (right && bottom) return [left, dx, top, dy, right[0], right[1], bottom[0], bottom[1]]
+}
+
 /** The popup uses CSS pixels. Only its anchor follows sheet zoom and frozen pane clipping. */
-export function sheetNotePreviewRect(geometry: SpreadsheetGeometry, viewport: GridViewport, key: string) {
-  const gap = 8, width = 160, height = 72
+export function sheetNotePreviewRect(geometry: SpreadsheetGeometry, viewport: GridViewport, key: string, size = defaultSize) {
+  const gap = 8, { width, height } = size
   if (viewport.width < width + 2 * gap || viewport.height < height + 2 * gap) return
   const anchor = sheetValidationCellVisibleRect(geometry, viewport, key)
   if (!anchor) return

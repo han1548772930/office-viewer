@@ -6,9 +6,11 @@ use std::fmt::Write;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
-use super::{MAX_TOTAL_TEXT_BYTES, ObjectPlacement, PRIVATE_KEY, charge, clean_image_crops,
+use super::{MAX_PAGE_OBJECTS, PdfContentObjectKind, object_form, write_spec, MAX_TOTAL_TEXT_BYTES, ObjectPlacement, PRIVATE_KEY, charge, clean_image_crops,
     element_stack, numbers, read_layer, read_native_image, read_spec, validate, validate_saved_stack};
 use crate::content::content_image_extract;
+use crate::document::page_boxes;
+use crate::security::redaction;
 use crate::document::page_tree::{self, PdfError};
 use crate::navigation::link_write;
 use crate::security::redaction_images::ImageBudget;
@@ -68,7 +70,8 @@ pub(crate) struct RedactionLayer {
     content: String,
     stack: Option<String>,
     images: Vec<Replacement>,
-    image_bytes: usize,
+    fragments: Vec<(usize, Stream)>,
+    replacement_bytes: usize,
     removed_images: BTreeSet<ObjectId>,
 }
 
@@ -152,7 +155,8 @@ impl RedactionLayer {
             content: String::new(),
             stack: None,
             images: Vec::new(),
-            image_bytes: 0,
+            fragments: Vec::new(),
+            replacement_bytes: 0,
             removed_images: BTreeSet::new(),
         };
         let mut keep = Vec::with_capacity(layer.objects.len());
@@ -201,13 +205,47 @@ impl RedactionLayer {
             if !matches!(action, AuthorHit::Keep) && spec.locked {
                 return Err(PdfError::Invalid("PDF redaction covers a locked object"));
             }
-            keep.push(!matches!(action, AuthorHit::Remove));
+            if matches!(action, AuthorHit::Partial) && spec.kind == PdfContentObjectKind::Rectangle {
+                if spec.angle.rem_euclid(360.0) != 0.0 || spec.stroke.is_some() || spec.fill.is_none()
+                    || !spec.text.is_empty() || spec.body.is_some() || spec.chart.is_some()
+                    || spec.word_art.is_some() || spec.image.is_some() { return Err(INVALID); }
+                clean_image_crops::checked_appearance(document, page, &spec, None, form_id, budget)?;
+                let frame = page_tree::visible_page_box(document, page)?;
+                let screen = |point| page_boxes::screen_point(frame, placement.basis_rotation, point);
+                let cuts = regions.regions.iter().map(|area| {
+                    let [x, y, r, t] = area.bbox.map(f64::from);
+                    page_boxes::enclosing(screen([x, y]), screen([r, t]))
+                });
+                let fragments = redaction::rectangle_fragments(spec.bounds, cuts, MAX_PAGE_OBJECTS)?;
+                keep.push(fragments.len());
+                retired.insert(form_id);
+                for (part, bounds) in fragments.into_iter().enumerate() {
+                    let mut piece = spec.clone();
+                    piece.bounds = bounds;
+                    if part > 0 {
+                        piece.id = format!("{}:fragment-{part}", spec.id);
+                        if !ids.insert(piece.id.clone()) { return Err(INVALID); }
+                        validate(&piece, &mut text)?;
+                    }
+                    let placed = ObjectPlacement::new(document, page, &piece)?;
+                    let appearance = object_form(document, page, &piece, &placed, None, budget)?;
+                    let record = write_spec(&piece, placed.basis_rotation, form_id, budget)?;
+                    let before = output_limit;
+                    charge(&mut output_limit, appearance.content.len())?;
+                    link_write::charge_inline(&Object::Dictionary(record.clone()), &mut output_limit, 0)?;
+                    plan.replacement_bytes += before - output_limit;
+                    plan.fragments.push((plan.records.len(), appearance));
+                    plan.append(record, piece.visible, placed.matrix, budget)?;
+                }
+                continue;
+            }
+            keep.push(usize::from(!matches!(action, AuthorHit::Remove)));
             if matches!(action, AuthorHit::Partial) {
                 let image = spec.image.as_ref().ok_or(INVALID)?;
                 if spec.fill.is_some() || spec.stroke.is_some() || !spec.text.is_empty()
                     || image.visual_signature.is_some() { return Err(INVALID); }
                 let native = read_native_image(document, record)?;
-                let appearance = clean_image_crops::checked_appearance(document, page, &spec, native, form_id, budget)?;
+                let appearance = clean_image_crops::checked_appearance(document, page, &spec, Some(native), form_id, budget)?;
                 let transforms = [image_transform(&appearance, matrix)?, image_transform(&appearance, placement.matrix)?];
                 let (w, h) = (native.info.width as usize, native.info.height as usize);
                 let (width, height) = if native.orientation >= 5 { (h, w) } else { (w, h) };
@@ -217,7 +255,7 @@ impl RedactionLayer {
                     charge(&mut output_limit, appearance.content.len())?;
                     let (colour, alpha) = content_image_extract::redact_samples(document, native,
                         &coverage, &mut output_limit)?;
-                    plan.image_bytes += before - output_limit;
+                    plan.replacement_bytes += before - output_limit;
                     retired.insert(form_id);
                     retired.insert(native.id);
                     let dict = &document.get_object(native.id)?.as_stream()?.dict;
@@ -242,34 +280,45 @@ impl RedactionLayer {
                 }
                 continue;
             }
-            let name = format!("Obj{}", plan.records.len());
-            if spec.visible {
-                let [a, b, c, d, e, f] = matrix;
-                let start = plan.content.len();
-                writeln!(&mut plan.content,
-                    "q {a:.9} {b:.9} {c:.9} {d:.9} {e:.9} {f:.9} cm /{name} Do Q")
-                    .expect("writing to String cannot fail");
-                charge(budget, plan.content.len() - start)?;
-            }
-            plan.forms.set(name.as_bytes().to_vec(), form_id);
-            plan.records.push(Object::Dictionary(record.clone()));
+            plan.append(record.clone(), spec.visible, matrix, budget)?;
         }
         if operations.next().is_some() { return Err(INVALID); }
         if owner.has(STACK) {
             let old = element_stack(document, page).ok_or(INVALID)?;
             validate_saved_stack(document, page, old)?;
             let mut slots = keep.into_iter();
-            let remaining: String = old.chars().filter(|&slot| {
-                slot == 'A' || slots.next().unwrap_or(false)
-            }).collect();
+            let mut remaining = String::new();
+            for slot in old.chars() {
+                let count = if slot == 'A' { 1 } else { slots.next().ok_or(INVALID)? };
+                remaining.extend(std::iter::repeat_n(slot, count));
+            }
+            if slots.next().is_some() { return Err(INVALID); }
             if remaining.contains("AC") { plan.stack = Some(remaining); }
         }
         Ok(Some(plan))
     }
 
+    fn append(&mut self, record: Dictionary, visible: bool, matrix: [f64; 6], budget: &mut usize) -> Result<(), PdfError> {
+        if self.records.len() >= MAX_PAGE_OBJECTS { return Err(PdfError::Limit); }
+        let name = format!("Obj{}", self.records.len());
+        if visible {
+            let [a, b, c, d, e, f] = matrix;
+            let start = self.content.len();
+            writeln!(&mut self.content,
+                "q {a:.9} {b:.9} {c:.9} {d:.9} {e:.9} {f:.9} cm /{name} Do Q")
+                .expect("writing to String cannot fail");
+            charge(budget, self.content.len() - start)?;
+        }
+        self.forms.set(name.into_bytes(), record.get(b"Form")?.as_reference()?);
+        self.records.push(Object::Dictionary(record));
+        Ok(())
+    }
+
+    pub(crate) fn has_fragments(&self) -> bool { !self.fragments.is_empty() }
+
     pub(crate) fn encoded_bytes(&self) -> usize {
         if self.records.is_empty() { return 0; }
-        self.image_bytes.saturating_add(self.content.len()).saturating_add(self.key.len()).saturating_add(b"q / Do Q\n".len())
+        self.replacement_bytes.saturating_add(self.content.len()).saturating_add(self.key.len()).saturating_add(b"q / Do Q\n".len())
     }
 
     pub(crate) fn install(
@@ -290,6 +339,11 @@ impl RedactionLayer {
                 Some((major.parse::<u8>().ok()?, minor.parse::<u8>().ok()?))
             });
             if version.is_none_or(|v| v < (1, 4)) { document.version = "1.4".into(); }
+        }
+        for (index, appearance) in self.fragments {
+            let id = document.try_add_object(appearance)?;
+            self.forms.set(format!("Obj{index}").into_bytes(), id);
+            self.records.get_mut(index).ok_or(INVALID)?.as_dict_mut()?.set("Form", id);
         }
         for replacement in self.images {
             let index = replacement.index;

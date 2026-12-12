@@ -3701,6 +3701,64 @@ mod tests {
     }
 
     #[test]
+    fn partial_author_rectangle_reopens_as_editable_visible_and_hidden_fragments() {
+        use crate::security::redaction::{self, PdfRedactionPage, PdfRedactionRect};
+        let Fixture { mut document, pages, .. } = fixture();
+        document.get_dictionary_mut(pages[0]).unwrap().remove(b"Contents");
+        let source = bytes(&mut document);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+        let mut visible = spec("paint", PdfContentObjectKind::Rectangle);
+        visible.stroke = None;
+        visible.flip_x = true;
+        let mut hidden = visible.clone();
+        hidden.id = "concealed".into();
+        hidden.visible = false;
+        first.content_objects = Some(vec![visible.clone(), hidden]);
+        let write = |page: &PdfPageSpec| page_tree::write_pdf(Some(&source), &[page.clone(), second.clone()],
+            WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let redact = |input: &[u8]| redaction::redact_pdf(input, &[PdfRedactionPage::new(0, 90,
+            vec![PdfRedactionRect::new(0.2, 0.3, 0.1, 0.1)])], WORKING_BYTES, OUTPUT_BYTES);
+        let initial = write(&first);
+        let mut original = Document::load_mem(&initial).unwrap();
+        let old = layer(&original, pages[0]).get(b"Objects").unwrap().as_array().unwrap();
+        let forms = [0, 1].map(|i| old[i].as_dict().unwrap().get(b"Form").unwrap().as_reference().unwrap());
+        let output = redact(&initial).unwrap();
+        let saved = Document::load_mem(&output).unwrap();
+        let pieces = read_content_objects(&saved, &pages).unwrap();
+        assert_eq!(pieces.len(), 8);
+        for (group, id) in ["paint", "concealed"].into_iter().enumerate() {
+            assert!(!saved.objects.contains_key(&forms[group]));
+            let mut area = 0.0;
+            let parts = &pieces[group * 4..group * 4 + 4];
+            assert_eq!(parts[0].object.id, id);
+            for item in parts {
+                let part = &item.object;
+                assert_eq!(part.visible, group == 0);
+                assert_eq!(part.fill, visible.fill);
+                assert!(part.flip_x);
+                let [l, t, r, b] = part.bounds;
+                assert!(r <= 0.200001 || l >= 0.299999 || b <= 0.300001 || t >= 0.399999);
+                area += (r - l) * (b - t);
+            }
+            assert!((area - 0.15).abs() < 1e-6);
+        }
+        original.get_dictionary_mut(pages[1]).unwrap().set("Alias", forms[0]);
+        assert!(redact(&bytes(&mut original)).is_err());
+        for case in ["stroke", "angle", "locked", "text"] {
+            let mut invalid = visible.clone();
+            match case {
+                "stroke" => invalid.stroke = Some([1.0, 0.0, 0.0]),
+                "angle" => invalid.angle = 22.0,
+                "locked" => invalid.locked = true,
+                _ => invalid.text = "private".into(),
+            }
+            first.content_objects = Some(vec![invalid]);
+            assert!(redact(&write(&first)).is_err());
+        }
+    }
+
+    #[test]
     fn redaction_removes_complete_visible_and_hidden_author_records_only() {
         use crate::security::redaction::{self, PdfRedactionPage, PdfRedactionRect};
         let Fixture { mut document, pages, .. } = fixture();

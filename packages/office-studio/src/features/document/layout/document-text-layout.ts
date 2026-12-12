@@ -73,7 +73,7 @@ export interface TextWrappingOptions {
 
 /** Leader text is measured decoration; the original tab remains one UTF-16 glyph. */
 function tabLeaderGlyph(width: number, leader: LayoutTabLeader, font: string, measurer: LayoutMeasurer): LayoutTabGlyph {
-  const character = leader === 'dots' ? '.' : leader === 'dashes' ? '-' : leader === 'underline' ? '_' : leader === 'middleDots' ? '·' : ''
+  const character = leader === 'dots' ? '.' : leader === 'dashes' ? '-' : leader === 'underline' ? '_' : leader === 'heavy' ? '•' : leader === 'middleDots' ? '·' : ''
   const advance = character ? measurer.measure(character, font) : 0
   let count = advance > 0 && Number.isFinite(advance) ? Math.floor(width / advance) : 0
   if (!Number.isSafeInteger(count) || count < 1) return { leader, leaderText: '', leaderWidth: 0 }

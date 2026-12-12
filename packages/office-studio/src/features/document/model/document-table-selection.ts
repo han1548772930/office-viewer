@@ -37,12 +37,36 @@ export function documentTableViewRange(grid: DocumentTableGrid, view: DocumentTa
   return view.kind === 'row' || view.kind === 'column' ? { ...view.range } : expandDocumentTableRange(grid, view.range)
 }
 
+/** Resolve the selection kind after merging the touched cells. An explicit
+ * header on a one-row/column table remains a header. */
+function resolvedTableKind(grid: DocumentTableGrid, range: DocumentTableCellRange,
+  requested: DocumentTableViewSelection['kind']): DocumentTableViewSelection['kind'] {
+  const single = range.startRow === range.endRow && range.startColumn === range.endColumn
+  if (requested === 'cell') {
+    const owner = grid.cellAt(range.startRow, range.startColumn)!
+    if (single || owner.row === range.startRow && owner.column === range.startColumn
+      && owner.row + owner.rowSpan - 1 === range.endRow && owner.column + owner.colSpan - 1 === range.endColumn) return 'cell'
+  }
+  const rows = range.startColumn === 0 && range.endColumn === grid.columnCount - 1
+  const columns = range.startRow === 0 && range.endRow === grid.rowCount - 1
+  if (requested === 'row' && rows || requested === 'column' && columns) return requested
+  return rows && columns ? 'table' : single ? 'cell' : 'range'
+}
+
 export function resolveDocumentTableViewSelection(model: DocumentModel, view: DocumentTableViewSelection): DocumentTableViewSelection {
   assertDocumentTableViewSelectionShape(view)
   const block = findDocumentBlock(model, view.tableId), table = block && tableForBlock(block)
   if (!table) throw new RangeError('表格结构选区已不存在')
   const grid = documentTableGrid(table)
-  return { ...view, range: documentTableViewRange(grid, view) }
+  const range = documentTableViewRange(grid, view)
+  const kind = resolvedTableKind(grid, range, view.kind)
+  // A partial axis request loses header semantics. Expand it before returning
+  // so resolving the resulting selection a second time retains the same bounds.
+  if ((view.kind === 'row' || view.kind === 'column') && kind !== view.kind) {
+    const expanded = expandDocumentTableRange(grid, range)
+    return { ...view, range: expanded, kind: resolvedTableKind(grid, expanded, kind) }
+  }
+  return { ...view, range, kind }
 }
 
 export function documentTableDescendantIds(blocks: readonly DocumentBlock[]): Set<string> {

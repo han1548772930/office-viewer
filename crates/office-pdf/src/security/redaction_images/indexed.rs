@@ -28,7 +28,7 @@ pub(crate) fn retire_palette(
 }
 
 struct Palette {
-    base: Vec<u8>,
+    base: Object,
     channels: usize,
     high: usize,
     colours: Vec<u8>,
@@ -39,13 +39,7 @@ impl Palette {
         let space = dict.get_deref(b"ColorSpace", document)?.as_array()?;
         let [kind, base, high, table] = space.as_slice() else { return Err(UNSUPPORTED) };
         if kind.as_name()? != b"Indexed" { return Err(UNSUPPORTED); }
-        let base = document.dereference(base)?.1.as_name()?;
-        let channels = match base {
-            b"DeviceGray" => 1,
-            b"DeviceRGB" => 3,
-            b"DeviceCMYK" => 4,
-            _ => return Err(UNSUPPORTED),
-        };
+        let (base, channels) = super::colour_space::resolve(document, base, budget)?;
         let high = document.dereference(high)?.1.as_i64()?;
         if !(0..=255).contains(&high) { return Err(UNSUPPORTED); }
         let high = high as usize;
@@ -54,11 +48,11 @@ impl Palette {
         let colours = match document.dereference(table)?.1 {
             Object::String(bytes, _) if bytes.len() == size => bytes.clone(),
             Object::Stream(stream) if stream.dict.iter().all(|(key, _)| {
-                matches!(key.as_slice(), b"Length" | b"Filter")
-            }) => super::lossless_bytes(stream, size)?,
+                matches!(key.as_slice(), b"Length" | b"Filter" | b"DecodeParms")
+            }) => super::predictor::decode(stream, high + 1, 1, channels, 8, budget)?,
             _ => return Err(UNSUPPORTED),
         };
-        Ok(Self { base: base.to_vec(), channels, high, colours })
+        Ok(Self { base, channels, high, colours })
     }
 
     fn scrub(mut self, retained: &[bool; 256]) -> Object {
@@ -70,7 +64,7 @@ impl Palette {
         }
         Object::Array(vec![
             Object::Name(b"Indexed".to_vec()),
-            Object::Name(self.base),
+            self.base,
             Object::Integer(self.high as i64),
             Object::String(self.colours, StringFormat::Hexadecimal),
         ])

@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph, createTable } from '../src/features/document/model/document-model.ts'
+import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
+import { documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
+import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
+import { layoutDocumentAuxiliaryBlocks } from '../src/features/document/layout/document-auxiliary-layout.ts'
+import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
+import { documentPrintSelectionPlan, projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
+import { normalizeDocumentPrintSettings } from '../src/features/document/printing/document-print-task.ts'
+import { documentPrintImageSources, selectDocumentPrintPages } from '../src/features/document/printing/document-print-preparation.ts'
+import { assertDocumentPrintPages } from '../src/features/document/printing/document-print-permissions.ts'
+import { sceneFromDocument } from '../src/features/document/rendering/document-scene.ts'
+
+const measure = { measure: text => [...text].length * 8 }
+const settings = normalizeDocumentPrintSettings({ scope: 'selection', reverse: true })
+const point = (block, offset) => ({ blockId: block.id, offset })
+const outputText = layout => layout.lines.flatMap(line => line.glyphs).map(glyph => glyph.text).join('')
+const project = (model, range, layout = layoutDocument(model, measure)) => projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, range))
+
+test('reversed range keeps physical glyph positions and cannot reveal adjacent text or stories in the output scene', () => {
+  const block = createParagraph('beforeKEEPafter'), model = { ...createBlankDocument(), blocks: [block] }
+  const selection = { anchor: point(block, 10), focus: point(block, 6) }, layout = layoutDocument(model, measure)
+  const source = layout.lines[0].glyphs.find(glyph => glyph.offset === 6)
+  layout.auxiliaryContent = [{ page: 0, images: [{ page: 0, blockId: 'footer', src: 'unselected' }], lines: layout.lines }]
+  const output = project(model, selection, layout), page = selectDocumentPrintPages(output, settings)[0]
+  assert.equal(outputText(output), 'KEEP'); assert.equal(output.lines[0].glyphs[0].x, source.x)
+  assert.equal(outputText(layout), 'beforeKEEPafter'); assert.deepEqual(output.pageHeaderFooters, [])
+  assert.equal(documentPrintImageSources(model, output, [page]).size, 0)
+  const scene = sceneFromDocument(model, output, { width: page.width, height: page.height, scrollLeft: page.x, scrollTop: page.y, zoom: 100 },
+    { printing: true, selection, focused: false, caretVisible: false, composing: false, images: new Map() })
+  assert.equal(scene.commands.filter(command => command.kind === 'text').map(command => command.text).join(''), 'KEEP')
+  assert.throws(() => selectDocumentPrintPages(layout, settings), { code: 'DOC_PRINT_INVALID_SELECTION' })
+})
+
+test('selection print does not clamp stale endpoints or expand a split cluster', () => {
+  const block = createParagraph('a😀z'), model = { ...createBlankDocument(), blocks: [block] }, anchor = point(block, 1)
+  for (const focus of [anchor, point(block, -1), point(block, 9), { blockId: 'gone', offset: 2 }]) {
+    assert.throws(() => documentPrintSelectionPlan(model, { anchor, focus }), { code: 'DOC_PRINT_INVALID_SELECTION' })
+  }
+  assert.throws(() => documentPrintSelectionPlan(model), { code: 'DOC_PRINT_INVALID_SELECTION' })
+  assert.throws(() => project(model, { anchor, focus: point(block, 2) }), { code: 'DOC_PRINT_PARTIAL_GLYPH' })
+  assert.equal(outputText(project(model, { anchor, focus: point(block, 3) })), '😀')
+  assert.throws(() => normalizeDocumentPrintSettings({ scope: 'selection', pageRanges: '2' }), { code: 'DOC_PRINT_INVALID_RANGE' })
+})
+
+test('selected table columns keep cell frames and text without the adjacent column', () => {
+  const table = createTable(2, 2), block = { ...createParagraph(), type: 'table', runs: [], metadata: { table } }
+  table.rows.forEach((row, i) => row.cells.forEach((cell, j) => { cell.blocks = [createParagraph(j ? `KEEP${i}` : `HIDE${i}`)] }))
+  const model = { ...createBlankDocument(), blocks: [block] }
+  const selection = createDocumentTableViewSelection(model, block.id, { startRow: 0, endRow: 1, startColumn: 1, endColumn: 1 }, 'column')
+  const layout = project(model, selection)
+  assert.equal(outputText(layout), 'KEEP0KEEP1')
+  assert.deepEqual(layout.cells.map(cell => cell.cellId), table.rows.map(row => row.cells[1].id))
+  model.permissionRules = [{ id: 'locked', scope: 'entity', targetId: table.rows[0].cells[1].id, action: 'view', effect: 'deny', userIds: [] }]
+  assert.throws(() => assertDocumentPrintPages(model, layout, selectDocumentPrintPages(layout, settings), { documentId: 'print', userId: 'viewer' }), { code: 'DOCUMENT_PERMISSION_DENIED' })
+})
+
+test('continuation-page range prints only the intersecting physical sheets in requested order', () => {
+  const block = createParagraph('abcdef '.repeat(400)), model = { ...createBlankDocument(), blocks: [block] }
+  model.page = { width: 360, height: 200, marginTop: 25, marginBottom: 25, marginLeft: 25, marginRight: 25 }
+  const layout = layoutDocument(model, measure), first = layout.pageContent[1].lines[0], last = layout.pageContent[2].lines[0]
+  const output = project(model, { anchor: point(block, first.start), focus: point(block, last.end) }, layout)
+  assert.deepEqual(selectDocumentPrintPages(output, settings).map(page => page.index), [2, 1])
+  assert.equal(output.pageContent[0].lines.length, 0); assert.equal(output.pageContent[3].lines.length, 0)
+})
+
+
+test('only the active header instance prints and its source entity can deny output', () => {
+  const model = { ...createBlankDocument(), blocks: [createParagraph('private body '.repeat(250))],
+    sectionHeaderFooters: { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'abcKEEPxyz', footer: 'private footer' } } }
+  model.page = { width: 360, height: 200, marginTop: 40, marginBottom: 25, marginLeft: 25, marginRight: 25 }
+  const layout = layoutDocument(model, measure), host = { kind: 'story', sectionId: 'first', story: 'header' }
+  const block = documentModelForBlockHost(model, host).blocks[0]
+  layout.auxiliaryContent = layout.pages.slice(0, 2).map(page => layoutDocumentAuxiliaryBlocks(model, host,
+    { x: page.x + 25, y: page.y, width: 310, height: 40 }, page.index, page.pageNumber, layout.pages.length, measure))
+  const plan = documentPrintSelectionPlan(model, { anchor: point(block, 3), focus: point(block, 7) }, host, 2)
+  const output = projectDocumentPrintSelection(layout, plan), pages = selectDocumentPrintPages(output, settings)
+  assert.deepEqual(pages.map(page => page.index), [1]); assert.equal(outputText(output), '')
+  assert.equal(output.auxiliaryContent.length, 1); assert.equal(outputText(output.auxiliaryContent[0]), 'KEEP')
+  model.permissionRules = [{ id: 'deny', scope: 'entity', targetId: 'first:header', action: 'view', effect: 'deny', userIds: [] }]
+  assert.throws(() => assertDocumentPrintPages(model, output, pages, { documentId: 'print', userId: 'viewer' }), { code: 'DOCUMENT_PERMISSION_DENIED' })
+})
+
+test('a mixed image and chart group needs both source anchors before admitting its bitmap', () => {
+  const block = createParagraph('ab'), model = { ...createBlankDocument(), blocks: [block] }
+  const layout = layoutDocument(model, measure), content = layout.pageContent[0], line = content.lines[0]
+  const group = { id: 'mix', primaryRef: { kind: 'image', id: 'im' }, primaryId: 'im', images: [{ id: 'im' }], charts: [{ id: 'ch' }], shapes: [] }
+  line.glyphs[0].imageAtom = { imageId: 'im', group }; line.glyphs[1].chartAtom = { chartId: 'ch', group }
+  content.images.push({ page: 0, blockId: 'im', src: 'selected', drawingGroupId: 'mix' }, { page: 0, blockId: 'hidden', src: 'other', drawingGroupId: 'another' })
+  const pick = end => project(model, { anchor: point(block, 0), focus: point(block, end) }, layout)
+  assert.throws(() => pick(1), { code: 'DOC_PRINT_PARTIAL_GROUP' })
+  const output = pick(2)
+  assert.deepEqual([...documentPrintImageSources(model, output, output.pages)], ['selected'])
+})

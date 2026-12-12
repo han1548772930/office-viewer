@@ -40,3 +40,12 @@ export const PDF_BUILTIN_STAMPS = Object.freeze(catalog.map(([name, label, color
 export function isPdfBuiltinStamp(value: unknown): value is PdfBuiltinStamp {
   return PDF_BUILTIN_STAMPS.some(stamp => stamp.name === value)
 }
+
+
+/** Project extension. The annotation Contents is the editable, single-line stamp label. */
+export const PDF_CUSTOM_TEXT_STAMP = 'OfficeViewerCustomText' as const
+
+export function validPdfStampText(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(value)
+    && Array.from(value).length <= 127
+}

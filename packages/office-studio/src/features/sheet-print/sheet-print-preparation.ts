@@ -28,6 +28,7 @@ import type { SparklinePreparedBatch, SparklineWorkbookContext } from '../sparkl
 import { prepareSheetWatermarkRasterTile, type SheetWatermarkRasterTile } from '../sheet-watermark/sheet-watermark-raster.ts'
 import { normalizeSheetWatermarkUser } from '../sheet-watermark/sheet-watermark-model.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
+import { prepareSheetPrintComments, type SheetPrintCommentPages } from './sheet-print-comments.ts'
 import { planSheetPrint, assertSheetPrintTask, yieldSheetPrint, waitSheetPrint as wait, type SheetPrintPage, type SheetPrintPlan, type SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
 import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
@@ -78,6 +79,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     metadata: workbook.metadata, tables: workbook.tables, formulaWorkbook: workbook }
   const sparklineRequests = new Map<string, Set<SparklineSpec>>(), sparklineSamples = new Map<string, SparklinePreparedBatch>()
   const conditionalStatistics = new Map<string, ConditionalFormatStatistics>()
+  let commentPages: SheetPrintCommentPages | undefined
   const nativeErrorText = new Map<string, string>()
   const nativeHeaders = new Map<string, PreparedNativePrintHeader>()
   let conditionalExpressions: ConditionalFormatExpressions | undefined, conditionalSheet: string | undefined
@@ -128,7 +130,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     chartReadGuards.length = 0
     sparklineSamples.clear(); sparklineRequests.clear()
     conditionalStatistics.clear()
-    nativeHeaders.clear(); nativeErrorText.clear()
+    nativeHeaders.clear(); nativeErrorText.clear(); commentPages?.clear()
     conditionalExpressions?.dispose(); conditionalExpressions = undefined; conditionalReserved = 0
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
@@ -140,7 +142,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       const mode = plan.settings.sheets?.[sheetId]?.printErrors ?? legacy?.printErrors
       const replacement = mode === 'blank' ? '' : mode === 'dash' ? '--' : mode === 'NA' ? '#N/A' : undefined
       if (replacement !== undefined) nativeErrorText.set(sheetId, replacement)
-      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea, legacy !== undefined && (!legacy.cellComments || plan.settings.sheets?.[sheetId]?.cellComments === 'none'))
+      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea, legacy !== undefined && (!legacy.cellComments || plan.settings.sheets?.[sheetId]?.cellComments !== undefined))
       if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
       if (native) {
         const prepared = nativePrintHeaderResources(native.header, native.native)
@@ -215,6 +217,10 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     if (fonts.size > 512) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单次打印字体组合超过512种。')
     await wait(document.fonts.ready, task)
     for (const font of fonts) { await wait(document.fonts.load(font), task); assertCurrent() }
+    commentPages = await prepareSheetPrintComments(workbook, plan, task, assertRead, bytes => {
+      budget(bytes); residentBytes += bytes
+    })
+    assertCurrent()
     let completed = 0
     for (const [key, resource] of media) {
       const actual = (await wait(readSheetImageResources([resource], { signal: mediaController.signal, current }), task))[0]!
@@ -315,11 +321,20 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
           : sparklineContext.externalWorkbooks?.find(book => book.unitId === unitId)?.sheets)?.find(sheet => sheet.id === sheetId)
         return !!source && canReadSparkline(source, range, unitId)
       }, sparklineContext, sparklineSamples, conditionalStatistics, nativeHeaders, nativeErrorText,
+      commentCommands: page => {
+        assertCurrent()
+        const items = commentPages?.get(page.id)
+        if (!items?.length) return []
+        options.assertPrintTargets?.(items.map(item => ({ sheetId: page.sheetId, range: item.range })))
+        for (const item of items) assertRead(page.sheetId, item.range)
+        assertCurrent()
+        return items.flatMap(item => item.commands)
+      },
       prepareConditionalPage: (page: SheetPrintPage): Promise<ConditionalFormatFormulaReader> => {
         const run = conditionalQueue.then(async () => {
           assertCurrent()
           const sheet = plan.sheets.get(page.sheetId), rules = sheet?.sheet.conditionalFormats ?? []
-          if (!sheet || !rules.some(rule => conditionalRuleExpressions(rule).length)) return () => undefined
+          if (!sheet || !page.fragments.length || !rules.some(rule => conditionalRuleExpressions(rule).length)) return () => undefined
           if (conditionalSheet !== page.sheetId || !conditionalExpressions) {
             conditionalExpressions?.dispose()
             conditionalSheet = page.sheetId

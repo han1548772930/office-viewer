@@ -19,7 +19,6 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   add([...new Set([page.sectionId, ...page.sections.map(section => section.sectionId)])].map(id => ({ scope: 'section', id })))
   const content = layout.pageContent[page.index], auxiliary = [...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(item => item.page === page.index)
   for (const line of [...(content?.lines ?? []), ...auxiliary.flatMap(item => item.lines)]) add(permissionTargetsForBlock(model, line.target.cellBlockId ?? line.target.blockId))
-  for (const image of [...(content?.images ?? []), ...auxiliary.flatMap(item => item.images)]) add(permissionTargetsForImage(model, image.blockId))
   for (const cell of [...(content?.cells ?? []), ...auxiliary.flatMap(item => item.cells)]) {
     if (cell.tableId) add(permissionTargetsForBlock(model, cell.tableId))
     if (cell.cellId) add([{ scope: 'entity', id: cell.cellId }])
@@ -27,6 +26,12 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   const properties = documentDrawingEffectiveProperties(model)
   const graph = model.drawingState && indexDrawingState(readDrawingState(model.drawingState))
   const groups = (key: string) => { let id = graph?.parents.get(key); while (id) { add([{ scope: 'entity', id }]); id = graph?.parents.get('group:' + id) } }
+  for (const image of [...(content?.images ?? []), ...auxiliary.flatMap(item => item.images)]) {
+    const key = 'image:' + image.blockId
+    if (properties.get(key)?.visible === false) continue
+    add(permissionTargetsForImage(model, image.blockId))
+    groups(key)
+  }
   for (const shape of documentLayoutShapes(layout)) if (shape.page === page.index && properties.get('shape:' + shape.shape.id)?.visible !== false) {
     add(documentShapePermissionTargets(model, shape.shape.id))
     groups('shape:' + shape.shape.id)
@@ -35,20 +40,29 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
     add(documentChartPermissionTargets(model, chart.chart.id))
     groups('chart:' + chart.chart.id)
   }
-  const stories = layout.pageHeaderFooters[page.index]
-  if (stories && !stories.isParityBlank) for (const story of [stories.headerStory, stories.footerStory]) {
-    const index = ids.indexOf(stories.sectionId)
-    for (let position = index; position >= 0; position--) {
+  const addStory = (sectionId: string, story: DocumentLayout['pageHeaderFooters'][number]['headerStory']) => {
+    const area = story.toLowerCase().includes('header') ? 'header' : 'footer'
+    for (let position = ids.indexOf(sectionId); position >= 0; position--) {
       const id = ids[position]!, section = model.sectionHeaderFooters?.[id]
-      add([{ scope: 'section', id }, { scope: 'entity', id: `${id}:${story}` }])
+      add([{ scope: 'section', id }, { scope: 'entity', id: `${id}:${story}` }, { scope: 'entity', id: `${id}:${area}` }])
       if (position === 0 || section && !(section.storyLinkToPrevious?.[story] ?? section.linkToPrevious)) break
     }
   }
+  const stories = layout.pageHeaderFooters[page.index]
+  if (stories && !stories.isParityBlank) for (const story of [stories.headerStory, stories.footerStory]) addStory(stories.sectionId, story)
   for (const item of layout.auxiliaryContent ?? []) if (item.page === page.index) {
     const host = item.host
     if (host.kind === 'note') add(documentNotePermissionTargets(model, host.noteKind, host.noteId))
     else if (host.kind === 'noteDecoration') add(documentNoteDecorationPermissionTargets(model, host))
-    else add([{ scope: 'section', id: item.sourceHost.kind === 'story' ? item.sourceHost.sectionId : host.sectionId }, { scope: 'entity', id: `${host.sectionId}:${host.story}` }])
+    else {
+      addStory(host.sectionId, host.story)
+      if (item.sourceHost.kind === 'story') addStory(item.sourceHost.sectionId, item.sourceHost.story)
+    }
+  }
+  // A separator or continuation notice can be the only note content on this page.
+  for (const decoration of layout.noteDecorations ?? []) if (decoration.page === page.index) {
+    add(documentNoteDecorationPermissionTargets(model, { kind: 'noteDecoration', noteKind: decoration.noteKind, decoration: decoration.kind }))
+    if (decoration.sourceNoteId !== undefined) add(documentNotePermissionTargets(model, decoration.noteKind, decoration.sourceNoteId))
   }
   for (const rule of documentWatermarkRulesForPage(model, page, undefined, layout.pages)) add(documentWatermarkRuleTargets(model, rule))
   return [...result.values()]

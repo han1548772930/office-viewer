@@ -124,3 +124,29 @@ The ONLYOFFICE licensing notice above applies. The Rust implementation in
 security/redaction_annotations.rs uses lopdf and ISO 32000-1 section 12.5,
 rejects dependent annotation graphs and checks retired object reachability
 instead of recursively editing replies. No C++ code dependency.
+
+LZW image and indexed lookup decoding for redaction
+Reference: core/PdfFile/lib/xpdf/Stream.cc LZWStream::processNextCode,
+clearTable and getCode, ONLYOFFICE x2t revision
+17bd0351dd86be42e98382086938e18969a4e7ab. The Xpdf provenance and GPL v3
+option above apply. Rust security/redaction_images/lzw.rs independently
+tracks spans in the bounded output buffer. It requires explicit initial
+clear, EOD and zero padding per ISO 32000-1 section 7.4.4.2. No C++ or new
+runtime dependency. The 9-byte example is from ISO 32000-1, example 2.
+
+ICCBased source colour spaces during image redaction
+Reference: core/PdfFile/lib/xpdf/GfxState.cc GfxICCBasedColorSpace::parse,
+ONLYOFFICE x2t revision 17bd0351dd86be42e98382086938e18969a4e7ab. The Xpdf
+provenance and GPL v3 option above apply. Rust redaction_images/colour_space.rs
+checks component and profile metadata for the supported unit ranges and
+preserves the indirect profile in the same document without conversion.
+No C++ dependency. The native round-trip fixture reuses third_party/icc.
+
+Image transport filters during native redaction
+Reference: core/PdfFile/lib/xpdf/Stream.cc Stream::addFilters,
+ASCII85Stream::lookChar and RunLengthStream::fillBuf, ONLYOFFICE x2t revision
+17bd0351dd86be42e98382086938e18969a4e7ab. The Xpdf provenance and GPL v3
+option above apply. Rust redaction_images/filters.rs implements ordered
+transport decoding with two passes to bound intermediate storage. Filter
+parameters are positional and end markers are checked before re-encoding.
+No C++ runtime or new dependency.

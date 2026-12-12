@@ -1,0 +1,134 @@
+import type { DocumentModel } from '../../../domain/model'
+import type { DocumentLayout, LayoutLine, LayoutPageContent } from '../layout/document-layout-types'
+import { clampPoint, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets,
+  type DocumentSelection, type TextTarget } from '../model/document-model'
+import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
+import { documentTableSelectedBlockIds, resolveDocumentTableViewSelection } from '../model/document-table-selection'
+import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { documentModelForBlockHost } from '../services/document-block-host'
+import type { DocumentShapeLayoutGroup } from '../layout/document-shape-layout'
+import { DocumentPrintError } from './document-print-task'
+
+function invalid(): never {
+  throw new DocumentPrintError('DOC_PRINT_INVALID_SELECTION', '请选择有效的正文文字或表格单元格后再打印。')
+}
+
+interface PrintSpan { start: number; end: number }
+
+const projected = new WeakSet<DocumentLayout>()
+export function isDocumentPrintSelectionLayout(layout: DocumentLayout): boolean { return projected.has(layout) }
+
+/** Resolve against the source snapshot, without the editor's nearest-point recovery. */
+export function documentPrintSelectionPlan(source: DocumentModel, selection?: DocumentSelection, host?: DocumentAuxiliaryBlockHost, currentPage?: number) {
+  const model = host ? documentModelForBlockHost(source, host) : source
+  if (host && host.kind !== 'note' && (currentPage === undefined || !Number.isSafeInteger(currentPage) || currentPage < 1)) invalid()
+  if (!selection || !selection.anchor || !selection.focus || selectionCollapsed(selection)) invalid()
+  const cells = new Set<string>(), blocks = new Set<string>(), ranges = new Map<string, PrintSpan>()
+  if (selection.tableSelection) {
+    const view = resolveDocumentTableViewSelection(model, selection.tableSelection)
+    const table = tableForBlock(findDocumentBlock(model, view.tableId)!)!
+    const grid = documentTableGrid(table)
+    for (const owner of documentTableCellsInRange(grid, view.range)) {
+      if (owner.row < view.range.startRow || owner.column < view.range.startColumn
+        || owner.row + owner.rowSpan - 1 > view.range.endRow || owner.column + owner.colSpan - 1 > view.range.endColumn) {
+        throw new DocumentPrintError('DOC_PRINT_PARTIAL_MERGE', '打印范围只覆盖了部分合并单元格，请选中完整的合并区域。')
+      }
+      cells.add(owner.cell.id)
+    }
+    for (const id of documentTableSelectedBlockIds(grid, view.range)) blocks.add(id)
+  } else {
+    for (const point of [selection.anchor, selection.focus]) {
+      if (!Number.isSafeInteger(point.offset) || point.offset < 0) invalid()
+      const actual = clampPoint(model, point)
+      if (!sameTarget(point, actual) || actual.offset !== point.offset) invalid()
+    }
+    const { start, end } = orderedSelection(model, selection), targets = textTargets(model)
+    const first = targets.findIndex(target => sameTarget(target, start)), last = targets.findIndex(target => sameTarget(target, end))
+    if (first < 0 || last < first) invalid()
+    for (let i = first; i <= last; i++) {
+      ranges.set(targetKey(targets[i]!), { start: i === first ? start.offset : 0, end: i === last ? end.offset : Infinity })
+    }
+  }
+  const whole = { start: 0, end: Infinity }
+  const span = (target: TextTarget) => blocks.has(target.cellBlockId ?? target.blockId) ? whole : ranges.get(targetKey(target))
+  return { cells, blocks, span, model, host: host && { ...host }, currentPage }
+
+}
+
+/** Materialize only selected source glyphs. Keep original page indexes, margins,
+ * bidi positions, clips and actual page sizes for the output renderer. */
+export function projectDocumentPrintSelection(layout: DocumentLayout, plan: ReturnType<typeof documentPrintSelectionPlan>): DocumentLayout {
+  const selectedGroups = new Map<string, { group: DocumentShapeLayoutGroup; members: Set<string> }>()
+  const projectLine = (line: LayoutLine): LayoutLine[] => {
+    const range = plan.span(line.target)
+    if (!range) return []
+    const glyphs = line.glyphs.filter(glyph => {
+      if (glyph.end <= range.start || glyph.offset >= range.end || glyph.end <= glyph.offset) return false
+      if (glyph.offset < range.start || glyph.end > range.end) {
+        throw new DocumentPrintError('DOC_PRINT_PARTIAL_GLYPH', '选区边界位于一个组合字形内，请调整后再打印。')
+      }
+      const group = glyph.imageAtom?.group ?? glyph.shapeAtom?.group ?? glyph.chartAtom?.group
+      if (group) {
+        const selected = selectedGroups.get(group.id) ?? { group, members: new Set<string>() }
+        if (glyph.imageAtom) selected.members.add('image:' + glyph.imageAtom.imageId)
+        if (glyph.shapeAtom) selected.members.add('shape:' + glyph.shapeAtom.shapeId)
+        if (glyph.chartAtom) selected.members.add('chart:' + glyph.chartAtom.chartId)
+        selectedGroups.set(group.id, selected)
+      }
+      return true
+    })
+    if (!glyphs.length) return []
+    const result = { ...line, glyphs, start: Math.max(line.start, range.start), end: Math.min(line.end, range.end) }
+    if (range.start > 0) {
+      delete result.marker
+      delete result.markerStyle
+      delete result.checklist
+      delete result.tabBars
+      if (result.codeBlock) result.codeBlock = { ...result.codeBlock, numberVisible: false }
+    }
+    return [result]
+  }
+  const projectContent = (content: Pick<LayoutPageContent, 'lines' | 'images' | 'cells'>) => {
+    const lines = content.lines.flatMap(projectLine)
+    const groups = new Set<string>()
+    for (const line of lines) for (const glyph of line.glyphs) {
+      const group = glyph.imageAtom?.group ?? glyph.shapeAtom?.group ?? glyph.chartAtom?.group
+      if (group && (group.primaryRef.kind === 'image' && group.primaryId === glyph.imageAtom?.imageId
+        || group.primaryRef.kind === 'shape' && group.primaryId === glyph.shapeAtom?.shapeId
+        || group.primaryRef.kind === 'chart' && group.primaryId === glyph.chartAtom?.chartId)) groups.add(group.id)
+    }
+    const images = content.images.filter(image => {
+      if (image.drawingGroupId) return groups.has(image.drawingGroupId)
+      if (plan.blocks.has(image.blockId)) return true
+      if (!image.anchor) return false
+      const range = plan.span(image.anchor.target)
+      return range && image.anchor.startOffset >= range.start && image.anchor.endOffset <= range.end && image.anchor.endOffset > image.anchor.startOffset
+    })
+    const cells = content.cells.filter(cell => cell.cellId && plan.cells.has(cell.cellId) || cell.tableId && plan.blocks.has(cell.tableId))
+    return { lines, cells, images, dividers: [], columnSeparators: [], containers: [], tableFragments: [], structureFragments: [], sourceBreaks: [] }
+  }
+  const pageContent = layout.pageContent.map(content => projectContent(plan.host ? { lines: [], cells: [], images: [] } : content))
+  const matches = (page: number, host: DocumentAuxiliaryBlockHost) => sameDocumentBlockHost(plan.host, host)
+    && (host.kind === 'note' || page + 1 === plan.currentPage)
+  const auxiliaryContent = (layout.auxiliaryContent ?? []).flatMap(item => {
+    if (!matches(item.page, item.host)) return []
+    const selected = projectContent(item)
+    return selected.lines.length || selected.images.length || selected.cells.length ? [{ ...item, ...selected }] : []
+  })
+  const noteDecorations = (layout.noteDecorations ?? []).flatMap(item => {
+    if (!matches(item.page, { kind: 'noteDecoration', noteKind: item.noteKind, decoration: item.kind })) return []
+    const selected = projectContent(item)
+    return selected.lines.length || selected.images.length || selected.cells.length ? [{ ...item, ...selected }] : []
+  })
+  for (const { group, members } of selectedGroups.values()) {
+    if (group.images.some(image => !members.has('image:' + image.id)) || group.shapes.some(shape => !members.has('shape:' + shape.id))
+      || group.charts.some(chart => !members.has('chart:' + chart.id))) {
+      throw new DocumentPrintError('DOC_PRINT_PARTIAL_GROUP', '所选内容仅覆盖部分组合绘图，请选中整组的所有锚点。')
+    }
+  }
+  const output: DocumentLayout = { ...layout, pageContent, lines: pageContent.flatMap(content => content.lines), images: pageContent.flatMap(content => content.images),
+    cells: pageContent.flatMap(content => content.cells), auxiliaryContent, noteDecorations, pageHeaderFooters: [],
+    dividers: [], columnSeparators: [], headings: [], containers: [], tableFragments: [], sourceBreaks: [], structureFragments: [] }
+  projected.add(output)
+  return output
+}

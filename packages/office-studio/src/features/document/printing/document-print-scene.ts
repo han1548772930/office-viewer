@@ -76,7 +76,7 @@ export class DocumentPrintPageRasterOwner {
     for (const rule of rules) {
       const tile = prepared.author.tiles.get(rule.id)
       if (!tile) throw new DocumentPrintError('DOC_PRINT_WATERMARK_MISSING', '打印页面的作者水印未完成准备。')
-      const delta = documentWatermarkPlacementDelta(prepared.model, rule, page, prepared.layout), list = layers.get(rule.layer) ?? []
+      const delta = documentWatermarkPlacementDelta(prepared.model, rule, page, prepared.watermarkLayout ?? prepared.layout), list = layers.get(rule.layer) ?? []
       list.push(rule.placement ? { ...tile, offsetX: tile.offsetX + delta.x, offsetY: tile.offsetY + delta.y } : tile); layers.set(rule.layer, list)
     }
     if (prepared.instanceTile) { const list = layers.get('inFrontOfText') ?? []; list.push(prepared.instanceTile); layers.set('inFrontOfText', list) }

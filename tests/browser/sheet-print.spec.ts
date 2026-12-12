@@ -235,7 +235,7 @@ test('workbook print chooses visible sheets and resets a cleared last checkbox',
 })
 
 
-test('print note position is sheet-local and protects output until the unsupported mode is cleared', async ({ page }) => {
+test('print note position follows the configured sheet and allows an empty appendix', async ({ page }) => {
   await page.goto(fixtureURL + '?twoFitSheets')
   await page.waitForFunction(() => !!window.sheetPrintFixture)
   await page.evaluate(() => window.sheetPrintFixture.open())
@@ -246,10 +246,10 @@ test('print note position is sheet-local and protects output until the unsupport
     await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click()
   }
   await choose('批注打印位置', '工作表末尾')
-  await expect(dialog.getByText(/批注打印位置可保存到 XLSX/)).toBeVisible()
-  await expect(dialog.getByRole('button', { name: '打印 / 保存为 PDF' })).toBeDisabled()
+  await expect(dialog.getByText(/工作表末尾分页列出/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '打印 / 保存为 PDF' })).toBeEnabled()
   await choose('配置工作表', 'Print Peer')
-  await expect(dialog.getByText(/批注打印位置可保存到 XLSX/)).toHaveCount(0)
+  await expect(dialog.getByText(/工作表末尾分页列出/)).toHaveCount(0)
   await choose('配置工作表', 'Print Data'); await choose('批注打印位置', '不打印')
   await expect(dialog.getByRole('button', { name: '打印 / 保存为 PDF' })).toBeEnabled()
 })
