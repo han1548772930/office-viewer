@@ -13,6 +13,7 @@ const aliases = new Set(['BETADIST', 'BETAINV', 'BINOMDIST', 'CHIDIST', 'CHIINV'
  * lambda bodies, reference-producing functions and aggregates retain their shape. */
 export function formulaBroadcastArguments(name: string, count: number): number[] {
   const all = () => Array.from({ length: count }, (_, index) => index), category = categories.get(name)
+  if (name === 'INDEX' && count >= 2 && count <= 4) return all().slice(1)
   if (name === 'SUMIF' || name === 'COUNTIF' || name === 'AVERAGEIF') return count > 1 ? [1] : []
   if (name === 'SUMIFS' || name === 'AVERAGEIFS') return all().filter(index => index >= 2 && index % 2 === 0)
   if (name === 'COUNTIFS') return all().filter(index => index % 2 === 1)

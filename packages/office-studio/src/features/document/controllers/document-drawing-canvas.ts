@@ -84,6 +84,33 @@ export function documentDrawingAtPoint(objects:readonly DocumentCanvasDrawing[],
 }
 export interface DocumentDrawingAffinity { key?: string; page: number }
 
+/** Printing must not use the editing fallback to a nearby repeated occurrence. */
+export function captureDocumentDrawingInstances(objects: readonly DocumentCanvasDrawing[], refs: readonly DocumentDrawingRef[],
+  affinity: ReadonlyMap<string, DocumentDrawingAffinity>): Map<string, DocumentDrawingAffinity> | undefined {
+  const result = new Map<string, DocumentDrawingAffinity>()
+  for (const ref of refs) {
+    const root = drawingRefKey(ref), instance = affinity.get(root)
+    if (!instance) continue
+    if (result.has(root)) throw new RangeError('选中的绘图重复。')
+    const { page, key } = instance
+    result.set(root, key === undefined ? { page } : { page, key })
+  }
+  if (!result.size) return
+  const found = new Set<string>()
+  for (const object of objects) {
+    if (object.groupId) continue
+    const root = drawingRefKey(object.ref), preferred = result.get(root)
+    if (!preferred || object.page !== preferred.page) continue
+    if (preferred.key !== undefined) {
+      if (preferred.key !== object.key) continue
+      if (found.has(root)) throw new RangeError('选中的绘图实例不唯一。')
+    }
+    found.add(root)
+  }
+  if (found.size !== result.size) throw new RangeError('绘图排版已变化，请重新选择。')
+  return result
+}
+
 /** Only reorder the selection lookup, never the paint/hit-test stack. Keep the children
  * of a repeated group attached to the same physical primary as its selection handles. */
 export function documentDrawingSelectionInstances(objects: readonly DocumentCanvasDrawing[],

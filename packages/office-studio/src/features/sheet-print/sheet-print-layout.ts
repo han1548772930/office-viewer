@@ -20,7 +20,7 @@ export interface SheetPrintPage {
   size: { w: number; h: number }; margin: { top: number; right: number; bottom: number; left: number }; scale: number
   layout: SheetPrintLayoutConfig; render: SheetPrintRenderConfig; fragments: SheetPrintFragment[]
 }
-export interface SheetPrintSheetPlan { sheet: SpreadsheetRenderSheet; geometry: SpreadsheetGeometry; ranges: CellRange[]; usesPrintArea: boolean }
+export interface SheetPrintSheetPlan { sheet: SpreadsheetRenderSheet; geometry: SpreadsheetGeometry; ranges: CellRange[]; usesPrintArea: boolean; fullCommentAppendix?: true }
 export interface SheetPrintPlan { pages: SheetPrintPage[]; sheets: Map<string, SheetPrintSheetPlan>; sourceSheets: readonly ExcelSheetView[]; settings: SheetPrintSettings; targets: Array<{ sheetId: string; range: CellRange }> }
 export function assertSheetPrintTask(options: SheetPrintTaskOptions): void {
   if (options.signal?.aborted) throw new DOMException('打印已取消。', 'AbortError')
@@ -137,7 +137,7 @@ function printSheet(source: ExcelSheetView, render: SheetPrintRenderConfig): Spr
       : {}),
   }
 }
-function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geometry: SpreadsheetGeometry): CellRange {
+function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geometry: SpreadsheetGeometry, includePinned: boolean): CellRange {
   let endRow = 0, endCol = 0
   for (const address of Object.keys(sheet.cells)) {
     const match = /^([A-Z]+)([1-9]\d*)$/i.exec(address); if (!match) continue
@@ -151,13 +151,33 @@ function usedRange(workbook: WorkbookModel, sheet: SpreadsheetRenderSheet, geome
     endCol = Math.max(endCol, geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)))
   }
   for (const chart of workbook.charts ?? []) if (chart.sheetId === sheet.id) { const bounds = chartDrawingWorldBounds(chart); addBounds({ ...bounds, left: bounds.left - GRID_HEADER_WIDTH, top: bounds.top - GRID_HEADER_HEIGHT }) }
-  for (const shape of workbook.sheets.find(item => item.id === sheet.id)?.shapes ?? []) addBounds(drawingAffineBounds(shape.geometry))
+  const source = workbook.sheets.find(item => item.id === sheet.id)
+  for (const shape of source?.shapes ?? []) addBounds(drawingAffineBounds(shape.geometry))
+  // Merges are included above. A standalone VML popup is authorized and
+  // paginated by its author cell, never by the far edge of its floating box.
+  if (includePinned) for (const note of source?.cellNotes ?? []) {
+    if (!note.visible || geometry.rows.offset(note.row + 1) <= geometry.rows.offset(note.row)
+      || geometry.columns.offset(note.col + 1) <= geometry.columns.offset(note.col)) continue
+    endRow = Math.max(endRow, note.row)
+    endCol = Math.max(endCol, note.col)
+  }
   for (const slicer of workbook.slicers ?? []) if (slicer.hostSheetId === sheet.id) {
     if (slicer.drawingGeometry) addBounds(drawingAffineBounds(slicer.drawingGeometry))
     else if (slicer.layout) addBounds(slicer.layout)
     else { endRow = Math.max(endRow, slicer.position.row + slicer.size.rows - 1); endCol = Math.max(endCol, slicer.position.column + slicer.size.columns - 1) }
   }
   return { startRow: 0, startCol: 0, endRow: Math.min(1048575, endRow), endCol: Math.min(16383, endCol) }
+}
+/** The automatic grid may be entirely hidden even though an annotation on
+ * an otherwise unused cell still has a visible, printable owner. */
+function firstAppendixOwner(source: WorkbookModel['sheets'][number], geometry: SpreadsheetGeometry): CellRange | undefined {
+  for (const items of [source.cellNotes, source.cellThreads]) for (const item of items ?? []) {
+    const merge = geometry.mergeAt(item.row, item.col)
+    const range = { startRow: merge?.startRow ?? item.row, endRow: merge?.endRow ?? item.row,
+      startCol: merge?.startColumn ?? item.col, endCol: merge?.endColumn ?? item.col }
+    const row = geometry.rows.nextVisible(range.startRow, 1), col = geometry.columns.nextVisible(range.startCol, 1)
+    if (row !== undefined && row <= range.endRow && col !== undefined && col <= range.endCol) return range
+  }
 }
 function repeatBand(config: SheetPrintSheetSettings | undefined, sheet: ExcelSheetView, axis: 'row' | 'column', layout: SheetPrintLayoutConfig): SheetPrintAxisRange | undefined {
   const explicit = axis === 'row' ? config?.repeatRows : config?.repeatColumns
@@ -183,7 +203,7 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
   else if (settings.layout.subUnitIds.length) for (const target of settings.layout.subUnitIds) requested.push(typeof target === 'string' ? { id: target } : target)
   else for (const sheet of view.sheets) if (sheet.visible !== false) requested.push({ id: sheet.id })
   let processed = 0, visibleAreas = 0
-  const areas = requested.flatMap((target, areaIndex) => {
+  const candidates = requested.flatMap((target, areaIndex) => {
     assertSheetPrintTask(context)
     const source = view.sheets.find(sheet => sheet.id === target.id)
     if (!source) throw new SheetPrintError('SHEET_PRINT_SOURCE', '打印目标工作表已关闭。')
@@ -194,7 +214,7 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
     const previous = sheets.get(source.id), printable: SpreadsheetRenderSheet = previous?.sheet ?? { ...printSheet(source, render), rowCount: 1048576, columnCount: 16384 },
       axes = previous?.geometry ?? new SpreadsheetGeometry(printable)
     const usesPrintArea = !target.range && !context.ignorePrintArea
-    const ranges = target.range ? [target.range] : usesPrintArea && local?.printAreas !== undefined ? local.printAreas : [usedRange(workbook, printable, axes)]
+    const ranges = target.range ? [target.range] : usesPrintArea && local?.printAreas !== undefined ? local.printAreas : [usedRange(workbook, printable, axes, local?.cellComments === 'asDisplayed')]
     if (!ranges.length) throw new SheetPrintError('SHEET_PRINT_EMPTY_AREA', '此工作表的打印区域已为空，请重新设置打印区域或清除区域设置。')
     const sheetPlan: SheetPrintSheetPlan = previous ?? { sheet: printable, geometry: axes, ranges: [], usesPrintArea: false }
     const size = sheetPrintPageSize(layout), margin = sheetPrintMargins(layout)
@@ -205,20 +225,38 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
     const fit = sheetPrintFitPages(layout)
     return ranges.flatMap((range, rangeIndex) => {
       const row = axes.rows.nextVisible(range.startRow, 1), col = axes.columns.nextVisible(range.startCol, 1)
-      if (row === undefined || col === undefined || row > range.endRow || col > range.endCol) return []
-      if (++visibleAreas > maxPages) throw new SheetPrintError('SHEET_PRINT_LIMIT', '总打印页数超过任务预算。')
+      const appendixOnly = row === undefined || col === undefined || row > range.endRow || col > range.endCol
+      if (appendixOnly) {
+        if (local?.cellComments !== 'atEnd' || target.range || usesPrintArea && local.printAreas !== undefined) return []
+        const owner = firstAppendixOwner(workbook.sheets.find(sheet => sheet.id === source.id)!, axes)
+        if (!owner) return []
+        range = owner
+      }
+      if (!appendixOnly && ++visibleAreas > maxPages) throw new SheetPrintError('SHEET_PRINT_LIMIT', '总打印页数超过任务预算。')
       sheetPlan.ranges.push(range)
       sheetPlan.usesPrintArea ||= usesPrintArea
+      if (local?.cellComments === 'atEnd' && !target.range && (!usesPrintArea || local.printAreas === undefined)) {
+        sheetPlan.fullCommentAppendix = true
+      }
       if (!previous) sheets.set(source.id, sheetPlan)
-      return [{ source, local, layout, render, axes, areaIndex, rangeIndex, range, titleRows, titleColumns,
+      return [{ source, local, layout, render, axes, areaIndex, rangeIndex, range, appendixOnly, titleRows, titleColumns,
         size, margin, headingWidth, headingHeight, availableWidth, availableHeight, fit,
         rowRange: { start: range.startRow, end: range.endRow }, colRange: { start: range.startCol, end: range.endCol } }]
     })
   })
+  // An automatic full-sheet target may have only comments while another
+  // target supplies a printable grid on the same sheet. The appendix belongs
+  // after that grid. Reserve a placeholder only for a sheet without any grid.
+  const grids = new Set(candidates.filter(area => !area.appendixOnly).map(area => area.source.id))
+  const appendixSlots = new Map<string, number>()
+  candidates.forEach((area, index) => {
+    if (area.appendixOnly && !grids.has(area.source.id)) appendixSlots.set(area.source.id, index)
+  })
+  const areas = candidates.filter((area, index) => !area.appendixOnly || appendixSlots.get(area.source.id) === index)
   const percentBySheet = new Map<string, number>()
   for (const [index, area] of areas.entries()) {
     const { source, fit, axes, colRange, rowRange, availableWidth, availableHeight, titleColumns, titleRows } = area
-    if (!fit) continue
+    if (!fit || area.appendixOnly) continue
     let percent = percentBySheet.get(source.id) ?? 100
     if (fit.width && fit.width <= maxPages) percent = fitAxisPercent(axes.columns, colRange, availableWidth, fit.width, titleColumns, percent)
     if (fit.height && fit.height <= maxPages) percent = fitAxisPercent(axes.rows, rowRange, availableHeight, fit.height, titleRows, percent)
@@ -229,6 +267,15 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
       assertSheetPrintTask(context)
       const { source, local, layout, render, axes, areaIndex, rangeIndex, range, titleRows, titleColumns, rowRange, colRange,
         size, margin, headingWidth, headingHeight, availableWidth, availableHeight, fit } = area
+      if (area.appendixOnly) {
+        if (pages.length >= maxPages) throw new SheetPrintError('SHEET_PRINT_LIMIT', '总打印页数超过任务预算。')
+        pages.push({ id: `${source.id}:${areaIndex}:${rangeIndex}:comments`, sheetId: source.id, sheetName: source.name, areaIndex,
+          number: pages.length + 1, total: 0, sheetNumber: 0, sheetTotal: 0, size, margin, scale: 1, layout, render, fragments: [] })
+        targets.push({ sheetId: source.id, range })
+        context.onProgress?.('layout', areaIndex + 1, requested.length)
+        await yieldSheetPrint(context)
+        continue
+      }
       const scale = fit ? percentBySheet.get(source.id)! / 100 : layout.scale === 'Custom' ? layout.customScale : 1
       const rowPages = paginateSheetPrintAxis(axes.rows, [rowRange], availableHeight / scale, layout.maxRowsEachPage,
         fit?.height ? [] : local?.rowBreaks, maxPages, titleRows)

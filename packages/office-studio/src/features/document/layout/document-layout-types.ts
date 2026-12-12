@@ -116,7 +116,7 @@ export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   tabBars?: number[]
   /** A physical input line shares this image's bounds while retaining paragraph markers outside them. */
   pictureInputAnchorImageId?: string
-  marker?: string; markerStyle?: { x: number; width?: number; font: string; color: string }
+  marker?: string; markerStyle?: { x: number; width?: number; font: string; color: string; picture?: true }
   checklist?: { blockId: string; checked: boolean }; codeBlock?: { language: string; lineNumber: number; containerId?: string; sourceOffset?: number; showLineNumbers?: boolean; numberVisible?: boolean; gutterX?: number; gutterClip?: LayoutRect }
 }
 export interface LayoutColumn extends LayoutRect { index: number; usedHeight: number; full: boolean }
@@ -149,6 +149,9 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   localGeometry?:import('../../../domain/drawing-affine').DrawingAffineGeometry
   host?: DocumentAuxiliaryBlockHost
   blockId: string; src: string; alt: string; page: number; clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
+  /** Display only. Relative coordinates follow page and column translations. */
+  noteBodyLabel?: { glyph: LayoutGlyph; baseline: number }
+  listMarkerTarget?: TextTarget
   anchor?: { target: TextTarget; startOffset: number; endOffset: number }
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number
 }

@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
-use office_io_common::opc_signature_certificate::CertificateSignatureAlgorithm;
+use office_io_common::certificate_material::{self, CertificateMaterial};
+use office_io_common::opc_signature_certificate::{self, CertificateInfo, CertificateSignatureAlgorithm};
 use office_io_common::opc_signature_timestamp::{self, DETACHED_CMS_BYTE_LIMIT, DetachedCmsError};
 use serde::Serialize;
 
@@ -49,6 +50,9 @@ pub struct PdfSignatureProof {
     pub public_key: PdfSignatureByteSpan,
     pub signature: PdfSignatureByteSpan,
     pub signed_attributes: PdfSignatureByteSpan,
+    /// Signer first, then untrusted CMS issuer candidates. No trust is inferred here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub certificates: Vec<CertificateMaterial<PdfSignatureByteSpan>>,
 }
 
 /// Native metadata and byte-digest result. Pending entries require the
@@ -250,13 +254,68 @@ fn hex_nibble(digit: u8) -> Option<u8> {
     }
 }
 
-/// Admit the single native Contents hex token and compare with the parsed
-/// value. All surrounding PDF syntax stays inside the signed byte ranges.
+// ISO 32000-1 §7.3.4.2. Compare in place so an escaped CMS reservation
+// cannot allocate a second decoded token or hide a second PDF object.
+fn matches_literal(token: &[u8], contents: &[u8]) -> bool {
+    let Some(body) = token.strip_prefix(b"(").and_then(|v| v.strip_suffix(b")")) else {
+        return false;
+    };
+    let mut depth = 0_usize;
+    let mut input = body.iter().copied().peekable();
+    let mut expected = contents.iter().copied();
+    while let Some(byte) = input.next() {
+        let decoded = match byte {
+            b'(' => {
+                depth += 1;
+                byte
+            }
+            b')' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+                byte
+            }
+            b'\r' => {
+                input.next_if_eq(&b'\n');
+                b'\n'
+            }
+            b'\\' => match input.next() {
+                None => return false,
+                Some(b'\r') => {
+                    input.next_if_eq(&b'\n');
+                    continue;
+                }
+                Some(b'\n') => continue,
+                Some(b'n') => b'\n',
+                Some(b'r') => b'\r',
+                Some(b't') => b'\t',
+                Some(b'b') => 8,
+                Some(b'f') => 12,
+                Some(first @ b'0'..=b'7') => {
+                    let mut value = first - b'0';
+                    for _ in 0..2 {
+                        let Some(next) = input.next_if(|digit| matches!(*digit, b'0'..=b'7')) else {
+                            break;
+                        };
+                        value = (value << 3) | (next - b'0');
+                    }
+                    value
+                }
+                Some(other) => other,
+            },
+            other => other,
+        };
+        if expected.next() != Some(decoded) {
+            return false;
+        }
+    }
+    depth == 0 && expected.next().is_none()
+}
+
+/// All surrounding PDF syntax stays inside the signed byte ranges.
 fn matches_contents(coverage: &Coverage<'_>, contents: &[u8]) -> bool {
-    if coverage.gap.len() > DETACHED_CMS_BYTE_LIMIT * 3 + 2
-        || !coverage.gap.starts_with(b"<")
-        || !coverage.gap.ends_with(b">")
-    {
+    if coverage.gap.len() > DETACHED_CMS_BYTE_LIMIT * 4 + 2 {
         return false;
     }
     let last = coverage
@@ -265,6 +324,12 @@ fn matches_contents(coverage: &Coverage<'_>, contents: &[u8]) -> bool {
         .rposition(|byte| !whitespace(*byte))
         .map_or(0, |index| index + 1);
     if !coverage.before[..last].ends_with(b"/Contents") {
+        return false;
+    }
+    if coverage.gap.starts_with(b"(") {
+        return matches_literal(coverage.gap, contents);
+    }
+    if !coverage.gap.starts_with(b"<") || !coverage.gap.ends_with(b">") {
         return false;
     }
     let mut digits = coverage.gap[1..coverage.gap.len() - 1]
@@ -298,6 +363,99 @@ fn append_proof(bytes: &mut Vec<u8>, value: &[u8]) -> PdfSignatureByteSpan {
     span
 }
 
+fn issuer_material(
+    bytes: &mut Vec<u8>,
+    signer: &CertificateInfo,
+    candidates: &[CertificateInfo],
+    supplemental: &[CertificateInfo],
+    limit: usize,
+) -> Vec<CertificateMaterial<PdfSignatureByteSpan>> {
+    let start = bytes.len();
+    let mut seen = BTreeSet::new();
+    let mut material = Vec::new();
+    for certificate in std::iter::once(signer).chain(supplemental).chain(candidates) {
+        if !seen.insert(&certificate.fingerprint_sha256) {
+            continue;
+        }
+        if material.len() == 32 {
+            bytes.truncate(start);
+            return Vec::new();
+        }
+        let part = certificate_material::encode(
+            certificate,
+            |data| {
+                if data.len() > limit.saturating_sub(bytes.len()) {
+                    return Err(());
+                }
+                Ok(append_proof(bytes, data))
+            },
+            |_| (),
+        );
+        let Ok(part) = part else {
+            // A missing chain must never discard an independent CMS proof.
+            bytes.truncate(start);
+            return Vec::new();
+        };
+        material.push(part);
+    }
+    material
+}
+
+// If a later signer needs the space, reclaim optional paths from the end.
+// No surviving certificate spans move. Only the three mandatory spans of
+// later entries have to be rebased.
+fn reserve_signer_proof(
+    entries: &mut [PdfSignatureRecord],
+    bytes: &mut Vec<u8>,
+    needed: usize,
+    limit: usize,
+) -> bool {
+    if needed > limit {
+        return false;
+    }
+    let available = limit - needed;
+    if bytes.len() <= available {
+        return true;
+    }
+    // Do not evict an earlier chain if even removing every optional span
+    // would leave insufficient room for this signer.
+    let mut mandatory = 0usize;
+    for proof in entries.iter().filter_map(|entry| entry.proof.as_ref()) {
+        mandatory += proof.signed_attributes.byte_offset + proof.signed_attributes.byte_length
+            - proof.public_key.byte_offset;
+        if mandatory > available {
+            return false;
+        }
+    }
+    let mut end = bytes.len();
+    let mut removed = 0;
+    for index in (0..entries.len()).rev() {
+        if bytes.len() - removed <= limit - needed {
+            break;
+        }
+        let Some(proof) = entries[index].proof.as_mut() else { continue };
+        let start = proof.signed_attributes.byte_offset + proof.signed_attributes.byte_length;
+        let next_end = proof.public_key.byte_offset;
+        if !proof.certificates.is_empty() {
+            proof.certificates.clear();
+            let size = end - start;
+            let retained = bytes.len() - removed;
+            bytes.copy_within(end..retained, start);
+            removed += size;
+            for later in &mut entries[index + 1..] {
+                if let Some(later) = &mut later.proof {
+                    later.public_key.byte_offset -= size;
+                    later.signature.byte_offset -= size;
+                    later.signed_attributes.byte_offset -= size;
+                }
+            }
+        }
+        end = next_end;
+    }
+    bytes.truncate(bytes.len() - removed);
+    bytes.len() <= limit - needed
+}
+
 /// Inspect the source PDF and prepare signer-key proof for a cryptographic
 /// implementation. A later incremental revision never counts as fully signed.
 pub fn inspect_pdf_signatures(
@@ -306,6 +464,29 @@ pub fn inspect_pdf_signatures(
     working_bytes: usize,
     output_bytes: usize,
 ) -> Result<PdfSignatureInspection, PdfError> {
+    inspect_pdf_signature_paths(source, password, working_bytes, output_bytes, false, None)
+}
+
+/// Request certificate path inputs only for hosts with configured authority pins.
+pub fn inspect_pdf_signature_paths(
+    source: &[u8],
+    password: Option<&str>,
+    working_bytes: usize,
+    output_bytes: usize,
+    include_paths: bool,
+    supplemental: Option<&[u8]>,
+) -> Result<PdfSignatureInspection, PdfError> {
+    if !include_paths && supplemental.is_some() {
+        return Err(PdfError::Invalid("Certificate paths are disabled"));
+    }
+    if supplemental.is_some_and(|input| input.len() > working_bytes / 16) {
+        return Err(PdfError::Limit);
+    }
+    let supplemental = supplemental
+        .map(opc_signature_certificate::parse_certificate_chain)
+        .transpose()
+        .map_err(|_| PdfError::Invalid("Invalid supplemental PDF certificate chain"))?
+        .unwrap_or_default();
     let (document, _) = protection::load_authenticated(source, password, working_bytes)?;
     let mut signatures = Vec::new();
     let mut bytes = Vec::new();
@@ -353,11 +534,6 @@ pub fn inspect_pdf_signatures(
                     return;
                 }
             };
-            if coverage.gap.starts_with(b"(") {
-                entry.status = PdfSignatureStatus::Unsupported;
-                entry.detail = "Unsupported PDF signature Contents string encoding.";
-                return;
-            }
             let Ok(contents) = dictionary
                 .get_deref(b"Contents", &document)
                 .and_then(Object::as_str)
@@ -384,8 +560,8 @@ pub fn inspect_pdf_signatures(
             ) {
                 Ok(material) => {
                     let certificate = material.signer;
-                    entry.cert_subject = Some(certificate.subject);
-                    entry.cert_issuer = Some(certificate.issuer);
+                    entry.cert_subject = Some(certificate.subject.clone());
+                    entry.cert_issuer = Some(certificate.issuer.clone());
                     entry.digest_valid = Some(material.digest_valid);
                     if !material.digest_valid {
                         entry.status = PdfSignatureStatus::Modified;
@@ -395,17 +571,26 @@ pub fn inspect_pdf_signatures(
                     let proof_size = certificate.subject_public_key_info.len()
                         + material.signature.len()
                         + material.signed_attributes.len();
-                    if proof_size
-                        > output_bytes
-                            .min(MAX_PROOF_BYTES)
-                            .saturating_sub(bytes.len())
-                    {
+                    if !reserve_signer_proof(
+                        &mut signatures, &mut bytes, proof_size, output_bytes.min(MAX_PROOF_BYTES),
+                    ) {
                         entry.status = PdfSignatureStatus::Unsupported;
                         entry.detail = "The PDF signer-key proof exceeds its output budget.";
                         return;
                     }
                     entry.status = PdfSignatureStatus::Pending;
                     entry.detail = "";
+                    let public_key = append_proof(&mut bytes, &certificate.subject_public_key_info);
+                    let signature = append_proof(&mut bytes, &material.signature);
+                    let signed_attributes = append_proof(&mut bytes, &material.signed_attributes);
+                    let certificates = if include_paths {
+                        issuer_material(
+                            &mut bytes, &certificate, &material.candidates, &supplemental,
+                            output_bytes.min(MAX_PROOF_BYTES),
+                        )
+                    } else {
+                        Vec::new()
+                    };
                     entry.proof = Some(PdfSignatureProof {
                         fingerprint_sha256: certificate.fingerprint_sha256,
                         not_before: certificate.not_before,
@@ -418,9 +603,10 @@ pub fn inspect_pdf_signatures(
                         algorithm: material.algorithm,
                         public_key_algorithm: certificate.public_key_algorithm,
                         named_curve: certificate.named_curve,
-                        public_key: append_proof(&mut bytes, &certificate.subject_public_key_info),
-                        signature: append_proof(&mut bytes, &material.signature),
-                        signed_attributes: append_proof(&mut bytes, &material.signed_attributes),
+                        public_key,
+                        signature,
+                        signed_attributes,
+                        certificates,
                     });
                 }
                 Err(DetachedCmsError::Budget | DetachedCmsError::Unsupported) => {
@@ -433,4 +619,42 @@ pub fn inspect_pdf_signatures(
         signatures.push(entry);
     }
     Ok(PdfSignatureInspection { signatures, bytes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{inspect_pdf_signature_paths, matches_literal, reserve_signer_proof};
+
+    #[test]
+    fn literal_contents_cover_exactly_one_string() {
+        assert!(matches_literal(br"(A\102\(\)\\(C)\000)", b"AB()\\(C)\0"));
+        assert!(matches_literal(b"(ab\\\r\nc\r\nd)", b"abc\nd"));
+        assert!(!matches_literal(b"(A) (B)", b"A) (B"));
+        assert!(!matches_literal(br"(A\)", b"A"));
+        assert!(!matches_literal(b"((A)", b"(A"));
+        assert!(!matches_literal(b"(A)", b"AB"));
+    }
+
+    #[test]
+    fn mandatory_signer_proofs_take_priority_over_issuer_material() {
+        let source = include_bytes!("../../tests/fixtures/signed-detached.pdf");
+        let mut full = inspect_pdf_signature_paths(source, None, 16 << 20, 2 << 20, true, None).unwrap();
+        let mut basic = inspect_pdf_signature_paths(source, None, 16 << 20, 2 << 20, false, None).unwrap();
+        let shift = full.bytes.len();
+        let original = full.bytes.clone();
+        assert!(!reserve_signer_proof(&mut full.signatures, &mut full.bytes, shift, shift));
+        assert_eq!(full.bytes, original);
+        assert!(!full.signatures[0].proof.as_ref().unwrap().certificates.is_empty());
+        let proof = basic.signatures[0].proof.as_mut().unwrap();
+        proof.public_key.byte_offset += shift;
+        proof.signature.byte_offset += shift;
+        proof.signed_attributes.byte_offset += shift;
+        full.signatures.extend(basic.signatures);
+        full.bytes.extend_from_slice(&basic.bytes);
+        let length = basic.bytes.len();
+        assert!(reserve_signer_proof(&mut full.signatures, &mut full.bytes, length, 3 * length));
+        assert_eq!(full.bytes, basic.bytes.repeat(2));
+        assert_eq!(full.signatures[1].proof.as_ref().unwrap().public_key.byte_offset, length);
+        assert!(full.signatures[0].proof.as_ref().unwrap().certificates.is_empty());
+    }
 }

@@ -411,7 +411,7 @@ fn edited_docx_contains_the_preserved_chart_and_its_current_embedded_xlsx() {
         })
         .collect::<Vec<_>>();
     let mut found_chart = false;
-    let mut found_workbook = false;
+    let mut active_workbook = None;
     for name in &names {
         let mut part = archive.by_name(name).expect("ZIP part");
         if name.ends_with(".xml") && name.contains("chart") && !name.contains("_rels") {
@@ -421,6 +421,18 @@ fn edited_docx_contains_the_preserved_chart_and_its_current_embedded_xlsx() {
                 assert!(text.contains("keep-extension"));
                 assert!(text.contains("gradFill"));
                 let relationships = zip_text(&bytes, &document_custom_xml::relationship_part(name));
+                let root = xml::parse(&text).expect("written chart XML");
+                let id = root.children.iter().find(|node| node.name == "externalData")
+                    .and_then(|node| node.attribute_ns(sheet_shape::REL_NS, "id"))
+                    .expect("active workbook association");
+                let relations = document_custom_xml::relationships(&relationships).unwrap();
+                let mut bindings = relations.iter().filter(|relation| relation.id == id);
+                let binding = bindings.next().expect("active relation");
+                assert!(bindings.next().is_none());
+                assert!(!binding.external);
+                assert!(document_custom_xml::relationship_is(&binding.kind, "package"));
+                let path = document_custom_xml::resolve_target(name, &binding.target).unwrap();
+                assert!(active_workbook.replace(path).is_none());
                 let vendor = document_custom_xml::relationships(&relationships)
                     .expect("written chart relationship graph")
                     .into_iter()
@@ -436,14 +448,11 @@ fn edited_docx_contains_the_preserved_chart_and_its_current_embedded_xlsx() {
                 found_chart = true;
             }
         }
-        if name.ends_with(".xlsx") {
-            let mut data = Vec::new();
-            part.read_to_end(&mut data).expect("embedded workbook");
-            if zip_text(&data, "xl/worksheets/sheet1.xml").contains(">4321<") {
-                found_workbook = true;
-            }
-        }
     }
+    let target = active_workbook.expect("edited chart must reference its current workbook");
+    let mut data = Vec::new();
+    archive.by_name(&target).unwrap().read_to_end(&mut data).unwrap();
+    let found_workbook = zip_text(&data, "xl/worksheets/sheet1.xml").contains(">4321<");
     assert!(
         found_chart,
         "actual DOCX must contain the edited native chart with retained extensions"
@@ -452,4 +461,93 @@ fn edited_docx_contains_the_preserved_chart_and_its_current_embedded_xlsx() {
         found_workbook,
         "actual DOCX must contain an editable current data workbook"
     );
+}
+
+#[test]
+fn successive_edits_reuse_only_the_exclusive_generated_workbook() {
+    let baseline = author();
+    let mut first = projection(&baseline);
+    let root = super::chart_index(&first.package, &first.graphic).unwrap();
+    let xml = xml::parse(&root_xml(&first)).unwrap();
+    let (index, _) = super::reusable_workbook(&first.package, root, &xml, &first.package).unwrap();
+    let path = first.package.parts[index].part_name.clone();
+    let mut current = baseline.clone();
+    current["data"]["records"][1][1] = json!(812);
+    let second = super::merge(&current, &source(&first, &baseline)).unwrap();
+    assert_eq!(second.package.parts.len(), first.package.parts.len());
+    assert_eq!(second.package.parts[index].part_name, path);
+    assert!(zip_text(&workbook(&second), "xl/worksheets/sheet1.xml").contains(">812<"));
+    let mut next = current.clone();
+    next["data"]["records"][1][1] = json!(916);
+    let third = super::merge(&next, &source(&second, &current)).unwrap();
+    assert_eq!(third.package.parts.len(), first.package.parts.len());
+    assert!(zip_text(&workbook(&third), "xl/worksheets/sheet1.xml").contains(">916<"));
+
+    let original = first.package.parts[index].data_base64.clone();
+    first.package.parts[root].relationships.push(document_drawing_package::Relationship {
+        id: "rIdOtherOwner".into(), kind: format!("{}/package", sheet_shape::REL_NS),
+        target: format!("/{path}"), external: false,
+    });
+    let isolated = super::merge(&current, &source(&first, &baseline)).unwrap();
+    assert_eq!(isolated.package.parts.len(), first.package.parts.len() + 1);
+    assert_eq!(isolated.package.parts[index].data_base64, original);
+    assert!(zip_text(&workbook(&isolated), "xl/worksheets/sheet1.xml").contains(">812<"));
+}
+
+#[test]
+fn edited_by_another_application_keeps_original_bytes_even_with_generated_name() {
+    let baseline = author();
+    let mut first = projection(&baseline);
+    let index = first.package.parts.iter().position(|part| {
+        part.part_name == "word/documentChartData.xlsx"
+    }).unwrap();
+    let mut foreign = baseline.clone();
+    foreign["data"]["records"][1][1] = json!(517);
+    let bytes = workbook(&projection(&foreign));
+    first.package.parts[index].data_base64 = document_custom_xml::encode_resource(&bytes);
+    let mut current = baseline.clone();
+    current["data"]["records"][1][1] = json!(618);
+    let result = super::merge(&current, &source(&first, &baseline)).unwrap();
+    assert_eq!(result.package.parts.len(), first.package.parts.len() + 1);
+    assert_eq!(document_drawing_package::decode(&result.package.parts[index].data_base64).unwrap(), bytes);
+    assert!(zip_text(&workbook(&result), "xl/worksheets/sheet1.xml").contains(">618<"));
+}
+
+
+#[test]
+fn chart_replay_and_merge_require_the_claimed_workbook_to_be_active() {
+    let baseline = author();
+    let mut native = projection(&baseline);
+    let mut value = source(&native, &baseline);
+    assert!(super::replay(&value).is_ok());
+    value["embeddedWorkbookPartName"] = json!("word/documentChartData.xlsx");
+    assert!(super::replay(&value).is_ok());
+    value["embeddedWorkbookPartName"] = json!("word/retired.xlsx");
+    assert!(super::replay(&value).is_err());
+    let mut edited = baseline.clone();
+    edited["data"]["records"][0][1] = json!(105);
+    assert!(super::merge(&edited, &value).is_err());
+    let root = super::chart_index(&native.package, &native.graphic).unwrap();
+    let part = &mut native.package.parts[root];
+    let mut chart = xml::parse(&super::chart_xml(part).unwrap()).unwrap();
+    let owner = chart.children.iter().find(|child| child.name == "externalData").unwrap().clone();
+    chart.push(owner);
+    part.data_base64 = document_custom_xml::encode_resource(chart.render().as_bytes());
+    assert!(super::replay(&source(&native, &baseline)).is_err());
+}
+
+#[test]
+fn workbook_id_must_match_even_if_the_path_still_exists() {
+    let baseline = author();
+    let native = projection(&baseline);
+    let root = super::chart_index(&native.package, &native.graphic).unwrap();
+    let part = &native.package.parts[root];
+    let chart = xml::parse(&super::chart_xml(part).unwrap()).unwrap();
+    let mut value = source(&native, &baseline);
+    let relation = part.relationships.iter().find(|entry| document_custom_xml::relationship_is(&entry.kind,"package")).unwrap();
+    value["embeddedWorkbookPartName"] = json!(document_custom_xml::resolve_target(&part.part_name, &relation.target).unwrap());
+    value["embeddedWorkbookRelationshipId"] = json!(relation.id);
+    assert!(super::validate_workbook_owner(&value, &chart, part).is_ok());
+    value["embeddedWorkbookRelationshipId"] = json!("retired");
+    assert!(super::validate_workbook_owner(&value, &chart, part).is_err());
 }

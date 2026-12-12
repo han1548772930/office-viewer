@@ -1,4 +1,4 @@
-//! Write the displayed pages into a self-contained PDF/A-2b appearance archive.
+//! Write a self-contained appearance archive, optionally with tagged page facsimiles.
 //!
 //! Reference: ONLYOFFICE x2t 17bd0351, core/X2tConverter/src/lib/pdf_image.h
 //! (PDF/A conversion branch), core/PdfFile/SrcWriter/Catalog.cpp (sRGB output
@@ -25,8 +25,47 @@ const INITIAL_GRAPH_BYTES: usize = 8 * 1024;
 const PAGE_GRAPH_BYTES: usize = 4 * 1024;
 const COMPRESSION_WORK_BYTES: usize = 512 * 1024;
 
-/// Build a PDF/A-2b archive incrementally from a materialized PDF.
+/// Descriptions are supplied by the author, in output order. A page is one
+/// facsimile, not a reconstruction of the original PDF's logical structure.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PdfArchiveTags {
+    pub language: String,
+    pub descriptions: Vec<String>,
+}
+
+impl PdfArchiveTags {
+    fn budget(&self) -> Result<usize, PdfError> {
+        let mut parts = self.language.split('-');
+        let primary = parts.next().unwrap_or_default();
+        if self.language.len() > 63
+            || !(2..=3).contains(&primary.len())
+            || !primary.bytes().all(|c| c.is_ascii_alphabetic())
+            || parts.any(|part| !(2..=8).contains(&part.len()) || !part.bytes().all(|c| c.is_ascii_alphanumeric()))
+            || self.descriptions.is_empty()
+            || self.descriptions.len() > MAX_PAGES
+        {
+            return Err(PdfError::Invalid("Invalid PDF archive language or page count"));
+        }
+        let mut size = 0;
+        for alt in &self.descriptions {
+            if alt.trim().is_empty() || alt.encode_utf16().count() > 8192
+                || alt.chars().any(|c| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r'))
+            {
+                return Err(PdfError::Invalid("Invalid PDF archive page description"));
+            }
+            size += alt.len();
+            if size > 1024 * 1024 {
+                return Err(PdfError::Limit);
+            }
+        }
+        Ok(4096 + 2048 * self.descriptions.len() + 4 * size)
+    }
+}
+
+/// Build a PDF/A appearance archive incrementally from a materialized PDF.
 pub struct PdfArchiveDownload {
+    tags: Option<PdfArchiveTags>,
     source: PdfDocument,
     archive: Document,
     page_root: ObjectId,
@@ -50,14 +89,28 @@ impl PdfArchiveDownload {
         working_bytes: usize,
         output_bytes: usize,
     ) -> Result<Self, PdfError> {
+        Self::with_tags(source, title, dpi, include_annotations, working_bytes, output_bytes, None)
+    }
+
+    /// Opt into a tagged facsimile with explicit language and per-page descriptions.
+    pub fn with_tags(
+        source: Vec<u8>,
+        title: String,
+        dpi: u32,
+        include_annotations: bool,
+        working_bytes: usize,
+        output_bytes: usize,
+        tags: Option<PdfArchiveTags>,
+    ) -> Result<Self, PdfError> {
+        let tag_budget = tags.as_ref().map(PdfArchiveTags::budget).transpose()?.unwrap_or(0);
         if !(1..=600).contains(&dpi) {
             return Err(PdfError::Invalid("Invalid PDF archive resolution"));
         }
         let available = download::after_source(working_bytes, source.len())?;
         let (page_working_bytes, output_limit) =
             download::download_budget(available, working_bytes, output_bytes)?;
-        let metadata = xmp(&title)?;
-        let graph_bytes = INITIAL_GRAPH_BYTES + SRGB_PROFILE.len() + metadata.capacity();
+        let metadata = xmp(&title, tags.is_some())?;
+        let graph_bytes = tag_budget + INITIAL_GRAPH_BYTES + SRGB_PROFILE.len() + metadata.capacity();
         let stream_bytes = SRGB_PROFILE.len() + metadata.len();
         if graph_bytes + COMPRESSION_WORK_BYTES >= page_working_bytes
             || stream_bytes >= output_limit
@@ -95,6 +148,7 @@ impl PdfArchiveDownload {
             .trailer
             .set("ID", vec![identifier.clone(), identifier]);
         Ok(Self {
+            tags,
             source,
             archive,
             page_root,
@@ -132,6 +186,11 @@ impl PdfArchiveDownload {
             "q\n{:.8} 0 0 {:.8} 0 0 cm\n/Im0 Do\nQ\n",
             paper.width, paper.height
         );
+        let content = if self.tags.is_some() {
+            format!("/Figure <</MCID 0>> BDC\n{content}EMC\n")
+        } else {
+            content
+        };
         let limit = self
             .output_limit
             .checked_sub(self.stream_bytes + content.len())
@@ -205,8 +264,72 @@ impl PdfArchiveDownload {
             ocr::write_pdf_text_layers(&mut archive, &self.text_layers, available)?;
         }
         drop(self.text_layers);
+        if let Some(tags) = self.tags {
+            tag_facsimiles(&mut archive, tags)?;
+        }
         page_tree::serialize(&mut archive, self.output_limit)
     }
+}
+
+// ISO 32000-1 §§14.6–14.9. A local MCID 0 belongs to the Figure on that
+// page. Its reverse parent-tree key is the physical output page index.
+fn tag_facsimiles(archive: &mut Document, tags: PdfArchiveTags) -> Result<(), PdfError> {
+    let pages = archive.get_pages();
+    if pages.len() != tags.descriptions.len() {
+        return Err(PdfError::Invalid("Missing PDF archive page description"));
+    }
+    let root = archive.new_object_id();
+    let document = archive.new_object_id();
+    let count = pages.len() as i64;
+    let mut children = Vec::with_capacity(pages.len());
+    let mut parents = Vec::with_capacity(2 * pages.len());
+    for (index, (page, alt)) in pages.into_values().zip(tags.descriptions).enumerate() {
+        let key = index as i64;
+        let figure = archive.try_add_object(dictionary! {
+            "Type" => "StructElem", "S" => "Figure", "P" => document,
+            "Pg" => page, "K" => 0, "Alt" => lopdf::text_string(&alt),
+        })?;
+        children.push(Object::Reference(figure));
+        parents.push(Object::Integer(key));
+        parents.push(Object::Array(vec![Object::Reference(figure)]));
+        archive.get_dictionary_mut(page)?.set("StructParents", key);
+        // The searchable duplicate is prepended by write_pdf_text_layers.
+        // Mark it as an artifact so readers announce the description once.
+        let contents = archive.get_page_contents(page);
+        match contents.as_slice() {
+            [_image] => {}
+            [search, _image] if ocr::has_ocr_layer(archive, page) => {
+                let stream = archive.get_object_mut(*search)?.as_stream_mut()?;
+                if stream.dict.has(b"Filter") {
+                    return Err(PdfError::Invalid("Unexpected compressed PDF archive text"));
+                }
+                let prefix = b"/Artifact BMC\n";
+                let mut data = std::mem::take(&mut stream.content);
+                data.try_reserve_exact(prefix.len() + 5).map_err(|_| PdfError::Limit)?;
+                let len = data.len();
+                data.resize(len + prefix.len(), 0);
+                data.copy_within(..len, prefix.len());
+                data[..prefix.len()].copy_from_slice(prefix);
+                data.extend_from_slice(b"\nEMC\n");
+                stream.set_content(data);
+            }
+            _ => return Err(PdfError::Invalid("Invalid PDF archive page content")),
+        }
+    }
+    let tree = archive.try_add_object(dictionary! { "Nums" => parents })?;
+    archive.objects.insert(document, dictionary! {
+        "Type" => "StructElem", "S" => "Document", "P" => root, "K" => children,
+    }.into());
+    archive.objects.insert(root, dictionary! {
+        "Type" => "StructTreeRoot", "K" => document, "ParentTree" => tree,
+        "ParentTreeNextKey" => count,
+    }.into());
+    let catalog = archive.trailer.get(b"Root")?.as_reference()?;
+    let catalog = archive.get_dictionary_mut(catalog)?;
+    catalog.set("StructTreeRoot", root);
+    catalog.set("MarkInfo", dictionary! { "Marked" => true });
+    catalog.set("Lang", Object::string_literal(tags.language));
+    Ok(())
 }
 
 struct ArchivePaper {
@@ -369,7 +492,7 @@ fn page_text(
     Ok((runs, bytes))
 }
 
-fn xmp(title: &str) -> Result<Vec<u8>, PdfError> {
+fn xmp(title: &str, tagged: bool) -> Result<Vec<u8>, PdfError> {
     if title.len() > MAX_TITLE_BYTES {
         return Err(PdfError::Limit);
     }
@@ -379,8 +502,10 @@ fn xmp(title: &str) -> Result<Vec<u8>, PdfError> {
         "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
         "<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ",
         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
-        "<pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>\n",
+        "<pdfaid:part>2</pdfaid:part><pdfaid:conformance>",
     ));
+    xml.push(if tagged { 'A' } else { 'B' });
+    xml.push_str("</pdfaid:conformance>\n");
     if !title.is_empty() {
         xml.push_str("<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">");
         for character in title.chars() {
@@ -409,7 +534,7 @@ fn xmp(title: &str) -> Result<Vec<u8>, PdfError> {
 mod tests {
     use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
-    use super::{PdfArchiveDownload, SRGB_PROFILE};
+    use super::{PdfArchiveDownload, PdfArchiveTags, SRGB_PROFILE};
     use crate::content::search::PdfSearchPage;
     use crate::document::page_tree::{self, PdfError};
     use crate::export::download;
@@ -511,6 +636,58 @@ mod tests {
             size(b"Height"),
             image.decompressed_content().expect("decode image stream"),
         )
+    }
+
+    #[test]
+    fn tagged_facsimile_links_each_page_to_its_own_description() {
+        let tags = PdfArchiveTags {
+            language: "zh-CN".into(),
+            descriptions: vec!["蓝色页".into(), "红色页".into()],
+        };
+        let mut output = PdfArchiveDownload::with_tags(
+            source(), TITLE.into(), 72, false, WORKING, OUTPUT, Some(tags),
+        ).unwrap();
+        output.append_page(PdfSearchPage::new(1, 0)).unwrap();
+        output.append_page(PdfSearchPage::new(0, 90)).unwrap();
+        let bytes = output.finish().unwrap();
+        let pdf = page_tree::load_pdf(&bytes, WORKING).unwrap();
+        let catalog = pdf.catalog().unwrap();
+        assert_eq!(catalog.get(b"Lang").unwrap().as_str().unwrap(), b"zh-CN");
+        let root = catalog.get_deref(b"StructTreeRoot", &pdf).unwrap().as_dict().unwrap();
+        let group = root.get_deref(b"K", &pdf).unwrap().as_dict().unwrap();
+        let figures = group.get(b"K").unwrap().as_array().unwrap();
+        let tree = root.get_deref(b"ParentTree", &pdf).unwrap().as_dict().unwrap();
+        let nums = tree.get(b"Nums").unwrap().as_array().unwrap();
+        assert_eq!(nums.len(), 4);
+        for (index, page) in pdf.get_pages().into_values().enumerate() {
+            let key = pdf.get_dictionary(page).unwrap().get(b"StructParents").unwrap();
+            assert_eq!(key.as_i64().unwrap(), index as i64);
+            assert_eq!(nums[2 * index], *key);
+            assert_eq!(nums[2 * index + 1].as_array().unwrap()[0], figures[index]);
+            let figure = pdf.get_dictionary(figures[index].as_reference().unwrap()).unwrap();
+            assert_eq!(figure.get(b"Pg").unwrap().as_reference().unwrap(), page);
+            assert_eq!(lopdf::decode_text_string(figure.get(b"Alt").unwrap()).unwrap(), ["蓝色页", "红色页"][index]);
+            let content = pdf.get_page_content(page).unwrap();
+            let content = String::from_utf8_lossy(&content);
+            assert!(content.contains("/Figure <</MCID 0>> BDC"));
+            if index == 1 { assert!(content.contains("/Artifact BMC")); }
+        }
+    }
+
+    #[test]
+    fn tagged_archive_rejects_missing_or_oversized_descriptions() {
+        for (language, alt) in [("", "page"), ("en--US", "page"), ("zh", "  "), ("en", "a\0b")] {
+            let tags = PdfArchiveTags { language: language.into(), descriptions: vec![alt.into()] };
+            assert!(tags.budget().is_err());
+        }
+        let mut tags = PdfArchiveTags { language: "en".into(), descriptions: vec!["a".repeat(8193)] };
+        assert!(tags.budget().is_err());
+        tags.descriptions = vec!["page".into(), "extra".into()];
+        let mut output = PdfArchiveDownload::with_tags(
+            source(), TITLE.into(), 72, false, WORKING, OUTPUT, Some(tags),
+        ).unwrap();
+        output.append_page(PdfSearchPage::new(0, 0)).unwrap();
+        assert!(output.finish().is_err());
     }
 
     #[test]

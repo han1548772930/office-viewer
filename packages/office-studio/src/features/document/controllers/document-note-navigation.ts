@@ -8,6 +8,44 @@ import { documentSupportsNotes } from '../notes/document-note-editing'
 import { documentNoteReferenceLocation, documentNoteReferenceRecords } from '../notes/document-note-references'
 import type { DocumentNoteKind } from '../notes/document-note-types'
 
+import type { DocumentNoteObjectFocus } from '../model/document-input-session'
+import { documentImageEntries } from '../images/document-image-model'
+import { documentDrawingEffectiveProperties } from '../shapes/document-drawing-state'
+import { documentNotePermissionTargets } from '../permissions/document-note-permissions'
+import { permissionTargetsForImage, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+
+/** Resolve only authored block images in a genuinely textless note. A stale
+ * explicit ID must never select a different object or another note. */
+export function resolveDocumentNoteObjectFocus(model: DocumentModel, focus: DocumentNoteObjectFocus,
+  permission: DocumentPermissionContext): DocumentNoteObjectFocus | undefined {
+  if (!focus || typeof focus.imageId !== 'string' || !focus.imageId.trim()) return undefined
+  return documentNoteObjectPosition(model, focus.host, permission, focus.imageId)
+}
+
+export function documentNoteObjectPosition(model: DocumentModel, host: DocumentAuxiliaryBlockHost,
+  permission: DocumentPermissionContext, imageId?: string): DocumentNoteObjectFocus | undefined {
+  if (!documentSupportsNotes(model) || host?.kind !== 'note' || !['footnote', 'endnote'].includes(host.noteKind)
+    || typeof host.noteId !== 'string' || !host.noteId.trim()) return undefined
+  const note = (host.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[host.noteId]
+  if (!note || note.id !== host.noteId || !note.content?.blocks?.length) return undefined
+  const scoped = documentModelForBlockHost(model, host)
+  if (textTargets(scoped).length) return undefined
+  const entries = documentImageEntries(scoped).filter(entry => !entry.inline)
+  const ids = new Set(entries.map(entry => entry.imageId))
+  if (!entries.length || ids.size !== entries.length) return undefined
+  const rules = model.permissionRules ?? []
+  if (!resolveDocumentPermission(rules, permission, 'view', documentNotePermissionTargets(model, host.noteKind, host.noteId)).allowed) return undefined
+  const roots = scoped.drawingState && new Set(scoped.drawingState.rootOrder.filter(ref => ref.kind === 'image').map(ref => ref.id))
+  const properties = documentDrawingEffectiveProperties(scoped)
+  for (const entry of entries) {
+    if (!entry.imageId.trim() || roots && !roots.has(entry.imageId) || imageId !== undefined && entry.imageId !== imageId) continue
+    const effective = properties.get('image:' + entry.imageId)
+    if (effective?.visible === false || effective?.selectable === false
+      || !resolveDocumentPermission(rules, permission, 'view', permissionTargetsForImage(scoped, entry.imageId)).allowed) continue
+    return { host: { kind: 'note', noteKind: host.noteKind, noteId: host.noteId }, imageId: entry.imageId }
+  }
+}
+
 export interface DocumentNoteNavigationPosition { selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost }
 export interface DocumentNoteNavigationRequest {
   unitId?: string
@@ -67,7 +105,7 @@ function bodySelectionExists(model: DocumentModel, selection: DocumentSelection)
 /** Strict previous/next distance, no wrapping; a cross-kind note reuses that kind's last location. */
 export function adjacentDocumentNote(model: DocumentModel, kind: DocumentNoteKind, direction: 'previous' | 'next',
   position: DocumentNoteNavigationPosition, memory: DocumentNoteNavigationMemory): string | undefined {
-  if (!documentSupportsNotes(model) || position.selection.tableSelection || position.host && position.host.kind !== 'note') return undefined
+  if (!documentSupportsNotes(model) || !position.host && position.selection.tableSelection || position.host && position.host.kind !== 'note') return undefined
   const references = documentNoteReferenceRecords(model).filter(reference => reference.kind === kind && !reference.host && reference.point)
   if (position.host?.kind === 'note') {
     const { noteId, noteKind } = position.host

@@ -3,7 +3,9 @@ import { documentContentControlOwnedBlockIds, resolveDocumentContentControlBlock
 import { documentContentControlTableRowBlockIds, resolveDocumentContentControlTableRows } from '../model/content-control-table-rows'
 import { documentTableDescendantIds } from '../model/document-table-selection'
 import { documentDefaultStyle } from '../model/document-default-style'
-import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
+import { documentContentControlNoteBoundaryRanks } from '../model/content-control-note-boundary'
+import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { documentRunHasNoteReference, documentNoteReferenceRunMatches } from '../model/document-note-reference'
 import { createRun } from '../model/document-model'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentStoryParagraphs } from '../model/document-story'
@@ -27,6 +29,10 @@ export function documentContentControlPermissionTargets(model: DocumentModel, co
   for (const id of blocks) add(permissionTargetsForBlock(model, id))
   const hosts = new Map(documentTextFieldParagraphs(model).map(paragraph => [paragraph.block.id, { block: paragraph.block, model }]))
   const inline = !control.blockRange && !control.tableRowRange
+  const inlineRuns = inline && hosts.get(control.blockId)?.block.runs
+  const references = inlineRuns ? documentNoteReferenceOffsets(inlineRuns) : []
+  const bounds = inlineRuns ? documentContentControlNoteBoundaryRanks(control, references) : undefined
+  const ownedReferences = bounds && new Set(references.slice(bounds.start, bounds.end).map(reference => reference.runId))
   const defaults = documentDefaultStyle(resources)
   let added = true
   while (added) {
@@ -48,8 +54,13 @@ export function documentContentControlPermissionTargets(model: DocumentModel, co
         const included = owner.block.runs.some(run => {
           const start = offset, end = start + run.text.length
           offset = end
-          return (start === end ? start > control.startOffset && end < control.endOffset : start >= control.startOffset && end <= control.endOffset)
-            && documentNoteReferenceRunMatches(run, note, noteKind)
+          if (!documentNoteReferenceRunMatches(run, note, noteKind)) return false
+          // Multiple empty labels can occupy the same UTF-16 offset. Cumulative
+          // ranks already distinguish their two sides, including visible labels.
+          if (documentRunHasNoteReference(run)) return ownedReferences?.has(run.id) === true
+          // Legacy ID-only references have no atom rank until migration.
+          return start === end ? start > control.startOffset && end < control.endOffset
+            : start >= control.startOffset && end <= control.endOffset
         })
         if (!included) continue
       }

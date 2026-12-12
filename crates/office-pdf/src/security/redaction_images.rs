@@ -8,6 +8,7 @@
 //! bounded decoders, and fresh native streams instead of C++ renderer state.
 
 mod colour_space;
+mod fax;
 mod filters;
 mod indexed;
 mod lzw;
@@ -807,6 +808,29 @@ mod tests {
             ),
             "polygon scanning has an independent task budget"
         );
+    }
+
+    #[test]
+    fn fax_stencil_keeps_polarity_and_only_erases_covered_bits() {
+        let document = Document::with_version("1.7");
+        let ctm = [100.0, 0.0, 0.0, 20.0, 0.0, 0.0];
+        for inverted in [true, false] {
+            // Two all-white Group 4 rows, each encoded with V(0).
+            let mut stencil = Stream::new(dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 10, "Height" => 2,
+                "ImageMask" => true, "Filter" => "CCITTFaxDecode",
+                "DecodeParms" => dictionary! {
+                    "K" => -1, "Columns" => 10, "Rows" => 2,
+                    "EndOfBlock" => false, "BlackIs1" => !inverted,
+                },
+            }, vec![0xc0]);
+            if inverted { stencil.dict.set("Decode", vec![Object::Integer(1), Object::Integer(0)]); }
+            let output = rewrite_image(&document, &stencil, ctm, &region([82.0, 12.0, 88.0, 18.0]),
+                &mut ImageBudget::new(1_048_576)).unwrap();
+            let expected = if inverted { vec![255, 64, 255, 192] } else { vec![0, 128, 0, 0] };
+            assert_eq!(output.image.get_plain_content_with_limit(8).unwrap(), expected);
+            assert!(!output.image.dict.has(b"DecodeParms"));
+        }
     }
 
     #[test]

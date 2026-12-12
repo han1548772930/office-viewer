@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { applyPdfSignerPins, isPdfNativeSignatureReports, verifyNativePdfSignatureRecords } from '../src/features/pdf/pdf-signature-verification.ts'
+import { pdfCertificatePins, applyPdfSignerPins, isPdfNativeSignatureReports, verifyNativePdfSignatureRecords } from '../src/features/pdf/pdf-signature-verification.ts'
 
 const rsa = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
 
@@ -70,4 +70,59 @@ test('only the configured DER fingerprint can establish a direct PDF signer pin 
   await assert.rejects(verify({ notAfter: 79 }), { code: 'WASM_PROTOCOL_MISMATCH' })
   bytes[record.proof.signature.byteOffset] = bytes[record.proof.signature.byteOffset]! ^ 1
   assert.equal(applyPdfSignerPins(await verify(), pins, 90)[0]?.trust, 'notEvaluated')
+})
+
+test('authority pins require a verified path, a CA and a host decision separate from CMS validity', async () => {
+  const { subtle, bytes, record } = await fixture()
+  const ca = await subtle.generateKey({ ...rsa, modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1) }, false, ['sign', 'verify'])
+  const issuerKey = new Uint8Array(await subtle.exportKey('spki', ca.publicKey))
+  const leafKey = bytes.slice(0, record.proof.publicKey.byteLength)
+  const issuerSignature = new Uint8Array(await subtle.sign(rsa, ca.privateKey, leafKey))
+  const chunks = [bytes]
+  let size = bytes.length
+  const append = (part: Uint8Array<ArrayBuffer>) => {
+    const result = { byteOffset: size, byteLength: part.byteLength }
+    chunks.push(part)
+    size += part.length
+    return result
+  }
+  const certificate = (isCa: boolean, key: Uint8Array<ArrayBuffer>) => ({
+    info: {
+      fingerprintSha256: (isCa ? 'ab' : 'cd').repeat(32), subject: isCa ? 'CA' : 'Signer', issuer: 'CA', serialNumber: isCa ? '01' : '02',
+      notBefore: 0, notAfter: 253402300799, digitalSignatureAllowed: true, certificateSigningAllowed: isCa, isCa,
+      publicKeyAlgorithm: record.proof.publicKeyAlgorithm, verificationAlgorithm: record.proof.algorithm,
+      certificateSignatureAlgorithm: '1.2.840.113549.1.1.11', namedCurve: null, criticalExtensions: [], pathLengthConstraint: null,
+      extensions: { subjectKeyId: null, authorityKeyId: null, authoritySerial: null, authorityIssuers: [], extendedKeyUsage: null,
+        privateKeyNotBefore: null, privateKeyNotAfter: null, unsupportedConstraints: [], handledCritical: [] },
+    },
+    der: append(key), publicKey: append(key), signedCertificate: append(key), certificateSignature: append(issuerSignature),
+    subjectName: append(Uint8Array.of(isCa ? 1 : 2)), issuerName: append(Uint8Array.of(1)), ecdsaSignatures: [],
+  })
+  const leaf = certificate(false, leafKey), root = certificate(true, issuerKey)
+  const output = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { output.set(chunk, offset); offset += chunk.length }
+  const proof = { ...record.proof, ...leaf.info, supportedConstraints: true, certificates: [leaf, root] }
+  const pins = pdfCertificatePins([root.info.fingerprintSha256.toUpperCase(), root.info.fingerprintSha256])
+  assert.deepEqual(pins, [root.info.fingerprintSha256])
+  assert.throws(() => pdfCertificatePins(Array(1)), TypeError)
+  const verify = (authorities: readonly string[]) => verifyNativePdfSignatureRecords([{ ...record, proof }], output, 1000, subtle, authorities)
+  assert.equal((await verify([]))[0]?.authorityFingerprint, undefined)
+  const chain = await verify(pins)
+  assert.equal(chain[0]?.authorityFingerprint, pins[0])
+  assert.equal(chain[0]?.trust, 'untrusted')
+  assert.equal(isPdfNativeSignatureReports(chain, 1000), true)
+  assert.equal(applyPdfSignerPins(chain, [], 100)[0]?.trust, 'untrusted')
+  const trusted = applyPdfSignerPins(chain, [], 100, pins)
+  assert.equal(trusted[0]?.trust, 'authorityPinned')
+  assert.equal(isPdfNativeSignatureReports(trusted, 1000), false)
+  root.info.certificateSigningAllowed = false
+  assert.equal((await verify(pins))[0]?.authorityFingerprint, undefined)
+  root.info.certificateSigningAllowed = true
+  output[leaf.certificateSignature.byteOffset] = output[leaf.certificateSignature.byteOffset]! ^ 1
+  const damaged = await verify(pins)
+  assert.equal(damaged[0]?.status, 'valid')
+  assert.equal(damaged[0]?.authorityFingerprint, undefined)
+  root.issuerName.byteOffset--
+  await assert.rejects(verify(pins), { code: 'WASM_PROTOCOL_MISMATCH' })
 })

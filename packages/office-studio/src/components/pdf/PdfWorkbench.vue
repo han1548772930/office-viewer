@@ -210,6 +210,9 @@ const chartError = ref('')
 const fullscreen = ref(false)
 const sidebar = ref<'thumbnails' | 'outline' | null>(props.studio.pdfEditorEnabled && !props.studio.pdfMobilePagePanel ? 'thumbnails' : null)
 const shortcutPanelOpen = ref(false)
+const recording = computed(() => props.pdf.isRecording())
+let recordingOwner: FPdf | undefined
+const recordedSteps = shallowRef<ReturnType<FPdf['stopRecording']>>([])
 const zoom = ref<PdfZoom>(props.studio.pdfEditorEnabled ? 'fit-page' : 'fit-width')
 const layout = ref<PdfPageLayout>('continuous')
 const editingMode = ref(props.studio.pdfEditorEnabled)
@@ -581,6 +584,8 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
   chartRequest.value = undefined
   versionsOpen.value = false
   signatureReportOpen.value = false
+  recordingOwner = undefined
+  recordedSteps.value = []
   const changed = !previous || pdf !== previous[0] || studio !== previous[1]
   if (changed) {
     currentId.value = ''
@@ -602,6 +607,11 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
   catch (reason) { if (canView.value) report(reason) }
   cleanup(() => {
     release?.dispose()
+    if (recordingOwner === pdf && pdf.isRecording()) {
+      try { pdf.cancelRecording() } catch { /* The document may already have closed. */ }
+      recordingOwner = undefined
+    }
+    recordedSteps.value = []
   })
 }, { immediate: true, flush: 'sync' })
 
@@ -2282,6 +2292,43 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (command === actions.visualSignature) { annotation.clearSelection(); annotationPanelOpen.value = false }
       return true
     }
+    case actions.startRecording: {
+      if (!prepareTool(command, () => canCopy.value && !recording.value && !actionLocked(PDF_COMMANDS.stopRecording))) return false
+      const owner = canvasInteractionOwner.value
+      const started = owner.pdf.startRecording()
+      if (owner !== canvasInteractionOwner.value) {
+        if (started) owner.pdf.cancelRecording()
+        return false
+      }
+      if (started && owner.pdf.isRecording()) {
+        recordingOwner = owner.pdf
+        recordedSteps.value = []
+        return true
+      }
+      return false
+    }
+    case actions.stopRecording: {
+      if (!prepareTool(command, () => canCopy.value && recording.value)) return false
+      const owner = canvasInteractionOwner.value
+      const steps = owner.pdf.stopRecording()
+      if (owner !== canvasInteractionOwner.value || !canCopy.value) return false
+      recordingOwner = undefined
+      recordedSteps.value = steps
+      if (!steps.length) error.value = '未录制到可回放的编辑。'
+      return true
+    }
+    case actions.cancelRecording:
+      if (!recording.value || !props.pdf.cancelRecording()) return false
+      recordingOwner = undefined
+      return true
+    case actions.replayRecording: {
+      if (!canCopy.value || recording.value || !recordedSteps.value.length) return false
+      const owner = canvasInteractionOwner.value
+      const result = owner.pdf.runSequence(recordedSteps.value)
+      if (owner !== canvasInteractionOwner.value) return false
+      if (!result.result) error.value = result.index < 0 ? '无法开始回放。' : `回放在第 ${result.index + 1} 步停止。`
+      return result.result
+    }
     case actions.inspectSignatures:
       if (!prepareTool(command, () => !!sourceInformation.value && canView.value)) return false
       modalRestoreFocus.delete('certificate'); signatureReportOpen.value = true; return true
@@ -2873,6 +2920,8 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.zoomIn]: actions.setZoom, [actions.zoomOut]: actions.setZoom,
   [actions.save]: PDF_COMMANDS.export, [actions.saveCopy]: PDF_COMMANDS.export,
   [actions.inspectSignatures]: PDF_COMMANDS.inspectSignatures,
+  [actions.startRecording]: PDF_COMMANDS.startRecording, [actions.stopRecording]: PDF_COMMANDS.stopRecording,
+  [actions.cancelRecording]: PDF_COMMANDS.cancelRecording, [actions.replayRecording]: PDF_COMMANDS.runSequence,
   [actions.print]: PDF_COMMANDS.print, [actions.quickPrint]: PDF_COMMANDS.print,
   [actions.replace]: PDF_COMMANDS.replaceText, [actions.replaceSelection]: PDF_COMMANDS.replaceText,
   [actions.replacePage]: PDF_COMMANDS.replaceText, [actions.replaceDocument]: PDF_COMMANDS.replaceText,
@@ -3102,6 +3151,12 @@ const tabs = computed<RibbonTab[]>(() => {
         { ...item(actions.versionHistory, '版本历史', Files, !canView.value, true), hidden: !remotePdf.value?.session },
         item(actions.sanitizePdf, '清理 PDF 副本', FileMinus, !sanitizeEnabled.value, true),
       ] },
+      ...(props.studio.pdfCommandRecording ? [{ id: 'pdf-recording', title: '命令录制', items: [
+        { ...item(actions.startRecording, '开始录制', Circle, !canCopy.value || actionLocked(PDF_COMMANDS.stopRecording), true), hidden: recording.value },
+        { ...item(actions.stopRecording, '停止录制', Square, !canCopy.value, true), hidden: !recording.value },
+        { ...item(actions.cancelRecording, '取消录制', Undo2, false, true), hidden: !recording.value },
+        item(actions.replayRecording, '回放录制', Redo2, recording.value || !canCopy.value || !recordedSteps.value.length, true),
+      ] }] : []),
       { id: 'pdf-page-files', title: '页面文件', items: [item(actions.appendPdf, '合并 PDF', Files, !nativeAppendEnabled.value, true),
         item(actions.extractPages, '提取页面', FileOutput, !nativeExportEnabled.value, true), item(actions.splitPdf, '拆分 PDF', Scissors, !nativeExportEnabled.value, true)] },
     ] },

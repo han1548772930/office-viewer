@@ -1,4 +1,4 @@
-import { documentControlBlockOwner } from '../model/content-control-owner'
+import { documentControlBlockOwner, documentControlBlockOwners } from '../model/content-control-owner'
 import type {
   DocumentBlock,
   DocumentContentControl,
@@ -38,7 +38,7 @@ import { assignDocumentContentControlNoteBoundaries, documentContentControlNoteB
   documentContentControlNoteRangesOverlap, documentContentControlPointBeforeInsertion, partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { documentBlockHostForId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { applyDocumentBlockHostModel, documentModelForBlockHost } from './document-block-host'
+import { applyDocumentBlockHostModel, documentModelForBlockHost, documentModelForStoredBlockHost } from './document-block-host'
 import { cloneModel } from '../../../domain/serialization'
 import { assertDocumentStoryLocksPreserved } from './document-story-locks'
 import { resolveSectionHeaderFooter } from './section-header-footer'
@@ -639,7 +639,7 @@ function replacePictureContentControlImageInModel(model: DocumentModel, id: stri
 
 /** The toolbar and mutations share the same placement, range and nested-lock rules. */
 export function assertDocumentRepeatingSectionItemEditable(model: DocumentModel, id: string, action: 'duplicate' | 'delete'): void {
-  const item = requireControl(model, id), host = documentBlockHostForId(model, item.blockRange?.blockIds[0] ?? item.tableRowRange?.tableId ?? item.blockId)
+  const item = requireControl(model, id), host = documentControlBlockOwner(model, item)
   if (host) { assertDocumentRepeatingSectionItemEditable(documentModelForBlockHost(model, host, true), id, action); return }
   if (item.placement === 'row') { assertDocumentRepeatingContentControlRowsEditable(model, id, action); return }
   if (item.blockRange) { assertDocumentRepeatingContentControlBlocksEditable(model, id, action); return }
@@ -920,8 +920,8 @@ export function removeDocumentContentControl(model: DocumentModel, id: string): 
 }
 
 export function contentControlText(model: DocumentModel, control: DocumentContentControl): string {
-  const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
-  if (host) return contentControlText(documentModelForBlockHost(model, host), control)
+  const host = documentControlBlockOwner(model, control)
+  if (host) return contentControlText(documentModelForStoredBlockHost(model, host), control)
   if (control.blockRange) return documentContentControlBlockTextTargets(model, control.blockRange)
     .map(target => runText(runsForTarget(model, target))).join('\n')
   if (control.tableRowRange) {
@@ -959,7 +959,7 @@ export function contentControlRange(control: DocumentContentControl): Pick<Docum
 
 /** Shared capability check for Canvas controls and the actual value commands. */
 export function assertDocumentContentControlValueEditable(model: DocumentModel, id: string): void {
-  const control = requireControl(model, id), host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
+  const control = requireControl(model, id), host = documentControlBlockOwner(model, control)
   if (host) { assertDocumentContentControlValueEditable(documentModelForBlockHost(model, host, true), id); return }
   if (isContentLocked(control)) throw new Error(`Content control content is locked: ${id}`)
   assertAncestorContentEditable(model, control)
@@ -1240,11 +1240,34 @@ export function assertContentControlBlockRemovable(model: DocumentModel, blockId
 
 /** Validate mapped ranges and the wrapper tree before publishing a structural edit. */
 export function validateDocumentContentControlRanges(model: DocumentModel): void {
-  const paragraphs = new Map(documentTextFieldParagraphs(model).map(paragraph => [paragraph.block.id, paragraph]))
-  for (const control of model.contentControls ?? []) {
-    const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId), scoped = host ? documentModelForBlockHost(model, host) : model
+  const controls = model.contentControls
+  if (!controls?.length) return
+  const owners = documentControlBlockOwners(model, controls)
+  const ids = new Map<string, DocumentContentControl>()
+  for (const control of controls) {
+    if (ids.has(control.id)) throw new RangeError(`Duplicate content control identity: ${control.id}`)
+    ids.set(control.id, control)
+  }
+  const scopes = new Map<DocumentAuxiliaryBlockHost | undefined, {
+    scoped: DocumentModel; paragraphs: Map<string, DocumentTextFieldParagraph>
+  }>()
+  for (const control of controls) {
+    const host = owners.get(control)
+    if (control.parentId !== undefined) {
+      const parent = ids.get(control.parentId)
+      if (!parent || owners.get(parent) !== host) throw new RangeError(`Invalid content control parent: ${control.parentId}`)
+    }
+    let scope = scopes.get(host)
+    if (!scope) {
+      // A linked header can keep an inactive local SDT. Its actual offsets
+      // belong to the stored story even while the previous section is shown.
+      const scoped = host ? documentModelForStoredBlockHost(model, host) : model
+      scope = { scoped, paragraphs: new Map(documentTextFieldParagraphs(scoped).map(paragraph => [paragraph.block.id, paragraph])) }
+      scopes.set(host, scope)
+    }
+    const { scoped, paragraphs } = scope
     validateControl(scoped, cloneControl(control))
-    const paragraph = host ? documentTextFieldParagraphs(scoped).find(candidate => candidate.block.id === control.blockId) : paragraphs.get(control.blockId)
+    const paragraph = paragraphs.get(control.blockId)
     if (paragraph && (!isDocumentTextBoundary(paragraph.text, control.startOffset) || !isDocumentTextBoundary(paragraph.text, control.endOffset))) {
       throw new RangeError(`Content control UTF-16 range splits a character: ${control.id}`)
     }

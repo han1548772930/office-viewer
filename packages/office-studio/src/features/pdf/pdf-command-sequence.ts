@@ -1,4 +1,4 @@
-import { assertPdfControlData } from './pdf-control-data.ts'
+import { assertPdfControlData, pdfControlSize } from './pdf-control-data.ts'
 import type { PdfPageChange } from './pdf-page-plan.ts'
 import type { PdfPageNumberChange } from './pdf-page-numbering.ts'
 import type { PdfLinkTarget, PdfRectangle } from './pdf-link-model.ts'
@@ -19,6 +19,7 @@ interface PdfSequenceParameters {
   'pdf.command.remove-link': LinkTarget
   'pdf.command.add-annotation': OnPage & { input: PdfAnnotationInput; insertion?: PdfContentObjectInsertion }
   'pdf.command.update-annotation': ObjectTarget & { patch: Partial<PdfAnnotationInput> }
+  'pdf.command.move-element': ObjectTarget & { layer: 'content' | 'annotation'; index: number }
   'pdf.command.move-annotation': ObjectTarget & { index: number }
   'pdf.command.remove-annotation': ObjectTarget
   'pdf.command.clear-active-page-ink': OnPage
@@ -31,7 +32,7 @@ interface PdfSequenceParameters {
   'pdf.command.reset-form-fields': { fieldIds?: readonly string[]; actionId?: string }
 }
 export type PdfSequenceCommand = keyof PdfSequenceParameters
-export type PdfSequenceStep = { [K in PdfSequenceCommand]: Readonly<{ id: K; params: PdfSequenceParameters[K] }> }[PdfSequenceCommand]
+export type PdfSequenceStep = { [K in PdfSequenceCommand]: Readonly<{ id: K; params: PdfSequenceParameters[K]; resultId?: string }> }[PdfSequenceCommand]
 export interface PdfSequenceRequest { readonly unitId: string; readonly steps: readonly PdfSequenceStep[] }
 export interface PdfSequenceResult { readonly result: boolean; readonly index: number; readonly error?: unknown }
 export interface PdfExtensionCapabilities {
@@ -39,6 +40,9 @@ export interface PdfExtensionCapabilities {
   readonly permissions: Readonly<Record<PdfCapability, boolean>>
   readonly commands: Readonly<Record<PdfSequenceCommand, boolean>>
   readonly sequenceEnabled: boolean
+  readonly asyncSequenceEnabled: boolean
+  readonly recordingEnabled: boolean
+  readonly recording: boolean
   readonly services: {
     readonly uuidImageResolver: boolean
     readonly ocr: boolean
@@ -55,6 +59,7 @@ const fields: Record<PdfSequenceCommand, readonly string[]> = {
   'pdf.command.add-link': ['pageId', 'rectangle', 'target'], 'pdf.command.update-link': ['pageId', 'linkId', 'target', 'position'],
   'pdf.command.remove-link': ['pageId', 'linkId'], 'pdf.command.clear-active-page-ink': ['pageId'],
   'pdf.command.add-annotation': ['pageId', 'input', 'insertion'], 'pdf.command.update-annotation': ['pageId', 'id', 'patch'],
+  'pdf.command.move-element': ['pageId', 'layer', 'id', 'index'],
   'pdf.command.move-annotation': ['pageId', 'id', 'index'], 'pdf.command.remove-annotation': ['pageId', 'id'],
   'pdf.command.add-content-object': ['pageId', 'input', 'insertion'], 'pdf.command.update-content-object': ['pageId', 'id', 'patch'],
   'pdf.command.move-content-object': ['pageId', 'id', 'index'], 'pdf.command.remove-content-object': ['pageId', 'id'],
@@ -63,15 +68,97 @@ const fields: Record<PdfSequenceCommand, readonly string[]> = {
 }
 export const PDF_SEQUENCE_COMMANDS = Object.freeze(Object.keys(fields) as PdfSequenceCommand[])
 
+const creates = new Set<PdfSequenceCommand>(['pdf.command.add-link', 'pdf.command.add-annotation', 'pdf.command.add-content-object'])
+
+/** Identifiers in a source PDF can be reused across pages and layers. */
+export function pdfSequenceIdentity(step: PdfSequenceStep, id: string): string {
+  const params = step.params
+  if (step.id === 'pdf.command.change-pages') return JSON.stringify(['page', id])
+  if (!('pageId' in params) || typeof params.pageId !== 'string' || !params.pageId.trim()) throw new TypeError('Missing PDF sequence page.')
+  const layer = 'layer' in params ? params.layer : step.id.endsWith('-link') ? 'link'
+    : step.id.endsWith('-annotation') ? 'annotation' : 'content'
+  return JSON.stringify([params.pageId, layer, id])
+}
+
 export function pdfSequenceSnapshot(value: unknown): PdfSequenceRequest {
   assertPdfControlData(value, true)
   const input = value as PdfSequenceRequest
   if (!input || typeof input.unitId !== 'string' || !input.unitId.trim() || !Array.isArray(input.steps) || !input.steps.length
     || Object.keys(input).some(key => key !== 'unitId' && key !== 'steps')) throw new TypeError('Invalid PDF sequence.')
+  const outputIds = new Set<string>()
   for (const step of input.steps as readonly PdfSequenceStep[]) {
-    if (!step || typeof step.id !== 'string' || !Object.hasOwn(fields, step.id) || Object.keys(step).length !== 2
+    if (!step || typeof step.id !== 'string' || !Object.hasOwn(fields, step.id)
+      || Object.keys(step).some(field => field !== 'id' && field !== 'params' && field !== 'resultId')
       || !step.params || typeof step.params !== 'object' || Array.isArray(step.params)
       || Object.keys(step.params).some(key => !fields[step.id].includes(key))) throw new TypeError('Invalid PDF sequence step.')
+    if (step.resultId !== undefined) {
+      if ((!creates.has(step.id) && !(step.id === 'pdf.command.change-pages' && step.params.change?.type === 'insert'
+        && step.resultId === step.params.change.id))
+        || typeof step.resultId !== 'string' || !step.resultId.trim() || step.resultId.length > 256 || outputIds.has(pdfSequenceIdentity(step, step.resultId))) {
+        throw new TypeError('Invalid PDF sequence result identity.')
+      }
+      outputIds.add(pdfSequenceIdentity(step, step.resultId))
+    }
   }
   return structuredClone(input)
+}
+
+/** Work only on the private snapshot. Page aliases also apply to link destinations. */
+export class PdfSequenceBindings {
+  private readonly pages = new Map<string, string>()
+  private readonly objects = new Map<string, string>()
+  private readonly resolvePage = (id: string) => this.pages.get(id) ?? id
+
+  prepare(step: PdfSequenceStep, unitId: string, newPage: () => string) {
+    const params = { ...step.params, unitId }
+    if ('id' in params) params.id = this.objects.get(pdfSequenceIdentity(step, params.id)) ?? params.id
+    if ('linkId' in params) params.linkId = this.objects.get(pdfSequenceIdentity(step, params.linkId)) ?? params.linkId
+    if ('pageId' in params) params.pageId = this.resolvePage(params.pageId)
+    if ('target' in params && params.target?.kind === 'page') params.target = { ...params.target, pageId: this.resolvePage(params.target.pageId) }
+    if ('change' in params) {
+      const change = params.change
+      if (change.type === 'insert') {
+        if (change.inheritFromPageId) change.inheritFromPageId = this.resolvePage(change.inheritFromPageId)
+        if (step.resultId) {
+          change.id = newPage()
+          this.pages.set(step.resultId, change.id)
+        }
+      } else if ('pageIds' in change) change.pageIds = change.pageIds.map(this.resolvePage)
+      else change.pageId = this.resolvePage(change.pageId)
+    }
+    return params
+  }
+
+  accept(step: PdfSequenceStep, result: unknown): void {
+    if (!step.resultId || step.id === 'pdf.command.change-pages') return
+    if (typeof result !== 'string' || !result) throw new TypeError('Missing PDF sequence result.')
+    this.objects.set(pdfSequenceIdentity(step, step.resultId), result)
+  }
+}
+
+/** A recording holds only validated control data. Revision gaps invalidate the
+ * entire recording, including undo, remote updates and unsupported commands. */
+export class PdfCommandRecording {
+  private readonly steps: PdfSequenceStep[] = []
+  private work = 0
+  private bytes = 0
+  constructor(readonly unitId: string, readonly user: string, public revision: number) {}
+
+  append(input: PdfSequenceStep, result: unknown): void {
+    const resultId = input.id === 'pdf.command.change-pages' && input.params.change.type === 'insert'
+      ? input.params.change.id : creates.has(input.id) && typeof result === 'string' ? result : undefined
+    const step = resultId === undefined ? input : { ...input, resultId }
+    const size = pdfControlSize(step, true)
+    if (this.work + size.work > 100_000 || this.bytes + size.bytes > 16 * 1024 * 1024) {
+      throw new RangeError('PDF recording exceeds its control budget.')
+    }
+    this.steps.push(step)
+    this.revision++
+    this.work += size.work
+    this.bytes += size.bytes
+  }
+
+  finish(): readonly PdfSequenceStep[] {
+    return this.steps.length ? pdfSequenceSnapshot({ unitId: this.unitId, steps: this.steps }).steps : []
+  }
 }

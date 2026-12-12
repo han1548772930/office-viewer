@@ -2,7 +2,8 @@ import { describe, test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FDocument } from '../src/api/facade.ts'
-import { createBlankDocument } from '../src/domain/model.ts'
+import { createBlankDocument, createDocumentDefaultStyle } from '../src/domain/model.ts'
+import { documentBodyListForBlock, documentParagraphFromBody, documentParagraphToBody } from '../src/api/document-body-paragraph.ts'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 import { validateDocumentOfficeSource } from '../src/parser/documentOfficeSource.ts'
 import { createParagraph, createTable } from '../src/features/document/model/document-model.ts'
@@ -33,6 +34,29 @@ describe('numbering model', () => {
   function listed(id, level, numbering) {
     return { ...createParagraph(id), id, type: 'numbered', level, metadata: { numberingListId: 'shared', numberingDefinition: numbering } }
   }
+
+  test('public body round trips preserve cleared picture markers without changing the abstract list', () => {
+    const clear = { pictureBulletId: null, pictureBullet: null, minimumDigits: null, customFormat: null }
+    const numbering = definition([{ ilvl: 0, format: 'bullet', text: '•', start: 1, pictureBulletId: 9,
+      pictureBullet: { src: 'word/media/bullet.png', widthPx: 12, heightPx: 12 } }],
+    { levelOverrides: [{ ilvl: 0, format: 'decimal', text: '%1)', ...clear }], levelStartOverrides: { 0: 7 } })
+    let block = listed('override', 0, numbering)
+    for (let pass = 0; pass < 2; pass++) {
+      const list = documentBodyListForBlock(block), paragraph = documentParagraphToBody(block, 8)
+      block = documentParagraphFromBody(JSON.parse(JSON.stringify(paragraph)), block.runs,
+        { defaults: createDocumentDefaultStyle() }, { [list.id]: JSON.parse(JSON.stringify(list.value)) })
+      const saved = blockNumberingDefinition(block)
+      assert.equal(saved.abstract.levels[0].pictureBulletId, 9)
+      assert.equal(saved.abstract.levels[0].format, 'bullet')
+      const override = saved.instance.levelOverrides[0]
+      for (const key of Object.keys(clear)) assert.equal(override[key], null)
+      assert.equal(Object.hasOwn(override, 'start'), false)
+      const effective = numberingDefinitionFromParts(saved.abstract, saved.instance).levels[0]
+      assert.equal(effective.format, 'decimal')
+      assert.equal(effective.start, 7)
+      assert.equal(effective.pictureBulletId, undefined)
+    }
+  })
 
   test('absolute list level updates mixed levels across plain paragraphs without replacing native or preset numbering', () => {
     const native = definition([

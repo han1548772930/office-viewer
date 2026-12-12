@@ -150,3 +150,11 @@ option above apply. Rust redaction_images/filters.rs implements ordered
 transport decoding with two passes to bound intermediate storage. Filter
 parameters are positional and end markers are checked before re-encoding.
 No C++ runtime or new dependency.
+
+CCITT bit planes for PDF redaction
+Reference: core/PdfFile/lib/xpdf/Stream.cc (CCITTFaxStream and Filter
+parameter defaults), same fixed revision and Xpdf license option as above.
+The Rust adapter in office-pdf/src/security/redaction_images/fax.rs uses
+hayro-ccitt 0.4.0 (MIT or Apache-2.0) to decode bounded T.4 and T.6 rows.
+It rewrites a fresh packed plane and requires the full declared geometry.
+No Xpdf decoder source or generated tables are embedded in this adapter.

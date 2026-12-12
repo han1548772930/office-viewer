@@ -431,3 +431,46 @@ fn blocked_dynamic_anchor_reopens_as_a_single_cell_array_without_claiming_the_ob
         json!({"collapsed": false})
     );
 }
+
+#[test]
+fn spill_consumers_are_native_anchor_calls_and_keep_independent_numeric_caches() {
+    use std::io::{Cursor, Read};
+    let mut value = model();
+    value["tables"] = json!([]);
+    value["sheets"][0]["cells"]["1:1"] = json!({
+        "row": 1, "col": 1, "formula": "=SEQUENCE(2,1)", "value": 1, "cachedDataType": "number",
+        "metadata": { "formulaSpill": { "version": 1, "rows": 2, "columns": 1 } }
+    });
+    value["sheets"][0]["cells"]["2:1"] = json!({ "row": 2, "col": 1, "value": 2 });
+    value["sheets"][0]["cells"]["1:3"] = json!({
+        "row": 1, "col": 3, "formula": "=SUM($B$2#)", "value": 3, "cachedDataType": "number"
+    });
+    value["sheets"][0]["cells"]["2:3"] = json!({
+        "row": 2, "col": 3, "formula": "=LET(ptr,B2,SUM(ptr#))", "value": 3, "cachedDataType": "number"
+    });
+    value["sheets"][0]["cells"]["3:3"] = json!({
+        "row": 3, "col": 3, "formula": "=SUM(INDEX(B2:B3,1)#)", "value": 3, "cachedDataType": "number"
+    });
+    let bytes = encode(&value);
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut xml).unwrap();
+    assert!(xml.contains("SUM(_xlfn.ANCHORARRAY($B$2))"));
+    let local = "_xlfn.LET(_xlpm.ptr,B2,SUM(_xlfn.ANCHORARRAY(_xlpm.ptr)))";
+    assert!(xml.contains(local));
+    let reopened = parsed(&bytes);
+    let indexed = "SUM(_xlfn.ANCHORARRAY(INDEX(B2:B3,1)))";
+    assert!(xml.contains(indexed));
+    let result = reopened["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap().iter()
+        .find(|cell| cell["row"] == 3 && cell["col"] == 3).unwrap();
+    assert_eq!(result["formula"].as_str().unwrap().trim_start_matches('='), indexed);
+    assert_eq!(result["value"].as_f64(), Some(3.0));
+    let lexical = reopened["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap().iter()
+        .find(|cell| cell["row"] == 2 && cell["col"] == 3).unwrap();
+    assert_eq!(lexical["formula"].as_str().unwrap().trim_start_matches('='), local);
+    assert_eq!(lexical["value"].as_f64(), Some(3.0));
+    let consumer = reopened["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap().iter()
+        .find(|cell| cell["row"] == 1 && cell["col"] == 3).unwrap();
+    assert_eq!(consumer["formula"].as_str().unwrap().trim_start_matches('='), "SUM(_xlfn.ANCHORARRAY($B$2))");
+    assert_eq!(consumer["value"].as_f64(), Some(3.0));
+}

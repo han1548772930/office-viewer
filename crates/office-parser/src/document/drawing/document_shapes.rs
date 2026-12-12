@@ -1794,16 +1794,32 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         .iter()
                         .find(|p| p.part_name == part && p.native_id == id)
                 });
-                let fresh = prior.is_some_and(|p| {
+                let same_frame = prior.is_some_and(|p| {
                     shapes::fingerprint(node, &resources)
                         .is_ok_and(|fingerprint| fingerprint == p.fingerprint)
-                        && p.theme_fingerprint
-                            .as_ref()
-                            .is_none_or(|expected| Some(expected) == theme)
-                        && p.package_fingerprint
-                            .as_ref()
-                            .is_none_or(|expected| expected == &package_fingerprint)
                 });
+                let fresh = same_frame && prior.is_some_and(|p| {
+                    p.theme_fingerprint.as_ref().is_none_or(|expected| Some(expected) == theme)
+                        && match &p.package_fingerprint {
+                            Some(expected) => expected == &package_fingerprint,
+                            None => p.author.get("data").is_none(),
+                        }
+                });
+                if same_frame && !fresh {
+                    if let Some(saved) = prior.filter(|p| p.author.get("data").is_some()) {
+                        match charts::read_changed_chart(archive, part, node, &saved.author, theme_xml) {
+                            Ok(author) => {
+                                output.current_roots.push(json!({"kind":"chart","id":author["id"]}));
+                                let token = add_chart_marker(output, author, &carrier_id)?;
+                                *node = marker_atom(&token);
+                                return Ok(true);
+                            }
+                            Err(error) => output.warnings.push(format!(
+                                "DOCUMENT_NATIVE_CHART_CHANGED: {part}/{id}; {error}; using native drawing recovery"
+                            )),
+                        }
+                    }
+                }
                 if fresh {
                     output.fresh_count += 1;
                 }
@@ -1811,7 +1827,8 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 {
                     let mut author = prior.unwrap().author.clone();
                     charts::restore_saved_source(
-                        archive, part, node, None, &mut author, theme_xml, &mut output.warnings,
+                        archive, part, node, charts::SavedChartOwner::Standalone,
+                        &mut author, theme_xml, &mut output.warnings,
                     );
                     output
                         .current_roots
@@ -1843,11 +1860,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         .attribute_ns("", "uri")
                         .is_some_and(|uri| graphic_uri(uri, "chart"))
                 }) {
-                    let author = if fresh
-                        && prior.is_some_and(|projection| projection.author.get("data").is_some())
-                    {
-                        prior.unwrap().author.clone()
-                    } else {
+                    let author = {
                         let frame =
                             whole_native_author(node, part, id, resources.clone(), &package, None)?;
                         let geometry: shapes::Affine =
@@ -1914,10 +1927,9 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                                 .theme_fingerprint
                                 .as_ref()
                                 .is_none_or(|expected| Some(expected) == theme)
-                            && group
-                                .package_fingerprint
-                                .as_ref()
-                                .is_none_or(|expected| expected == &package_fingerprint)
+                            && group.package_fingerprint.as_ref().map_or(
+                                group.charts.is_empty(), |expected| expected == &package_fingerprint,
+                            )
                     });
                     let group = node
                         .descendants("wgp")
@@ -1949,11 +1961,20 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         output.fresh_count +=
                             previous.authors.len() + previous.images.len() + previous.charts.len();
                         let mut charts = previous.charts.clone();
+                        let mut seen = std::collections::BTreeSet::new();
+                        let mut ambiguous = std::collections::BTreeSet::new();
+                        for id in previous.chart_ids.values() {
+                            if !seen.insert(*id) {
+                                ambiguous.insert(*id);
+                            }
+                        }
                         for chart in &mut charts {
                             let frame_id = chart["id"].as_str()
-                                .and_then(|id| previous.chart_ids.get(id)).copied();
+                                .and_then(|id| previous.chart_ids.get(id)).copied()
+                                .filter(|id| !ambiguous.contains(id));
                             charts::restore_saved_source(
-                                archive, part, node, frame_id, chart, theme_xml, &mut output.warnings,
+                                archive, part, node, charts::SavedChartOwner::GroupMember(frame_id),
+                                chart, theme_xml, &mut output.warnings,
                             );
                         }
                         (

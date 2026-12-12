@@ -94,6 +94,12 @@ pub(super) fn decode_terminal(
     bits: usize,
     budget: &mut ImageBudget,
 ) -> Result<Vec<u8>, PdfError> {
+    if stream.dict.has(b"Filter") && matches!(stream.filters()?.as_slice(), [name] if matches!(*name, b"CCITTFaxDecode" | b"CCF")) {
+        if channels != 1 || bits != 1 {
+            return Err(UNSUPPORTED);
+        }
+        return super::fax::decode(&stream.content, decode_params(stream), width, height, budget);
+    }
     let Parameters { predictor, lzw_early_change } = parameters(stream, width, channels, bits)?;
     let stride = (width * channels * bits).div_ceil(8);
     let size = stride.checked_mul(height).ok_or(PdfError::Limit)?;

@@ -570,7 +570,7 @@ fn effective_level(definition: &Value, index: usize) -> Value {
     level
 }
 
-fn start(definition: &Value, index: usize, first: bool) -> u64 {
+pub(super) fn start(definition: &Value, index: usize, first: bool) -> u64 {
     let explicit = first
         .then(|| {
             integer(get(
@@ -613,7 +613,7 @@ fn group_key(instance: &NumberingInstance) -> (String, String) {
     } else if let Some(group) = group.as_str() {
         format!("name:{group}")
     } else {
-        format!("instance:{}", instance.id)
+        format!("instance:{}", instance.logical_id)
     };
     (
         format!(
@@ -765,12 +765,13 @@ pub(crate) fn prepare_sequence_groups(
         let Some(definition) = &instance.definition else {
             continue;
         };
-        if get(get(definition, "abstract"), "consecutiveNumbering").as_bool() != Some(true)
+        if !instance.split && get(get(definition, "abstract"), "consecutiveNumbering").as_bool() != Some(true)
             && get(get(definition, "instance"), "consecutiveListId").is_null()
         {
             continue;
         }
-        mapped_instances.push(json!({ "numId": instance.id, "counterId": groups.get(&group_key(instance)).copied().unwrap_or(instance.id), "listId": instance.name, "definition": definition, "nativeXml": native_xml_contract(numbering_xml, instance.id) }));
+        let list_name = instance.name.clone().or_else(|| instance.split.then(|| format!("num-{}", instance.logical_id)));
+        mapped_instances.push(json!({ "numId": instance.id, "counterId": groups.get(&group_key(instance)).copied().unwrap_or(instance.id), "listId": list_name, "definition": definition, "nativeXml": native_xml_contract(numbering_xml, instance.id) }));
     }
     let mut mappings = Vec::new();
     let mut counters = HashMap::<u32, CounterState>::new();
@@ -824,7 +825,7 @@ pub(crate) fn prepare_sequence_groups(
             };
             let sequence =
                 get(get(definition, "abstract"), "consecutiveNumbering").as_bool() == Some(true);
-            if !sequence && get(get(definition, "instance"), "consecutiveListId").is_null() {
+            if !instance.split && !sequence && get(get(definition, "instance"), "consecutiveListId").is_null() {
                 continue;
             }
             let index = numbering_level(block) as usize;
@@ -860,7 +861,7 @@ pub(crate) fn prepare_sequence_groups(
             if sequence {
                 let counter_id = groups[&group_key(instance)];
                 let state = counters.entry(counter_id).or_default();
-                let initialized = state.initialized.entry(id).or_default();
+                let initialized = state.initialized.entry(instance.logical_id).or_default();
                 let first = initialized.is_empty();
                 let original_group = get(get(definition, "instance"), "consecutiveListId");
                 let restart = (first && !primary(instance, original_group))

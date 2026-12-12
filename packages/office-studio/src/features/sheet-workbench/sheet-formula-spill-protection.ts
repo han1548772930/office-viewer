@@ -124,12 +124,13 @@ export function assertFormulaSpillContentEdit(sheet: SpillSheet, ranges: readonl
 /** Resolve the active A1 address directly. Painting must never enumerate all formula cells. */
 function activeArrayFormula(sheet: FormulaViewSheet, key: string): { key: string; range?: CellRange } | undefined {
   const cell = sheet.cells[key]
-  const owner = readFormulaSpillOwner(cell)
   const selected = parseCellKey(key)
   if (!selected || selected.row >= 1_048_576 || selected.col >= 16_384) return
-  if (owner && (owner.sheetId !== sheet.id || owner.row + owner.rowOffset !== selected.row
-    || owner.column + owner.columnOffset !== selected.col)) return
-  const indexed = !owner && !cell?.formula ? fixedArrayAt(sheet.cells, selected.row, selected.col) : undefined
+  // A moved or recalculated array can cover a cell still carrying an obsolete
+  // derived marker. Only a live owner can supersede the new layout index.
+  const owner = cell && activeOwner(sheet, cell, key)
+  const indexed = !cell?.formula ? fixedArrayAt(sheet.cells, selected.row, selected.col) : undefined
+  if (owner && indexed && (owner.row !== indexed.startRow || owner.column !== indexed.startCol)) return
   const row = owner?.row ?? indexed?.startRow ?? selected.row, column = owner?.column ?? indexed?.startCol ?? selected.col
   const anchorKey = owner || indexed ? cellKey(row, column) : key
   const anchor = sheet.cells[anchorKey]
@@ -215,6 +216,9 @@ export function assertFormulaSpillCellShift(sheet: SpillSheet, edit: SheetCellSh
     const bandEnd = edit.axis === 'row' ? spill.endCol : spill.endRow
     if (end < edit.start || bandEnd < edit.bandStart || bandStart > edit.bandEnd) continue
     const wholeBand = bandStart >= edit.bandStart && bandEnd <= edit.bandEnd
+    if (wholeBand && edit.kind === 'insert' && start >= edit.start && end + edit.count >= sheetAxisMaximum(edit.axis)) {
+      throw new Error(`单元格移位会将 ${cellKey(spill.startRow, spill.startCol)} 中的数组公式移出工作表。`)
+    }
     const deleted = edit.kind === 'delete' && start >= edit.start && end < edit.start + edit.count
     const translated = start >= edit.start + (edit.kind === 'delete' ? edit.count : 0)
     if (!wholeBand || !deleted && !translated) {

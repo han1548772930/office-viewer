@@ -127,6 +127,31 @@ impl PdfRaster {
         ])
     }
 
+    /// Keep the measured raster edge for unknown marks. Refine each edge only
+    /// when the corresponding native coordinate falls in the same pixel cell.
+    pub(crate) fn native_painted_bounds(&self, edges: Option<[f64; 4]>, rotation: i32) -> Option<[f64; 4]> {
+        let measured = self.painted_bounds()?;
+        let Some([l, t, r, b]) = edges else { return Some(measured) };
+        if ![l, t, r, b].iter().all(|v| (0.0..=1.0).contains(v)) || l >= r || t >= b {
+            return Some(measured);
+        }
+        let projected = match rotation {
+            0 => [l, t, r, b],
+            90 => [1.0 - b, l, 1.0 - t, r],
+            180 => [1.0 - r, 1.0 - b, 1.0 - l, 1.0 - t],
+            270 => [t, 1.0 - r, b, 1.0 - l],
+            _ => return Some(measured),
+        };
+        let mut refined = measured;
+        for (index, edge) in projected.into_iter().enumerate() {
+            let size = f64::from(if index % 2 == 0 { self.width } else { self.height });
+            let pixel = (measured[index] * size).round();
+            let cell = if index < 2 { (edge * size).floor() } else { (edge * size).ceil() };
+            if pixel == cell { refined[index] = edge; }
+        }
+        Some(refined)
+    }
+
     fn rotated(mut self, degrees: i32) -> Result<Self, PdfError> {
         let width = self.width as usize;
         let height = self.height as usize;
@@ -364,7 +389,7 @@ pub(crate) fn render_pdf_page_from_document_mode(
     };
     let mut options = RenderOptions::with_dpi(dpi).as_raw();
     options.max_output_pixels = max_pixels as u64;
-    options.render_annotations = include_annotations && !bounds_only;
+    options.render_annotations = include_annotations;
     if bounds_only { options.background = None; }
     let image = rendering::render_page_fit(document, source_index, fit_width, fit_height, &options)
         .map_err(PdfError::Render)?;
@@ -435,6 +460,19 @@ mod tests {
 #[cfg(test)]
 mod painted_bounds_tests {
     use super::PdfRaster;
+
+    #[test]
+    fn native_edges_respect_other_marks_rotation_and_empty_paper() {
+        let mut image = PdfRaster { width: 4, height: 4, pixels: vec![0; 64] };
+        let native = Some([0.125, 0.375, 0.625, 0.875]);
+        assert_eq!(image.native_painted_bounds(native, 90), None);
+        for i in [0, 10] { image.pixels[4 * i + 3] = 255; }
+        assert_eq!(image.native_painted_bounds(native, 90), Some([0.125, 0.125, 0.625, 0.625]));
+        // Another mark in the final column must still determine the right edge.
+        image.pixels[15] = 255;
+        assert_eq!(image.native_painted_bounds(native, 90), Some([0.125, 0.125, 1.0, 0.625]));
+        assert_eq!(image.native_painted_bounds(Some([0.0, 0.0, f64::NAN, 1.0]), 0), image.painted_bounds());
+    }
 
     #[test]
     fn alpha_bounds_include_white_and_partial_coverage_after_rotation() {

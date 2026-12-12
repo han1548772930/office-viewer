@@ -4,7 +4,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { applySheetViewClearCommand } from '../src/features/sheet-workbench/sheet-clear-command.ts'
 import { applySheetViewMergeCommand } from '../src/features/sheet-workbench/sheet-merge-command.ts'
-import { activeArrayFormulaRange, assertFormulaSpillAxisEdit, formulaSpillContentConflict, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { activeArrayFormulaRange, assertFormulaSpillAxisEdit, assertFormulaSpillCellShift, formulaSpillContentConflict, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
 
 import { fixedArrayLayoutIndex } from '../src/features/sheet-workbench/sheet-fixed-array-index.ts'
 
@@ -194,4 +194,33 @@ test('layout drops the full cached dynamic guide when another output has an auth
   assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
   assert.equal(formulaSpillEditorKey(view, 'C5'), 'C3')
   assert.deepEqual(activeArrayFormulaRange(view, 'C6'), { ...entire, endRow: 5 })
+})
+
+for (const axis of ['row', 'column']) test(`cell shift checks the sparse ${axis} tail only in the affected band`, () => {
+  const row = axis === 'row' ? 1048573 : 0, col = axis === 'column' ? 16381 : 0
+  const cell = { ...createCell(row, col, 1), formula: '=SEQUENCE(2,2)', metadata: { formulaSpill: { version: 1, rows: 2, columns: 2 } } }
+  const sheet = { id: 's', cells: { [`${row}:${col}`]: cell } }
+  const edit = { kind: 'insert', axis, start: 1, count: 2, bandStart: 0, bandEnd: 1 }
+  assert.throws(() => assertFormulaSpillCellShift(sheet, edit), /移出工作表/)
+  assert.throws(() => assertFormulaSpillCellShift(sheet, { ...edit, bandStart: 1 }), /拆开/)
+  for (const patch of [{ count: 1 }, { bandStart: 2, bandEnd: 3 }, { kind: 'delete' }]) {
+    assert.doesNotThrow(() => assertFormulaSpillCellShift(sheet, { ...edit, ...patch }))
+  }
+})
+
+for (const kind of ['fixed', 'dynamic']) test(`stale markers yield to a published ${kind} owner, but conflicting live owners never redirect`, () => {
+  const view = fixture(kind), layout = fixedArrayLayoutIndex()
+  const stale = view.cells.C4.metadata.formulaSpillOwner
+  stale.row = 1
+  stale.rowOffset = 2
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+  layout.add(view.cells.C3, 2, 2)
+  layout.publish(view.cells)
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+  assert.deepEqual(activeArrayFormulaRange(view, 'C4'), entire)
+  view.cells.C2 = { formula: '=SEQUENCE(3)', value: '1' }
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+  assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
+  stale.sheetId = 'gone'
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
 })

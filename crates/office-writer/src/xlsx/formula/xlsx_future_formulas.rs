@@ -17,7 +17,7 @@ type Bindings = BTreeMap<String, String>;
 fn prefix(name: &str) -> Option<&'static str> {
     Some(match name {
         "FILTER" | "SORT" => "_xlfn._xlws.",
-        "BYCOL" | "BYROW" | "CHOOSECOLS" | "CHOOSEROWS" | "CONCAT" | "DROP" | "EXPAND"
+        "ANCHORARRAY" | "BYCOL" | "BYROW" | "CHOOSECOLS" | "CHOOSEROWS" | "CONCAT" | "DROP" | "EXPAND"
         | "HSTACK" | "LAMBDA" | "LET" | "MAKEARRAY" | "MAP" | "MAXIFS" | "MINIFS" | "RANDARRAY"
         | "SEQUENCE" | "SORTBY" | "SWITCH" | "TAKE" | "TEXTAFTER" | "TEXTBEFORE" | "TEXTJOIN"
         | "TEXTSPLIT" | "TOCOL" | "TOROW" | "UNIQUE" | "VSTACK" | "WRAPCOLS" | "WRAPROWS"
@@ -27,8 +27,9 @@ fn prefix(name: &str) -> Option<&'static str> {
 }
 
 fn binder_id(text: &str) -> String {
-    let name = text.trim().to_ascii_uppercase();
-    name.strip_prefix("_XLPM.").unwrap_or(&name).to_owned()
+    // An already native parameter and an unqualified workbook name may
+    // coexist in a reopened expression. Keep their lookup keys separate.
+    text.trim().to_uppercase()
 }
 
 fn arguments(source: &str, start: usize) -> Option<(Vec<&str>, usize)> {
@@ -86,6 +87,7 @@ fn project(
             .expect("formula token boundary");
         let earlier = source[..cursor].chars().next_back();
         let protected = match ch {
+            '\'' if callable_head(source, cursor).is_some() => None,
             '"' | '\'' => Some(quoted_end(source, cursor, ch as u8)),
             '[' => Some(bracket_end(source, cursor)),
             _ => None,
@@ -112,6 +114,15 @@ fn project(
             .then(|| bindings.get(&binder_id(head.name)))
             .flatten();
         let callable = !explicit && local.is_none() && tail.starts_with('(');
+        // Direct cell spans have already been handled. Preserve lexical
+        // substitution inside a named anchor, including native _xlpm names.
+        let named_anchor = source.as_bytes().get(head.end) == Some(&b'#')
+            && !source[..cursor].trim_end().ends_with([':', '!', '$', ']', '#'])
+            && !source[head.end + 1..].starts_with(['#', '!'])
+            && !source[head.end + 1..].chars().next().is_some_and(identifier);
+        if named_anchor {
+            out.push_str("_xlfn.ANCHORARRAY(");
+        }
         if let Some(replacement) = local {
             out.push_str(replacement);
         } else {
@@ -124,6 +135,10 @@ fn project(
             out.push_str(&source[cursor..head.end]);
         }
         cursor = head.end;
+        if named_anchor {
+            out.push(')');
+            cursor += 1;
+        }
         if !callable || !matches!(intrinsic_name, "LET" | "LAMBDA") {
             continue;
         }
@@ -167,16 +182,124 @@ fn project(
     Ok(())
 }
 
+/// Cell spill syntax is an OOXML function in the package. Reuse the same
+/// address spans as the calendar and copy projections, including qualifiers.
+fn native_spill_references(expression: &str) -> Option<String> {
+    use office_io_common::formula_references::{ReferenceKind, references};
+
+    if !expression.contains('#') {
+        return None;
+    }
+    let mut output = String::new();
+    let mut cursor = 0;
+    for reference in references(expression) {
+        if reference.kind != ReferenceKind::Cell
+            || expression.as_bytes().get(reference.end) != Some(&b'#')
+            || expression[..reference.start].trim_end().ends_with([':', '!', '$'])
+            || expression[reference.end + 1..].starts_with(['#', '!'])
+            || expression[reference.end + 1..].chars().next().is_some_and(identifier)
+        {
+            continue;
+        }
+        output.push_str(&expression[cursor..reference.start]);
+        output.push_str("_xlfn.ANCHORARRAY(");
+        output.push_str(&expression[reference.start..reference.end]);
+        output.push(')');
+        cursor = reference.end + 1;
+    }
+    if cursor == 0 {
+        return None;
+    }
+    output.push_str(&expression[cursor..]);
+    Some(output)
+}
+
+/// Project postfix references on a parenthesized operand after lexical
+/// rewriting. Keep byte positions in the projected string. A call immediately
+/// following another call includes its callee, as in LAMBDA(x,x)(A1)#.
+fn project_spill_expressions(source: &str) -> Result<Option<String>, ExportError> {
+    if !source.contains(")#") {
+        return Ok(None);
+    }
+    let mut cursor = 0;
+    let mut head: Option<(usize, usize)> = None;
+    let mut opens = Vec::new();
+    let mut wrappers = Vec::new();
+    while cursor < source.len() {
+        let ch = source[cursor..].chars().next().expect("token boundary");
+        if ch == '"' || ch == '[' {
+            cursor = if ch == '[' { bracket_end(source, cursor) } else { quoted_end(source, cursor, b'"') };
+            head = None;
+            continue;
+        }
+        if let Some(call) = callable_head(source, cursor) {
+            head = Some((cursor, call.end));
+            cursor = call.end;
+            continue;
+        }
+        if ch == '\'' {
+            cursor = quoted_end(source, cursor, b'\'');
+            head = None;
+            continue;
+        }
+        if ch == '(' {
+            let start = head.take().filter(|(_, end)| source[*end..cursor].trim().is_empty())
+                .map_or(cursor, |(start, _)| start);
+            opens.push(start);
+        } else if ch == ')' {
+            let Some(start) = opens.pop() else { return Ok(None) };
+            head = Some((start, cursor + 1));
+            if source.as_bytes().get(cursor + 1) == Some(&b'#')
+                && !source[..start].trim_end().ends_with([':', '!', '$', ']', '#'])
+                && !source[cursor + 2..].starts_with(['#', '!'])
+                && !source[cursor + 2..].chars().next().is_some_and(identifier)
+            {
+                wrappers.push((start, cursor + 1));
+            }
+        } else if !ch.is_ascii_whitespace() {
+            head = None;
+        }
+        cursor += ch.len_utf8();
+    }
+    if !opens.is_empty() || wrappers.is_empty() {
+        return Ok(None);
+    }
+    const PREFIX: &str = "_xlfn.ANCHORARRAY(";
+    let length = source.len() + wrappers.len() * PREFIX.len();
+    if length > MAX_FORMULA {
+        return Err(ExportError::invalid("native spill expressions exceed the formula budget"));
+    }
+    let mut events = Vec::with_capacity(wrappers.len() * 2);
+    for (open, close) in wrappers {
+        events.push((open, false));
+        events.push((close, true));
+    }
+    events.sort_unstable();
+    let mut output = String::with_capacity(length);
+    cursor = 0;
+    for (at, close) in events {
+        output.push_str(&source[cursor..at]);
+        output.push_str(if close { ")" } else { PREFIX });
+        cursor = if close { at + 1 } else { at };
+    }
+    output.push_str(&source[cursor..]);
+    Ok(Some(output))
+}
+
 fn native_formula(expression: &str) -> Result<Option<String>, ExportError> {
-    if !expression.contains('(') || expression.len() > MAX_FORMULA {
+    if (!expression.contains('(') && !expression.contains('#')) || expression.len() > MAX_FORMULA {
         return Ok(None);
     }
     let mut projected = String::with_capacity(expression.len());
-    project(expression, &Bindings::new(), 0, &mut projected)?;
+    let spill = native_spill_references(expression);
+    project(spill.as_deref().unwrap_or(expression), &Bindings::new(), 0, &mut projected)?;
     if projected.len() > MAX_FORMULA {
         return Err(ExportError::invalid(
             "native function projection exceeds the formula budget",
         ));
+    }
+    if let Some(result) = project_spill_expressions(&projected)? {
+        return Ok(Some(result));
     }
     Ok((projected != expression).then_some(projected))
 }
@@ -208,6 +331,55 @@ pub(in crate::xlsx) fn prepare(book: &mut WorkbookInput) -> Result<(), ExportErr
 #[cfg(test)]
 mod tests {
     use super::native_formula;
+
+    #[test]
+    fn spill_addresses_keep_quoted_qualifiers_and_protected_tokens() {
+        let source = r#"=SUM('O''Brien'!$A$1#,B2#)+N("C3#")+Table1[Key D4#]+#REF!"#;
+        let native = native_formula(source).unwrap().unwrap();
+        assert_eq!(native, r#"=SUM(_xlfn.ANCHORARRAY('O''Brien'!$A$1),_xlfn.ANCHORARRAY(B2))+N("C3#")+Table1[Key D4#]+#REF!"#);
+        assert!(native_formula(&native).unwrap().is_none());
+        assert_eq!(native_formula("=A1#").unwrap().as_deref(), Some("=_xlfn.ANCHORARRAY(A1)"));
+        assert!(native_formula("=A1:B2#").unwrap().is_none());
+    }
+
+    #[test]
+    fn named_spills_follow_lexical_substitution_and_sheet_qualification() {
+        let formula = r#"=LET(ptr,A1,SUM(ptr#,'O''Brien'!ptr#,Data!源#,源#)+N("ptr#"))"#;
+        let native = native_formula(formula).unwrap().unwrap();
+        assert_eq!(native, concat!("=_xlfn.LET(_xlpm.ptr,A1,SUM(_xlfn.ANCHORARRAY(_xlpm.ptr),",
+            "_xlfn.ANCHORARRAY('O''Brien'!ptr),_xlfn.ANCHORARRAY(Data!源),",
+            r#"_xlfn.ANCHORARRAY(源))+N("ptr#"))"#));
+        assert!(native_formula(&native).unwrap().is_none());
+        for protected in ["=A1:B2#", "=A1:EndName#", "=Table[Name#]", "=[1]Name#", "=#N/A", "=Name##"] {
+            assert!(native_formula(protected).unwrap().is_none(), "{protected}");
+        }
+    }
+
+    #[test]
+    fn parenthesized_spills_keep_the_complete_operand_and_ignore_protected_text() {
+        for (source, expected) in [
+            ("=SUM((A1)#)", "=SUM(_xlfn.ANCHORARRAY((A1)))"),
+            ("=INDEX(A1:A2,1)#", "=_xlfn.ANCHORARRAY(INDEX(A1:A2,1))"),
+            ("=LET(ptr,A1,(ptr)#)", "=_xlfn.LET(_xlpm.ptr,A1,_xlfn.ANCHORARRAY((_xlpm.ptr)))"),
+            ("=LAMBDA(x,x)(A1)#", "=_xlfn.ANCHORARRAY(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(A1))"),
+            ("=INDEX((A1)#,1)#", "=_xlfn.ANCHORARRAY(INDEX(_xlfn.ANCHORARRAY((A1)),1))"),
+            ("='O''Brien'!Pick(A1)#", "=_xlfn.ANCHORARRAY('O''Brien'!Pick(A1))"),
+        ] {
+            assert_eq!(native_formula(source).unwrap().as_deref(), Some(expected));
+            assert!(native_formula(expected).unwrap().is_none());
+        }
+        for text in [r#"=N("(A1)#")"#, "='(A1)#'!A1", "=Table1[Key (A1)#]", "=(A1)##", "=A1:INDEX(B1,1)#"] {
+            assert!(native_formula(text).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn native_parameter_does_not_capture_a_workbook_name_on_resave() {
+        let source = "=_xlfn.LET(_xlpm.Rate,7,_xlpm.Rate+Rate)";
+        assert!(native_formula(source).unwrap().is_none());
+        assert_eq!(native_formula("=LET(税率,1,税率+A1#)").unwrap().as_deref(),
+            Some("=_xlfn.LET(_xlpm.税率,1,_xlpm.税率+_xlfn.ANCHORARRAY(A1))"));
+    }
 
     #[test]
     fn formula_only_prefixes_intrinsics_not_quoted_or_qualified_names() {

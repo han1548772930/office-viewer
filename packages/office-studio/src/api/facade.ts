@@ -1,3 +1,5 @@
+import type { DocumentNoteObjectFocus } from '../features/document/model/document-input-session.ts'
+import type { DocumentImageObjectCommand } from '../features/document/commands/document-image-commands.ts'
 import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
 import { FLIP_SHEET_DRAWINGS, RESET_SHEET_IMAGE_SIZE, SET_SHEET_DRAWING_PLACEMENT, type SheetDrawingPlacementInput } from './sheet-image-commands.ts'
 import { FDefinedName, FDefinedNameBuilder, readableSheetNames } from './sheet-defined-name-facade.ts'
@@ -4902,6 +4904,8 @@ export class FDocument {
     } }
   }
   getFieldCacheAdapter() { return this.api.getDocumentFieldCacheAdapter(this.id) }
+  setNoteObjectFocus(focus: DocumentNoteObjectFocus): boolean { return this.api.setDocumentNoteObjectFocus(this.id, focus) }
+  executeNoteImageCommand(command: DocumentImageObjectCommand): boolean { return this.api.executeDocumentNoteImageCommand(this.id, command) }
   getInputState() { return this.api.getDocumentInputState(this.id) }
   onInputStateChanged(listener: (event: ApiEventMap['DocumentInputStateChanged']) => void): Disposable {
     return this.api.events.addEvent('DocumentInputStateChanged', event => { if (event.unitId === this.id) listener(event) })

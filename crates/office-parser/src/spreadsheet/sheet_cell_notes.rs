@@ -27,7 +27,9 @@ pub(crate) fn address(value: &str) -> Option<(u32, u16)> {
     notes::valid_cell(row, col).then_some((row, col))
 }
 
-fn comments(root: &Element, remaining: usize) -> Result<BTreeMap<(u32, u16), CellNote>, String> {
+const REVISION: &str = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision";
+
+fn comments(root: &Element, remaining: usize, identities: &mut BTreeMap<(u32, u16), String>) -> Result<BTreeMap<(u32, u16), CellNote>, String> {
     if !root.is_main("comments") {
         return Err("XLSX note part does not contain a comments root".into());
     }
@@ -58,6 +60,11 @@ fn comments(root: &Element, remaining: usize) -> Result<BTreeMap<(u32, u16), Cel
             .and_then(|index| authors.get(index))
             .ok_or("Invalid XLSX note author index")?
             .clone();
+        if let Some(uid) = node.attribute_ns(REVISION, "uid")
+            .and_then(office_io_common::sheet_cell_threads::normalize_id)
+        {
+            identities.insert((row, col), uid);
+        }
         let text = node.child("text");
         let native_text = text
             .filter(|value| value.children.iter().any(|child| !child.is_main("t")))
@@ -189,6 +196,7 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
         if relations.next().is_some() {
             return Err("Duplicate XLSX comments relationship".into());
         }
+        let mut identities = BTreeMap::new();
         let mut records = if let Some(rel) = relation {
             let path = parts::resolve_target(&sheet_part.path, &rel.target)
                 .ok_or("Invalid XLSX note package path")?;
@@ -196,6 +204,7 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
             comments(
                 &read_part(&mut archive, &path, "comments", &mut used)?,
                 notes::MAX_NOTE_COUNT + office_io_common::sheet_cell_threads::MAX_MESSAGES,
+                &mut identities,
             )?
         } else {
             BTreeMap::new()
@@ -206,6 +215,7 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
             &rels,
             &people,
             relation.map(|_| &mut records),
+            &identities,
             &mut thread_budget,
         )?;
         count += records.len();
@@ -240,9 +250,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn revision_uid_requires_the_native_namespace_and_a_valid_guid() {
+        let root = xml::parse(&format!(r#"<comments xmlns="{}" xmlns:r="{REVISION}" xmlns:v="urn:vendor">
+            <authors><author>Edited</author></authors><commentList>
+            <comment ref="B3" authorId="0" r:uid="abcdefab-1234-4000-8000-000000000002"/>
+            <comment ref="B4" authorId="0" v:uid="abcdefab-1234-4000-8000-000000000003"/>
+            <comment ref="B5" authorId="0" r:uid="invalid"/></commentList></comments>"#, xml::MAIN_NAMESPACE)).unwrap();
+        let mut identities = BTreeMap::new();
+        let notes = comments(&root, 3, &mut identities).unwrap();
+        assert_eq!(notes.len(), 3);
+        assert_eq!(identities, BTreeMap::from([((2, 1), "{ABCDEFAB-1234-4000-8000-000000000002}".to_owned())]));
+    }
+
+    #[test]
     fn picks_the_native_note_shape_by_its_zero_based_address() {
         let comments_xml = "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors><author>A&amp;B</author></authors><commentList><comment ref=\"XFD1048576\" authorId=\"0\"><text><r><rPr><b/></rPr><t>first</t></r><r><t xml:space=\"preserve\"> line</t></r></text></comment></commentList></comments>";
-        let mut notes = comments(&xml::parse(comments_xml).expect("valid XLSX comments"), 1)
+        let mut notes = comments(&xml::parse(comments_xml).expect("valid XLSX comments"), 1, &mut BTreeMap::new())
             .expect("one worksheet note");
         let shape = xml::parse("<xml xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><x:ClientData ObjectType=\"Button\"><x:Row>1048575</x:Row><x:Column>16383</x:Column></x:ClientData><x:ClientData ObjectType=\"Note\"><x:Anchor>16380, 3, 1048574, 8, 16383, 28, 1048575, 18</x:Anchor><x:Row>1048575</x:Row><x:Column>16383</x:Column><x:Visible/></x:ClientData></xml>").expect("valid note shape");
         note_geometry(&shape, &mut notes, &mut BTreeSet::new());

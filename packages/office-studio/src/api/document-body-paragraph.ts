@@ -183,11 +183,25 @@ function applyBullet(block: DocumentBlock, bullet: UniverBodyRecord, lists: Reco
     const instance = { ...native.instance, ...definition.instance }
     if (definition.instance.consecutiveListId === undefined) delete instance.consecutiveListId
     if (definition.instance.levelStartOverrides === undefined) delete instance.levelStartOverrides
+    const abstractLevels = new Map((Array.isArray(native.abstract.levels) ? native.abstract.levels : [])
+      .map(value => { const entry = numberingRecord(value); return [entry.ilvl, entry] as const }))
+    const overridden = new Set<unknown>()
     if (Array.isArray(native.instance.levelOverrides)) instance.levelOverrides = native.instance.levelOverrides.map(value => {
       const prior = numberingRecord(value), current = levels.find(level => level.ilvl === prior.ilvl)
-      return current ? { ...prior, ...current } : prior
+      if (!current) return prior
+      overridden.add(prior.ilvl)
+      const merged: Record<string, unknown> = { ...prior, ...current }
+      // Normalized levels use undefined for missing values, but DOCX instance
+      // overrides distinguish inheritance from explicitly clearing a marker.
+      for (const key of ['pictureBullet', 'pictureBulletId', 'customFormat', 'minimumDigits'] as const) {
+        if (prior[key] === null && current[key] === undefined) merged[key] = null
+      }
+      if (!Object.hasOwn(prior, 'start') && current.start === abstractLevels.get(prior.ilvl)?.start) delete merged.start
+      return merged
     })
-    definition = { abstract: { ...native.abstract, ...definition.abstract, abstractNumId: native.abstract.abstractNumId ?? listType, levels }, instance, levels }
+    const baseLevels = levels.map(level => overridden.has(level.ilvl) ? abstractLevels.get(level.ilvl) ?? level : level)
+    definition = { abstract: { ...native.abstract, ...definition.abstract, abstractNumId: native.abstract.abstractNumId ?? listType,
+      levels: baseLevels }, instance, levels }
   }
   const numbered = definition.levels.find(item => item.ilvl === level)?.format !== 'bullet'
   if (block.type !== 'heading') { block.type = numbered ? 'numbered' : 'bullet'; block.level = level }

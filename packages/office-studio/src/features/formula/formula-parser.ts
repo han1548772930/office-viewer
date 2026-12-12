@@ -18,11 +18,16 @@ export class FormulaSyntaxError extends Error {
   }
 }
 
-export function parseFormula(formula: string): FormulaNode {
+export function parseFormula(formula: string): FormulaNode { return parseExpression(formula, false) }
+
+/** OOXML names can carry an unparenthesized list of absolute areas. */
+export function parseFormulaBindingExpression(formula: string): FormulaNode { return parseExpression(formula, true) }
+
+function parseExpression(formula: string, allowAreaList: boolean): FormulaNode {
   if (typeof formula !== 'string' || !formula.trim()) throw new FormulaSyntaxError('FORMULA_EMPTY', 'Formula cannot be empty', 0)
   const source = formula.trim().startsWith('=') ? formula.trim().slice(1) : formula.trim()
   const parser = new Parser(tokenize(source))
-  const node = parser.parseComparison()
+  const node = allowAreaList ? parser.parseAreaList() : parser.parseComparison()
   if (parser.peek().kind !== 'eof') throw new FormulaSyntaxError('FORMULA_SYNTAX', `Unexpected token ${parser.peek().text}`, parser.peek().position ?? source.length)
   return node
 }
@@ -172,6 +177,14 @@ class Parser {
     if (!token) throw new FormulaSyntaxError('FORMULA_SYNTAX', `Expected ${text ?? kind}`, this.peek().position)
     return token
   }
+  parseAreaList(): FormulaNode {
+    const start = this.peek().position, first = this.parseComparison()
+    if (!this.accept('separator', ',')) return first
+    // Preserve each area as an independent dependency with its own source span.
+    const areas = [first]
+    do { areas.push(this.parseComparison()) } while (this.accept('separator', ','))
+    return this.span({ kind: 'function', name: 'CUBE', arguments: areas }, start)
+  }
   parseComparison(): FormulaNode {
     let node = this.parseConcatenation()
     while (this.peek().kind === 'operator' && ['=', '<>', '<', '>', '<=', '>='].includes(this.peek().text)) {
@@ -250,7 +263,7 @@ class Parser {
       return this.span({ kind: 'reference', reference: { ...token.reference, sheetName: token.sheetName } }, token.position)
     }
     if (token.kind === 'leftParen') {
-      const node = this.parseComparison()
+      const node = this.parseAreaList()
       this.expect('rightParen')
       return this.span(node, token.position)
     }
@@ -269,6 +282,13 @@ class Parser {
     if (token.kind === 'identifier') {
       if (this.peek().kind === 'structured') return this.span({ kind: 'structured', tableName: token.text, sheetName: token.sheetName, specifier: this.take().text }, token.position)
       if (this.accept('leftParen')) {
+        if (token.sheetName) {
+          // A qualified callable is a name in its own scope, even when its
+          // spelling matches an intrinsic. Bind it like a qualified value.
+          const callee: FormulaNode = { kind: 'name', name: token.text, sheetName: token.sheetName }
+          nodeSourceSpans.set(callee, { start: token.position, end: token.endPosition })
+          return this.span({ kind: 'invocation', callee, arguments: this.parseArguments() }, token.position)
+        }
         return this.span({ kind: 'function', name: token.text.replace(/^(?:_(?:xlfn|xlws|xleta)\.)+/i, '').toUpperCase(), arguments: this.parseArguments() }, token.position)
       }
       const upper = token.text.toLocaleUpperCase()

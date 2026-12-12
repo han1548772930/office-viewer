@@ -1341,6 +1341,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "getrandom",
+ "hayro-ccitt",
  "image",
  "jpeg-decoder",
  "js-sys",

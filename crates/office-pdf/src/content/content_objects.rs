@@ -954,6 +954,15 @@ pub(crate) fn read_editable_content_objects(
     pages: &[ObjectId],
     working_bytes: usize,
 ) -> Result<(Vec<PdfNativeContentObject>, bool), PdfError> {
+    read_editable_inventory(document, pages, working_bytes, None)
+}
+
+pub(crate) fn read_editable_inventory(
+    document: &Document,
+    pages: &[ObjectId],
+    working_bytes: usize,
+    mut native_paint: Option<&mut [Option<[f64; 4]>]>,
+) -> Result<(Vec<PdfNativeContentObject>, bool), PdfError> {
     let authored = read_content_objects(document, pages)?;
     let mut result = Vec::new();
     let mut fonts = NativeFonts::new(working_bytes);
@@ -981,14 +990,17 @@ pub(crate) fn read_editable_content_objects(
         } else {
             // A previously readable PDF stays open when a source page's native
             // edit inventory cannot be built. Its drawing remains available.
-            match native_content::read_page_inventory(
+            match native_content::read_page_with_paint(
                 document,
                 page,
                 None,
                 working_bytes,
                 &mut fonts,
             ) {
-                Ok((targets, page_incomplete)) => {
+                Ok((targets, page_incomplete, paint)) => {
+                    if let Some(entry) = native_paint.as_deref_mut().and_then(|pages| pages.get_mut(source_index)) {
+                        *entry = paint;
+                    }
                     incomplete |= page_incomplete;
                     let rotation = page_tree::page_geometry(document, page)?.rotation;
                     for target in targets {

@@ -129,7 +129,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
     })
     // An empty list paragraph has a visible marker but no text glyphs. An ordinary
     // selection ending at offset zero of the following paragraph must not include it.
-    const markerOnly = line.start === 0 && line.end === 0 && range.start === 0 && (line.marker || line.checklist)
+    const markerOnly = line.start === 0 && line.end === 0 && range.start === 0 && (line.marker || line.markerStyle?.picture || line.checklist)
       && (range.wholeItem || range.end === Infinity)
     if (!glyphs.length && !markerOnly) return []
     const result = { ...line, glyphs, start: Math.max(line.start, range.start), end: Math.min(line.end, range.end) }
@@ -159,6 +159,11 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
       }
     }
     const images = content.images.filter(image => {
+      if (image.listMarkerTarget) {
+        if (plan.drawings || image.page !== page) return false
+        const range = plan.span(image.listMarkerTarget)
+        return !!range && range.start === 0 && (range.end > 0 || range.wholeItem === true)
+      }
       if (plan.drawings && !plan.drawings.image(image)) return false
       if (plan.drawings && image.page !== page) invalid()
       if (image.drawingGroupId) {
@@ -170,7 +175,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
       if (!image.anchor) return false
       const range = plan.span(image.anchor.target)
       return range && image.anchor.startOffset >= range.start && image.anchor.endOffset <= range.end && image.anchor.endOffset > image.anchor.startOffset
-    })
+    }).map(image => plan.drawings && image.noteBodyLabel ? { ...image, noteBodyLabel: undefined } : image)
     const cells = content.cells.filter(cell => cell.cellId && plan.cells.has(cell.cellId) || cell.tableId && plan.blocks.has(cell.tableId))
     return { lines, cells, images, dividers: [], columnSeparators: [], containers: [], tableFragments: [], structureFragments: [], sourceBreaks: [] }
   }

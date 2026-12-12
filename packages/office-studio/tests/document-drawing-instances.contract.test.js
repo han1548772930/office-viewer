@@ -1,7 +1,7 @@
 import { projectDocumentPagePresentation } from '../src/features/document/layout/document-page-presentation.ts'
 import { appendDocumentGroupImages } from '../src/features/document/layout/document-drawing-group-layout.ts'
 import { projectDocumentTableViewports } from '../src/features/document/layout/document-table-viewport.ts'
-import { matchesDocumentPrintDrawingInstance as matchesPrint } from '../src/features/document/printing/document-print-drawings.ts'
+import { assertDocumentPrintPlacements, captureDocumentPrintDialogInstances, matchesDocumentPrintDrawingInstance as matchesPrint } from '../src/features/document/printing/document-print-drawings.ts'
 import { documentShapeProjectionForInstance } from '../src/features/document/controllers/document-shape-canvas.ts'
 import { documentDrawingInstanceKey } from '../src/features/document/layout/document-drawing-group-layout.ts'
 import { projectDocumentPrintSelection } from '../src/features/document/printing/document-print-selection.ts'
@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { documentLayoutShapes } from '../src/features/document/layout/document-shape-layout.ts'
 import { documentLayoutCharts } from '../src/features/document/layout/document-chart-layout.ts'
-import { documentDrawingCanvasObjects, documentDrawingAtPoint, documentDrawingSelectionInstances, documentDrawingSelectedObjects } from '../src/features/document/controllers/document-drawing-canvas.ts'
+import { captureDocumentDrawingInstances, documentDrawingCanvasObjects, documentDrawingAtPoint, documentDrawingSelectionInstances, documentDrawingSelectedObjects } from '../src/features/document/controllers/document-drawing-canvas.ts'
 import { documentChartHoverPlacement } from '../src/features/document/charts/document-chart-hover.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 
@@ -126,4 +126,54 @@ test('a physical drawing keeps the original print address through horizontal pag
     assert.equal(matchesPrint(new Map([['group:g', { page: 1, key }]]), 'group:g', right, right.glyphs[0]), true)
   }
   assert.equal(right.glyphs[0].drawingSourceY, undefined)
+})
+
+test('print captures an exact top-level occurrence, never a nearby editing fallback', () => {
+  const objects = documentDrawingCanvasObjects(createBlankDocument(), repeated())
+  const right = documentDrawingAtPoint(objects, 105, 3), refs = [right.ref]
+  const slot = { page: right.page, key: right.key }, affinity = new Map([['group:g', slot]])
+  const captured = captureDocumentDrawingInstances(objects, refs, affinity)
+  assert.deepEqual(captured.get('group:g'), slot)
+  assert.throws(() => captureDocumentDrawingInstances(objects.filter(item => item !== right), refs, affinity))
+  assert.throws(() => captureDocumentDrawingInstances([...objects, { ...right }], refs, affinity))
+  assert.throws(() => captureDocumentDrawingInstances(objects, [objects.find(item => item.groupId).ref],
+    new Map([['shape:s', { page: 1 }], ['chart:c', { page: 1 }]])))
+  slot.page = 0
+  assert.throws(() => captureDocumentDrawingInstances(objects, refs, affinity))
+  assert.equal(captured.get('group:g').page, 1)
+  assert.equal(captureDocumentDrawingInstances(objects, refs, new Map()), undefined)
+  assert.deepEqual(captureDocumentDrawingInstances(objects, refs, new Map([['group:g', { page: 1 }]])).get('group:g'), { page: 1 })
+})
+
+test('dialog bounds every physical page and stores an independent copy of every selected occurrence', () => {
+  const refs = [{ kind: 'image', id: 'a' }, { kind: 'image', id: 'b' }]
+  const second = { page: 2 }, map = new Map([['image:a', { page: 0 }], ['image:b', second]])
+  assert.throws(() => captureDocumentPrintDialogInstances(refs, map, 2))
+  const snapshot = captureDocumentPrintDialogInstances(refs, map, 3)
+  second.page = 1
+  map.clear()
+  assert.deepEqual([...snapshot], [['image:a', { page: 0 }], ['image:b', { page: 2 }]])
+  assert.throws(() => captureDocumentPrintDialogInstances([refs[0], refs[0]], undefined, 3))
+  assert.equal(captureDocumentPrintDialogInstances(refs, undefined, 3), undefined)
+})
+
+
+test('each printed group needs its own visible leaves at its physical anchor', () => {
+  const layout = repeated(), [left, right] = layout.lines
+  const photos = layout.lines.map(line => ({ blockId: 'photo', drawingGroupId: 'g', page: line.page,
+    groupInstanceKey: documentDrawingInstanceKey(line, line.glyphs[0]) }))
+  const leaves = new Map([['shape:s', 'group:g'], ['chart:c', 'group:g'], ['image:photo', 'group:g']])
+  layout.pageContent = [{ images: [] }, { images: [...photos] }]
+  const page = new Map([['group:g', { page: 1 }]])
+  assert.doesNotThrow(() => assertDocumentPrintPlacements(layout, leaves, page))
+  layout.pageContent[1].images.pop()
+  assert.throws(() => assertDocumentPrintPlacements(layout, leaves, page))
+  layout.pageContent[1].images.push({ ...photos[0] })
+  assert.throws(() => assertDocumentPrintPlacements(layout, leaves, page))
+  layout.pageContent[1].images = [photos[1]]
+  layout.lines = [right]
+  const exact = new Map([['group:g', { page: 1, key: photos[1].groupInstanceKey }]])
+  assert.doesNotThrow(() => assertDocumentPrintPlacements(layout, leaves, exact))
+  layout.lines = [left]
+  assert.throws(() => assertDocumentPrintPlacements(layout, leaves, exact))
 })

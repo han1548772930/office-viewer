@@ -1,3 +1,4 @@
+import { documentNoteImageLabel } from '../layout/document-note-image-label'
 import { documentListMarkerHighlight } from '../layout/document-list-marker-hit'
 import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
 import { logicalTableLine } from '../layout/document-table-vertical'
@@ -78,7 +79,7 @@ export interface DocumentSceneOptions { drawingControls?: ReadonlyMap<string,Doc
 export interface DocumentSceneOptions { imageSelectionKey?: string }
 export interface DocumentSceneOptions { tableDeleteHeaders?: readonly LayoutRect[]; mobileFocusedTableId?: string; mobileTableSliceKey?: string; desktopTableSliceKey?: string }
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
-export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
+export interface DocumentSceneOptions { objectFocus?: boolean; printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
@@ -199,7 +200,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   const primary = parseColor(primaryColor).slice(0, 3).map(value => Math.round(value * 255)).join(', ')
   const selectionModel = editor?.selectionModel ?? model, selectionLayout = editor?.selectionLayout ?? layout
-  const tableView = story ? undefined : editor?.selection.tableSelection
+  const tableView = story || editor?.objectFocus ? undefined : editor?.selection.tableSelection
   // Univer v1.6.3 Documents._drawBorder snaps traditional table ink in the viewport, not its layout.
   const snapTableBorders = editor !== undefined && documentUsesTraditionalPagination(model)
   const tableBlock = tableView && findDocumentBlock(selectionModel, tableView.tableId), table = tableBlock && tableForBlock(tableBlock)
@@ -309,6 +310,15 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'text', x: x(image.x + 12), y: y(image.y + 22), text: image.alt || '图片', font: `${12 * scale}px ${interaction?.fontFamily ?? 'Arial'}`, color: interaction?.placeholderText ?? '#738096', clip })
     }
     }
+    for (const image of content.images) {
+      if (!image.noteBodyLabel || drawingProperties.get('image:' + image.blockId)?.visible === false) continue
+      const label = documentNoteImageLabel(image)
+      if (!label || !visible(label.glyph)) continue
+      const page = rect(layout.pages[pageIndex]!), clip = image.clip ? intersectRect(page, rect(image.clip)) : page
+      const painter = new DocumentTextScenePainter(commands, { x, y, scale, clip, raster: options.glyphRaster, printing: options.printing })
+      painter.append(label.glyph, label.baseline, documentTextColor(label.glyph.run.color))
+      painter.flush()
+    }
     appendShapes(pageIndex, false)
   }
   const tocHighlight = !editor || story || editor.host || tableView ? undefined : documentTocHighlightLayout(model, layout, editor.selection)
@@ -320,7 +330,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   // would also paint intervening body text and other lists.
   const listRanges = editor?.listTextRanges?.length && !story && !tableView && !editor.drawingSelection?.length
     ? new Map(editor.listTextRanges.map(range => [targetKey(range.anchor), range] as const)) : undefined
-  const ordered = editor && !listRanges && !editor.drawingSelection?.length && !story && !tableView && !selectionCollapsed(editor.selection) ? orderedSelection(selectionModel, editor.selection) : undefined
+  const ordered = editor && !editor.objectFocus && !listRanges && !editor.drawingSelection?.length && !story && !tableView && !selectionCollapsed(editor.selection) ? orderedSelection(selectionModel, editor.selection) : undefined
   const targetOrder = ordered ? new Map(textTargets(selectionModel).map((target, index) => [targetKey(target), index])) : undefined
   const first = ordered ? targetOrder!.get(targetKey(ordered.start)) : undefined
   const last = ordered ? targetOrder!.get(targetKey(ordered.end)) : undefined
@@ -391,13 +401,15 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (line.codeBlock?.containerId && line.codeBlock.showLineNumbers && line.codeBlock.numberVisible) commands.push({ kind: 'text',
       x: x((line.codeBlock.gutterX ?? line.x) - 10), y: y(line.baseline), text: String(line.codeBlock.lineNumber), font: `${10 * scale}px Consolas, monospace`, color: '#8a96a5', align: 'right', baseline: 'alphabetic',
       clip: line.codeBlock.gutterClip ? intersectRect(rect(documentTablePageBounds(layout.pages[line.page]!, line)), rect(line.codeBlock.gutterClip)) : clip })
-    if (line.marker) {
+    if (!options.printing && (line.marker || line.markerStyle?.picture)) {
       const markerKind = editor?.listMarkerSelection?.get(line.target.cellBlockId ?? line.target.blockId)
       if (markerKind && sameMarkerHost(editor?.host, line.host)) {
         const highlight = documentListMarkerHighlight(line, markerKind, scale)
         if (highlight) commands.push({ kind: 'rect', x: x(highlight.x), y: y(highlight.y), width: highlight.width * scale,
           height: highlight.height * scale, fill: 'rgba(138,180,248,0.45)', clip })
       }
+    }
+    if (line.marker) {
       const font = line.markerStyle?.font.replace(/([\d.]+)px/, (_whole, fontSize: string) => `${Number(fontSize) * scale}px`) ?? `${14 * scale}px Arial`
       commands.push({ kind: 'text', x: x(line.markerStyle?.x ?? line.x - 6), y: y(line.baseline), text: line.marker, font,
         color: line.markerStyle ? documentTextColor(line.markerStyle.color) : '#445166', align: line.markerStyle ? 'left' : 'right', baseline: 'alphabetic', clip })
@@ -541,7 +553,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       }
     }
   }
-  if (editor?.focused && editor.caretVisible && !listRanges && !story && !tableView && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
+  if (editor?.focused && !editor.objectFocus && editor.caretVisible && !listRanges && !story && !tableView && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
     const caret = caretRect(selectionLayout, editor.selection.focus)
     if (caret && visible(caret)) {
       const vertical = lineForPoint(selectionLayout, editor.selection.focus)?.verticalBaseline != null

@@ -1,7 +1,11 @@
 //! Editable targets in ordinary PDF content streams. Source identities include
 //! every painted Form instance; reading-order text spans cannot identify those
 //! operations. Rewriting clones only the selected instance's resource branch.
+mod paint_bounds;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+use self::paint_bounds::PaintBounds;
 
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -53,6 +57,8 @@ impl SourcePath {
 }
 
 pub(super) struct SourceOperation {
+    /// Byte offset of this showing operation in the grouped UTF-8 record.
+    text_offset: usize,
     path: SourcePath,
     replacement: Vec<Operation>,
 }
@@ -344,6 +350,41 @@ pub(super) fn top_level_replacement_targets<'operation, 'target, T>(
     Ok(Some(result))
 }
 
+/// Keep ordinal edits in the author layer even for a later draw in a grouped
+/// object. Never infer offsets by searching for a repeated substring.
+pub(super) fn grouped_text_offsets<'a, T>(
+    document: &Document,
+    page: ObjectId,
+    targets: &BTreeMap<&str, &'a T>,
+    text: impl Fn(&'a T) -> &'a str,
+    working_bytes: usize,
+) -> Result<BTreeMap<String, (&'a T, Option<usize>)>, PdfError> {
+    let mut offsets = BTreeMap::new();
+    if targets.is_empty() {
+        return Ok(offsets);
+    }
+    let mut fonts = NativeFonts::new(working_bytes);
+    let mut remaining = working_bytes / 8;
+    for native in read_page(document, page, None, working_bytes, &mut fonts)? {
+        let Some(&target) = targets.get(native.object.id.as_str()) else { continue };
+        if native.object.kind != PdfContentObjectKind::Text {
+            continue;
+        }
+        let current = text(target) == native.object.text;
+        for source in native.sources {
+            if source.path.operations.len() != 1 {
+                continue;
+            }
+            let id = source.path.id("text");
+            remaining = remaining.checked_sub(id.len() + 96).ok_or(PdfError::Limit)?;
+            if offsets.insert(id, (target, current.then_some(source.text_offset))).is_some() {
+                return Err(PdfError::Invalid("Ambiguous PDF text operation"));
+            }
+        }
+    }
+    Ok(offsets)
+}
+
 pub(super) fn managed_top_level_text_ids(
     document: &Document,
     page: ObjectId,
@@ -546,6 +587,7 @@ struct PageReader<'doc, 'fonts> {
     incomplete: bool,
     active_forms: BTreeSet<ObjectId>,
     group_boundary: bool,
+    paint: PaintBounds,
 }
 
 impl PageReader<'_, '_> {
@@ -638,7 +680,7 @@ impl PageReader<'_, '_> {
         })
     }
 
-    fn add(&mut self, target: NativeTarget) -> Result<(), PdfError> {
+    fn add(&mut self, mut target: NativeTarget) -> Result<(), PdfError> {
         if !std::mem::take(&mut self.group_boundary) && let Some(previous) = self.targets.last_mut() {
             let a = &previous.object;
             let b = &target.object;
@@ -681,6 +723,9 @@ impl PageReader<'_, '_> {
                         && !b.text.starts_with(' ')
                     {
                         previous.object.text.push(' ');
+                    }
+                    for source in &mut target.sources {
+                        source.text_offset += previous.object.text.len();
                     }
                     previous.object.text.push_str(&b.text);
                     let [left, bottom, right, top] = [
@@ -823,6 +868,7 @@ impl PageReader<'_, '_> {
                     object,
                     image: None,
                     sources: vec![SourceOperation {
+                        text_offset: 0,
                         path,
                         replacement: prefix,
                     }],
@@ -851,6 +897,9 @@ impl PageReader<'_, '_> {
         let content = decode(stream, &mut self.remaining)?;
         let identities = operation_ids(stream, content.operations.len())?;
         for (operation, identity) in content.operations.iter().zip(identities) {
+            if depth == 0 {
+                self.paint.observe(operation, state.transform, self.box_);
+            }
             let current = identity.map(|identity| path.child(identity));
             let args = &operation.operands;
             let first = args.first().and_then(numeric);
@@ -1066,6 +1115,11 @@ impl PageReader<'_, '_> {
                             self.active_forms.remove(&id);
                         }
                         Some(b"Image") if state.editable => {
+                            if depth == 0 && !child.dict.has(b"Mask") && !child.dict.has(b"SMask")
+                                && !child.dict.has(b"ImageMask") && !child.dict.has(b"SMaskInData") && !child.dict.has(b"OC")
+                            {
+                                self.paint.image(state.transform, self.box_);
+                            }
                             let extent = |key| {
                                 child
                                     .dict
@@ -1113,6 +1167,7 @@ impl PageReader<'_, '_> {
                                         orientation: 1,
                                     }),
                                     sources: vec![SourceOperation {
+                                        text_offset: 0,
                                         path: current,
                                         replacement: Vec::new(),
                                     }],
@@ -1149,6 +1204,16 @@ pub(super) fn read_page_inventory(
     working_bytes: usize,
     fonts: &mut NativeFonts,
 ) -> Result<(Vec<NativeTarget>, bool), PdfError> {
+    read_page_with_paint(document, page, rotation, working_bytes, fonts).map(|(items, partial, _)| (items, partial))
+}
+
+pub(super) fn read_page_with_paint(
+    document: &Document,
+    page: ObjectId,
+    rotation: Option<i32>,
+    working_bytes: usize,
+    fonts: &mut NativeFonts,
+) -> Result<(Vec<NativeTarget>, bool, Option<[f64; 4]>), PdfError> {
     let box_ = page_tree::visible_page_box(document, page)?;
     let geometry = page_tree::page_geometry(document, page)?;
     let empty = Dictionary::new();
@@ -1164,6 +1229,7 @@ pub(super) fn read_page_inventory(
         incomplete: false,
         active_forms: BTreeSet::new(),
         group_boundary: false,
+        paint: PaintBounds::default(),
     };
     let mut state = GraphicsState::default();
     let mut text = TextMatrices::default();
@@ -1179,7 +1245,7 @@ pub(super) fn read_page_inventory(
             0,
         )?;
     }
-    Ok((reader.targets, reader.incomplete))
+    Ok((reader.targets, reader.incomplete, reader.paint.finish()))
 }
 
 struct SourceWriter<'doc, 'changes> {

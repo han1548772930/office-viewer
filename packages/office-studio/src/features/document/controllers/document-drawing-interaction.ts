@@ -3,7 +3,7 @@ import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import { cloneModel } from '../../../domain/serialization'
 import { drawingRefKey } from '../../drawing-groups/drawing-group-model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
+import { sameDocumentNoteObjectFocus, sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
 import type { DocumentSelection } from '../model/document-model'
 
 /** A toolbar/menu belongs to one rendered object selection, including its user. */
@@ -30,6 +30,13 @@ export function documentDrawingUiTargetCurrent(target: DocumentDrawingUiTarget |
     || JSON.stringify(target.refs) !== JSON.stringify(current.refs) || !sameDocumentBlockHost(target.host, current.host)
     || JSON.stringify(target.selection) !== JSON.stringify(current.selection)) return false
   const before = target.session, latest = current.session
+  if (before?.noteObject || latest?.noteObject) {
+    const ref = target.refs[0]
+    return !!before && !!latest && !before.valid && !latest.valid && target.refs.length === 1 && ref?.kind === 'image'
+      && latest.noteObject?.imageId === ref.id && sameDocumentBlockHost(latest.noteObject.host, current.host)
+      && sameDocumentNoteObjectFocus(before.noteObject, latest.noteObject)
+      && before.generation === latest.generation && before.modelRevision === latest.modelRevision
+  }
   return !current.requireSession && !before || !!before?.valid && !!latest?.valid && before.generation === latest.generation
     && before.modelRevision === latest.modelRevision && sameDocumentInputLocation(before.location, latest.location)
 }

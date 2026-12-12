@@ -218,7 +218,10 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     if (fonts.size > 512) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单次打印字体组合超过512种。')
     await wait(document.fonts.ready, task)
     for (const font of fonts) { await wait(document.fonts.load(font), task); assertCurrent() }
-    commentPages = await prepareSheetPrintComments(workbook, plan, task, assertRead, bytes => {
+    commentPages = await prepareSheetPrintComments(workbook, plan, task, (sheetId, range) => {
+      options.assertPrintTargets?.([{ sheetId, range: { ...range } }])
+      assertRead(sheetId, range)
+    }, bytes => {
       budget(bytes); residentBytes += bytes
     })
     assertCurrent()
@@ -310,7 +313,15 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       }
       pageTiles.set(page.id, tile)
     }
+    // Appendix authors can lie outside every grid target. Recheck the actual
+    // owners after asynchronous loading, without expanding grid media queries.
+    const authorizeComments = (items: NonNullable<ReturnType<SheetPrintCommentPages['get']>>) => {
+      options.assertPrintTargets?.(items.map(item => ({ sheetId: item.sheetId, range: { ...item.range } })))
+      for (const item of items) assertRead(item.sheetId, item.range)
+      assertCurrent()
+    }
     options.assertPrintTargets?.(plan.targets); assertCurrent()
+    for (const items of commentPages.values()) authorizeComments(items)
     return { workbook, plan, now, get estimatedWorkingBytes() { return residentBytes + conditionalReserved }, locale: options.locale, imageSource: resource => {
       const source = sources.get(resourceKey(resource))
       if (!source && media.has(resourceKey(resource))) throw new SheetPrintError('SHEET_PRINT_MEDIA', '打印所需图片尚未准备完成。')
@@ -326,9 +337,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         assertCurrent()
         const items = commentPages?.get(page.id)
         if (!items?.length) return []
-        options.assertPrintTargets?.(items.map(item => ({ sheetId: page.sheetId, range: item.range })))
-        for (const item of items) assertRead(page.sheetId, item.range)
-        assertCurrent()
+        if (items.some(item => item.sheetId !== page.sheetId)) throw new SheetPrintError('SHEET_PRINT_STALE', '批注页不属于当前工作表。')
+        authorizeComments(items)
         return items.flatMap(item => item.commands)
       },
       prepareConditionalPage: (page: SheetPrintPage): Promise<ConditionalFormatFormulaReader> => {

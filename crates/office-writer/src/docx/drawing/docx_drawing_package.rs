@@ -6,6 +6,27 @@
 use super::*;
 use office_io_common::{document_custom_xml as opc, document_drawing_package as native};
 
+// Earlier exports prefixed each filename inside a per-drawing namespace.
+// Remove just that layer. A source filename may itself start with `partN_`.
+fn dependency_name(path: &str, index: usize) -> String {
+    let (directory, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let numeric = |id: &str| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
+    let legacy = directory.strip_prefix("word/drawings/native").is_some_and(numeric);
+    let basename = file.strip_prefix("part")
+        .and_then(|rest| rest.split_once('_'))
+        .filter(|(id, name)| legacy && numeric(id) && !matches!(*name, "" | "." | ".."))
+        .map_or(file, |(_, name)| name);
+    // Chart formulas can qualify a sheet with the embedded workbook name.
+    // Use the directory for uniqueness, leaving the actual workbook name intact.
+    if basename.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("xlsm")
+    }) {
+        format!("part{index}/{basename}")
+    } else {
+        format!("part{index}_{basename}")
+    }
+}
+
 pub(super) fn bind(
     context: &mut WriteContext<'_>,
     drawing: &mut Element,
@@ -19,11 +40,8 @@ pub(super) fn bind(
         .iter()
         .enumerate()
         .map(|(index, part)| {
-            let basename = part.part_name.rsplit('/').next().unwrap_or("resource.bin");
-            (
-                part.part_name.as_str(),
-                format!("{prefix}part{index}_{basename}"),
-            )
+            let suffix = dependency_name(&part.part_name, index);
+            (part.part_name.as_str(), format!("{prefix}{suffix}"))
         })
         .collect::<BTreeMap<_, _>>();
     let target = |owner: &str, relation: &native::Relationship| -> Result<String, ExportError> {
@@ -154,4 +172,24 @@ pub(super) fn identities(
         Ok(())
     }
     rewrite(drawing, &mapping)
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    #[test]
+    fn repeated_binding_keeps_qualified_workbook_names_and_isolates_twins() {
+        for (source, expected) in [
+            ("word/embeddings/part3_Metrics.xlsx", "part2/part3_Metrics.xlsx"),
+            ("word/drawings/native4/part8_Metrics.xlsx", "part2/Metrics.xlsx"),
+            ("word/drawings/native4/part8/part5_Data.XLSM", "part2/part5_Data.XLSM"),
+            ("word/drawings/native4/part9_chart.xml", "part2_chart.xml"),
+            ("word/drawings/nativeX/part1_data.xlsx", "part2/part1_data.xlsx"),
+        ] {
+            let first = super::dependency_name(source, 2);
+            assert_eq!(first, expected);
+            let again = format!("word/drawings/native19/{first}");
+            assert_eq!(super::dependency_name(&again, 2), first);
+            assert_ne!(super::dependency_name(&again, 3), first);
+        }
+    }
 }

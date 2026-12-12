@@ -56,7 +56,7 @@ import DocumentHyperlinkInfoPopup from './DocumentHyperlinkInfoPopup.vue'
 import { documentSegmentIdForHost } from '../../api/document-segments'
 import type { StoryLocation } from '../../features/document/services/story-editor'
 import { documentFormattingWordRange } from '../../features/document/services/document-format-painter'
-import type { DocumentInputSession, DocumentStoryInputCommit } from '../../features/document/model/document-input-session'
+import type { DocumentNoteObjectFocus, DocumentInputSession, DocumentStoryInputCommit } from '../../features/document/model/document-input-session'
 import { documentInputLocation, sameDocumentInputLocation } from '../../features/document/model/document-input-session'
 import type { DocumentStoryRange } from '../../features/document/model/document-story'
 import { useDocumentStoryInput } from './use-document-story-input'
@@ -90,8 +90,8 @@ import type { DocumentContentControlCommandRequest, DocumentContentControlPopupM
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlFocusTokenMatchesRequest, type DocumentContentControlFocusToken } from '../../features/document/controllers/content-control-interaction'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, prepareDocumentContentControlTextInputSelection } from '../../features/document/services/content-control-editing'
 import { documentContentControlContainsSelection } from '../../features/document/model/content-control-table-rows'
-import { hitTestDocumentNoteDecoration, hitTestDocumentNoteGlyph, hitTestDocumentNoteRegion, type DocumentNoteGlyphHit } from '../../features/document/layout/document-note-hit'
-import { documentNoteCanvasRequestCurrent, documentNotePreview, type DocumentNoteCanvasNavigationRequest, type DocumentNotePreview } from '../../features/document/controllers/document-note-canvas'
+import { activeDocumentNoteFragment, documentNoteControlAtPoint, documentNoteFragmentAtPoint, hitTestDocumentNoteDecoration, hitTestDocumentNoteGlyph, hitTestDocumentNoteRegion, type DocumentNoteGlyphHit } from '../../features/document/layout/document-note-hit'
+import { documentNoteArrivalCurrent, documentNoteCanvasRequestCurrent, documentNotePreview, type DocumentNoteCanvasNavigationRequest, type DocumentNotePreview } from '../../features/document/controllers/document-note-canvas'
 import { documentImageEntries } from '../../features/document/images/document-image-model'
 import { assertDocumentImageEditable, type DocumentImageCommand } from '../../features/document/commands/document-image-commands'
 import { documentImageBatchMembers, assertDocumentImageBatchMembers, documentImageBatchBounds, type DocumentImageAlign } from '../../features/document/images/document-image-batch'
@@ -119,7 +119,7 @@ import { assertDocumentShapeEditable, type DocumentShapeCommand } from '../../fe
 import DocumentShapeOverlay from './DocumentShapeOverlay.vue'
 import { documentShapeWrapPlacement } from './document-shape-ribbon'
 import DocumentDrawingOverlay from './DocumentDrawingOverlay.vue'
-import {documentDrawingCanvasObjects,documentDrawingAtPoint,documentDrawingHandleCursor,documentDrawingSelectionInstances,type DocumentDrawingAffinity,documentDrawingSelectedObjects,documentDrawingGroupCommand,documentDrawingUngroupCommand,documentDrawingEditable,documentDrawingTransformCommand,documentDrawingCanvasRequest,
+import {captureDocumentDrawingInstances,documentDrawingCanvasObjects,documentDrawingAtPoint,documentDrawingHandleCursor,documentDrawingSelectionInstances,type DocumentDrawingAffinity,documentDrawingSelectedObjects,documentDrawingGroupCommand,documentDrawingUngroupCommand,documentDrawingEditable,documentDrawingTransformCommand,documentDrawingCanvasRequest,
   type DocumentCanvasDrawing,type DocumentDrawingCanvasRequest} from '../../features/document/controllers/document-drawing-canvas'
 import type {DocumentDrawingRef} from '../../domain/document-shapes'
 import {drawingRefKey} from '../../features/drawing-groups/drawing-group-model'
@@ -146,7 +146,7 @@ import type { OfficeTranslator } from '../../i18n/office-i18n'
 import type { WorkbenchMenuOverride } from '../../platform/ribbon/workbench-menu-registry'
 import { useDocumentScrollbar } from './use-document-scrollbar'
 
-const props = defineProps<{ listRangeRequest?: DocumentListRangeRequest; listTextRanges?: readonly DocumentSelection[]; tableInputCleared?: boolean; studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; tableFonts?: OfficeFontList; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean;
+const props = defineProps<{ listRangeRequest?: DocumentListRangeRequest; listTextRanges?: readonly DocumentSelection[]; tableInputCleared?: boolean; studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; noteObjectFocus?: DocumentNoteObjectFocus; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; tableFonts?: OfficeFontList; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean;
   tableBlockMenuOverride?: (id: string, commandId?: string) => WorkbenchMenuOverride | undefined }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
@@ -771,6 +771,7 @@ function objectKeydown(event:KeyboardEvent):boolean {
   else if(action.kind==='remove')removeCanvasImages();else imageOperation('edit')
   return true
 }
+let notePointerNavigation = 0
 let imageSelectionRequest = 0, imagePointerModifiers = { altKey: false, shiftKey: false }
 function imageTarget(imageId = selectedImageIds.value.at(-1), ids: readonly string[] = selectedImageIds.value): DocumentImageCanvasTarget | undefined {
   return imageId ? captureDocumentImageCanvasTarget(props.model, imageId, props.selection, props.host, props.captureInputSession?.(props.model), ids) : undefined
@@ -854,6 +855,20 @@ function closeImageContext(target:DocumentDrawingUiTarget) { if(drawingUiCurrent
 function selectCanvasImage(imageId: string, page: number, after?: (target: DocumentImageCanvasTarget) => void, ids: readonly string[] = [imageId], preserveSelection = false, occurrence?: DocumentDrawingAffinity & { id: string }) {
   const source = props.model, host = props.host && { ...props.host }, entry = documentImageEntries(editingModel.value).find(entry => entry.imageId === imageId)
   if (!entry || !ids.includes(imageId)) return
+  if (props.noteObjectFocus) {
+    if (ids.length !== 1 || !sameDocumentBlockHost(props.noteObjectFocus.host, host)) return
+    if (imageId !== props.noteObjectFocus.imageId) {
+      const note = props.noteObjectFocus.host
+      if (!navigateCanvasNote({ type: 'note', kind: note.noteKind, noteId: note.noteId, toReference: false, imageId })) return
+      void nextTick(() => {
+        if (!active || disposed || props.model !== source || props.noteObjectFocus?.imageId !== imageId
+          || !sameDocumentBlockHost(props.host, host) || !editingLayout.value.images.some(item => item.blockId === imageId && item.page === page
+            && (!occurrence || documentImageInstanceKey(item) === occurrence.key))) return
+        selectCanvasImage(imageId, page, after, ids, true, occurrence)
+      })
+      return
+    }
+  }
   const request = ++imageSelectionRequest
   const before = props.captureInputSession?.(source), snapshot = props.captureInputSession ? undefined : JSON.stringify(source)
   const selection: DocumentSelection = !preserveSelection && ids.length === 1 && entry.inline ? {
@@ -866,6 +881,7 @@ function selectCanvasImage(imageId: string, page: number, after?: (target: Docum
     const current = props.captureInputSession?.(source)
     if (request !== imageSelectionRequest || !active || disposed || composing.value || storyComposing.value || source !== props.model || !sameDocumentBlockHost(host, props.host)
       || JSON.stringify(selection) !== JSON.stringify(props.selection)
+      || props.noteObjectFocus && (props.noteObjectFocus.imageId !== imageId || props.captureInputSession && (!current?.noteObject || current.generation !== before?.generation))
       || before && current?.modelRevision !== before.modelRevision || snapshot !== undefined && snapshot !== JSON.stringify(source)) return
     const target = imageTarget(imageId, ids)
     if (!target) return
@@ -912,9 +928,9 @@ watch(() => [JSON.stringify(props.selection), props.captureInputSession?.()?.gen
 const legacyStoryActive = computed(() => !!props.story && !props.host)
 const protectedFormTextInput = computed(() => readOnly.value && !contentControlReadOnly.value && !inspectionActive.value && !legacyStoryActive.value
   && !!props.permissionContext && canInputDocumentProtectedFormText(props.model, props.selection, props.permissionContext, explicitInputControlId(), props.host))
-const bodyTextReadOnly = computed(() => readOnly.value && !protectedFormTextInput.value)
+const bodyTextReadOnly = computed(() => !!props.noteObjectFocus || readOnly.value && !protectedFormTextInput.value)
 const accessibilityId = createDocumentAccessibilityOwnerId()
-const accessibilityState = computed(() => legacyStoryActive.value ? undefined : documentAccessibilityState(props.model, editingModel.value, props.selection,
+const accessibilityState = computed(() => props.noteObjectFocus || legacyStoryActive.value ? undefined : documentAccessibilityState(props.model, editingModel.value, props.selection,
   { host: props.host, permission: props.permissionContext, readOnly: bodyTextReadOnly.value,
     page: lineForPoint(editingLayout.value, props.selection.focus)?.page }))
 function clearImageSelection() {
@@ -1458,7 +1474,7 @@ watch(() => props.selectedShapeId, () => {
   requestDraw()
 })
 const caretBlinkEnabled = computed(() => {
-  if (!contentControlActive.value || !documentVisible.value || !hasVisibleCaret.value || !focused.value) return false
+  if (props.noteObjectFocus || !contentControlActive.value || !documentVisible.value || !hasVisibleCaret.value || !focused.value) return false
   if (legacyStoryActive.value && props.story) {
     const range = props.storySelection ?? storyRange()
     return !readOnly.value && !props.storyReadonly && range.start === range.end
@@ -1555,6 +1571,7 @@ onActivated(() => { active = true; tableCanvasActive.value = true; contentContro
   bindFitContainer(); resize(); relayout()
 }) })
 onDeactivated(() => {
+  notePointerNavigation++
   closeObjectContexts()
   drawingControlOwner.clear()
   chartContentHover.clear()
@@ -1745,7 +1762,7 @@ function onDocumentVisibilityChange() {
   if(!documentVisible.value)cancelObjectUiOnBlur()
   if (documentVisible.value) scheduleDraw()
 }
-function cancelObjectUiOnBlur(){cancelSelectionDrag();tableScroll.cancel();tableTouch.cancel();closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();documentScrollbars.cancel()}
+function cancelObjectUiOnBlur(){notePointerNavigation++;cancelSelectionDrag();tableScroll.cancel();tableTouch.cancel();closeObjectContexts();imageSelectionRequest++;cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();documentScrollbars.cancel()}
 
 function relayout() {
   if (disposed || !active || !hostRef.value) return
@@ -1860,7 +1877,7 @@ function scheduleDraw() {
 
 function prepareScene() {
   const caretCommands: DrawCommand[] = []
-  const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: true, caretCommands, composing: composing.value || storyComposing.value, images,
+  const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, objectFocus: !!props.noteObjectFocus, focused: focused.value, caretVisible: !props.noteObjectFocus, caretCommands, composing: composing.value || storyComposing.value, images,
     listTextRanges: composing.value || storyComposing.value ? undefined : props.listTextRanges,
     listMarkerSelection: selectedListMarker.value?.members,
     interactionTheme: interactionTheme.value,
@@ -1981,8 +1998,7 @@ function pointFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Documen
   const coordinates = coordinatesFromEvent(event)
   if (!coordinates) return undefined
   if (props.host?.kind === 'note') {
-    const region = hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
-    if (region) return sameDocumentBlockHost(region.host, props.host) ? region.point : undefined
+    return activeDocumentNoteFragment(layout.value, props.host, coordinates.x, coordinates.y)?.region.point
   }
   return hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
 }
@@ -2016,6 +2032,7 @@ function startFreehand(event: PointerEvent, coordinates: { x: number; y: number 
 }
 
 function select(selection: DocumentSelection, activateControl = true, skipUnchangedDrag = false) {
+  if (props.noteObjectFocus) return
   clearListMarker()
   if (!props.host && !legacyStoryActive.value) selection = normalizeDocumentHeadingSelection(editingModel.value, selection, headingVisibility.value)
   if (skipUnchangedDrag && sameDocumentInputLocation({ kind: 'body', selection },
@@ -2034,7 +2051,15 @@ function select(selection: DocumentSelection, activateControl = true, skipUnchan
 }
 
 function focus() {
-  if (!active || disposed || mobileFocusedTableId.value && props.selection.tableSelection) return
+  if (!active || disposed) return
+  if (props.noteObjectFocus) {
+    pendingCaretReveal = false
+    focused.value = false
+    scrollRef.value?.focus({ preventScroll: true })
+    requestDraw()
+    return
+  }
+  if (mobileFocusedTableId.value && props.selection.tableSelection) return
   if (props.tableInputCleared) {
     void nextTick(() => { if (!props.tableInputCleared) focus() })
     return
@@ -2082,6 +2107,87 @@ function navigateCanvasNote(target: Omit<Extract<DocumentNoteCanvasNavigationReq
   clearNoteHover(); emit('note-navigation', request)
   return true
 }
+/** Pointer intents survive the expected host transition, but never a new
+ * pointer, user, permission scope, model revision or competing edit. */
+function onNotePointerArrival(host: Parameters<typeof documentNoteArrivalCurrent>[0], point: DocumentPoint | undefined,
+  arrive: () => void, imageId?: string): boolean {
+  const source = props.model
+  const before = props.captureInputSession?.(source), request = ++notePointerNavigation
+  const snapshot = props.captureInputSession ? undefined : JSON.stringify(source)
+  const zoom = viewZoom.value, user = props.permissionContext?.userId
+  if (!navigateCanvasNote({ type: 'note', kind: host.noteKind, noteId: host.noteId, toReference: false, point, imageId })) return true
+  void nextTick(() => {
+    if (!active || disposed || inspectionActive.value || composing.value || storyComposing.value || source !== props.model
+      || !sameDocumentBlockHost(host, props.host) || request !== notePointerNavigation || zoom !== viewZoom.value
+      || user !== props.permissionContext?.userId || snapshot !== undefined && snapshot !== JSON.stringify(source)
+      || !documentNoteArrivalCurrent(host, before, props.captureInputSession?.(source), imageId)
+      || props.noteObjectFocus && props.noteObjectFocus.imageId !== imageId) return
+    const requestNow: DocumentNoteCanvasNavigationRequest = { type: 'note', kind: host.noteKind, noteId: host.noteId,
+      toReference: false, point, source, originHost: host, inputSession: props.captureInputSession?.(source) }
+    if (!documentNoteCanvasRequestCurrent(requestNow, { source, host: props.host, session: props.captureInputSession?.(),
+      requireSession: !!props.captureInputSession, permission: props.permissionContext })) return
+    arrive()
+  })
+  return true
+}
+
+function selectInactiveNoteControl(coordinates: { x: number; y: number }, context?: { x: number; y: number }): boolean {
+  if (inspectionActive.value) return false
+  const hit = documentNoteControlAtPoint(layout.value, coordinates.x, coordinates.y)
+  if (!hit) return false
+  const source = props.model
+  return onNotePointerArrival(hit.host, hit.point, () => {
+    const current = documentNoteControlAtPoint(layout.value, coordinates.x, coordinates.y)
+    if (!current || current.key !== hit.key || !sameDocumentBlockHost(current.host, hit.host)) return
+    if (current.kind === 'marker') {
+      const listMarker = setMarkerMode(current.point, context ? 'context' : 'click')
+      if (listMarker && context && source === props.model) {
+        emit('context-menu', { ...context, point: current.point, listMarker, source, host: hit.host })
+      }
+      return
+    }
+    const { cellHit } = current
+    const selection = documentTableSelectionAtHit(editingModel.value, cellHit, props.selection)
+    if (selection.tableSelection?.tableId !== cellHit.fragment.tableId) return
+    if (context) {
+      rememberDesktopSlice(selection, cellHit.fragment)
+      select(selection)
+      if (source === props.model) emit('context-menu', { ...context, point: selection.focus, source, host: hit.host })
+    } else {
+      selectFromTableControls(selection, cellHit.fragment)
+      focus()
+    }
+  })
+}
+
+/** Enter the target story first. Never replay the original pointerdown as a
+ * drag, or let a late host switch choose a different physical image. */
+function selectInactiveNoteImage(coordinates: { x: number; y: number }, behind: boolean,
+  action: 'select' | 'edit' | { context: { x: number; y: number } } = 'select'): boolean {
+  if (inspectionActive.value) return false
+  const hit = documentNoteFragmentAtPoint(layout.value, coordinates.x, coordinates.y)
+  if (!hit || !hit.fragment.images.length) return false
+  const { host, page } = hit.region, source = props.model
+  const model = documentModelForBlockHost(source, host)
+  const image = documentImageAtPoint(model, hit.fragment, coordinates.x, coordinates.y, behind)
+  if (!image) return false
+  const id = image.blockId, key = documentImageInstanceKey(image)
+  const allowed = () => resolveDocumentPermission(source.permissionRules ?? [],
+    props.permissionContext ?? { documentId: source.id ?? '', userId: 'local-user' }, 'view', permissionTargetsForImage(model, id)).allowed
+  if (!allowed()) return true
+  return onNotePointerArrival(host, hit.region.point, () => {
+    if (!allowed()) return
+    const current = activeDocumentNoteFragment(layout.value, host, coordinates.x, coordinates.y)
+    const image = current && documentImageAtPoint(editingModel.value, current.fragment, coordinates.x, coordinates.y, behind)
+    if (!image || image.blockId !== id || image.page !== page || documentImageInstanceKey(image) !== key) return
+    const request = notePointerNavigation, version = objectContextVersion
+    selectCanvasImage(id, page, target => {
+      if (request !== notePointerNavigation || version !== objectContextVersion || !allowed()) return
+      if (typeof action === 'object') imageContextPoint.value = action.context
+      else if (action === 'edit' && imageEditable(id)) emit('image-operation', { target, mode: 'edit' })
+    }, [id], false, { id, page, key })
+  }, id)
+}
 function navigateNotePreview() {
   const hover = noteHover.value
   if (hover) navigateCanvasNote({ type: 'note', kind: hover.preview.kind, noteId: hover.preview.noteId, toReference: false }, hover.source)
@@ -2116,6 +2222,7 @@ watch([() => props.model, () => props.host, () => props.selection, () => props.p
 onDeactivated(clearListMarker)
 
 function pointerDown(event: PointerEvent) {
+  notePointerNavigation++
   tableTouch.stopInertia()
   if (tableTouch.pending || event.pointerType === 'touch' && !event.isPrimary) {
     tableTouch.cancel()
@@ -2155,6 +2262,8 @@ function pointerDown(event: PointerEvent) {
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   if (noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)) {
     event.preventDefault()
+    if (coordinates && selectInactiveNoteImage(coordinates, event.altKey)) return
+    if (coordinates && event.pointerType !== 'touch' && selectInactiveNoteControl(coordinates)) return
     if (noteRegion.point) navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId, toReference: false, point: noteRegion.point })
     return
   }
@@ -2193,7 +2302,7 @@ function pointerDown(event: PointerEvent) {
     const image = documentImageEntries(editingModel.value).find(entry => entry.imageId === imageHit.blockId)?.image
     if (!image) return
     event.preventDefault(); cancelImageGesture(); cancelSelectionDrag(); imageContextPoint.value = undefined
-    const previous = selectedImageIds.value, toggle = !corner && !rotate && (event.ctrlKey || event.metaKey || event.shiftKey)
+    const previous = selectedImageIds.value, toggle = !props.noteObjectFocus && !corner && !rotate && (event.ctrlKey || event.metaKey || event.shiftKey)
     const ids = toggle ? previous.includes(imageHit.blockId) ? previous.filter(id => id !== imageHit.blockId) : [...previous, imageHit.blockId]
       : previous.includes(imageHit.blockId) ? [...previous] : [imageHit.blockId]
     if (ids.length > 1000) { emit('notify', '一次图片操作最多选择 1000 张图片。'); return }
@@ -2221,6 +2330,7 @@ function pointerDown(event: PointerEvent) {
     }, ids, preserveSelection, { id: imageHit.blockId, page: imageHit.page, key: documentImageInstanceKey(imageHit) })
     requestDraw(); return
   }
+  if (props.noteObjectFocus) { event.preventDefault(); focus(); return }
   imageSelectionRequest++; emit('image-selection', undefined); imageContextPoint.value = undefined
   if (markerLine && setMarkerMode({ ...markerLine.target, offset: markerLine.start }, 'click')) {
     event.preventDefault()
@@ -2294,13 +2404,17 @@ function tableHeaderContextMenu(selection: DocumentSelection, event: MouseEvent,
 }
 
 function contextMenu(event: MouseEvent) {
+  notePointerNavigation++
   if (tableTouch.pending) { event.preventDefault(); return }
   if (freehandMode.value) { event.preventDefault(); return }
   if (!active || disposed) return
   if(composing.value||storyComposing.value){event.preventDefault();return}
   closeObjectContexts()
   const source = props.model, coordinates = coordinatesFromEvent(event), location = legacyStoryActive.value ? props.story : undefined
-  const drawing=drawingHit(coordinates,event.altKey)?.object,root=scrollRef.value,contextVersion=objectContextVersion
+  const root = scrollRef.value, contextVersion = objectContextVersion
+  const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
+  const otherNote = noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)
+  const drawing = otherNote ? undefined : drawingHit(coordinates, event.altKey)?.object
   if(drawing&&root){
     event.preventDefault();cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();cancelSelectionDrag()
     const point=officeEmbedClientPoint(root,event.clientX,event.clientY),key=drawingRefKey(drawing.ref),
@@ -2327,7 +2441,6 @@ function contextMenu(event: MouseEvent) {
     }
     requestDraw();return
   }
-  const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
   if (noteGlyph?.role === 'bodyLabel' && noteGlyph.markerId && noteRegion?.point
     && noteGlyph.noteKind === noteRegion.host.noteKind && noteGlyph.noteId === noteRegion.host.noteId) {
@@ -2337,8 +2450,11 @@ function contextMenu(event: MouseEvent) {
     }
     return
   }
-  if (noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)) {
+  if (noteRegion && otherNote) {
     event.preventDefault()
+    if (coordinates && root && selectInactiveNoteImage(coordinates, event.altKey,
+      { context: officeEmbedClientPoint(root, event.clientX, event.clientY) })) return
+    if (coordinates && selectInactiveNoteControl(coordinates, { x: event.clientX, y: event.clientY })) return
     if (noteRegion.point && navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId,
       toReference: false, point: noteRegion.point }, source)) {
       emit('context-menu', { x: event.clientX, y: event.clientY, point: noteRegion.point, source, host: noteRegion.host })
@@ -2499,9 +2615,13 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
     return
   }
   if (!dragAnchor && !tableDragAnchor) return
+  const host = props.host
+  const local = host?.kind === 'note' ? activeDocumentNoteFragment(layout.value, host, coordinates.x, coordinates.y) : undefined
+  if (host?.kind === 'note' && !local) return
+  const geometry = local?.fragment ?? editingLayout.value
   // Keep the last text endpoint when the pointer leaves a cell. A structural
   // range takes ownership only after the controller's movement threshold.
-  const tableHit = tableDragAnchor && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y, tableDragAnchor.fragment.tableId) : undefined
+  const tableHit = tableDragAnchor && !legacyStoryActive.value ? hitTestDocumentTable(geometry, coordinates.x, coordinates.y, tableDragAnchor.fragment.tableId) : undefined
   const crossedCell = tableHit && tableDragAnchor && tableHit.cell.cellId !== tableDragAnchor.cell.cellId
   if (tableDragAnchor && tableHit && tableDragAnchor.fragment.tableId === tableHit.fragment.tableId
     && (tableStructuralDrag || crossedCell && tableDragStart && Math.hypot(coordinates.x - tableDragStart.x, coordinates.y - tableDragStart.y) >= 4)) {
@@ -2517,9 +2637,9 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
     return
   }
   if (tableStructuralDrag || crossedCell || !dragAnchor) return
-  const point = hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
+  const point = local ? local.region.point : hitTestDocument(geometry, coordinates.x, coordinates.y)
   if (point) {
-    const latexHit = hitTestDocumentLatex(editingModel.value, editingLayout.value, coordinates.x, coordinates.y)
+    const latexHit = hitTestDocumentLatex(editingModel.value, geometry, coordinates.x, coordinates.y)
     const focus = latexHit ? documentLatexDragAnchor(editingModel.value, latexHit.selection, dragAnchor) : point
     const anchor = latexDragSelection ? documentLatexDragAnchor(editingModel.value, latexDragSelection, focus) : dragAnchor
     select({ anchor, focus }, true, true)
@@ -2645,6 +2765,7 @@ function hitTableFromTouch(event: MouseEvent & { pointerType?: string; sourceCap
     !props.host || storyTableHost.value ? tableWindows.value.values() : [])
 }
 function doubleClick(event: MouseEvent) {
+  notePointerNavigation++
   if (compactTableTools.value && hitTableFromTouch(event)) { event.preventDefault(); return }
   if (freehandMode.value) { event.preventDefault(); return }
   const initialPoint=coordinatesFromEvent(event)
@@ -2668,6 +2789,7 @@ function doubleClick(event: MouseEvent) {
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   if (noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)) {
     event.preventDefault()
+    if (coordinates && selectInactiveNoteImage(coordinates, event.altKey, 'edit')) return
     if (noteRegion.point) navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId,
       toReference: false, point: noteRegion.point })
     return
@@ -2750,7 +2872,7 @@ function revealTableColumns() {
   if (changes) applyTableOffsets(changes)
 }
 function ensureCaretVisible() {
-  if (props.tableInputCleared) return
+  if (props.noteObjectFocus || props.tableInputCleared) return
   if (layoutController || layoutSource !== displayModel.value) { pendingCaretReveal = true; return }
   const element = scrollRef.value
   if (!element || !focused.value || selectionPointerId.value !== undefined || dragScrollSource || selectedImageIds.value.length) return
@@ -2778,7 +2900,7 @@ function ensureCaretVisible() {
 
 function bodyEventIsCurrent(event: Event): boolean {
   const input = inputElement()
-  return active && !disposed && !props.tableInputCleared && !legacyStoryActive.value && !(props.host?.kind === 'story' && props.storyReadonly && !readOnly.value) && !!input && input !== blockedBodyInput && event.target === input
+  return active && !disposed && !props.noteObjectFocus && !props.tableInputCleared && !legacyStoryActive.value && !(props.host?.kind === 'story' && props.storyReadonly && !readOnly.value) && !!input && input !== blockedBodyInput && event.target === input
 }
 
 function beforeInput(event: InputEvent) {
@@ -3177,6 +3299,51 @@ function scrollToPage(index: number) {
   if (page && scrollRef.value) scrollRef.value.scrollTo({ ...(layout.value.pageLayoutType === 'horizontal'
     ? { left: Math.max(0, origin.x + page.x * viewZoom.value / 100 - 16) } : { top: Math.max(0, page.y * viewZoom.value / 100 - 16) }), behavior: 'smooth' })
 }
+const noteImageLabel = computed(() => {
+  const object = props.noteObjectFocus
+  const image = object && documentImageEntries(editingModel.value).find(entry => entry.imageId === object.imageId)?.image
+  return `${object?.host.noteKind === 'footnote' ? '脚注' : '尾注'}图片${image?.alt ? '，' + image.alt : ''}`
+})
+function noteObjectKeys(event: KeyboardEvent) {
+  const object = props.noteObjectFocus
+  if (!object || !active || disposed || selectedImageIds.value.length !== 1 || selectedImageIds.value[0] !== object.imageId) return
+  const action = documentDrawingKeyAction(event)
+  if (!action) return
+  // Escape bubbles to the workbench to restore the real body selection.
+  if (action.kind === 'escape' && !imageContextPoint.value && !imageGesture.value) return
+  if (action.kind === 'escape') { event.preventDefault(); closeObjectContexts(); cancelImageGesture(); focus(); return }
+  if (action.kind !== 'move') { objectKeydown(event); return }
+  event.preventDefault(); event.stopPropagation()
+  if (!imageEditable()) return
+  try {
+    const command = documentDrawingNudgeCommand(editingModel.value, layout.value, drawingSelectionObjects.value,
+      [{ kind: 'image', id: object.imageId }], action.x, action.y)
+    const position = command?.id === 'doc.command.transform-drawings' && command.positions?.[0]
+    if (position && position.ref.kind === 'image' && position.ref.id === object.imageId) {
+      imageCommand({ id: 'doc.command.update-image', imageId: object.imageId, patch: {
+        ...(position.positionH ? { positionH: position.positionH } : {}), ...(position.positionV ? { positionV: position.positionV } : {}),
+      } })
+    }
+  } catch (error) { emit('notify', error instanceof Error ? error.message : String(error)) }
+}
+// A late layout may publish after the inspector opens. Reveal only once per
+// focus transition so later scrolling never snaps back to the first page.
+let pendingNoteReveal: DocumentNoteObjectFocus | undefined
+watch(() => props.noteObjectFocus, value => { pendingNoteReveal = value }, { immediate: true, flush: 'sync' })
+watch([() => props.noteObjectFocus, editingLayout, () => selectedImageIds.value, scrollRef], () => {
+  const object = pendingNoteReveal, element = scrollRef.value
+  if (!object || object !== props.noteObjectFocus || !element || !active || disposed || layoutSource !== props.model
+    || !sameDocumentBlockHost(props.host, object.host) || !sameDocumentBlockHost(layout.value.inspectionHost, props.inspectionHost)
+    || selectedImageIds.value[0] !== object.imageId) return
+  const image = editingLayout.value.images.find(item => item.objectImage && item.blockId === object.imageId && !item.drawingGroupId)
+  if (!image) return
+  pendingNoteReveal = undefined; pendingCaretReveal = false
+  selectedImagePage.value = image.page
+  rememberDrawingInstance({ kind: 'image', id: object.imageId }, { page: image.page, key: documentImageInstanceKey(image) }, false)
+  const offset = documentRectScrollOffset(layout.value, viewport.value, image)
+  element.scrollLeft = offset.left; element.scrollTop = offset.top
+  syncViewport('selection'); requestDraw()
+}, { flush: 'post' })
 function scrollToBlock(id: string) {
   const line = editingLayout.value.lines.find((candidate) => (candidate.target.cellBlockId ?? candidate.target.blockId) === id)
   const origin = sceneOffset(layout.value, { ...viewport.value, scrollLeft: 0, scrollTop: 0 })
@@ -3240,12 +3407,7 @@ function canReplaceListSelection() {
     && !contentControlTableDrag.value && (!tablePreview.value || tablePreview.value.resize === 'hover')
 }
 function captureDrawingInstances(refs: readonly DocumentDrawingRef[]) {
-  const result = new Map<string, DocumentDrawingAffinity>()
-  for (const ref of refs) {
-    const id = drawingRefKey(ref), preferred = drawingAffinity.value.get(id)
-    if (preferred) result.set(id, { ...preferred })
-  }
-  return result.size ? result : undefined
+  return drawingAffinity.value.size ? captureDocumentDrawingInstances(drawingObjects.value, refs, drawingAffinity.value) : undefined
 }
 
 defineExpose({ captureDrawingInstances, canReplaceListSelection, setMarkerMode, positionTable, focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, getLayoutOwner: () => canvasOwner, isBodyComposing: () => composing.value })
@@ -3255,7 +3417,7 @@ defineExpose({ captureDrawingInstances, canReplaceListSelection, setMarkerMode, 
   <div ref="viewportContainerRef" class="document-canvas-container" :style="viewportStyle">
   <div ref="viewportRootRef" class="document-canvas-viewport" @wheel="onWheel" @pointerleave="hoverTable = undefined; tableScroll.leave()">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" :style="{ cursor: documentScrollbars.hover.value || documentScrollbars.dragging.value ? 'default' : freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="event => { documentScrollbars.leave(); chartContentHover.clear(); if (!drawingGesture && !shapeGesture && !imageGesture) drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); leaveTableSurface(event); deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else doubleClick(event) }" @contextmenu="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else contextMenu(event) }">
+    <div ref="scrollRef" class="document-scroll" :style="{ cursor: documentScrollbars.hover.value || documentScrollbars.dragging.value ? 'default' : freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :data-note-image="noteObjectFocus?.imageId" @keydown.self="noteObjectKeys" :aria-label="noteObjectFocus ? noteImageLabel : readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="event => { documentScrollbars.leave(); chartContentHover.clear(); if (!drawingGesture && !shapeGesture && !imageGesture) drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); leaveTableSurface(event); deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else doubleClick(event) }" @contextmenu="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else contextMenu(event) }">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <Tooltip v-if="scrollbarTooltip" :open="true" :trigger="[]" :title="scrollbarTooltipLabel" :unique="false" placement="left" :arrow="false"
@@ -3322,7 +3484,7 @@ defineExpose({ captureDrawingInstances, canReplaceListSelection, setMarkerMode, 
     <DocumentPasteOptions v-if="pasteOptionsMode && pasteOptionsPosition" :mode="pasteOptionsMode" :position="pasteOptionsPosition"
       :busy="pasteOptionsBusy" :translate="translate" @change="mode => emit('change-paste-mode', mode)" @dismiss="emit('dismiss-paste-options', true)" />
     <DocumentAccessibilityMirror :id="accessibilityId" :state="accessibilityState" :active="focused && !legacyStoryActive" :composing="composing || storyComposing" />
-    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :aria-describedby="legacyStoryActive ? undefined : accessibilityId" :aria-description="readOnly ? undefined : '按 Esc 再按 Tab 可将焦点移出编辑器'" aria-keyshortcuts="Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
+    <TextArea v-if="!noteObjectFocus" :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :aria-describedby="legacyStoryActive ? undefined : accessibilityId" :aria-description="readOnly ? undefined : '按 Esc 再按 Tab 可将焦点移出编辑器'" aria-keyshortcuts="Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
     <TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend.capture="captureStoryCompositionEnd" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable

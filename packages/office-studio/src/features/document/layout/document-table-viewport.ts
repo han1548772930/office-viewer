@@ -239,7 +239,9 @@ export function projectDocumentTableViewports(layout: DocumentLayout, regions: R
     ...value, lines: value.lines.map(project), cells: value.cells.map(project), images: value.images.map(project),
     dividers: value.dividers.map(project), containers: value.containers?.map(project),
   })
-  return { ...content(layout), tableFragments: layout.tableFragments?.map(project), pageContent: layout.pageContent.map(content) }
+  return { ...content(layout), tableFragments: layout.tableFragments?.map(project), pageContent: layout.pageContent.map(content),
+    ...(layout.sourceBreaks ? { sourceBreaks: layout.sourceBreaks.map(project) } : {}),
+    ...(layout.structureFragments ? { structureFragments: layout.structureFragments.map(project) } : {}) }
 }
 
 
@@ -257,14 +259,20 @@ export function projectDocumentStoryTableViewports(layout: DocumentLayout, scope
     const items = view.pageContent[content.page]
     if (!items) return content
     const result = { ...content, lines: items.lines, cells: items.cells, images: items.images, dividers: items.dividers,
-      containers: items.containers, tableFragments: (view.tableFragments ?? []).filter(fragment => fragment.page === content.page) }
+      containers: items.containers, tableFragments: (view.tableFragments ?? []).filter(fragment => fragment.page === content.page),
+      ...(content.sourceBreaks ? { sourceBreaks: view.sourceBreaks?.filter(item => item.page === content.page) } : {}),
+      ...(content.structureFragments ? { structureFragments: view.structureFragments?.filter(item => item.page === content.page) } : {}) }
     byPage.set(content.page, result)
     return result
   }
-  return { ...layout, auxiliaryContent: layout.auxiliaryContent?.map(project), pageHeaderFooters: layout.pageHeaderFooters.map(page => ({
-    ...page, ...(page.headerBlockLayout ? { headerBlockLayout: project(page.headerBlockLayout) } : {}),
-    ...(page.footerBlockLayout ? { footerBlockLayout: project(page.footerBlockLayout) } : {}),
-  })) }
+  return { ...layout, auxiliaryContent: layout.auxiliaryContent?.map(project), pageHeaderFooters: layout.pageHeaderFooters.map(page => {
+    const header = page.headerBlockLayout && project(page.headerBlockLayout)
+    const footer = page.footerBlockLayout && project(page.footerBlockLayout)
+    if (header === page.headerBlockLayout && footer === page.footerBlockLayout) return page
+    return { ...page,
+      ...(header && header !== page.headerBlockLayout ? { headerBlockLayout: header, headerLayoutLines: header.lines } : {}),
+      ...(footer && footer !== page.footerBlockLayout ? { footerBlockLayout: footer, footerLayoutLines: footer.lines } : {}) }
+  }) }
 }
 
 /** A mouse selection drag can continue along either edge while its Y still

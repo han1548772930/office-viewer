@@ -1,5 +1,6 @@
 import type { DocumentDrawingRef } from '../../domain/document-shapes'
-import { documentPrintDrawings } from '../../features/document/printing/document-print-drawings'
+import { documentPrintSelectionPlan } from '../../features/document/printing/document-print-selection'
+import { captureDocumentPrintDialogInstances, documentPrintDrawings } from '../../features/document/printing/document-print-drawings'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { FDocument } from '../../api/facade'
 import type { DocumentPrintEditorHandle } from '../../api/document-print-editors'
@@ -55,18 +56,20 @@ export function useDocumentPrintEditor(context: { model(): DocumentModel; listSe
     let drawingInstances: DrawingInstances
     if (objects?.length) {
       try {
-        const instances = context.drawingInstances?.(objects)
+        const instances = captureDocumentPrintDialogInstances(objects, context.drawingInstances?.(objects), pageCount)
         const occurrence = instances?.values().next().value
         const targetPage = occurrence && selected?.host && selected.host.kind !== 'note' ? occurrence.page + 1 : currentPage
-        if (targetPage > pageCount) throw new RangeError('选中的绘图已离开当前页面。')
         documentPrintDrawings(source, objects, selected?.host, instances, targetPage)
         currentPage = targetPage
         drawingInstances = instances
         drawingSelection = objects.map(({ kind, id }) => ({ kind, id }))
       } catch { /* Invalid object selection must not fall back to a text caret. */ }
     } else if (members && members.length > 1) {
-      if (selected && members.some(member => !selectionCollapsed(member))) {
+      if (selected) {
         try {
+          // Empty list items still own a printable marker. Validate full ranges
+          // before allowing a dialog to outlive the input selection.
+          documentPrintSelectionPlan(source, undefined, selected.host, currentPage, undefined, members)
           const targets = members.flatMap(member => permissionTargetsForSelection(selected.model, member))
           if ((['view', 'print'] as const).every(action => resolveDocumentPermission(source.permissionRules ?? [], context.permission(), action, targets).allowed)) {
             listSelectionRanges = members.map(member => cloneDocumentSelection(member))

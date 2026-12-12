@@ -61,7 +61,7 @@ fn active_workbook_follows_the_typed_relation_and_does_not_guess_from_retained_p
     }
 }
 
-fn save_reopen_chart(chart: Value) -> Value {
+fn save_chart(chart: Value) -> Vec<u8> {
     let document = json!({
         "kind":"document", "id":"doc", "name":"Current chart source",
         "page":{"width":816,"height":1056,"marginTop":72,"marginBottom":72,"marginLeft":72,"marginRight":72},
@@ -71,7 +71,15 @@ fn save_reopen_chart(chart: Value) -> Value {
         "charts":[chart]
     });
     let (bytes, _) = office_writer::export_docx_bytes(&document.to_string()).unwrap();
-    let result = crate::parser::parse_office_bytes(&bytes, "current-workbook.docx").unwrap();
+    bytes
+}
+
+fn save_reopen_chart(chart: Value) -> Value {
+    reopen_chart(&save_chart(chart))
+}
+
+fn reopen_chart(bytes: &[u8]) -> Value {
+    let result = crate::parser::parse_office_bytes(bytes, "current-workbook.docx").unwrap();
     let parsed = serde_json::to_value(result).unwrap();
     let charts = parsed["payload"]["data"]["documentCharts"].as_array().unwrap();
     assert_eq!(charts.len(), 1);
@@ -114,9 +122,158 @@ fn saved_chart_reopens_with_current_workbook_after_creation_data_edit_and_title_
     assert_eq!(edited["data"]["records"][0][1], 7654);
     assert!(selected_sheet(&edited).contains(">7654<"));
     let before_title = selected_sheet(&edited);
+    let active_name = |chart: &Value| {
+        chart["metadata"]["officeDocumentChartSource"]["embeddedWorkbookPartName"]
+            .as_str().unwrap().rsplit('/').next().unwrap().to_owned()
+    };
+    let edited_name = active_name(&edited);
     edited["title"] = json!("Renamed");
     let renamed = save_reopen_chart(edited);
     assert_eq!(renamed["title"], "Renamed");
     assert_eq!(selected_sheet(&renamed), before_title);
     assert!(selected_sheet(&renamed).contains(">7654<"));
+    assert_eq!(active_name(&renamed), edited_name);
+    let again = save_reopen_chart(renamed);
+    assert_eq!(active_name(&again), edited_name);
+    assert_eq!(selected_sheet(&again), before_title);
+}
+
+#[test]
+fn missing_group_mapping_cannot_borrow_the_only_other_graphic() {
+    let (_, graphic) = package(shapes::MAIN_NS, chart_native_merge::CHART_NS, shapes::REL_NS);
+    let drawing = xml::parse(&format!("<drawing>{}</drawing>", graphic.render())).unwrap();
+    let empty_zip = [0x50_u8, 0x4b, 5, 6].into_iter().chain([0; 18]).collect::<Vec<_>>();
+    let mut archive = ZipArchive::new(Cursor::new(empty_zip.as_slice())).unwrap();
+    let mut author = json!({"id":"missing","metadata":{"officeDocumentChartSource":{
+        "embeddedWorkbookPartName":"old.xlsx","version":1
+    }}});
+    let mut warnings = Vec::new();
+    restore_saved_source(
+        &mut archive, "word/document.xml", &drawing, SavedChartOwner::GroupMember(None),
+        &mut author, None, &mut warnings,
+    );
+    assert!(warnings[0].contains("group chart mapping"));
+    let source = &author["metadata"]["officeDocumentChartSource"];
+    assert!(source.get("embeddedWorkbookPartName").is_none());
+    assert_eq!(source["version"], 1);
+}
+
+#[test]
+fn a_changed_chart_keeps_its_physical_owner_but_publishes_current_xml_and_sheet_values() {
+    let old = json!({
+        "id":"word-chart", "title":"Stale title", "name":"Diagram 2", "selectable":false,
+        "geometry":{"width":240,"height":130}, "placement":{"wrappingStyle":"inline"},
+        "data":{"records":[["North",1]]}, "revision":21,
+        "metadata":{"officeDocumentChartSource":{"embeddedWorkbookPartName":"retired.xlsx"}}
+    });
+    let mut current = json!({
+        "id":"transient", "title":"Edited by Word", "data":{"records":[["North",87]]},
+        "revision":0, "metadata":{"officeDocumentChartSource":{"embeddedWorkbookPartName":"current.xlsx"}}
+    });
+    restore_chart_frame(&mut current, &old);
+    assert_eq!(current["id"], old["id"]);
+    assert_eq!(current["placement"], old["placement"]);
+    assert_eq!(current["geometry"], old["geometry"]);
+    assert_eq!(current["selectable"], false);
+    assert_eq!(current["title"], "Edited by Word");
+    assert_eq!(current["data"]["records"][0][1], 87);
+    let active = &current["metadata"]["officeDocumentChartSource"];
+    assert_eq!(active["embeddedWorkbookPartName"], "current.xlsx");
+    assert_eq!(active["baseline"], contract::semantic(&current));
+}
+
+#[test]
+fn standalone_frame_resolution_accepts_one_affine_chart_and_rejects_competing_frames() {
+    let (_, graphic) = package(shapes::MAIN_NS, chart_native_merge::CHART_NS, shapes::REL_NS);
+    let frame = |id: u32| format!(
+        r#"<wpg:graphicFrame><wpg:cNvPr id="{id}"/>{}</wpg:graphicFrame>"#, graphic.render()
+    );
+    let drawing = |frames: String| xml::parse(&format!(
+        r#"<wpg:wgp xmlns:wpg="{}">{frames}</wpg:wgp>"#, contract::WPG_NS
+    )).unwrap();
+    assert!(saved_graphic(&drawing(frame(7)), SavedChartOwner::Standalone).is_ok());
+    let pair = drawing(frame(7) + &frame(8));
+    assert!(saved_graphic(&pair, SavedChartOwner::Standalone).is_err());
+    assert!(saved_graphic(&pair, SavedChartOwner::GroupMember(Some(8))).is_ok());
+    assert!(saved_graphic(&pair, SavedChartOwner::GroupMember(Some(9))).is_err());
+    let duplicate = drawing(frame(7) + &frame(7));
+    assert!(saved_graphic(&duplicate, SavedChartOwner::GroupMember(Some(7))).is_err());
+}
+
+/// Replace only physical chart resources, leaving the original drawing and
+/// author snapshot intact, as when another editor updates an existing chart.
+fn replace_chart_parts(original: &[u8], replacement: &[u8], parts: &[&str]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+    let mut archive = ZipArchive::new(Cursor::new(original)).unwrap();
+    let mut edited = ZipArchive::new(Cursor::new(replacement)).unwrap();
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut replaced = Vec::new();
+    for index in 0..archive.len() {
+        let mut source = archive.by_index(index).unwrap();
+        let name = source.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        if parts.contains(&name.as_str()) {
+            edited.by_name(&name).unwrap().read_to_end(&mut bytes).unwrap();
+            replaced.push(name.clone());
+        } else {
+            source.read_to_end(&mut bytes).unwrap();
+        }
+        writer.start_file(name, SimpleFileOptions::default()).unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    assert_eq!(replaced.len(), parts.len());
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn external_chart_or_workbook_edit_survives_reopen_and_resave_with_original_frame() {
+    let chart = json!({
+        "id":"word-chart", "type":"bar", "name":"Original frame", "title":"Original title", "revision":9,
+        "data":{"fields":["Region","Amount"],"records":[["East",127],["West",230]]},
+        "categoryField":0, "valueFields":[1], "options":{}, "legend":{"visible":true,"position":"bottom"},
+        "geometry":{"width":300,"height":180,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}},
+        "placement":{"anchor":{"paragraphId":"body","runId":"chart-run"},"wrappingStyle":"inline"}
+    });
+    let original = save_chart(chart.clone());
+    let before = reopen_chart(&original);
+    let source = &before["metadata"]["officeDocumentChartSource"];
+    let xml = source["chartPartName"].as_str().unwrap();
+    let book = source["embeddedWorkbookPartName"].as_str().unwrap();
+    let mut updated = chart;
+    updated["title"] = json!("Edited title");
+    updated["data"]["records"][0][1] = json!(7654);
+    let edited = save_chart(updated);
+    for (parts, title) in [(vec![book], "Original title"), (vec![xml, book], "Edited title")] {
+        let changed = replace_chart_parts(&original, &edited, &parts);
+        let current = reopen_chart(&changed);
+        let previous = &current["metadata"]["retainedChartAuthors"][0];
+        assert_eq!(previous["title"], "Original title");
+        assert_eq!(previous["data"]["records"][0][1].as_f64(), Some(127.0));
+        let saved = save_reopen_chart(current.clone());
+        for actual in [&current, &saved] {
+            for field in ["id", "name", "geometry", "placement"] {
+                assert_eq!(actual[field], before[field]);
+            }
+            assert_eq!(actual["title"], title);
+            assert_eq!(actual["data"]["records"][0][1].as_f64(), Some(7654.0));
+            assert!(selected_sheet(actual).contains(">7654<"));
+            assert_eq!(actual["metadata"]["officeDocumentChartSource"]["baseline"], contract::semantic(actual));
+        }
+    }
+}
+
+#[test]
+fn competing_strict_and_transitional_ids_are_ambiguous_even_with_a_valid_first_id() {
+    let (mut packet, graphic) = package(shapes::MAIN_NS, chart_native_merge::CHART_NS, shapes::REL_NS);
+    let competing = xml::parse(&graphic.render().replace("r:id=", &format!(
+        r#"xmlns:s="{}" s:id="decoy" r:id="# , native_package::STRICT_REL_NS))).unwrap();
+    assert!(root_part(&packet, &competing).is_err());
+    packet.parts[1].relationships.push(native_package::Relationship {
+        id:"actual".into(),kind:format!("{}/package",shapes::REL_NS),target:"https://example.invalid/book.xlsx".into(),external:true,
+    });
+    let chart = chart_xml::parse(&format!(
+        r#"<c:chartSpace xmlns:c="{}" xmlns:r="{}" xmlns:s="{}"><c:externalData r:id="actual" s:id="other"/></c:chartSpace>"#,
+        chart_xml::CHART_NS, shapes::REL_NS, native_package::STRICT_REL_NS)).unwrap();
+    assert!(embedded_workbook(&packet, &packet.parts[1], &chart).is_err());
 }

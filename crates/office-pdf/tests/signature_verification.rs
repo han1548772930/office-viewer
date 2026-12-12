@@ -1,4 +1,4 @@
-use office_pdf::{PdfSignatureStatus, inspect_pdf_signatures};
+use office_pdf::{PdfSignatureStatus, inspect_pdf_signature_paths, inspect_pdf_signatures};
 
 // A single native AcroForm signature with RSA SHA-256 detached CMS and a
 // self-signed test certificate. The Contents reservation has zero padding.
@@ -107,4 +107,27 @@ fn a_later_incremental_revision_preserves_proof_only_for_the_earlier_revision() 
         !signature.current_revision,
         "the appended revision lies outside the signed bytes"
     );
+}
+
+#[test]
+fn issuer_material_is_optional_and_never_truncates_the_signer_proof() {
+    let basic = inspect_pdf_signatures(SIGNED, None, WORKING, OUTPUT).unwrap();
+    let full = inspect_pdf_signature_paths(SIGNED, None, WORKING, OUTPUT, true, None).unwrap();
+    assert!(full.bytes.starts_with(&basic.bytes));
+    assert!(full.bytes.len() > basic.bytes.len());
+    assert_eq!(full.signatures[0].proof.as_ref().unwrap().certificates.len(), 1);
+    let limited = inspect_pdf_signature_paths(SIGNED, None, WORKING, full.bytes.len() - 1, true, None).unwrap();
+    assert_eq!(limited.bytes, basic.bytes);
+    assert!(limited.signatures[0].proof.as_ref().unwrap().certificates.is_empty());
+}
+
+#[test]
+fn supplemental_der_is_an_issuer_candidate_and_never_an_implicit_anchor() {
+    let root = include_bytes!("../../office-io-common/tests/fixtures/office-signatures/root.der");
+    let result = inspect_pdf_signature_paths(SIGNED, None, WORKING, OUTPUT, true, Some(root)).unwrap();
+    let signed = &result.signatures[0];
+    assert!(matches!(signed.status, PdfSignatureStatus::Pending));
+    assert_eq!(signed.proof.as_ref().unwrap().certificates.len(), 2);
+    assert!(inspect_pdf_signature_paths(SIGNED, None, WORKING, OUTPUT, true, Some(&root[..8])).is_err());
+    assert!(inspect_pdf_signature_paths(SIGNED, None, WORKING, OUTPUT, false, Some(root)).is_err());
 }

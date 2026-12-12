@@ -126,6 +126,10 @@ test('structural review restores deleted rows and relocates older cell reference
   const shifted = planWorkbookAxisStructureCommand(workbook, sheet.id, [{ axis: 'row', kind: 'insert', start: 0, count: 1 }]).workbook
   assert.equal(workbookReviewRows(shifted, read)[1].liveRange.startRow, 3)
   const candidate = cloneModel(workbook)
+  const duplicate = cloneModel(deletion)
+  duplicate.rowColumn.removedCells.push(cloneModel(duplicate.rowColumn.removedCells[0]))
+  assert.throws(() => applyWorkbookRevision(candidate, workbook, duplicate, 'reject', 'Reviewer', 'zh-CN'), /重复坐标/)
+  assert.deepEqual(candidate, workbook)
   applyWorkbookRevision(candidate, workbook, deletion, 'reject', 'Reviewer', 'zh-CN')
   assert.equal(candidate.sheets[0].cells['1:0'].value, 'old row')
   assert.equal(candidate.sheets[0].cells['1:1'].formula, '=SUM(B1,B4)')
@@ -379,4 +383,26 @@ for (const action of ['deleteRow', 'deleteCol']) test(`revision ${action} can re
   sheet.cells['1048574:16382'] = at(1048574, 16382)
   assert.equal(read().canReject, false)
   assert.equal(read().canAccept, true)
+})
+
+
+for (const action of ['deleteRow', 'deleteCol']) test(`review refuses ambiguous or out-of-band ${action} payloads before dispatch`, () => {
+  const book = createBlankWorkbook(), sheet = book.sheets[0]
+  sheet.rowCount = sheet.columnCount = 12
+  const point = (axis, cross) => ({ row: action === 'deleteRow' ? axis : cross, column: action === 'deleteRow' ? cross : axis,
+    cell: { value: 'saved', dataType: 'string' } })
+  const rowColumn = { action, start: 2, end: 3, removedCells: [point(2, 3), point(3, 3)] }
+  book.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
+    { logId: 'rows', revisionId: 3, kind: 'rrc', nativeSheetId: 1, canReject: true, rowColumn },
+  ] } }
+  const read = () => workbookReviewRows(book, { canView: () => true, canEdit: () => true })[0]
+  assert.equal(read().canReject, true)
+  for (const invalid of [point(2, 3), point(1, 0), point(4, 0), point(2.5, 0), point(2, -1), point(2, 12)]) {
+    rowColumn.removedCells[1] = invalid
+    const entry = read(), copy = cloneModel(book)
+    assert.equal(entry.canAccept, true)
+    assert.equal(entry.canReject, false)
+    assert.throws(() => applyWorkbookRevision(copy, book, entry, 'reject', 'user', 'zh-CN'), /无法恢复/)
+    assert.deepEqual(copy, book)
+  }
 })

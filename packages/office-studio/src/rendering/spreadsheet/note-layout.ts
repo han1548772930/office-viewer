@@ -55,31 +55,41 @@ function noteEdge(axis: SpreadsheetGeometry['columns'], cell: number, delta: num
 }
 
 /** Keep an imported top-left corner intact. New notes start just after the merged cell. */
-export function sheetNoteResizeAnchor(geometry: SpreadsheetGeometry, key: string, size: NoteSize, prior?: NoteAnchor): NoteAnchor | undefined {
+export function sheetNoteResizeAnchor(geometry: SpreadsheetGeometry, key: string, size: NoteSize, prior?: NoteAnchor, displayed?: NoteSize): NoteAnchor | undefined {
   const cell = parseAddress(key)
   if (!cell || !Number.isSafeInteger(size.width) || !Number.isSafeInteger(size.height) || size.width <= 0 || size.height <= 0) return
   const merge = geometry.mergeAt(cell.row, cell.column)
   const left = prior?.[0] ?? Math.min(16_383, (merge?.endColumn ?? cell.column) + 1), dx = prior?.[1] ?? 0
   const top = prior?.[2] ?? merge?.startRow ?? cell.row, dy = prior?.[3] ?? 0
-  const right = noteEdge(geometry.columns, left, dx, size.width, 16_383)
-  const bottom = noteEdge(geometry.rows, top, dy, size.height, 1_048_575)
+  // Preserve native marker coordinates on untouched axes, including offsets
+  // extending across hidden cells and dimensions clipped to the host.
+  const keep = prior && displayed && sheetNativeNoteRect(geometry, prior)
+  const right: [number, number] | undefined = keep && prior && size.width === displayed?.width
+    ? [prior[4], prior[5]] : noteEdge(geometry.columns, left, dx, size.width, 16_383)
+  const bottom: [number, number] | undefined = keep && prior && size.height === displayed?.height
+    ? [prior[6], prior[7]] : noteEdge(geometry.rows, top, dy, size.height, 1_048_575)
   if (right && bottom) return [left, dx, top, dy, right[0], right[1], bottom[0], bottom[1]]
 }
 
 /** The popup uses CSS pixels. Only its anchor follows sheet zoom and frozen pane clipping. */
 export function sheetNotePreviewRect(geometry: SpreadsheetGeometry, viewport: GridViewport, key: string, size = defaultSize, native?: NoteAnchor, pinned = false) {
-  const gap = 8, { width, height } = size
-  if (viewport.width < width + 2 * gap || viewport.height < height + 2 * gap) return
+  const gap = 8
+  // Limit only the displayed box. An imported anchor still owns its full
+  // extent for hit visibility and keeps its original size until an explicit resize.
+  const authored = native && sheetNativeNoteRect(geometry, native)
+  const width = authored ? Math.min(size.width, Math.floor(viewport.width - 2 * gap)) : size.width
+  const height = authored ? Math.min(size.height, Math.floor(viewport.height - 2 * gap)) : size.height
+  if (width <= 0 || height <= 0 || viewport.width < width + 2 * gap || viewport.height < height + 2 * gap) return
   if (!Number.isFinite(viewport.zoom) || viewport.zoom <= 0) return
   const anchor = pinned && native ? undefined : sheetValidationCellVisibleRect(geometry, viewport, key)
   if (!anchor && !(pinned && native)) return
-  if (native && sheetNativeNoteRect(geometry, native)) {
+  if (native && authored) {
     // A VML note may start in a different pane from its author cell.
     const start = geometry.cellRect(native[2], native[0], viewport, false)
     const x = start.x + native[1] * viewport.zoom, y = start.y + native[3] * viewport.zoom
     const left = geometry.headerWidth + (native[0] < geometry.frozenColumns ? 0 : geometry.frozenWidth * viewport.zoom)
     const top = geometry.headerHeight + (native[2] < geometry.frozenRows ? 0 : geometry.frozenHeight * viewport.zoom)
-    if (left < viewport.width && top < viewport.height && x + width > left && y + height > top && x < viewport.width && y < viewport.height) {
+    if (left < viewport.width && top < viewport.height && x + size.width > left && y + size.height > top && x < viewport.width && y < viewport.height) {
       if (pinned) {
         const author = parseAddress(key)
         if (!author) return

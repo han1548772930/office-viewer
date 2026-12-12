@@ -2,7 +2,8 @@ import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/mo
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { resolveFormulaExternalName } from './formula-external-sources.ts'
 import { mapExternalFormulaSlots } from './formula-external-slots.ts'
-import { parseFormula } from './formula-parser'
+import { FORMULA_FUNCTION_REGISTRATIONS } from './formula-function-registry.ts'
+import { parseFormulaBindingExpression } from './formula-parser'
 import { resolveFormulaDefinedName, type FormulaDefinedName } from './formula-defined-names'
 import { findFormulaStructuredTable, resolveFormulaStructuredRange } from './formula-structured-references'
 import type { FormulaCellAddress, FormulaNode, FormulaRangeReference } from './formula-types'
@@ -16,6 +17,11 @@ const rangeNode = (range: CellRange, sheet: SpreadsheetSheet): FormulaNode => {
   const reference = formulaRangeReference(range, sheet.name)
   return range.startRow === range.endRow && range.startCol === range.endCol ? { kind: 'reference', reference: reference.start } : { kind: 'range', reference }
 }
+// Bound function nodes are fresh objects, so the parser cache can be reused
+// by multiple sheets without allowing one invocation to change another.
+const declarationSheets = new WeakMap<FormulaNode, string>()
+export const boundFormulaSheetId = (node: FormulaNode): string | undefined => declarationSheets.get(node)
+const builtinFunctions = new Set(FORMULA_FUNCTION_REGISTRATIONS.map(entry => entry.name))
 interface BindingTask {
   node: FormulaNode
   sheet: SpreadsheetSheet
@@ -31,7 +37,7 @@ interface BindingTask {
  * An explicit work stack handles long name chains and reports name cycles. */
 export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel, currentSheet: SpreadsheetSheet,
   names: ReadonlyMap<string, FormulaDefinedName>, cell?: Pick<FormulaCellAddress, 'row' | 'column'>,
-  externalSlot?: (slot: number) => void): FormulaNode {
+  externalSlot?: (slot: number) => void, includeCallableDependencies = false): FormulaNode {
   let result: FormulaNode = node, work = 0
   const active = new Set<string>(), bound = new Map<string, FormulaNode>()
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.name.toLowerCase(), sheet]))
@@ -62,7 +68,7 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
       const cached = bound.get(identity)
       if (cached) { task.assign(cached); continue }
       active.add(identity)
-      const parsed = parseFormula(name.expression)
+      const parsed = parseFormulaBindingExpression(name.expression)
       tasks.push({ ...task, leaveName: identity })
       tasks.push({ node: parsed, sheet: owner, qualify: true,
         assign(value) { bound.set(identity, value); task.assign(value) } })
@@ -116,11 +122,20 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
       tasks.push({ ...task, node: node.left, assign(value) { next.left = value } }); continue
     }
     if (node.kind === 'function') {
+      // Graph construction needs the captured references as well as the
+      // arguments. Keep runtime dispatch intact for registered custom functions.
+      if (includeCallableDependencies && !task.lexical?.has(node.name) && !builtinFunctions.has(node.name)
+        && !['LET', 'LAMBDA', 'CUBE', 'ANCHORARRAY'].includes(node.name)
+        && resolveFormulaDefinedName(names, node.name, task.sheet.id)?.expression !== undefined) {
+        tasks.push({ ...task, node: { kind: 'invocation', callee: { kind: 'name', name: node.name }, arguments: node.arguments } })
+        continue
+      }
       const first = node.arguments[0]
       if (externalSlot && node.name === 'INDIRECT' && first?.kind === 'literal' && typeof first.value === 'string') {
         mapExternalFormulaSlots(first.value, slot => { externalSlot(slot); return undefined })
       }
       const next = { ...node, arguments: [...node.arguments] }; task.assign(next)
+      if (task.qualify) declarationSheets.set(next, task.sheet.id)
       const lexical = new Set(task.lexical), argumentScopes: Array<ReadonlySet<string> | undefined> = []
       const declarations = new Set<number>()
       if (node.name === 'LET') {

@@ -1,5 +1,6 @@
 import { isUnsignedCount, isWasmRecord, WasmProtocolError } from '../../platform/wasm/task-protocol.ts'
-import { verifyOfficeSignatureKey } from '../signatures/office-signature-crypto.ts'
+import { isOfficeCertificateMaterial } from '../signatures/office-signature-material.ts'
+import { certificateChain, sameMaterialBytes, verifyOfficeSignatureKey, type LocatedOfficeCertificate } from '../signatures/office-signature-crypto.ts'
 import { OfficeSignatureError, type OfficeCertificateVerificationAlgorithm, type OfficeSignatureByteSpan } from '../signatures/office-signature-types.ts'
 
 export interface PdfSignerCertificate {
@@ -19,6 +20,8 @@ function signerCertificate(value: unknown): value is PdfSignerCertificate {
 
 export interface PdfNativeSignatureReport {
   readonly certificate?: PdfSignerCertificate
+  /** Issuer proof is evaluated against the host's configured pins before publication. */
+  readonly authorityFingerprint?: string
   readonly id: string
   readonly fieldName: string | null
   readonly signerName: string | null
@@ -29,7 +32,7 @@ export interface PdfNativeSignatureReport {
   readonly status: 'valid' | 'modified' | 'invalid' | 'unsupported'
   readonly digestValid: boolean | null
   readonly cryptographicValid: boolean | null
-  readonly trust: 'pinned' | 'untrusted' | 'invalid' | 'unsupported' | 'notEvaluated'
+  readonly trust: 'pinned' | 'authorityPinned' | 'untrusted' | 'invalid' | 'unsupported' | 'notEvaluated'
   /** Bytes included in the digest, excluding the reserved Contents token. */
   readonly signedBytes: number | null
   readonly currentRevision: boolean
@@ -56,6 +59,9 @@ function isReport(value: unknown, sourceBytes: number): value is PdfNativeSignat
     && (value.status === 'valid' || value.status === 'modified' || value.status === 'invalid' || value.status === 'unsupported')
     && (value.cryptographicValid === null || typeof value.cryptographicValid === 'boolean')
     && (value.certificate === undefined || signerCertificate(value.certificate))
+    && (value.authorityFingerprint === undefined || typeof value.authorityFingerprint === 'string'
+      && /^[a-f0-9]{64}$/.test(value.authorityFingerprint) && value.certificate !== undefined
+      && value.authorityFingerprint !== value.certificate.fingerprintSha256 && value.cryptographicValid === true && value.trust === 'untrusted')
     // A Worker may supply proof, never a host trust decision.
     && (value.trust === 'untrusted' || value.trust === 'invalid' || value.trust === 'unsupported' || value.trust === 'notEvaluated')
     && (value.status !== 'valid' || value.digestValid === true && value.cryptographicValid === true && value.currentRevision)
@@ -84,12 +90,45 @@ function invalidResult(): WasmProtocolError {
   return new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid native PDF signature verification material.')
 }
 
+export function pdfCertificatePins(value: unknown): readonly string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 32 || Array.from(value).some(pin => typeof pin !== 'string' || !/^[a-f0-9]{64}$/i.test(pin))) {
+    throw new TypeError('PDF 证书需要最多 32 个 SHA-256 十六进制指纹。')
+  }
+  return Object.freeze([...new Set<string>(value.map(pin => pin.toLowerCase()))])
+}
+
+function readCertificates(value: unknown, bytes: Uint8Array<ArrayBuffer>, start: number, signer: PdfSignerCertificate,
+  key: Uint8Array, keyAlgorithm: string, curve: string | null): { certificates: LocatedOfficeCertificate[]; end: number } {
+  if (!Array.isArray(value) || !value.length || value.length > 32) throw invalidResult()
+  const certificates: LocatedOfficeCertificate[] = []
+  let end = start
+  const seen = new Set<string>()
+  for (const material of value) {
+    if (!isOfficeCertificateMaterial(material, bytes.length) || seen.has(material.info.fingerprintSha256)) throw invalidResult()
+    seen.add(material.info.fingerprintSha256)
+    for (const part of [...material.ecdsaSignatures.map(item => item.bytes), material.der, material.publicKey,
+      material.signedCertificate, material.certificateSignature, material.subjectName, material.issuerName]) {
+      if (!part || part.byteOffset !== end || !part.byteLength) throw invalidResult()
+      end += part.byteLength
+    }
+    certificates.push({ material, bytes })
+  }
+  const { info, publicKey } = certificates[0]!.material
+  if (info.fingerprintSha256 !== signer.fingerprintSha256 || info.publicKeyAlgorithm !== keyAlgorithm || info.namedCurve !== curve
+    || info.notBefore !== signer.notBefore || info.notAfter !== signer.notAfter || info.digitalSignatureAllowed !== signer.digitalSignatureAllowed
+    || !sameMaterialBytes(bytes.subarray(publicKey.byteOffset, publicKey.byteOffset + publicKey.byteLength), key)) throw invalidResult()
+  return { certificates, end }
+}
+
 /** Completes signer-key proof in the Worker. Embedded certificates do not
  * establish trust without a separately configured trust anchor. */
 export async function verifyNativePdfSignatureRecords(
   records: unknown, bytes: Uint8Array<ArrayBuffer>, sourceBytes: number, crypto?: SubtleCrypto,
+  authorityPins: readonly string[] = [],
 ): Promise<readonly PdfNativeSignatureReport[]> {
   if (!Array.isArray(records) || records.length > MAX_PDF_SIGNATURES) throw invalidResult()
+  const authorities = new Set(pdfCertificatePins(authorityPins))
   const output: PdfNativeSignatureReport[] = []
   const ids = new Set<string>()
   let consumed = 0
@@ -122,6 +161,13 @@ export async function verifyNativePdfSignatureRecords(
     }
     consumed = proof.signedAttributes.byteOffset + proof.signedAttributes.byteLength
     const data = (span: OfficeSignatureByteSpan) => bytes.subarray(span.byteOffset, span.byteOffset + span.byteLength)
+    let certificates: LocatedOfficeCertificate[] = []
+    if (proof.certificates !== undefined) {
+      if (!signerCertificate(proof)) throw invalidResult()
+      const chain = readCertificates(proof.certificates, bytes, consumed, proof, data(proof.publicKey), proof.publicKeyAlgorithm, proof.namedCurve)
+      consumed = chain.end
+      certificates = chain.certificates
+    }
     if (!crypto) {
       output.push({ ...base, status: 'unsupported', trust: 'notEvaluated', cryptographicValid: null, detail: 'WebCrypto signature verification is unavailable.' })
       continue
@@ -129,6 +175,16 @@ export async function verifyNativePdfSignatureRecords(
     try {
       const valid = await verifyOfficeSignatureKey(crypto, { publicKeyAlgorithm: proof.publicKeyAlgorithm, namedCurve: proof.namedCurve },
         proof.algorithm, data(proof.publicKey), data(proof.signature), data(proof.signedAttributes))
+      if (valid && authorities.size && certificates.length > 1) {
+        const roots = certificates.slice(1).filter(({ material: { info } }) =>
+          info.isCa && info.certificateSigningAllowed && authorities.has(info.fingerprintSha256))
+        if (roots.length) {
+          const chain = await certificateChain(crypto, certificates[0]!, certificates, roots, Math.floor(Date.now() / 1000))
+          if (chain.valid && chain.trust === 'trusted' && chain.authorityFingerprint) {
+            Object.assign(base, { authorityFingerprint: chain.authorityFingerprint })
+          }
+        }
+      }
       output.push({
         ...base, status: valid ? currentRevision ? 'valid' : 'modified' : 'invalid',
         trust: valid ? 'untrusted' : 'notEvaluated', cryptographicValid: valid,
@@ -150,14 +206,17 @@ export async function verifyNativePdfSignatureRecords(
 }
 
 /** Evaluate an explicitly pinned end-entity DER certificate, separately from
- * CMS verification. This does not claim CA path, timestamp or revocation validation. */
+ * CMS verification. A separate path proof requires a configured authority pin. Revocation and trusted time remain unevaluated. */
 export function applyPdfSignerPins(reports: readonly PdfNativeSignatureReport[], pins: readonly string[],
-  now = Math.floor(Date.now() / 1000)): readonly PdfNativeSignatureReport[] {
+  now = Math.floor(Date.now() / 1000), authorityPins: readonly string[] = []): readonly PdfNativeSignatureReport[] {
   return reports.map(report => {
     const cert = report.certificate
-    if (report.cryptographicValid !== true || report.digestValid !== true || !cert || !pins.includes(cert.fingerprintSha256)) return report
+    if (report.cryptographicValid !== true || report.digestValid !== true || !cert) return report
+    const authority = report.authorityFingerprint
+    const byAuthority = authority && authority !== cert.fingerprintSha256 && authorityPins.includes(authority)
+    if (!byAuthority && !pins.includes(cert.fingerprintSha256)) return report
     const trust = !cert.digitalSignatureAllowed || !(now >= cert.notBefore && now <= cert.notAfter) ? 'invalid'
-      : cert.supportedConstraints ? 'pinned' : 'unsupported'
+      : !cert.supportedConstraints ? 'unsupported' : byAuthority ? 'authorityPinned' : 'pinned'
     return { ...report, trust }
   })
 }

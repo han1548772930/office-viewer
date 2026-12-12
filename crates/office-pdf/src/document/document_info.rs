@@ -36,6 +36,9 @@ pub struct PdfDocumentInfo {
     /// Native content remains present when its editable inventory exceeds a
     /// budget or contains a font that cannot be decoded faithfully.
     pub native_content_import_incomplete: bool,
+    /// Unrotated top-left CropBox fractions for native fill and opaque image edges.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_paint_edges: Vec<Option<[f64; 4]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_labels: Option<Vec<String>>,
 }
@@ -118,6 +121,7 @@ fn information(
         reader_permissions: protection::reader_permissions(document),
         ocr_pages,
         native_content_import_incomplete: false,
+        native_paint_edges: Vec::new(),
         page_labels,
     })
 }
@@ -140,8 +144,9 @@ pub fn inspect_pdf_document_with_password(
     let links = links::read_links(&document, &ids)?;
     let annotations = annotation::read_annotations(&document, &ids)?;
     let (fields, form_submission) = form::inspect_forms(&document, &ids)?;
+    let mut edges = vec![None; ids.len()];
     let (content_objects, native_content_import_incomplete) =
-        content_objects::read_editable_content_objects(&document, &ids, working_bytes)?;
+        content_objects::read_editable_inventory(&document, &ids, working_bytes, Some(&mut edges))?;
     let ocr_pages = ids
         .iter()
         .enumerate()
@@ -163,6 +168,9 @@ pub fn inspect_pdf_document_with_password(
         .collect::<Result<Vec<_>, _>>()?;
     let mut information = information(&document, bytes.len(), permissions, ocr_pages, page_labels)?;
     information.native_content_import_incomplete = native_content_import_incomplete;
+    if edges.iter().any(Option::is_some) {
+        information.native_paint_edges = edges;
+    }
     Ok(PdfInspection {
         pages,
         element_stacks,

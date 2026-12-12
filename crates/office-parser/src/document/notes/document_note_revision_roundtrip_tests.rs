@@ -1042,3 +1042,50 @@ fn reopened_settings_keep_native_selector_attributes_after_a_numbering_edit() {
         }
     }
 }
+
+#[test]
+fn image_only_notes_reopen_with_a_real_native_marker_and_local_media_relationship() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut model = fixture();
+    model["metadata"]["documentRevisions"]["changes"] = json!([]);
+    for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
+        let note = &mut model[format!("{kind}s")][id];
+        note.as_object_mut().expect("note").remove("metadata");
+        note["text"] = json!("");
+        note["content"]["blocks"] = json!([{
+            "id": format!("{id}-picture"), "type": "image", "runs": [], "metadata": {"image": {
+                "src": format!("data:image/png;base64,{PNG}"), "width": 40, "height": 30,
+                "wrappingStyle": "inline", "alt": format!("{id}-illustration")
+            }}
+        }]);
+    }
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).expect("write note pictures");
+    let opened = crate::parser::parse_document_bytes(&bytes, "note-pictures.docx").expect("reopen both notes");
+    let dto = serde_json::to_value(opened).expect("parser document");
+    let blocks = dto["payload"]["data"]["blocks"].as_array().expect("story blocks");
+    for kind in ["footnote", "endnote"] {
+        let xml = part(&bytes, &format!("word/{kind}s.xml"));
+        let story = conditional_format_xml::parse(&xml).expect("story XML");
+        let paragraphs: Vec<_> = story.descendants("p").into_iter()
+            .filter(|p| !p.descendants("pic").is_empty()).collect();
+        assert_eq!(paragraphs.len(), 1);
+        assert_eq!(paragraphs[0].descendants(&format!("{kind}Ref")).len(), 1);
+        let blips = paragraphs[0].descendants("blip");
+        assert_eq!(blips.len(), 1);
+        let embed = blips[0].attribute_ns(REL, "embed").expect("embedded media");
+        let rels = part(&bytes, &format!("word/_rels/{kind}s.xml.rels"));
+        let relationships = conditional_format_xml::parse(&rels).expect("note relationships");
+        assert!(relationships.children.iter().any(|rel| {
+            rel.attribute_ns("", "Id") == Some(embed)
+                && rel.attribute_ns("", "Type").is_some_and(|value| value.ends_with("/image"))
+                && rel.attribute_ns("", "Target").is_some_and(|value| value.contains("media/"))
+        }));
+        let block = blocks.iter().find(|block| block["details"]["noteBodyMarkers"]["kind"] == kind)
+            .expect("native picture paragraph retains its body marker");
+        let mut found = Vec::new();
+        markers(block, &mut found);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["sourceOffset"], 0);
+    }
+}

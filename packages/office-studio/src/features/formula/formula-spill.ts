@@ -9,6 +9,15 @@ export function readFormulaSpillOwner(cell: { formula?: string | null; metadata?
     && Number.isSafeInteger(value.rowOffset) && Number.isSafeInteger(value.columnOffset) && value.row! >= 0 && value.column! >= 0
     && value.rowOffset! >= 0 && value.columnOffset! >= 0 && !cell?.formula ? value as FormulaSpillOwner : undefined
 }
+/** Ownership is meaningful only at the exact output coordinate. Raw markers
+ * remain available for dropping obsolete cache payloads during recalculation. */
+export function spillOwnerAt(sheet: SpreadsheetSheet, row: number, column: number): FormulaSpillOwner | undefined {
+  const owner = readFormulaSpillOwner(sheet.cells[`${row}:${column}`])
+  if (!owner || owner.sheetId !== sheet.id || owner.rowOffset === 0 && owner.columnOffset === 0
+    || owner.row + owner.rowOffset !== row || owner.column + owner.columnOffset !== column
+    || row >= 1_048_576 || column >= 16_384) return undefined
+  return sheet.cells[`${owner.row}:${owner.column}`]?.formula ? owner : undefined
+}
 export function readFormulaSpill(cell: { metadata?: Record<string, unknown> | null } | undefined): FormulaSpillFootprint | undefined {
   const value = cell?.metadata?.formulaSpill as Partial<FormulaSpillFootprint> | undefined
   return value?.version === 1 && Number.isSafeInteger(value.rows) && Number.isSafeInteger(value.columns) && value.rows! > 0 && value.columns! > 0

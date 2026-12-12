@@ -1,4 +1,4 @@
-import type { DocumentLayout, DocumentPageLayoutType, LayoutAuxiliaryContent, LayoutLine,
+import type { DocumentLayout, DocumentPageLayoutType, LayoutFlowLocation, LayoutAuxiliaryContent, LayoutLine,
   LayoutPageHeaderFooter, LayoutRect, LayoutStoryLine, LayoutTableFragment } from './document-layout-types'
 
 export interface DocumentPagePresentationConfig {
@@ -45,6 +45,11 @@ export function projectDocumentPagePresentation(source: DocumentLayout, config: 
   const clipped = <T extends LayoutRect & { clip?: LayoutRect }>(item: T, page: number): T => {
     const result = rect(item, page)
     if (item.clip) result.clip = rect(item.clip, page)
+    const window = (item as Partial<LayoutFlowLocation>).tableViewportBounds
+    if (window) {
+      const output = result as Partial<LayoutFlowLocation>
+      output.tableViewportBounds = { ...window, x: window.x + (shifts.get(page)?.x ?? 0) }
+    }
     return result
   }
   const line = <T extends LayoutStoryLine>(item: T, page: number): T => {

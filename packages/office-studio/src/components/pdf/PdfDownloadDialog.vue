@@ -2,11 +2,12 @@
 import { computed, ref, useId, watch } from 'vue'
 import { Alert, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select } from 'antdv-next'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
-import { pdfDownloadRequiresCopy, type PdfDownloadFormat } from '../../features/pdf/pdf-download-model.ts'
+import { nativePdfDownload, pdfDownloadRequiresCopy, type PdfArchiveTags, type PdfDownloadFormat } from '../../features/pdf/pdf-download-model.ts'
 import { pdfPageFilePlan, type PdfPageExportSelection } from './pdf-page-file-plan.ts'
 
 export interface PdfDownloadRequest { readonly pageIds?: readonly string[]; readonly pages: readonly PdfPage[]; readonly pageId: string }
 export interface PdfDownloadSelection {
+  archiveTags?: PdfArchiveTags
   format: PdfDownloadFormat; pageIds: readonly string[]; dpi?: number; quality?: number; includeAnnotations?: boolean
 }
 
@@ -26,12 +27,30 @@ const scopes = computed(() => [{ label: '全部页面', value: 'all' }, { label:
   ...(props.request?.pageIds ? [{ value: 'selection', label: `所选页面（${props.request.pageIds.length} 页）` }] : []),
   { label: '奇数页', value: 'odd' }, { label: '偶数页', value: 'even', disabled: (props.request?.pages.length ?? 0) < 2 }])
 const defaults = () => ({ format: (props.canCopy ? 'txt' : 'png') as PdfDownloadFormat, scope: (props.request?.pageIds ? 'selection' : 'all') as PdfPageExportSelection['scope'], ranges: '',
+  tagged: false, language: '', descriptions: new Map<string, string>(), descriptionPage: '',
   dpi: Math.max(props.minimumDpi, Math.min(150, props.maximumDpi)) as number | null, quality: 90 as number | null, includeAnnotations: true })
 const draft = ref(defaults())
 const validation = ref(''), composing = ref(false)
 const rasterized = computed(() => draft.value.format === 'png' || draft.value.format === 'jpg' || draft.value.format === 'pdfa')
+const descriptionOptions = computed(() => {
+  const request = props.request
+  if (!request || !draft.value.tagged || draft.value.format !== 'pdfa') return []
+  try {
+    const [ids] = pdfPageFilePlan(request.pages, request.pageId, { scope: draft.value.scope, ranges: draft.value.ranges, pageIds: request.pageIds })
+    const numbers = new Map(request.pages.map((page, index) => [page.id, index + 1]))
+    return (ids ?? []).map(value => ({ value, label: `第 ${numbers.get(value)} 页` }))
+  } catch { return [] }
+})
+const descriptionId = computed({
+  get: () => descriptionOptions.value.find(item => item.value === draft.value.descriptionPage)?.value ?? descriptionOptions.value[0]?.value,
+  set: (value: string | undefined) => { draft.value.descriptionPage = value ?? '' },
+})
+const description = computed({
+  get: () => draft.value.descriptions.get(descriptionId.value ?? '') ?? '',
+  set: (value: string) => { if (descriptionId.value) draft.value.descriptions.set(descriptionId.value, value) },
+})
 watch(() => props.request, () => { draft.value = defaults(); validation.value = ''; composing.value = false })
-watch(() => props.canCopy, allowed => { if (!allowed && pdfDownloadRequiresCopy(draft.value.format)) draft.value.format = 'png' })
+watch(() => props.canCopy, allowed => { if (!allowed && pdfDownloadRequiresCopy(draft.value.format)) { draft.value = defaults(); validation.value = '' } })
 
 function confirm(): void {
   const request = props.request
@@ -46,8 +65,15 @@ function confirm(): void {
       validation.value = format === 'jpg' ? '请输入有效的分辨率和 JPG 质量。' : '请输入有效的分辨率。'
       return
     }
+    let archiveTags: PdfArchiveTags | undefined
+    if (format === 'pdfa' && draft.value.tagged) {
+      const missing = pageIds.find(pageId => !draft.value.descriptions.get(pageId)?.trim())
+      if (missing) { descriptionId.value = missing; throw new TypeError('请填写当前归档页的替代文本。') }
+      archiveTags = { language: draft.value.language.trim(), pages: pageIds.map(pageId => ({ pageId, altText: draft.value.descriptions.get(pageId)! })) }
+      nativePdfDownload(format, request.pages, { pageIds, archiveTags })
+    }
     validation.value = ''
-    emit('download', { format, pageIds, ...(rasterized.value ? { dpi: dpi ?? undefined, includeAnnotations,
+    emit('download', { format, pageIds, ...(archiveTags ? { archiveTags } : {}), ...(rasterized.value ? { dpi: dpi ?? undefined, includeAnnotations,
       ...(format === 'jpg' ? { quality: quality ?? undefined } : {}) } : {}) })
   } catch (reason) { validation.value = reason instanceof Error ? reason.message : '页码范围无效。' }
 }
@@ -66,6 +92,15 @@ function confirm(): void {
         <FormItem label="分辨率"><InputNumber v-model:value="draft.dpi" :min="minimumDpi" :max="maximumDpi" :precision="0" suffix="dpi" aria-label="图片分辨率" /></FormItem>
         <FormItem v-if="draft.format === 'jpg'" label="图片质量"><InputNumber v-model:value="draft.quality" :min="1" :max="100" :precision="0" suffix="%" aria-label="JPG 质量" /></FormItem>
         <FormItem><Checkbox v-model:checked="draft.includeAnnotations">{{ draft.format === 'pdfa' ? '归档批注和标记的外观' : '保留批注和标记' }}</Checkbox></FormItem>
+      </template>
+      <template v-if="draft.format === 'pdfa'">
+        <FormItem><Checkbox v-model:checked="draft.tagged">带标签的页面影像（PDF/A-2a 实验选项）</Checkbox></FormItem>
+        <template v-if="draft.tagged">
+          <Alert type="info" title="每页按一张图像归档，请逐页描述全部重要内容。不会恢复原文的段落和表格结构。" show-icon />
+          <FormItem label="归档语言"><Input v-model:value="draft.language" :maxlength="63" placeholder="zh-CN" aria-label="归档语言" /></FormItem>
+          <FormItem label="描述页面" :html-for="`${id}-description`"><Select :id="`${id}-description`" v-model:value="descriptionId" :options="descriptionOptions" /></FormItem>
+          <FormItem label="替代文本"><Input.TextArea :key="descriptionId" v-model:value="description" :disabled="busy || !descriptionId" :maxlength="8192" :rows="3" aria-label="替代文本" /></FormItem>
+        </template>
       </template>
       <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />
     </Form>

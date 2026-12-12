@@ -138,7 +138,22 @@ fn enhance_native_definitions(definitions: &mut Value, root: &Element) {
             let Some(id) = node.integer("numId") else { continue; };
             let Some(instance) = definitions["instances"].as_array_mut().and_then(|values| values.iter_mut().find(|value| value["numId"].as_i64() == Some(id))) else { continue; };
             for level in node.children.iter().filter(|child| child.name == "lvlOverride").filter_map(|child| child.child("lvl")) {
-                if let Some(target) = instance["levelOverrides"].as_array_mut().and_then(|levels| levels.iter_mut().find(|value| value["ilvl"].as_i64() == level.integer("ilvl"))) { patch_raw_level(target, level); }
+                if let Some(target) = instance["levelOverrides"].as_array_mut().and_then(|levels| levels.iter_mut().find(|value| value["ilvl"].as_i64() == level.integer("ilvl"))) {
+                    patch_raw_level(target, level);
+                    // A replacement marker has its own format and label. Explicit
+                    // nulls keep the snapshot merge from reviving abstract pictures
+                    // and patterns. Leave start-only and partial overrides alone.
+                    if let (Some(format), Some(_)) = (level.child("numFmt"), level.child("lvlText")) {
+                        if level.child("lvlPicBulletId").is_none() {
+                            target["pictureBulletId"] = Value::Null;
+                            target["pictureBullet"] = Value::Null;
+                        }
+                        if format.attribute("format").is_none() {
+                            target["customFormat"] = Value::Null;
+                            target["minimumDigits"] = Value::Null;
+                        }
+                    }
+                }
             }
         }
     }

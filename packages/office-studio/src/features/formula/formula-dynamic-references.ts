@@ -46,6 +46,13 @@ function coordinate(text: string, base: number | undefined, maximum: number): nu
 export function parseDynamicFormulaReference(text: string, a1: boolean, cell?: Pick<FormulaCellAddress, 'row' | 'column'>): FormulaNode {
   const error = /^#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|CIRCULAR!|CALC!)$/i.exec(text)
   if (error) return { kind: 'error', code: error[0].toUpperCase() }
+  if (text.endsWith('#')) {
+    const pointer = text.slice(0, -1).trimEnd()
+    if (!pointer || pointer.endsWith('#')) return { kind: 'error', code: '#REF!' }
+    const operand = parseDynamicFormulaReference(pointer, a1, cell)
+    return operand.kind === 'reference' || operand.kind === 'name' || operand.kind === 'structured'
+      ? { kind: 'spill', operand } : { kind: 'error', code: '#REF!' }
+  }
   if (a1) {
     const node = parseFormula(text)
     return ['reference', 'range', 'name', 'structured', 'error'].includes(node.kind) ? node : { kind: 'error', code: '#REF!' }

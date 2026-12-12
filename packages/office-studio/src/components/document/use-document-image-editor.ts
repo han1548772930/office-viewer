@@ -6,10 +6,11 @@ import type { DocumentSelection } from '../../features/document/model/document-m
 import { documentId } from '../../features/document/model/document-model'
 import type { DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
 import { sameDocumentBlockHost } from '../../features/document/model/document-block-host'
-import type { DocumentInputSession } from '../../features/document/model/document-input-session'
+import { sameDocumentNoteObjectFocus, type DocumentNoteObjectFocus, type DocumentInputSession } from '../../features/document/model/document-input-session'
 import { documentImageEntries, type DocumentImagePatch } from '../../features/document/images/document-image-model'
 import { assertDocumentImageEditable } from '../../features/document/commands/document-image-commands'
 import type { DocumentCommand } from '../../features/document/commands/document-commands'
+import { documentNotePermissionTargets } from '../../features/document/permissions/document-note-permissions'
 import { permissionTargetsForImage, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { documentImageFromResource, prepareDocumentImageSource } from '../../api/document-images'
 import { resolveDocumentImageEditorTarget } from '../../api/document-image-commands'
@@ -20,6 +21,7 @@ import type { DocumentLayout } from '../../features/document/layout/document-lay
 
 export interface DocumentImageEditorEnvironment {
   source: () => DocumentModel; model: () => DocumentModel; selection: () => DocumentSelection; host: () => DocumentAuxiliaryBlockHost | undefined
+  noteObject?: () => DocumentNoteObjectFocus | undefined
   api: () => FDocument | undefined; session: () => DocumentInputSession | undefined; permission: () => DocumentPermissionContext; inactive: () => boolean
   execute: (command: DocumentCommand, restoreFocus?: boolean, feedback?: { selectionCurrent: boolean; error?: string }) => boolean
   layout?: () => DocumentLayout | undefined
@@ -34,17 +36,38 @@ export function useDocumentImageEditor(environment: DocumentImageEditorEnvironme
   const image = computed(() => target.value?.imageId ? documentImageEntries(environment.model()).find(entry => entry.imageId === target.value!.imageId)?.image : undefined)
   let controller: AbortController | undefined, disposed = false, applying = false, closeTarget: DocumentImageEditorTarget | undefined
   function current(value = target.value): boolean {
-    if (!value || disposed || environment.inactive() || value.source !== environment.source() || !sameDocumentBlockHost(value.host, environment.host())
-      || JSON.stringify(value.selection) !== JSON.stringify(environment.selection())) return false
+    if (!value || disposed || environment.inactive() || value.source !== environment.source() || !sameDocumentBlockHost(value.host, environment.host())) return false
+    const api = environment.api(), session = environment.session(), focus = environment.noteObject?.() ?? session?.noteObject
+    if (value.noteObject || focus) {
+      if (!value.noteObject || !sameDocumentNoteObjectFocus(value.noteObject, focus) || value.mode === 'insert'
+        || value.imageId !== value.noteObject.imageId || !sameDocumentBlockHost(value.noteObject.host, value.host)
+        || api && (session?.valid !== false || !sameDocumentNoteObjectFocus(session.noteObject, value.noteObject))) return false
+    } else if (JSON.stringify(value.selection) !== JSON.stringify(environment.selection()) || api && !session?.valid) return false
+    return !api || !api.isDisposed && api.id === value.unitId && api.getModel() === value.source && api.getModelRevision() === value.revision
+      && api.getHistoryGeneration() === value.historyGeneration && !!session && session.generation === value.inputGeneration
+      && session.modelRevision === value.revision
+  }
+  function targetAfterCommit(value: DocumentImageEditorTarget): DocumentImageEditorTarget | undefined {
     const api = environment.api(), session = environment.session()
-    return !api || api.id === value.unitId && api.getModel() === value.source && api.getModelRevision() === value.revision
-      && api.getHistoryGeneration() === value.historyGeneration && session?.valid === true && session.generation === value.inputGeneration
+    if (api?.isDisposed) return undefined
+    const owner = { source: environment.source(), revision: api?.getModelRevision() ?? 0,
+      historyGeneration: api?.getHistoryGeneration() ?? 0, inputGeneration: session?.generation }
+    if (!value.noteObject) return { ...value, ...owner, selection: cloneModel(environment.selection()) }
+    if (api && (session?.generation !== (value.inputGeneration ?? -1) + 1 || owner.revision !== value.revision + 1
+      || !sameDocumentNoteObjectFocus(value.noteObject, session.noteObject))) return undefined
+    return { ...value, ...owner }
   }
   function editable(imageId?: string): boolean {
     if (environment.inactive()) return false
+    const focus = environment.noteObject?.() ?? environment.session()?.noteObject
+    if (focus && (focus.imageId !== imageId || !sameDocumentBlockHost(environment.host(), focus.host))) return false
     const model = environment.model()
     const targets = imageId ? permissionTargetsForImage(model, imageId) : permissionTargetsForSelection(model, environment.selection())
-    const rules = environment.source().permissionRules ?? [], context = environment.permission()
+    const source = environment.source(), rules = source.permissionRules ?? [], context = environment.permission()
+    if (focus) {
+      const note = documentNotePermissionTargets(source, focus.host.noteKind, focus.host.noteId)
+      if (!resolveDocumentPermission(rules, context, 'view', note).allowed || !resolveDocumentPermission(rules, context, 'edit', note).allowed) return false
+    }
     if (!resolveDocumentPermission(rules, context, 'edit', targets).allowed || !resolveDocumentPermission(rules, context, 'view', targets).allowed) return false
     try { if (imageId) assertDocumentImageEditable(model, imageId); return true } catch { return false }
   }
@@ -69,12 +92,32 @@ export function useDocumentImageEditor(environment: DocumentImageEditorEnvironme
     return true
   }
   function show(nextMode: DocumentImageEditorMode = 'insert', imageId?: string, paragraphMenuPlacement?: 'below'): boolean {
+    if (nextMode !== 'insert' && !imageId && selectedIds.value.length === 1) imageId = selectedId.value
     if (!editable(imageId) || environment.inactive()) return false
     const api = environment.api(), session = environment.session(), source = environment.source(), host = environment.host()
+    const object = environment.noteObject?.()
+    const local = { source, unitId: source.id ?? '', revision: 0, historyGeneration: 0, inputGeneration: session?.generation, segmentId: '',
+      host: host ? cloneModel(host) : undefined, imageId, paragraphMenuPlacement, mode: nextMode }
     const value: DocumentImageEditorTarget = api ? resolveDocumentImageEditorTarget(api, { imageId, paragraphMenuPlacement }, nextMode)
-      : { source, unitId: source.id ?? '', revision: 0, historyGeneration: 0, inputGeneration: session?.generation, segmentId: '',
-        selection: cloneModel(environment.selection()), host: host ? cloneModel(host) : undefined, imageId, paragraphMenuPlacement, mode: nextMode }
+      : object ? { ...local, noteObject: cloneModel(object) } : { ...local, selection: cloneModel(environment.selection()) }
     return accept(value)
+  }
+  function commitImage(value: DocumentImageEditorTarget, command: DocumentCommand,
+    feedback: { selectionCurrent: boolean; error?: string }): boolean {
+    const api = environment.api()
+    if (!value.noteObject || !api) return environment.execute(command, false, feedback)
+    if (!current(value) || command.id !== 'doc.command.update-image' && command.id !== 'doc.command.replace-image'
+      || command.imageId !== value.noteObject.imageId) return false
+    try {
+      const changed = api.executeNoteImageCommand(command.id === 'doc.command.update-image'
+        ? { id: command.id, imageId: command.imageId, patch: command.patch }
+        : { id: command.id, imageId: command.imageId, image: command.image })
+      feedback.selectionCurrent = changed && !!targetAfterCommit(value)
+      return changed
+    } catch (reason) {
+      feedback.error = reason instanceof Error ? reason.message : String(reason)
+      return false
+    }
   }
   function apply(patch: DocumentImagePatch): boolean {
     const value = target.value
@@ -82,11 +125,9 @@ export function useDocumentImageEditor(environment: DocumentImageEditorEnvironme
     const feedback = { selectionCurrent: true, error: undefined as string | undefined }
     applying = true
     try {
-      const changed = environment.execute({ id: 'doc.command.update-image', imageId: value.imageId, patch, ...(value.host ? { host: value.host } : {}) }, false, feedback)
+      const changed = commitImage(value, { id: 'doc.command.update-image', imageId: value.imageId, patch, ...(value.host ? { host: value.host } : {}) }, feedback)
       if (!changed) { error.value = feedback.error ?? '无法应用图片格式。'; return false }
-      closeTarget = feedback.selectionCurrent ? { ...value, source: environment.source(), revision: environment.api()?.getModelRevision() ?? 0,
-        historyGeneration: environment.api()?.getHistoryGeneration() ?? 0,
-        inputGeneration: environment.session()?.generation, selection: cloneModel(environment.selection()) } : undefined
+      closeTarget = feedback.selectionCurrent ? targetAfterCommit(value) : undefined
       open.value = false
       return true
     } finally { applying = false }
@@ -98,18 +139,16 @@ export function useDocumentImageEditor(environment: DocumentImageEditorEnvironme
     const release = trackDocumentImageTask(value.source, active)
     try {
       const resource = await prepareDocumentImageSource(source, active.signal, () => open.value && target.value === value && current(value))
-      if (active.signal.aborted || target.value !== value || !current(value)) return false
+      if (active.signal.aborted || target.value !== value || !current(value) || !editable(value.imageId)) return false
       const image = documentImageFromResource(resource, { alt, width: Math.min(500, resource.width) }, typeof source === 'string' ? source : undefined)
       const imageId = value.mode === 'replace' && value.imageId ? value.imageId : documentId('image')
       const command: DocumentCommand = value.mode === 'replace' && value.imageId ? { id: 'doc.command.replace-image', imageId: value.imageId, image }
         : { id: 'doc.command.insert-image', imageId, image, paragraphMenuPlacement: value.paragraphMenuPlacement }
       applying = true
-      const feedback = { selectionCurrent: true, error: undefined as string | undefined }, changed = environment.execute({ ...command, ...(value.host ? { host: value.host } : {}) }, false, feedback)
+      const feedback = { selectionCurrent: true, error: undefined as string | undefined }, changed = commitImage(value, { ...command, ...(value.host ? { host: value.host } : {}) }, feedback)
       if (!changed) { error.value = feedback.error ?? '无法插入图片。'; return false }
       if (feedback.selectionCurrent) selectedId.value = imageId
-      closeTarget = feedback.selectionCurrent ? { ...value, source: environment.source(), revision: environment.api()?.getModelRevision() ?? 0,
-        historyGeneration: environment.api()?.getHistoryGeneration() ?? 0,
-        inputGeneration: environment.session()?.generation, selection: cloneModel(environment.selection()) } : undefined
+      closeTarget = feedback.selectionCurrent ? targetAfterCommit(value) : undefined
       open.value = false
       return true
     } catch (reason) {
@@ -122,7 +161,7 @@ export function useDocumentImageEditor(environment: DocumentImageEditorEnvironme
     closeTarget = undefined
     if (value && current(value)) void nextTick(() => { if (!open.value && current(value)) environment.focus() })
   }
-  watch(() => [environment.source(), environment.host(), environment.selection(), environment.session()?.generation, environment.inactive()], () => {
+  watch(() => [environment.source(), environment.host(), environment.selection(), environment.session()?.generation, environment.noteObject?.(), environment.inactive()], () => {
     if (applying) return
     if (open.value && !current()) { controller?.abort(); busy.value = false; error.value = '文档、图片或输入位置已变化，请重新打开。' }
     const available = new Set(documentImageEntries(environment.model()).map(entry => entry.imageId))

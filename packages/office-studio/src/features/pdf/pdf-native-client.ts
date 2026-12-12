@@ -60,6 +60,8 @@ export interface PdfDocumentInformation {
   readonly pageLabels?: readonly string[]
   readonly ocrPages?: readonly number[]
   readonly nativeContentImportIncomplete?: boolean
+  /** Native opaque image and rectangle edge candidates in unrotated CropBox fractions. */
+  readonly nativePaintEdges?: readonly (PdfPaintedBounds | null | undefined)[]
 }
 export interface PdfFilePermissions {
   readonly owner: boolean
@@ -223,7 +225,7 @@ export type NativePdfRequest = (
   | { type: 'contentAutoFitLayout'; source: null; input: { object: PdfContentObject; width: number; height: number;
     autoFit: { maximumHeight: number; zoom: number } } }
   | { type: 'inspect'; source: Blob }
-  | { type: 'signatures'; source: Blob }
+  | { type: 'signatures'; source: Blob; authorityPins?: readonly string[]; supplemental?: Blob }
   | { type: 'inspectImage'; source: Blob; format: PdfContentImageFormat }
   | { type: 'readObjectImage'; source: Blob; sourceIndex: number; objectId: string }
   | { type: 'write'; source: Blob | null; plan: readonly NativePdfWritePage[]; extraction?: boolean }
@@ -240,7 +242,7 @@ export type NativePdfRequest = (
   | { type: 'download'; source: Blob | null; plan: readonly NativePdfWritePage[]; output: NativePdfDownload }
   | { type: 'merge'; source: Blob | null; plan: readonly NativePdfWritePage[]; additions: readonly Blob[]; index: number }
   | { type: 'copyPage'; source: Blob | null; plan: readonly NativePdfWritePage[]; index: number }
-  | { type: 'render'; source: Blob | null; input: { page: NativePdfWritePage; dpi: number; includeAnnotations: boolean; boundsOnly?: boolean } }
+  | { type: 'render'; source: Blob | null; input: { page: NativePdfWritePage; dpi: number; includeAnnotations: boolean; boundsOnly?: boolean; nativePaintEdges?: PdfPaintedBounds } }
   | { type: 'search'; source: Blob | null; input: {
     query: string; matchCase: boolean; wholeWord: boolean; pages: readonly { sourceIndex: number; rotation: PdfPage['rotation'] }[]
     plan?: readonly NativePdfWritePage[]
@@ -332,6 +334,10 @@ function documentInformation(value: unknown, pageCount: number): value is PdfDoc
     && (value.permissions === null || hasFilePermissions(value.permissions))
     && (value.readerPermissions == null || hasReaderPermissions(value.readerPermissions))
     && (value.nativeContentImportIncomplete === undefined || typeof value.nativeContentImportIncomplete === 'boolean')
+    && (value.nativePaintEdges === undefined || Array.isArray(value.nativePaintEdges)
+      && value.nativePaintEdges.length === pageCount && Array.from(value.nativePaintEdges).every(edge => edge == null
+        || Array.isArray(edge) && edge.length === 4 && Array.from(edge).every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1)
+          && edge[0] < edge[2] && edge[1] < edge[3]))
     && pageLabels(value.pageLabels, pageCount)
     && (value.ocrPages === undefined || Array.isArray(value.ocrPages) && value.ocrPages.length <= pageCount
       && Array.from(value.ocrPages).every((index, order, indices) => Number.isSafeInteger(index) && index >= 0 && index < pageCount
@@ -641,7 +647,8 @@ function requestNativePdf(
     : ['write', 'merge', 'copyPage', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
     : request.type === 'search' || request.type === 'text' || request.type === 'replace' ? 'documentSearch' : 'layout',
     `pdf-${++taskSequence}`, unitId, baseRevision, options.budget)
-  const sourceBytes = (request.source?.size ?? 0) + (request.type === 'merge' ? request.additions.reduce((size, file) => size + file.size, 0) : 0)
+  const sourceBytes = (request.source?.size ?? 0) + (request.type === 'signatures' ? request.supplemental?.size ?? 0 : 0)
+    + (request.type === 'merge' ? request.additions.reduce((size, file) => size + file.size, 0) : 0)
     + (request.images?.reduce((size, asset) => size + asset.blob.size, 0) ?? 0)
   if (sourceBytes > Math.min(context.budget.maxInputBytes, context.budget.maxWorkingBytes / 6)) {
     throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF source exceeds the input budget.')

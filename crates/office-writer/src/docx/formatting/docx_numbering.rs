@@ -22,6 +22,11 @@ enum ListKind {
 pub(super) struct NumberingInstance {
     id: u32,
     owner: usize,
+    // Distinct Word numIds can represent a single editable list. Physical starts
+    // must never replace the user's restart policy in the round-trip mapping.
+    logical_id: u32,
+    split: bool,
+    physical_starts: [Option<i64>; 9],
     kind: ListKind,
     definition: Option<Value>,
     name: Option<String>,
@@ -114,6 +119,47 @@ fn merged_level(definition: &Value, level: &Value) -> Value {
     merged
 }
 
+#[derive(Default)]
+struct ListProgress {
+    values: [Option<i64>; 9],
+    initialized: [bool; 9],
+}
+
+impl ListProgress {
+    fn advance(&mut self, definition: &Value, index: usize) -> Result<(), ExportError> {
+        for slot in 0..=index {
+            let start = || sequence::start(definition, slot, !self.initialized[slot]) as i64;
+            let restart = !self.initialized[slot]
+                && integer(get(get(get(definition, "instance"), "levelStartOverrides"), &slot.to_string()))
+                    .is_some_and(|value| value >= 0);
+            let value = match self.values[slot] {
+                None => start(),
+                Some(previous) if slot < index => previous,
+                Some(_) if restart => start(),
+                Some(previous) => previous.checked_add(1)
+                    .ok_or_else(|| ExportError::invalid("Numbering counter overflow."))?,
+            };
+            self.values[slot] = Some(value);
+        }
+        self.initialized[index] = true;
+        for slot in index + 1..9 {
+            let trigger = array(get(definition, "levels")).iter()
+                .find(|level| integer(get(level, "ilvl")) == Some(slot as i64))
+                .and_then(|level| integer(get(level, "lvlRestart")))
+                .filter(|value| (0..=slot as i64).contains(value)).unwrap_or(slot as i64);
+            if (index as i64) < trigger { self.values[slot] = None; }
+        }
+        Ok(())
+    }
+}
+
+fn same_overrides(previous: &Value, next: &Value) -> bool {
+    let a = get(previous, "instance");
+    let b = get(next, "instance");
+    array(get(a, "levelOverrides")) == array(get(b, "levelOverrides"))
+        && get(a, "levelStartOverrides") == get(b, "levelStartOverrides")
+}
+
 /// IDs are package-wide; named list counters belong to each independent story.
 pub(super) fn assign_list_groups(
     groups: &[&[Value]],
@@ -122,6 +168,7 @@ pub(super) fn assign_list_groups(
         lookup: HashMap<usize, u32>,
         numbering: Vec<NumberingInstance>,
         named: HashMap<(String, String), u32>,
+        progress: HashMap<u32, ListProgress>,
         next_id: u32,
         owner: usize,
     }
@@ -216,12 +263,38 @@ pub(super) fn assign_list_groups(
                         })
                         .flatten()
                 });
-            let id = existing.unwrap_or_else(|| {
+            let prior = existing.map(|id| &state.numbering[(id - 1) as usize]);
+            let logical_id = prior.map_or(state.next_id, |instance| instance.logical_id);
+            let split = prior.and_then(|instance| instance.definition.as_ref()).zip(source)
+                .is_some_and(|(previous, next)| !same_overrides(previous, next));
+            let mut physical_starts = [None; 9];
+            if let Some(definition) = source.filter(|value| {
+                get(get(value, "abstract"), "consecutiveNumbering").as_bool() != Some(true)
+            }) {
+                let progress = state.progress.entry(logical_id).or_default();
+                let index = numbering_level(block) as usize;
+                progress.advance(definition, index)?;
+                if split {
+                    // Include the active ancestors for compound formats. Suspended
+                    // levels with lvlRestart=0 continue at their next ordinal.
+                    for (slot, value) in progress.values.iter().copied().enumerate() {
+                        let Some(value) = value else { continue; };
+                        let start = value.saturating_add(i64::from(slot > index));
+                        if start > i64::from(i32::MAX) {
+                            return Err(ExportError::invalid("Numbering continuation exceeds the Word start range."));
+                        }
+                        physical_starts[slot] = Some(start);
+                    }
+                }
+            }
+            if split { state.numbering[(logical_id - 1) as usize].split = true; }
+            let id = existing.filter(|_| !split).unwrap_or_else(|| {
                 let id = state.next_id;
                 state.next_id += 1;
                 state.numbering.push(NumberingInstance {
                     id,
                     owner: state.owner,
+                    logical_id, split, physical_starts,
                     kind,
                     definition: source.cloned(),
                     name: name.clone(),
@@ -242,6 +315,7 @@ pub(super) fn assign_list_groups(
         lookup: HashMap::new(),
         numbering: Vec::new(),
         named: HashMap::new(),
+        progress: HashMap::new(),
         next_id: 1,
         owner: 0,
     };
@@ -466,6 +540,9 @@ fn build_with_pictures(
                     }
                 }
             }
+        }
+        for (index, start) in instance.physical_starts.iter().copied().enumerate() {
+            if let Some(start) = start { overrides.entry(index as i64).or_default().0 = Some(start); }
         }
         let overrides = overrides
             .into_iter()

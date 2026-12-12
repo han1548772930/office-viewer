@@ -5,7 +5,7 @@ import {
 import type { WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
 import { contentObjectId, isPdfContentImageFormat, type PdfContentImageFormat } from './pdf-content-object-model.ts'
 import { createPdfImagePreparationMetrics, preparePdfNativeImage, type PreparedPdfNativeImage } from './pdf-image-browser-preparation.ts'
-import { verifyNativePdfSignatureRecords, type PdfNativeSignatureReport } from './pdf-signature-verification.ts'
+import { pdfCertificatePins, verifyNativePdfSignatureRecords, type PdfNativeSignatureReport } from './pdf-signature-verification.ts'
 
 const scope = self as unknown as {
   onmessage: ((event: MessageEvent<unknown>) => void) | null
@@ -17,6 +17,7 @@ interface NativePdfWasm {
   layout_native_pdf_content(context: WasmTaskControl, input: unknown): Promise<unknown>
   inspect_native_pdf(context: WasmTaskControl, bytes: Uint8Array, password?: Uint8Array): Promise<unknown>
   inspect_native_pdf_signatures(context: WasmTaskControl, bytes: Uint8Array, password?: Uint8Array): Promise<unknown>
+  inspect_native_pdf_signature_paths(context: WasmTaskControl, bytes: Uint8Array, password?: Uint8Array, supplemental?: Uint8Array): Promise<unknown>
   inspect_native_pdf_image(context: WasmTaskControl, bytes: Uint8Array, format: unknown): Promise<unknown>
   read_native_pdf_object_image(context: WasmTaskControl, bytes: Uint8Array, request: unknown, password?: Uint8Array): Promise<unknown>
   write_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown,
@@ -130,6 +131,13 @@ scope.onmessage = ({ data }) => {
     for (const value of [password, opening, owner]) if (value) secrets.push(value)
     const objectImage = data.type === 'readObjectImage'
     const signatures = data.type === 'signatures'
+    const authorityPins = signatures ? pdfCertificatePins(data.authorityPins) : []
+    const supplemental = signatures ? data.supplemental : undefined
+    if (supplemental !== undefined && (!(supplemental instanceof Blob) || !supplemental.size
+      || supplemental.size > 256 * 1024 || !authorityPins.length)) {
+      throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF certificate input.')
+    }
+    const certificateBytes = supplemental?.size ?? 0
     const kind = data.type === 'inspect' || data.type === 'inspectImage' || objectImage || signatures ? 'parse'
       : data.type === 'write' || data.type === 'merge' || data.type === 'copyPage' || data.type === 'download' || transform ? 'export'
       : data.type === 'render' || data.type === 'contentLayout' || data.type === 'contentAutoFitLayout' ? 'layout' : data.type === 'search' || data.type === 'text' || data.type === 'replace' ? 'documentSearch' : undefined
@@ -173,7 +181,7 @@ scope.onmessage = ({ data }) => {
     const images = imageInputs(data.images)
     if (signatures && images.length) throw new WasmProtocolError('PDF_INVALID', 'Signature verification requires the original PDF bytes.')
     const imageBytes = images.reduce((total, image) => total + image.blob.size, 0)
-    const totalInput = (source?.size ?? 0) + (additions as Blob[]).reduce((bytes, file) => bytes + file.size, 0) + imageBytes
+    const totalInput = certificateBytes + (source?.size ?? 0) + (additions as Blob[]).reduce((bytes, file) => bytes + file.size, 0) + imageBytes
     if (totalInput > inputLimit) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF merge inputs exceed the job budget.')
     const imagePreparation = createPdfImagePreparationMetrics()
     let nativeSource = source, sourceFormat = data.format, preparedSource: PreparedPdfNativeImage | undefined
@@ -194,7 +202,7 @@ scope.onmessage = ({ data }) => {
       }
       nativeImages.push({ id: image.id, format: prepared.format, blob: prepared.blob })
     }
-    const nativeInputBytes = (nativeSource?.size ?? 0) + (additions as Blob[]).reduce((bytes, file) => bytes + file.size, 0) + nativeImageBytes
+    const nativeInputBytes = certificateBytes + (nativeSource?.size ?? 0) + (additions as Blob[]).reduce((bytes, file) => bytes + file.size, 0) + nativeImageBytes
     if (nativeInputBytes > inputLimit) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'Prepared PDF inputs exceed the job budget.')
     const { wasm, memory } = await nativeSession(data.moduleUrl)
     if (typeof wasm.inspect_native_pdf !== 'function' || typeof wasm.inspect_native_pdf_image !== 'function'
@@ -203,6 +211,7 @@ scope.onmessage = ({ data }) => {
       || typeof wasm.render_native_pdf_page !== 'function' || typeof wasm.search_native_pdf !== 'function'
       || typeof wasm.read_native_pdf_text !== 'function' || typeof wasm.validate_native_pdf_text_edits !== 'function'
       || signatures && typeof wasm.inspect_native_pdf_signatures !== 'function'
+      || authorityPins.length > 0 && typeof wasm.inspect_native_pdf_signature_paths !== 'function'
       || objectImage && typeof wasm.read_native_pdf_object_image !== 'function'
       || transform && typeof wasm.transform_native_pdf !== 'function'
       || data.type === 'download' && typeof wasm.download_native_pdf !== 'function') {
@@ -225,6 +234,11 @@ scope.onmessage = ({ data }) => {
     if (retainedSource && !warmSource) clearRetainedSource()
     const sourceBytes = nativeSource === null || warmSource ? undefined : new Uint8Array(await nativeSource.arrayBuffer())
     if (sourceBytes) { imagePreparation.nativeBufferReads++; imagePreparation.nativeBufferReadBytes += sourceBytes.byteLength }
+    const certificateBuffer = supplemental ? new Uint8Array(await supplemental.arrayBuffer()) : undefined
+    if (certificateBuffer) {
+      imagePreparation.nativeBufferReads++
+      imagePreparation.nativeBufferReadBytes += certificateBuffer.byteLength
+    }
     const addedBytes: Uint8Array[] = []
     for (const file of additions as Blob[]) {
       const bytes = new Uint8Array(await file.arrayBuffer())
@@ -247,6 +261,7 @@ scope.onmessage = ({ data }) => {
     const value = cachedSource ? await cachedSource.run(request, sourceBytes, data.type === 'text' ? data.page : data.input, cachedSource.key, cachedSource.size)
       : data.type === 'contentLayout' || data.type === 'contentAutoFitLayout' ? await wasm.layout_native_pdf_content(request, data.input)
       : data.type === 'inspect' ? await wasm.inspect_native_pdf(request, sourceBytes!, password)
+      : authorityPins.length > 0 ? await wasm.inspect_native_pdf_signature_paths(request, sourceBytes!, password, certificateBuffer)
       : signatures ? await wasm.inspect_native_pdf_signatures(request, sourceBytes!, password)
       : data.type === 'inspectImage' ? await wasm.inspect_native_pdf_image(request, sourceBytes!, sourceFormat)
       : objectImage ? await wasm.read_native_pdf_object_image(request, sourceBytes!, { sourceIndex: data.sourceIndex, objectId: data.objectId }, password)
@@ -278,7 +293,7 @@ scope.onmessage = ({ data }) => {
       } else if (boundary.outputCopies || boundary.outputBytes) {
         throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF signature proof accounting.')
       }
-      signatureReports = await verifyNativePdfSignatureRecords(reply.signatures, proof, sourceBytes!.byteLength, globalThis.crypto?.subtle)
+      signatureReports = await verifyNativePdfSignatureRecords(reply.signatures, proof, sourceBytes!.byteLength, globalThis.crypto?.subtle, authorityPins)
     } else if (data.type === 'render' && isWasmRecord(data.input) && data.input.boundsOnly === true) {
       if (output !== undefined || boundary.outputCopies || boundary.outputBytes || !Array.isArray(reply.paintedBounds)
         || ![0, 4].includes(reply.paintedBounds.length)) {
@@ -295,7 +310,7 @@ scope.onmessage = ({ data }) => {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF structured result.')
     }
     const secretBytes = secrets.reduce((count, secret) => count + secret.byteLength, 0)
-    if (boundary.inputCopies !== (sourceBytes ? 1 : 0) + addedBytes.length + (packed ? 1 : 0) + secrets.length
+    if (boundary.inputCopies !== (sourceBytes ? 1 : 0) + addedBytes.length + (certificateBuffer ? 1 : 0) + (packed ? 1 : 0) + secrets.length
       || boundary.inputBytes !== nativeInputBytes - (warmSource ? size : 0) + secretBytes) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF input copy count.')
     }

@@ -326,3 +326,31 @@ test('FDocumentChart discards stale embedded data and preserves the intervening 
     assert.equal(history(), 0)
   } finally { session.dispose() }
 })
+
+
+test('embedded refresh follows the currently bound relationship and rejects switched owners and aliased workbook paths', () => {
+  const { chart } = refreshFixture()
+  const source = chart.metadata.officeDocumentChartSource
+  const book = { partName: 'word/embeddings/Metrics.xlsx', dataBase64: 'AQIDBA==',
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+  const binding = { id: 'active', external: false, target: '../embeddings/Metrics.xlsx',
+    kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/package' }
+  const root = { partName: 'word/charts/chart.xml', contentType: 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml',
+    relationships: [binding] }
+  Object.assign(source, { version: 1, chartPartName: root.partName, embeddedWorkbookPartName: book.partName,
+    embeddedWorkbookRelationshipId: binding.id, package: { version: 1, parts: [root, book] } })
+  const can = () => canRefreshDocumentChartFromEmbeddedWorkbook(chart)
+  assert.equal(can(), true)
+  for (const patch of [{ external: true }, { id: 'old' }, { kind: 'image' }, { target: '../embeddings/old.xlsx' },
+    { target: '../../../word/embeddings/Metrics.xlsx' }, { target: '../embeddings/%2fMetrics.xlsx' }]) {
+    root.relationships = [{ ...binding, ...patch }]
+    assert.equal(can(), false)
+  }
+  root.relationships = [binding, { ...binding }]
+  assert.equal(can(), false)
+  root.relationships = [{ ...binding, target: '/word/embeddings/%4Detrics.xlsx',
+    kind: 'http://purl.oclc.org/ooxml/officeDocument/relationships/package' }]
+  assert.equal(can(), true)
+  source.package.parts.push({ ...book, partName: 'word/embeddings/%4Detrics.xlsx' })
+  assert.equal(can(), false)
+})

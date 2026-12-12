@@ -73,11 +73,13 @@ export function validatePdfTextEdits(pages: readonly PdfPage[]): void {
       || page.sourceContentObjectIds === undefined)) throw new TypeError('Invalid PDF source text edit prefix.')
     if (!page.textEdits?.length) continue
     if (page.sourceIndex === null || page.textEdits.length > 128) throw new RangeError('Invalid PDF page replacement list.')
-    if (page.textEdits.slice(0, pdfTextEditsBeforeObjects(page)).some(edit => edit.unmanagedSourceOnly)) {
-      throw new TypeError('Invalid PDF source text edit prefix.')
-    }
+    const prefix = pdfTextEditsBeforeObjects(page)
     let bytes = 0
-    for (const edit of page.textEdits) bytes += encoder.encode(edit.query).length + encoder.encode(edit.replacement).length
+    for (const [index, input] of page.textEdits.entries()) {
+      const edit = normalizePdfTextEdit(input)
+      if (index < prefix && edit.unmanagedSourceOnly) throw new TypeError('Invalid PDF source text edit prefix.')
+      bytes += encoder.encode(edit.query).length + encoder.encode(edit.replacement).length
+    }
     total += bytes
     if (bytes > 65_536 || total > 2 * 1024 * 1024) throw new RangeError('PDF text replacement budget exceeded.')
   }

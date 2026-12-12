@@ -1461,7 +1461,9 @@ test('Excel HTML shared borders honor merged neighbours without dropping a partl
   const merged = cells['1:1']
   assert.ok(merged.style.border.left == null)
   assert.ok(merged.authoredStyle?.border?.left == null)
-  assert.deepEqual(merged.style.border.top, { style: 'dashed', color: 'blue' })
+  assert.ok(merged.style.border.top == null)
+  assert.deepEqual(cells['1:2'].style.border.top, { style: 'dashed', color: 'blue' })
+  assert.deepEqual(cells['1:2'].authoredStyle.border.top, cells['1:2'].style.border.top)
 })
 
 test('image-only anchors survive style changes, HTML export and whole-link removal', () => {
@@ -1612,4 +1614,146 @@ test('repeated HTML selectors keep important border components independent of la
   assert.equal(cells['0:1'].style.font.color, '#224466')
   assert.equal(cells['0:2'].style.font.color, '#246810')
   assert.equal(cells['0:2'].style.border.left.color, 'green')
+})
+
+
+test('a vertical HTML merge excludes only the shared segments in a portable copy', () => {
+  const source = clipboardContent.parseSheetClipboardHtml('<table><tr><td>A</td><td rowspan="3" style="border-left:solid blue">B</td></tr>'
+    + '<tr><td style="border-right:solid red">C</td></tr><tr><td>D</td></tr></table>')
+  const saved = clipboardContent.parseSheetClipboardHtml(clipboardContent.sheetClipboardContent(source).html)
+  for (const snapshot of [source, saved]) {
+    assert.equal(snapshot.cells['0:1'].style.border.left.color, 'blue')
+    assert.equal(snapshot.cells['1:1'].style.border.left, null)
+    assert.equal(snapshot.cells['1:1'].authoredStyle.border.left, null)
+    assert.equal(snapshot.cells['1:0'].style.border.right.color, 'red')
+    assert.equal(snapshot.cells['2:1'], undefined)
+  }
+})
+
+test('Excel overflow keeps styled blank columns and a separate row merge without duplicating links', () => {
+  const source = clipboardContent.parseSheetClipboardHtml('<table><tr>'
+    + '<td rowspan="2" colspan="3" style="MSO-IGNORE:padding, CoLsPaN; border-bottom:solid red"><a href="https://example.org">A</a></td>'
+    + '<td>B</td></tr><tr><td colspan="2">C</td></tr></table>')
+  assert.deepEqual(source.merges, [{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 },
+    { startRow: 1, endRow: 1, startCol: 3, endCol: 4 }])
+  assert.equal(source.cells['0:3'].value, 'B')
+  assert.equal(source.cells['1:3'].value, 'C')
+  for (const key of ['0:1', '0:2', '1:1', '1:2']) {
+    assert.equal(source.cells[key].value, null)
+    assert.ok(!source.cells[key].hyperlink)
+    assert.equal(source.cells[key].style.border.bottom.color, 'red')
+  }
+})
+
+test('a span cannot swallow the middle of a prior vertical merge', () => {
+  assert.throws(() => clipboardContent.parseSheetClipboardHtml('<table><tr><td>A</td><td rowspan="2">B</td></tr>'
+    + '<tr><td colspan="3">C</td></tr></table>'), /区域重叠/)
+})
+
+test('later left neighbours can also restore a suppressed first border segment', () => {
+  const source = clipboardContent.parseSheetClipboardHtml('<table><tr><td style="border-right:solid red">A</td>'
+    + '<td rowspan="2" style="border-left:solid blue">B</td></tr><tr><td>C</td></tr></table>')
+  assert.ok(!source.cells['0:1'].style.border?.left)
+  assert.equal(source.cells['1:1'].style.border.left.color, 'blue')
+})
+
+test('a picture hit re-resolves the whole-cell fallback before editing and keeps its siblings linked', () => {
+  const img = `<img src="${sheetImagePng}" alt="same">`
+  const sheet = clipboardContent.parseSheetClipboardHtml(`<table><tr><td>${img}A${img}</td></tr></table>`)
+  const cell = sheet.cells['0:0'], [first, second] = cell.metadata.publicBody.body.customBlocks.map(block => block.blockId)
+  cell.hyperlink = 'https://example.org/'
+  cell.metadata.hyperlinkTooltip = 'inherited'
+  const hit = sheetPictureLinkAt(cell, 'A1', second)
+  assert.deepEqual(hit, { key: 'A1', pictureId: second, target: cell.hyperlink, display: 'same', tooltip: 'inherited', linkId: undefined })
+  const span = { pictureId: hit.pictureId, expectedTarget: hit.target, linkId: hit.linkId }
+  cell.hyperlink = 'https://example.net/'
+  assert.throws(() => removeSheetCellHyperlink(sheet, 0, 0, span), /已更改/)
+  assert.equal(sheetPictureLinkAt(cell, 'A1', second).target, cell.hyperlink)
+  setSheetCellHyperlink({ sheets: [] }, sheet, 0, 0, { span: { ...span, expectedTarget: cell.hyperlink },
+    display: '', target: 'https://example.com/', tooltip: '' })
+  assert.equal(sheetPictureLinkAt(sheet.cells['0:0'], 'A1', second).tooltip, undefined)
+  assert.equal(sheetPictureLinkAt(sheet.cells['0:0'], 'A1', first).tooltip, 'inherited')
+  assert.equal(sheetPictureLinkAt(sheet.cells['0:0'], 'A1', first).target, cell.hyperlink)
+})
+
+test('portable merges check rectangle intersections across index branches before export and paste', () => {
+  const snapshot = clipboardContent.parseSheetClipboardText('A\tB\tC\tD\n1\n2\n3\n4\n5')
+  const merge = (startRow, endRow, startCol, endCol) => ({ startRow, endRow, startCol, endCol })
+  snapshot.merges = [merge(0, 1, 0, 1), merge(1, 3, 1, 1), merge(2, 4, 2, 2), merge(4, 5, 3, 3)]
+  assert.throws(() => clipboardContent.sheetClipboardContent(snapshot), /合并区域重叠/)
+  const encoded = JSON.stringify(snapshot).replaceAll('"', '&quot;')
+  assert.throws(() => clipboardContent.parseSheetClipboardHtml(
+    `<table data-office-clipboard-id="${snapshot.id}" data-office-clipboard-model="${encoded}"></table>`), /合并区域重叠/)
+  snapshot.merges[1].startRow = 2
+  const decoded = clipboardContent.parseSheetClipboardHtml(clipboardContent.sheetClipboardContent(snapshot).html)
+  assert.deepEqual(decoded.merges, snapshot.merges)
+})
+
+test('clipboard follows fixed inline emphasis and weight semantics and keeps single decorated runs', () => {
+  const input = `<table><tr><td><em>A</em><i>B</i><em style="font-style:Italic">C</em></td>
+    <td><span style="font-weight:400">D</span><span style="font-weight:500">E</span></td>
+    <td><del>F</del></td><td style="text-align:RIGHT;vertical-align:TOP;white-space:PRE-WRAP">
+    <font style="/* preserved */ text-decoration:UNDERLINE LINE-THROUGH">G</font></td></tr></table>`
+  const source = clipboardContent.parseSheetClipboardHtml(input)
+  for (const { cells } of [source, clipboardContent.parseSheetClipboardHtml(clipboardContent.sheetClipboardContent(source).html)]) {
+    assert.deepEqual(cells['0:0'].richText.map(run => [!!run.bold, !!run.italic]), [[true, false], [false, true], [true, true]])
+    assert.deepEqual(cells['0:1'].richText.map(run => !!run.bold), [false, true])
+    assert.equal(cells['0:2'].richText[0].strike, true)
+    const last = cells['0:3']
+    assert.equal(last.style.horizontal, 'right')
+    assert.equal(last.style.vertical, 'top')
+    assert.equal(last.style.wrap, true)
+    assert.ok(last.richText.some(run => run.text === 'G' && run.underline && run.strike))
+  }
+})
+
+test('Excel mso-spacerun padding can surround a locale number without replacing raw values or linked text', async t => {
+  const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio)
+  const pad = '<span style="mso-spacerun:yes">&nbsp;&nbsp; </span>'
+  const html = `<table lang="de-DE"><tr><td>${pad}1.234,50</td><td>${pad}12,50%</td>
+    <td x:num="1234.495">${pad}1.234,50</td><td x:str>${pad}1.234,50</td>
+    <td><a href="https://example.org/">${pad}12,50%</a></td><td>${pad}text</td></tr></table>`
+  const { cells } = clipboardContent.parseSheetClipboardHtml(html)
+  assert.equal(cells['0:0'].value, 1234.5)
+  assert.equal(cells['0:0'].richText, undefined)
+  assert.equal(cells['0:1'].value, 0.125)
+  assert.equal(cells['0:1'].style.numberFormat, '0.00%')
+  assert.equal(cells['0:2'].value, 1234.495)
+  assert.equal(cells['0:3'].value, '\u00a0\u00a0 1.234,50')
+  assert.equal(cells['0:4'].hyperlink, 'https://example.org/')
+  assert.equal(cells['0:5'].value, '\u00a0\u00a0 text')
+  h.select(range(4, 1))
+  assert.equal(await api.pasteIntoSheet(html, ''), true)
+  assert.equal(h.cell(4, 2).value, 0.125)
+  assert.equal(h.cell(4, 3).value, 1234.495)
+  studio.undo('workbook', h.view.value.id)
+  assert.equal(h.cell(4, 2)?.value ?? null, null)
+})
+
+
+test('content paste transfers tooltip ownership while ordinary values retain destination hyperlinks', () => {
+  const source = sdk.createCell(0, 0, 'new'), target = sdk.createCell(1, 1, 'prior')
+  target.hyperlink = '#D2'; target.metadata = { hyperlinkTooltip: 'prior', unrelated: true }
+  const paste = (mode, options = {}) => clipboardCells.createSheetClipboardPastedCell(source, target, { row: 1, col: 1 }, mode,
+    { rowDelta: 1, columnDelta: 1, date1904: false, region: 'en-US', ...options })
+  assert.equal(paste('values').metadata.hyperlinkTooltip, 'prior')
+  assert.equal(paste('all', { contentOnly: true }).metadata.hyperlinkTooltip, undefined)
+  source.hyperlink = '#C2'; source.metadata = { hyperlinkTooltip: 'new tip' }
+  const result = paste('all', { contentOnly: true })
+  assert.equal(result.hyperlink, '#C2'); assert.equal(result.metadata.hyperlinkTooltip, 'new tip')
+  source.formula = '=HYPERLINK("#C3","new")'
+  source.metadata.formulaPresentation = { version: 1, kind: 'hyperlink', target: '#C3' }
+  const calculated = paste('values')
+  assert.equal(calculated.hyperlink, '#C3'); assert.equal(calculated.metadata.hyperlinkTooltip, undefined)
+  assert.equal(calculated.metadata.unrelated, true); assert.equal(target.metadata.hyperlinkTooltip, 'prior')
+})
+
+test('Excel text number format protects padded values and leading zeros without replacing explicit native numbers', () => {
+  const { cells } = clipboardContent.parseSheetClipboardHtml(`<table><tr>
+    <td style="mso-number-format:'@'"><span style="mso-spacerun:yes">&nbsp;</span>1,234.50</td>
+    <td style="mso-number-format:'@'">00123</td><td style="mso-number-format:'@'" x:num="123">00123</td>
+  </tr></table>`)
+  assert.equal(cells['0:0'].value, '\u00a01,234.50')
+  assert.equal(cells['0:1'].value, '00123')
+  assert.equal(cells['0:2'].value, 123)
 })

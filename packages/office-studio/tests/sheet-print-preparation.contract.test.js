@@ -334,3 +334,143 @@ test('a repeated corner note uses the independent body slices for its native ori
     } finally { output.dispose() }
   } finally { prepared.dispose() }
 })
+
+test('an appendix includes a merge intersected only by its interior once and authorizes the original range', async () => {
+  const { workbook, sheet, settings } = sample()
+  const merge = { startRow: 0, endRow: 4, startCol: 0, endCol: 4 }
+  sheet.mergedRanges = [merge]
+  sheet.cellNotes = [{ row: 0, col: 0, author: 'Alice', visible: false, text: 'included' },
+    { row: 1, col: 6, author: 'Bob', visible: true, text: 'unrelated' }]
+  settings.layout.area = 'CurrentSelection'
+  settings.sheets = { s: { cellComments: 'atEnd' } }
+  const selections = [{ sheetId: 's', ranges: [1, 3].map(i => ({ startRow: i, endRow: i, startCol: i, endCol: i })) }]
+  const checks = []
+  const prepared = await prepareSheetPrint(workbook, settings, { selections, assertPrintTargets: targets => checks.push(...targets) })
+  try {
+    checks.length = 0
+    const labels = prepared.plan.pages.filter(page => !page.fragments.length).flatMap(page => commentLabels(prepared, page))
+    assert.equal(labels.filter(label => label === 'included').length, 1)
+    assert.ok(labels.includes('A1  Alice'))
+    assert.ok(!labels.includes('unrelated'))
+    assert.ok(checks.some(({ range }) => range.startRow === 0 && range.endRow === 4 && range.startCol === 0 && range.endCol === 4))
+  } finally { prepared.dispose() }
+})
+
+test('whole-sheet comment appendices include isolated authors without extending the physical grid', async () => {
+  const { workbook, sheet, settings } = sample()
+  const author = { displayName: 'R', id: 'u' }
+  sheet.cellNotes = [{ row: 500000, col: 0, author: 'N', visible: false, text: 'distant note' }]
+  sheet.cellThreads = [{ row: 600000, col: 0, resolved: false, root: { author, id: 'root', text: 'distant thread' }, replies: [] }]
+  settings.sheets = { s: { cellComments: 'atEnd' } }
+  const prepared = await prepareSheetPrint(workbook, settings, { maxPages: 2 })
+  try {
+    assert.equal(prepared.plan.pages.length, 2)
+    assert.equal(prepared.plan.pages[0].fragments[0].range.endRow, 0)
+    const labels = commentLabels(prepared, prepared.plan.pages[1])
+    assert.ok(labels.includes('distant note') && labels.includes('distant thread'))
+    assert.ok(labels.indexOf('A500001  N') < labels.indexOf('A600001  R'))
+  } finally { prepared.dispose() }
+  await assert.rejects(prepareSheetPrint(workbook, settings, { assertPrintTargets(targets) {
+    if (targets.some(target => target.range.endRow >= 500000)) throw new Error('author denied')
+  } }), /author denied/)
+  settings.sheets.s.printAreas = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }]
+  const restricted = await prepareSheetPrint(workbook, settings)
+  try { assert.equal(restricted.plan.pages.length, 1) } finally { restricted.dispose() }
+})
+
+test('as-displayed automatic bounds include visible standalone authors and respect hidden-axis settings', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.cellNotes = [
+    { row: 5, col: 2, visible: true, author: 'A', text: 'first', anchor: [10, 0, 11, 0, 15, 0, 16, 0] },
+    { row: 8, col: 4, visible: true, author: 'B', text: 'second' },
+    { row: 19, col: 18, visible: false, author: 'C', text: 'never' },
+  ]
+  sheet.hiddenRows = [8]
+  for (const includeHiddenRows of [false, true]) {
+    settings.sheets = { s: { cellComments: 'asDisplayed', render: { includeHiddenRows } } }
+    const prepared = await prepareSheetPrint(workbook, settings)
+    try {
+      const [range] = prepared.plan.sheets.get('s').ranges
+      assert.equal(range.endRow, includeHiddenRows ? 8 : 5)
+      assert.equal(range.endCol, includeHiddenRows ? 4 : 2)
+      const labels = prepared.plan.pages.flatMap(page => commentLabels(prepared, page))
+      assert.ok(labels.includes('first'))
+      assert.equal(labels.includes('second'), includeHiddenRows)
+      assert.ok(!labels.includes('never'))
+    } finally { prepared.dispose() }
+  }
+})
+
+test('a hidden automatic grid can print a visible note and thread as its only page', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.hiddenRows = [0, 5]
+  sheet.cellNotes = [{ row: 5, col: 0, visible: true, text: 'hidden' }, { row: 900000, col: 7, visible: false, text: 'far away' }]
+  sheet.cellThreads = [{ row: 3, col: 2, resolved: false, root: { id: 'root', author: { id: 'u', displayName: 'R' }, text: 'discussion' }, replies: [] }]
+  settings.sheets = { s: { cellComments: 'atEnd', firstPageNumber: 4 } }
+  const prepared = await prepareSheetPrint(workbook, settings, { maxPages: 1 })
+  try {
+    assert.equal(prepared.plan.pages.length, 1)
+    const [page] = prepared.plan.pages
+    assert.equal(page.fragments.length, 0)
+    assert.equal(page.sheetNumber, 4)
+    const labels = commentLabels(prepared, page)
+    assert.ok(labels.includes('discussion') && labels.includes('far away'))
+    assert.ok(!labels.includes('hidden'))
+  } finally { prepared.dispose() }
+  await assert.rejects(prepareSheetPrint(workbook, settings, { assertPrintTargets(targets) {
+    if (targets.some(target => target.range.startRow === 3)) throw new Error('thread denied')
+  } }), /thread denied/)
+  settings.sheets.s.printAreas = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }]
+  await assert.rejects(prepareSheetPrint(workbook, settings), error => error.code === 'SHEET_PRINT_EMPTY')
+})
+
+test('mixed workbook targets put a single appendix after the last real grid without charging placeholder pages', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.hiddenRows = [0]
+  sheet.cellNotes = [{ row: 7, col: 3, visible: false, text: 'outside selection' }]
+  settings.layout.area = 'Workbook'
+  settings.sheets = { s: { cellComments: 'atEnd', firstPageNumber: 6 } }
+  const slice = { id: 's', range: { startRow: 4, endRow: 4, startCol: 2, endCol: 2 } }
+  for (const targets of [['s', slice], [slice, 's'], ['s', slice, 's'], ['s', 's']]) {
+    settings.layout.subUnitIds = targets
+    const maxPages = targets.includes(slice) ? 2 : 1
+    const prepared = await prepareSheetPrint(workbook, settings, { maxPages })
+    try {
+      const { pages } = prepared.plan
+      assert.equal(pages.length, maxPages)
+      if (maxPages > 1) assert.ok(pages[0].fragments.length)
+      assert.equal(pages.at(-1).fragments.length, 0)
+      assert.equal(pages.at(-1).sheetNumber, 5 + maxPages)
+      assert.equal(pages.flatMap(page => commentLabels(prepared, page)).filter(label => label === 'outside selection').length, 1)
+    } finally { prepared.dispose() }
+  }
+  settings.layout.subUnitIds = ['s', slice]
+  await assert.rejects(prepareSheetPrint(workbook, settings, { assertPrintTargets(targets) {
+    if (targets.some(target => target.range.startRow === 7)) throw new Error('owner denied')
+  } }), /owner denied/)
+})
+
+
+test('appendix owners are reauthorized before handoff and cannot be reassigned by a page or callback', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.cellNotes = [{ row: 500, col: 9, visible: false, text: 'outside owner' }]
+  settings.sheets = { s: { cellComments: 'atEnd' } }
+  let calls = 0
+  await assert.rejects(prepareSheetPrint(workbook, settings, { assertPrintTargets(targets) {
+    if (targets.some(target => target.range.startRow === 500) && ++calls === 2) throw new Error('revoked at handoff')
+  } }), /revoked at handoff/)
+  let deny = false
+  const prepared = await prepareSheetPrint(workbook, settings, { assertPrintTargets(targets) {
+    for (const target of targets) if (target.range.startRow === 500) {
+      if (deny) throw new Error('revoked at draw')
+      target.range.startRow = 0
+    }
+  } })
+  try {
+    const page = prepared.plan.pages.at(-1)
+    assert.ok(commentLabels(prepared, page).includes('outside owner'))
+    assert.throws(() => prepared.commentCommands({ ...page, sheetId: 'other' }), error => error.code === 'SHEET_PRINT_STALE')
+    deny = true
+    assert.throws(() => commentLabels(prepared, page), /revoked at draw/)
+  } finally { prepared.dispose() }
+})

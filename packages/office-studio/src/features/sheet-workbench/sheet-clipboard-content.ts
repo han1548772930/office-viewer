@@ -1,4 +1,4 @@
-import { defaultCellStyle, type CellScalar, type SpreadsheetCell } from '../../domain/model.ts'
+import { createCell, defaultCellStyle, type CellScalar, type SpreadsheetCell } from '../../domain/model.ts'
 import { applyExcelCellView, toExcelCellView, type ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { assertSheetClipboardArea, assertSheetClipboardBytes, assertSheetClipboardSnapshot, sheetClipboardCellAt } from './sheet-clipboard-data.ts'
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
@@ -11,6 +11,8 @@ import { effectiveFormulaHyperlink, effectiveFormulaImage, readFormulaPresentati
 import { parsePortableSheetClipboard, serializePortableSheetClipboard } from './sheet-clipboard-portable.ts'
 import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
 import { sheetCellRichTextFontValue } from './sheet-cell-rich-text-style.ts'
+import { setSheetCellStyleProperties } from './sheet-style-inheritance.ts'
+import { isSheetTextNumberFormat } from './sheet-number-format.ts'
 import { parseNumber } from './number-format-engine/number-input.ts'
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
@@ -126,7 +128,7 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
     const target = run?.hyperlink ?? hyperlink
     const href = typeof target === 'string' ? safeHref(target) : null
     if (!href || !html) return html
-    const tooltip = run?.hyperlinkTooltip ?? (target === hyperlink ? cell.metadata?.hyperlinkTooltip : undefined)
+    const tooltip = run?.hyperlinkTooltip ?? (target === hyperlink && hyperlink === cell.hyperlink ? cell.metadata?.hyperlinkTooltip : undefined)
     const id = run?.hyperlinkId
     const title = typeof tooltip === 'string' && tooltip ? ` title="${escapeHtml(tooltip)}"` : ''
     const range = typeof id === 'string' && id ? ` data-rangeid="${escapeHtml(id)}"` : ''
@@ -303,25 +305,25 @@ function styleView(properties: Record<string, string>, inherited: ExcelCellView 
   const fontSize = cssPixels(properties['font-size'])
   if (fontSize !== undefined) result.fontSize = fontSize * .75
   if (properties['font-family']) result.fontFamily = unquoteCss(properties['font-family'])
-  if (properties['font-weight']) result.bold = ['bold', 'bolder'].includes(properties['font-weight']) || Number(properties['font-weight']) >= 600
-  if (properties['font-style']) result.italic = properties['font-style'] === 'italic'
+  if (properties['font-weight']) result.bold = ['bold', 'bolder'].includes(properties['font-weight'].toLowerCase()) || Number(properties['font-weight']) > 400
+  if (properties['font-style']) result.italic = properties['font-style'].toLowerCase() === 'italic'
   if (properties.color) result.color = properties.color
   const background = properties['background-color'] ?? properties.background
   if (background && /^(?:[a-z]+|#[a-f\d]{3,8}|(?:rgb|hsl)a?\([^()]*\))$/i.test(background)) {
     result.background = background.toLowerCase() === 'transparent' ? null : background
   }
   if (properties['text-decoration'] || properties['text-decoration-line']) {
-    const decoration = properties['text-decoration'] ?? properties['text-decoration-line']!
+    const decoration = (properties['text-decoration'] ?? properties['text-decoration-line']!).toLowerCase()
     result.underline = decoration.includes('underline'); result.strike = decoration.includes('line-through')
   }
-  const align = properties['text-align'], vertical = properties['vertical-align']
+  const align = properties['text-align']?.toLowerCase(), vertical = properties['vertical-align']?.toLowerCase()
   if (vertical === 'super' || vertical === 'superscript') result.fontScript = 'superscript'
   else if (vertical === 'sub' || vertical === 'subscript') result.fontScript = 'subscript'
   else if (vertical === 'baseline') result.fontScript = 'baseline'
   if (align === 'left' || align === 'center' || align === 'right' || align === 'justify') result.align = align
   if (vertical === 'top' || vertical === 'middle' || vertical === 'bottom') result.vertical = vertical
   if (properties['white-space']) {
-    result.wrap = ['normal', 'pre-wrap', 'pre-line', 'break-spaces'].includes(properties['white-space'])
+    result.wrap = ['normal', 'pre-wrap', 'pre-line', 'break-spaces'].includes(properties['white-space'].toLowerCase())
     result.wrapStrategy = result.wrap ? 'wrap' : 'overflow'
   }
   if (properties['mso-number-format']) result.rawNumberFormat = readNumberFormatCss(properties['mso-number-format'])
@@ -409,7 +411,7 @@ function clipboardElementStyle(styles: ClipboardStyles, element: Element, inheri
   const resolved = Object.assign(Object.create(null), inherited, tag, classes, id)
   if (format) resolved['mso-number-format'] = format
   for (const key of ['background-color', 'text-decoration']) if (classes[key]) resolved[key] = classes[key]
-  return Object.assign(resolved, cssDeclarations(element.getAttribute('style') ?? ''))
+  return Object.assign(resolved, cssDeclarations(clipboardRuleText(element.getAttribute('style') ?? '')))
 }
 
 interface ClipboardPicture { image: Element; startIndex: number; link?: { hyperlink: string; hyperlinkId: string; hyperlinkTooltip?: string } }
@@ -434,8 +436,8 @@ function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, 
     if (tag === 'img') { images.push({ image: element, startIndex: stream.length, link: parentLink }); stream += '\u0008'; return }
     if (tag === 'br') { append({ text: '\n', ...parentLink }); return }
     let marks = styleView(clipboardElementStyle(styles, element), inherited)
-    if (tag === 'b' || tag === 'strong') marks = { ...marks, bold: true }
-    if (tag === 'i' || tag === 'em') marks = { ...marks, italic: true }
+    if (tag === 'b' || tag === 'strong' || tag === 'em') marks = { ...marks, bold: true }
+    if (tag === 'i') marks = { ...marks, italic: true }
     if (tag === 'u') marks = { ...marks, underline: true }
     if (tag === 's' || tag === 'strike' || tag === 'del') marks = { ...marks, strike: true }
     if (tag === 'sup' || tag === 'sub') marks = { ...marks, fontScript: tag === 'sup' ? 'superscript' : 'subscript' }
@@ -457,6 +459,20 @@ function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, 
       && link.hyperlinkTooltip === first.hyperlinkTooltip) ? first.hyperlink : null
   return { text: runs.map(run => String(run.text)).join(''), runs, hyperlink, stream, images }
 }
+// Excel alignment padding can split one formatted number into multiple
+// text runs. Only collapse it after the locale parser recognizes the format.
+function spacedExcelNumber(element: Element, text: string, region: string) {
+  if (!text.includes('\u00a0') || element.hasAttribute('x:str') || element.hasAttribute('data-office-value')
+    || element.hasAttribute('data-office-formula') || element.querySelector('a,img,br')) return
+  const padded = Array.from(element.querySelectorAll('span[style]')).some(span =>
+    cssDeclarations(span.getAttribute('style') ?? '')['mso-spacerun']?.trim().toLowerCase() === 'yes')
+  if (!padded) return
+  const cleaned = text.replace(/\u00a0/g, '').trim()
+  const locale = element.closest('[lang]')?.getAttribute('lang') || region
+  const parsed = parseNumber(cleaned, { locale })
+  if (parsed?.z && Number.isFinite(parsed.v)) return { text: cleaned, value: parsed.v, format: parsed.z }
+}
+
 function htmlTypedValue(element: Element, text: string, region: string): { value?: CellScalar; dataType?: string; formula?: string } {
   const ownValue = element.getAttribute('data-office-value'), numeric = element.getAttribute('x:num')
   if (ownValue !== null) {
@@ -498,30 +514,61 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
   rows.forEach((row, index) => { if (row.parentElement) sectionEnds.set(row.parentElement, index + 1) })
   const cells: Record<string, SpreadsheetCell> = Object.create(null), merges: SheetClipboardSnapshot['merges'] = [], occupied = new Map<string, SpreadsheetCell>()
   let rowCount = Math.max(1, rows.length), columnCount = 1
+  const pendingLeftEdges: Array<() => void> = []
   const elementStyle = (element: Element, parent?: Record<string, string>) => clipboardElementStyle(styles, element, parent)
   const tableStyle = table ? elementStyle(table) : undefined
   const append = (element: Element, row: number, col: number, rowStyle?: Record<string, string>, rowSpan = 1, colSpan = 1): SpreadsheetCell => {
     const initial = toExcelCellView({ id: cellKey(row, col), row, col, value: null, formula: null, display: '', style: defaultCellStyle() })
     const sourceView = styleView(elementStyle(element, rowStyle), initial)
-    // Follow the converter's upper/left ownership. Suppress a complete edge
-    // only when the adjacent cells own its entire span, including merges.
+    // Keep only the segments not already drawn by the upper or left neighbour.
+    // The Canvas falls back to the master for unspecified merged edges. An
+    // explicit null on a follower suppresses that fallback for one segment.
     const border = sourceView.border
-    if (border?.top && row > 0) {
-      let covered = true
-      for (let c = col; c < col + colSpan; c++) if (!occupied.get(cellKey(row - 1, c))?.style.border?.bottom) { covered = false; break }
-      if (covered) delete border.top
+    const resolveSegments = (side: 'top' | 'left', length: number) => {
+      const edge = border?.[side]
+      if (!border || !edge) return
+      const horizontal = side === 'top'
+      const covered = (index: number) => horizontal
+        ? !!occupied.get(cellKey(row - 1, col + index))?.style.border?.bottom
+        : !!occupied.get(cellKey(row + index, col - 1))?.style.border?.right
+      const first = covered(0)
+      if (first) delete border[side]
+      if (length < 2) return
+      const finish = () => {
+        for (let index = 1; index < length; index++) {
+          if (covered(index) === first) continue
+          const r = horizontal ? row : row + index, c = horizontal ? col + index : col
+          const follower = cells[cellKey(r, c)] ??= createCell(r, c, null)
+          setSheetCellStyleProperties(follower, { border: { ...follower.style.border, [side]: first ? edge : null } })
+        }
+      }
+      // A later row can supply the right border of the adjoining cell.
+      if (horizontal) finish()
+      else pendingLeftEdges.push(finish)
     }
-    if (border?.left && col > 0) {
-      let covered = true
-      for (let r = row; r < row + rowSpan; r++) if (!occupied.get(cellKey(r, col - 1))?.style.border?.right) { covered = false; break }
-      if (covered) delete border.left
+    if (row > 0) resolveSegments('top', colSpan)
+    if (col > 0) resolveSegments('left', rowSpan)
+    const inline = inlineHtmlRuns(element, sourceView, styles)
+    const textFormat = !!sourceView.rawNumberFormat && isSheetTextNumberFormat(sourceView.rawNumberFormat)
+    const spaced = textFormat ? undefined : spacedExcelNumber(element, inline.text, region)
+    if (spaced) {
+      inline.text = spaced.text
+      if (!sourceView.rawNumberFormat || sourceView.rawNumberFormat === 'General') sourceView.rawNumberFormat = spaced.format
     }
-    const inline = inlineHtmlRuns(element, sourceView, styles), typed = htmlTypedValue(element, inline.text, region)
+    const typed = htmlTypedValue(element, inline.text, region)
+    if (textFormat && typed.value === undefined && !typed.formula) {
+      typed.value = inline.text
+      typed.dataType = 'force_string'
+    }
+    if (spaced && typed.value === undefined && !element.hasAttribute('x:num')) {
+      typed.value = spaced.value
+      typed.dataType = 'number'
+    }
     sourceView.value = typed.value === undefined ? inline.text : typed.value === null ? '' : String(typed.value)
     sourceView.rawValue = typed.value === undefined ? inline.text : typed.value
     sourceView.dataType = typed.dataType ?? 'text'; sourceView.formula = typed.formula
     sourceView.richText = !typed.formula && typeof typed.value !== 'number'
-      && (inline.runs.length > 1 || inline.hyperlink || element.querySelector('b,strong,i,em,u,s,strike,sup,sub,span,a')) ? inline.runs : null
+      && (inline.runs.length > 1 || inline.hyperlink || element.querySelector('b,strong,i,em,u,s,strike,del,sup,sub,span,a,[style],[class],[id]')) ? inline.runs : null
     sourceView.hyperlink = inline.hyperlink
     sourceView.displayValue = inline.text
     const cell = applyExcelCellView({ row, col }, sourceView)
@@ -567,12 +614,31 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
       const rowSpan = cell.rowSpan === 0 ? (sectionEnds.get(element.parentElement!) ?? rows.length) - row : cell.rowSpan, colSpan = cell.colSpan
       rowCount = Math.max(rowCount, row + rowSpan); columnCount = Math.max(columnCount, col + colSpan)
       assertSheetClipboardArea(rowCount, columnCount)
-      const current = append(cell, row, col, rowStyle, rowSpan, colSpan)
-      if (rowSpan > 1 || colSpan > 1) merges.push({ startRow: row, endRow: row + rowSpan - 1, startCol: col, endCol: col + colSpan - 1 })
-      for (let r = row; r < row + rowSpan; r++) for (let c = col; c < col + colSpan; c++) occupied.set(cellKey(r, c), current)
+      // Any prior row span intersecting the rectangle also intersects its
+      // first row. Reject ambiguous input before overwriting an existing owner.
+      for (let c = col + 1; c < col + colSpan; c++) {
+        if (occupied.has(cellKey(row, c))) throw new TypeError('剪贴板表格中的跨行和跨列区域重叠，未修改目标区域。')
+      }
+      const ignored = colSpan > 1 && cssDeclarations(clipboardRuleText(cell.getAttribute('style') ?? ''))['mso-ignore']
+        ?.toLowerCase().split(/[,\s]+/).includes('colspan')
+      const mergedWidth = ignored ? 1 : colSpan
+      const current = append(cell, row, col, rowStyle, rowSpan, mergedWidth)
+      if (rowSpan > 1 || mergedWidth > 1) merges.push({ startRow: row, endRow: row + rowSpan - 1, startCol: col, endCol: col + mergedWidth - 1 })
+      for (let r = row; r < row + rowSpan; r++) for (let c = col; c < col + colSpan; c++) {
+        const key = cellKey(r, c)
+        // Excel text overflow occupies columns without merging them. The
+        // trailing cells inherit formatting only, never the value or link.
+        if (ignored && c > col) {
+          const follower = createCell(r, c, null)
+          follower.style = structuredClone(current.style)
+          if (current.authoredStyle) follower.authoredStyle = structuredClone(current.authoredStyle)
+          occupied.set(key, cells[key] = follower)
+        } else occupied.set(key, current)
+      }
       col += colSpan
     }
   }
+  for (const finish of pendingLeftEdges) finish()
   const widths = Array.from({ length: columnCount }, () => 96)
   let column = 0
   for (const element of Array.from(table?.querySelectorAll('col') ?? [])) {

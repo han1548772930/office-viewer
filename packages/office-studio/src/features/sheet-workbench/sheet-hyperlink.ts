@@ -44,10 +44,13 @@ export function sheetHyperlinkTargetIncludesSelection(target: string): boolean {
 export function sheetPictureLinkAt(cell: ExcelCellView | undefined, key: string, pictureId: string): SheetHyperlinkHit | undefined {
   if (!cell || cell.formula) return
   const atom = sheetCellBodyContent(cell)?.atoms.find(item => item.kind === 'image' && item.image.id === pictureId)
-  if (!atom || atom.kind !== 'image' || !atom.link?.hyperlink
+  if (!atom || atom.kind !== 'image'
     || (atom.image.metadata?.publicDrawing as { visible?: boolean } | undefined)?.visible === false) return
-  return { key, pictureId, target: atom.link.hyperlink, tooltip: atom.link.hyperlinkTooltip,
-    linkId: atom.link.hyperlinkId, display: atom.image.altText || atom.image.title || atom.link.hyperlink }
+  const target = atom.link?.hyperlink ?? cell.hyperlink
+  if (!target) return
+  const tooltip = atom.link ? atom.link.hyperlinkTooltip : readSheetHyperlinkTooltip(cell)
+  return { key, pictureId, target, tooltip, linkId: atom.link?.hyperlinkId,
+    display: atom.image.altText || atom.image.title || target }
 }
 
 /** Resolve the exact rich range again before acting. Adjacent runs can share a URL. */

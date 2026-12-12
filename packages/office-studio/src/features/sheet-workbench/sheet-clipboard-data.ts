@@ -4,7 +4,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { normalizeSheetCellNotes } from '../../domain/sheet-cell-notes.ts'
 import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../../domain/sheet-cell-threads.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
-import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
+import { assertSheetCommandRanges, assertSheetRangesEditable, iterateSheetCommandRangeIndex, sheetCommandRangeIndexIntersections, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
 import { assertSheetClipboardWorkbookResources, captureSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
 import { assertSheetClipboardObjectData, captureSheetClipboardObjectData } from './sheet-clipboard-object-data.ts'
 import { assertClipboardObjectFormulas, captureClipboardObjectFormulas } from './sheet-clipboard-object-formulas.ts'
@@ -285,6 +285,20 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
   }
   assertSheetCommandRanges(value.merges)
   if (value.merges.some(merge => merge.endRow >= value.rows.length || merge.endCol >= value.columns.length)) throw new RangeError('剪贴板合并范围无效。')
+  // Portable HTML enters through the snapshot path, bypassing the table
+  // occupancy grid. Validate cross-branch intersections before expanding it.
+  if (value.merges.length > 1) {
+    const overlap = '剪贴板合并区域重叠。'
+    let available = value.rows.length * value.columns.length
+    for (const merge of value.merges) {
+      available -= (merge.endRow - merge.startRow + 1) * (merge.endCol - merge.startCol + 1)
+      if (available < 0) throw new RangeError(overlap)
+    }
+    const index = drainSheetRangePlan(iterateSheetCommandRangeIndex(value.merges, overlap))
+    for (const [owner, range] of value.merges.entries()) {
+      for (const hit of sheetCommandRangeIndexIntersections(index, range)) if (hit !== owner) throw new RangeError(overlap)
+    }
+  }
   if (value.source) {
     if (![value.source.unitId, value.source.sheetId, value.source.sheetName, value.source.fingerprint].every(item => typeof item === 'string')
       || !value.source.unitId || !value.source.sheetId || value.source.date1904 !== undefined && typeof value.source.date1904 !== 'boolean') {

@@ -51,16 +51,28 @@ function drawingIds(values: readonly string[]): string[] {
 }
 function executeBatch(document: FDocument, segmentId: string, commands: DocumentImageObjectCommand[]): boolean {
   const host = document.getSegmentHost(segmentId)
+  const focus = document.getInputState()?.noteObject
+  if (focus && documentSegmentIdForHost(document.getModel(), focus.host) === segmentId) {
+    return commands.length === 1 && document.executeNoteImageCommand(commands[0]!)
+  }
   return document.executeCommand({ id: 'doc.command.batch-images', commands, ...(host ? { host } : {}) }, documentImageLegalSelection(document, segmentId)).changed
 }
 export function resolveDocumentImageEditorTarget(document: FDocument, request: DocumentImageOperationRequest, mode: DocumentImageEditorMode): DocumentImageEditorTarget {
   if (request.segmentId !== undefined || request.subUnitId !== undefined) segment(document, request)
   const state = document.getInputState(), segmentId = request.segmentId ?? (request.subUnitId && request.subUnitId !== document.id ? request.subUnitId : undefined)
-    ?? (state?.valid && state.location.kind === 'body' && state.location.host ? documentSegmentIdForHost(document.getModel(), state.location.host) : '')
-  const imageId = request.imageId ?? request.drawingId
+    ?? (state?.noteObject ? documentSegmentIdForHost(document.getModel(), state.noteObject.host)
+      : state?.valid && state.location.kind === 'body' && state.location.host ? documentSegmentIdForHost(document.getModel(), state.location.host) : '')
+  const imageId = request.imageId ?? request.drawingId ?? state?.noteObject?.imageId
   if (request.imageId !== undefined && request.drawingId !== undefined && request.imageId !== request.drawingId) throw new TypeError('图片编辑目标身份冲突。')
   if (imageId !== undefined && !getDocumentImage(document, imageId, segmentId)) throw new RangeError('图片不属于指定内容区。')
   if (request.paragraphMenuPlacement !== undefined && request.paragraphMenuPlacement !== 'below') throw new TypeError('图片段落插入位置无效。')
+  if (state?.noteObject) {
+    const focus = state.noteObject
+    if (state.modelRevision !== document.getModelRevision() || focus.imageId !== imageId || mode === 'insert'
+      || documentSegmentIdForHost(document.getModel(), focus.host) !== segmentId) throw new RangeError('注释图片的焦点已变化。')
+    return { unitId: document.id, source: document.getModel(), revision: state.modelRevision, historyGeneration: document.getHistoryGeneration(),
+      inputGeneration: state.generation, segmentId, noteObject: cloneModel(focus), host: cloneModel(focus.host), imageId, mode }
+  }
   return { unitId: document.id, source: document.getModel(), revision: document.getModelRevision(), historyGeneration: document.getHistoryGeneration(),
     inputGeneration: state?.generation, segmentId, selection: cloneModel(documentImageLegalSelection(document, segmentId)), host: document.getSegmentHost(segmentId),
     imageId, mode, paragraphMenuPlacement: request.paragraphMenuPlacement }

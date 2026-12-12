@@ -106,6 +106,8 @@ mod opc_signature_xades_references;
 #[cfg(test)]
 #[path = "signature/opc_certificate_extensions_tests.rs"]
 mod opc_certificate_extensions_tests;
+#[path = "signature/certificate_material.rs"]
+pub mod certificate_material;
 #[path = "signature/opc_signature_certificate.rs"]
 pub mod opc_signature_certificate;
 #[path = "signature/office_signature_private_key.rs"]

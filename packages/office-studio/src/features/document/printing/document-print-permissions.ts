@@ -28,6 +28,11 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   const graph = model.drawingState && indexDrawingState(readDrawingState(model.drawingState))
   const groups = (key: string) => { let id = graph?.parents.get(key); while (id) { add([{ scope: 'entity', id }]); id = graph?.parents.get('group:' + id) } }
   for (const image of [...(content?.images ?? []), ...auxiliary.flatMap(item => item.images)]) {
+    if (image.listMarkerTarget) {
+      add(permissionTargetsForBlock(model, image.listMarkerTarget.cellBlockId ?? image.listMarkerTarget.blockId))
+      if (image.tableCellId) add([{ scope: 'entity', id: image.tableCellId }])
+      continue
+    }
     const key = 'image:' + image.blockId
     if (properties.get(key)?.visible === false) continue
     add(permissionTargetsForImage(model, image.blockId))

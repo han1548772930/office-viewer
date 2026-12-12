@@ -11,6 +11,7 @@ import { layoutDocumentStructuredBlock } from './document-structural-layout'
 import type { DocumentParagraphDestinationFrame, DocumentParagraphFlowStart, DocumentParagraphTailRequirement, DocumentSectionFlow } from './document-section-flow'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer, type LayoutSourceBreak } from './document-layout-types'
 import { documentParagraphSuccessorRequirement, prepareDocumentBlockPagination } from './document-pagination-layout'
+import { measureDocumentNoteImageLabel } from './document-note-image-label'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
 import type { DocumentTableContinuation } from './document-table-reflow'
 import { appendDocumentParagraphBorders, documentParagraphBorderPlan } from './document-paragraph-border'
@@ -142,31 +143,36 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
     else if (block.type === 'image') {
       const image = imageForBlock(block)
       if (!image) continue
+      const label = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
+      const labelWidth = label?.width ?? 0
       const size = () => {
         const available = inputAnchor ? paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), flow.column.width, measurer).width(0) : flow.column.width
-        return documentImageBox(image, available, flow.fullPageContentHeight)
+        return documentImageBox(image, available - labelWidth, flow.fullPageContentHeight)
       }
       let prepared = size()
       while (true) {
-        flow.ensureRoom((image.wrappingStyle ?? 'inline') === 'inline' ? prepared.height : 1)
+        flow.ensureRoom(Math.max(label?.height ?? 0, (image.wrappingStyle ?? 'inline') === 'inline' ? prepared.height : 1))
         const next = size()
         if (Math.abs(next.width - prepared.width) < 1e-6 && Math.abs(next.height - prepared.height) < 1e-6) break
         prepared = next
       }
       const geometry = inputAnchor && paragraphGeometry(inputAnchor, markers.get(inputAnchor.id), flow.column.width, measurer)
-      const available = geometry ? geometry.width(0) : flow.column.width
+      const available = (geometry ? geometry.width(0) : flow.column.width) - labelWidth
       const shift = style.align === 'center' ? (available - prepared.width) / 2 : style.align === 'right' ? available - prepared.width : 0
       const floated = (image.wrappingStyle ?? 'inline') !== 'inline'
+      const occupied = Math.max(label?.height ?? 0, floated ? 0 : prepared.height)
+      const labelX = flow.column.x + (geometry?.firstIndent ?? 0) + (floated ? 0 : shift)
       const position = floated ? positionDocumentImage(image, flow.page, flow.column, flow.cursor, prepared)
-        : { x: flow.column.x + (geometry?.firstIndent ?? 0) + shift, y: flow.cursor }
-      const positioned = { ...position, ...prepared, blockId: block.id, src: image.src, alt: image.alt, page: flow.page.index, ...flow.location,
+        : { x: labelX + labelWidth, y: flow.cursor + (occupied - prepared.height) }
+      const positioned = { ...position, ...prepared,
+        ...(label ? { noteBodyLabel: label.place(labelX - position.x, flow.cursor - position.y, occupied) } : {}), blockId: block.id, src: image.src, alt: image.alt, page: flow.page.index, ...flow.location,
         objectImage: true, angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle ?? 'inline', layer: image.layer ?? 0 }
       result.images.push(positioned)
       const obstacle = documentImageObstacle(positioned, image)
       if (obstacle) flow.addImageObstacle(obstacle, positioned.blockId)
       if (inputAnchor) result.lines.push(layoutDocumentPictureInputAnchor(inputAnchor, positioned, { blockId: inputAnchor.id },
         flow.column.width, flow.column.x, measurer, result.images, markers.get(inputAnchor.id), display))
-      if (!floated) flow.consume(prepared.height)
+      if (occupied > 0) flow.consume(occupied)
     } else if (block.type === 'divider') {
       const border = documentHorizontalLineBorder(block), bands = documentParagraphBorderBands(border), extent = bands.reduce((sum, width) => sum + width, 0)
       const height = Math.max(18, border.padding * 2 + extent)

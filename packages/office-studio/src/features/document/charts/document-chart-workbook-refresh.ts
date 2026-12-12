@@ -234,6 +234,54 @@ export async function loadDocumentChartWorkbookData(chart: DocumentDrawingChartD
 
 // Matches the DOCX drawing dependency budget in document_drawing_package.rs.
 const maxWorkbookBytes = 16 * 1024 * 1024
+// Use the relationship selected by the native reader. Never search the part list
+// for the first workbook, as older attachments can coexist in the same graph.
+function chartPartKey(target: string, owner?: string): string | undefined {
+  if (!target || target.length > (owner ? 2048 : 1024) || target.startsWith('//') || /[\\:?#]/u.test(target)) return
+  const segments = owner && !target.startsWith('/') ? owner.split('/').slice(0, -1) : []
+  try {
+    for (const segment of target.replace(/^\//u, '').split('/')) {
+      if (owner && segment === '.') continue
+      if (owner && segment === '..') {
+        if (!segments.pop()) return
+        continue
+      }
+      const value = decodeURIComponent(segment)
+      if (!value || value.endsWith('.') || /[\p{Cc}/\\]/u.test(value)) return
+      segments.push(encodeURIComponent(value))
+    }
+  } catch { return }
+  const canonical = segments.join('/')
+  return canonical && canonical.length <= 1024 ? canonical.toLowerCase() : undefined
+}
+
+function workbookBindingMatches(source: Record<string, unknown>, parts: unknown[], key: string): boolean {
+  const id = source.embeddedWorkbookRelationshipId
+  if (id === undefined) return true // pre-binding snapshots retain part-name lookup
+  if (typeof id !== 'string' || !id.trim() || id.length > 4096 || typeof source.chartPartName !== 'string') return false
+  const owner = chartPartKey(source.chartPartName)
+  if (!owner) return false
+  let relationships: unknown[] | undefined
+  for (const item of parts) {
+    const part = record(item)
+    if (typeof part?.partName !== 'string' || chartPartKey(part.partName) !== owner) continue
+    if (relationships || part.contentType !== 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml'
+      || !Array.isArray(part.relationships)) return false
+    relationships = part.relationships
+  }
+  let found = false
+  for (const item of relationships ?? []) {
+    const binding = record(item)
+    if (binding?.id !== id) continue
+    if (found || binding.external !== false || typeof binding.target !== 'string'
+      || binding.kind !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/package'
+        && binding.kind !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/package'
+      || chartPartKey(binding.target, owner) !== key) return false
+    found = true
+  }
+  return found
+}
+
 function embeddedWorkbookSource(chart: DocumentDrawingChartDTO) {
   const source = record(chart.metadata?.officeDocumentChartSource)
   const packet = record(source?.package), path = source?.embeddedWorkbookPartName
@@ -245,10 +293,11 @@ function embeddedWorkbookSource(chart: DocumentDrawingChartDTO) {
     : /\.xlsm$/iu.test(name) ? 'application/vnd.ms-excel.sheet.macroenabled.12' : undefined
   if (!type || !canRefreshDocumentChartFromWorkbook(chart)) return
   let encoded: string | undefined
-  const key = path.toLowerCase()
+  const key = chartPartKey(path)
+  if (!key || !workbookBindingMatches(source, packet.parts, key)) return
   for (const entry of packet.parts) {
     const part = record(entry)
-    if (typeof part?.partName !== 'string' || part.partName.toLowerCase() !== key) continue
+    if (typeof part?.partName !== 'string' || chartPartKey(part.partName) !== key) continue
     if (encoded !== undefined || part.partName !== path || typeof part.contentType !== 'string'
       || part.contentType.toLowerCase() !== type || typeof part.dataBase64 !== 'string') return
     encoded = part.dataBase64

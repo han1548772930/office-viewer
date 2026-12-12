@@ -93,6 +93,7 @@ struct Segment {
 
 struct ModeledTextMatch<'object, 'result> {
     object: &'object ObjectText,
+    offset: Option<usize>,
     replacement: &'result mut Option<ObjectTextReplacement>,
 }
 
@@ -140,18 +141,21 @@ fn replace_strings(
         if hit.as_str() == edit.replacement {
             continue;
         }
-        if let Some(modeled) = &mut modeled
-            && modeled.object.text == text
-        {
-            if text.len() - hit.as_str().len() + edit.replacement.len() > MAX_EDIT_BYTES {
+        if let Some(modeled) = &mut modeled {
+            let record = &modeled.object.text;
+            let Some(offset) = modeled.offset else { return Ok(0) };
+            if !record.get(offset..).is_some_and(|suffix| suffix.starts_with(&text)) {
+                return Err(PdfError::Invalid("PDF source text mapping changed"));
+            }
+            if record.len() - hit.as_str().len() + edit.replacement.len() > MAX_EDIT_BYTES {
                 return Err(PdfError::Limit);
             }
             // Preserve the stream's ordinal while updating the exact modeled
             // target. The author layer handles glyphs absent in the source font.
-            let start = text[..hit.start()].encode_utf16().count();
+            let start = record[..offset + hit.start()].encode_utf16().count();
             let end = start + hit.as_str().encode_utf16().count();
-            let mut next = text.clone();
-            next.replace_range(hit.range(), &edit.replacement);
+            let mut next = record.clone();
+            next.replace_range(offset + hit.start()..offset + hit.end(), &edit.replacement);
             *modeled.replacement = Some(ObjectTextReplacement {
                 id: modeled.object.id.clone(),
                 text: next,
@@ -572,18 +576,20 @@ fn prepare_text_edits(
     if operations > limit / 16 {
         return Err(PdfError::Limit);
     }
-    let target_by_operation = modeled.as_ref().map_or_else(BTreeMap::new, |modeled| {
-        native_content::top_level_replacement_targets(
-            document,
-            page,
-            groups.iter().flat_map(|group| &group.operations),
-            &modeled.targets,
-            working_bytes,
-        )
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-    });
+    let mut target_by_operation: BTreeMap<usize, (&ObjectText, Option<usize>)> = BTreeMap::new();
+    if let Some(scope) = modeled.as_ref().filter(|scope| !scope.targets.is_empty()) {
+        let offsets = native_content::grouped_text_offsets(
+            document, page, &scope.targets, |target| target.text.as_str(), working_bytes,
+        )?;
+        let ids = offsets.iter().map(|(id, entry)| (id.as_str(), entry)).collect();
+        if !offsets.is_empty() {
+            let matched = native_content::top_level_replacement_targets(
+                document, page, groups.iter().flat_map(|group| &group.operations), &ids, working_bytes,
+            )?
+            .ok_or(PdfError::Invalid("Cannot identify grouped PDF text operations"))?;
+            target_by_operation.extend(matched.into_iter().map(|(index, entry)| (index, *entry)));
+        }
+    }
     let mut protected = BTreeSet::new();
     if let Some(scope) = modeled.as_ref().filter(|scope| !scope.protected.is_empty()) {
         let sources = native_content::managed_top_level_text_ids(
@@ -648,8 +654,7 @@ fn prepare_text_edits(
                     }
                 }
                 let run = &mut group.operations[start..cursor];
-                let operation = &mut run[0];
-                match operation.operator.as_str() {
+                match run[0].operator.as_str() {
                     "q" => {
                         if stack.len() >= 256 {
                             return Err(PdfError::Limit);
@@ -659,7 +664,7 @@ fn prepare_text_edits(
                     "Q" => font = stack.pop().flatten(),
                     "Tf" => {
                         font = Some(
-                            operation
+                            run[0]
                                 .operands
                                 .first()
                                 .ok_or(PdfError::Invalid("Missing PDF font operand"))?
@@ -695,6 +700,7 @@ fn prepare_text_edits(
                                 replaced = replaced.saturating_add(count);
                                 continue;
                             }
+                            let operation = &mut run[0];
                             // Replay earlier accepted edits unchanged. For the new ordinal,
                             // scan a protected operation with an unreachable occurrence.
                             if edit_index + 1 == edits.len() && protected.contains(&index) {
@@ -706,9 +712,11 @@ fn prepare_text_edits(
                                 )?;
                                 continue;
                             }
-                            let modeled = modeled.as_mut().zip(target_by_operation.get(&index)).map(
-                                |(modeled, &object)| ModeledTextMatch {
+                            let modeled = modeled.as_mut().filter(|_| edit_index + 1 == edits.len())
+                                .zip(target_by_operation.get(&index)).map(
+                                |(modeled, &(object, offset))| ModeledTextMatch {
                                     object,
+                                    offset,
                                     replacement: &mut modeled.replacement,
                                 },
                             );
@@ -1185,7 +1193,7 @@ mod tests {
     #[test]
     fn joined_show_edits_reopen_across_streams_but_not_line_advances() {
         let (mut document, first, second) = fixture();
-        let original = document.get_page_content(second);
+        let original = document.get_page_content(second).unwrap();
         let streams = [
             b"BT /F1 12 Tf 20 100 Td (Hel) Tj".as_slice(),
             b"[-25 (lo) 12 ( world)] TJ T* (Hel) Tj T* (lo) Tj ET".as_slice(),
@@ -1201,7 +1209,7 @@ mod tests {
         let mut bytes = Vec::new();
         document.save_to(&mut bytes).unwrap();
         let saved = Document::load_mem(&bytes).unwrap();
-        assert_eq!(saved.get_page_content(second), original);
+        assert_eq!(saved.get_page_content(second).unwrap(), original);
         assert_eq!(saved.get_page_contents(first).len(), 2);
         let content = lopdf::content::Content::decode(&saved.get_page_content(first).unwrap()).unwrap();
         let shows: Vec<_> = content.operations.iter().filter(|op| op.operator == "Tj" || op.operator == "TJ").collect();
@@ -1219,7 +1227,7 @@ mod tests {
     #[test]
     fn replaces_split_strings_in_order_without_changing_a_shared_page_stream() {
         let (mut document, first, second) = fixture();
-        let original = document.get_page_content(second);
+        let original = document.get_page_content(second).unwrap();
         let mut edit = PdfTextEdit::new("hello".into(), "Good".into(), false, true);
         edit.occurrence = Some(0);
         edit.expected_count = Some(1);
@@ -1227,7 +1235,7 @@ mod tests {
             .expect("replace the first match across a TJ array");
         assert_eq!(counts, [1], "only the requested occurrence is replaced");
         assert_eq!(
-            document.get_page_content(second),
+            document.get_page_content(second).unwrap(),
             original,
             "shared page content stays untouched"
         );
@@ -1241,7 +1249,7 @@ mod tests {
     #[test]
     fn rejects_unrepresentable_glyphs_and_stale_counts_before_setting_contents() {
         let (mut document, first, _) = fixture();
-        let original = document.get_page_content(first);
+        let original = document.get_page_content(first).unwrap();
         let unsupported = PdfTextEdit::new("Hello".into(), "\u{4e2d}".into(), true, false);
         assert!(
             apply_text_edits(&mut document, first, &[unsupported], MEMORY).is_err(),
@@ -1254,7 +1262,7 @@ mod tests {
             "reject stale source match count"
         );
         assert_eq!(
-            document.get_page_content(first),
+            document.get_page_content(first).unwrap(),
             original,
             "failed edits leave the source content intact"
         );

@@ -120,7 +120,7 @@ pub(super) fn terminal(stream: &Stream, budget: &mut ImageBudget) -> Result<Opti
         return if params.is_none() && !stream.dict.has(b"DecodeParms") { Ok(None) } else { Err(UNSUPPORTED) };
     }
     let name = last.as_name()?;
-    if !matches!(name, b"LZWDecode" | b"LZW" | b"FlateDecode" | b"Fl" | b"DCTDecode" | b"DCT"
+    if !matches!(name, b"CCITTFaxDecode" | b"CCF" | b"LZWDecode" | b"LZW" | b"FlateDecode" | b"Fl" | b"DCTDecode" | b"DCT"
         | b"ASCIIHexDecode" | b"AHx" | b"ASCII85Decode" | b"A85" | b"RunLengthDecode" | b"RL") {
         return Err(UNSUPPORTED);
     }
@@ -128,7 +128,11 @@ pub(super) fn terminal(stream: &Stream, budget: &mut ImageBudget) -> Result<Opti
     dict.set("Filter", Object::Name(name.to_vec()));
     if let Some(params) = params {
         let fields = params.as_dict()?;
-        if fields.len() > 5 || fields.iter().any(|(key, value)| key.len() > 16 || !matches!(value, Object::Integer(_))) {
+        let fax = matches!(name, b"CCITTFaxDecode" | b"CCF");
+        if fields.len() > (if fax { 8 } else { 5 }) || fields.iter().any(|(key, value)| {
+            key.len() > (if fax { 22 } else { 16 })
+                || !(matches!(value, Object::Integer(_)) || fax && matches!(value, Object::Boolean(_)))
+        }) {
             return Err(UNSUPPORTED);
         }
         dict.set("DecodeParms", params.clone());

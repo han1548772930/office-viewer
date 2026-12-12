@@ -6,7 +6,13 @@ export type PdfDownloadFormat = 'txt' | 'rtf' | 'docx' | 'pdfa' | 'jpg' | 'png'
 export function pdfDownloadRequiresCopy(format: PdfDownloadFormat): boolean {
   return format === 'txt' || format === 'rtf' || format === 'docx' || format === 'pdfa'
 }
+/** One description per selected page. Page IDs are resolved in the exported order. */
+export interface PdfArchiveTags {
+  readonly language: string
+  readonly pages: readonly { readonly pageId: string; readonly altText: string }[]
+}
 export interface PdfDownloadSettings {
+  readonly archiveTags?: PdfArchiveTags
   readonly pageIds?: readonly string[]
   readonly dpi?: number
   readonly quality?: number
@@ -20,6 +26,7 @@ export interface NativePdfDownload {
   readonly quality?: number
   readonly includeAnnotations: boolean
   readonly title?: string
+  readonly archiveTags?: { readonly language: string; readonly descriptions: readonly string[] }
 }
 
 export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly PdfPage[], settings: PdfDownloadSettings): NativePdfDownload {
@@ -30,9 +37,29 @@ export function nativePdfDownload(format: PdfDownloadFormat, pages: readonly Pdf
   const inventory = pages.map(({ width, height, rotation }, sourceIndex) => ({
     sourceIndex, pageNumber: sourceIndex + 1, width, height, rotation,
   }))
-  if (pageIds === undefined) return { format, pages: inventory, dpi, includeAnnotations, ...(quality === undefined ? {} : { quality }) }
-  const selected = pdfSelectedPageIndices(pages, pageIds).map(index => inventory[index]!)
-  return { format, pages: selected, dpi, includeAnnotations, ...(quality === undefined ? {} : { quality }) }
+  const selected = pageIds === undefined ? inventory : pdfSelectedPageIndices(pages, pageIds).map(index => inventory[index]!)
+  const output = { format, pages: selected, dpi, includeAnnotations, ...(quality === undefined ? {} : { quality }) }
+  const tags = settings.archiveTags
+  if (tags === undefined) return output
+  if (format !== 'pdfa' || !tags || typeof tags.language !== 'string' || tags.language.length > 63
+    || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tags.language) || !Array.isArray(tags.pages)
+    || !selected.length || tags.pages.length !== selected.length || tags.pages.length > 4000) throw new TypeError('请填写有效的归档语言和每页替代文本。')
+  const descriptions = new Map<string, string>()
+  let total = 0
+  for (const entry of tags.pages) {
+    if (!entry || typeof entry.pageId !== 'string' || descriptions.has(entry.pageId) || typeof entry.altText !== 'string'
+      || !entry.altText.trim() || entry.altText.length > 8192 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(entry.altText)) {
+      throw new TypeError('请为每个归档页提供唯一、有效的替代文本。')
+    }
+    total += new TextEncoder().encode(entry.altText).byteLength
+    if (total > 1024 * 1024) throw new RangeError('归档替代文本总量超过 1 MiB。')
+    descriptions.set(entry.pageId, entry.altText)
+  }
+  return { ...output, archiveTags: { language: tags.language, descriptions: selected.map(({ sourceIndex }) => {
+    const description = descriptions.get(pages[sourceIndex]!.id)
+    if (!description) throw new TypeError(`请填写第 ${sourceIndex + 1} 页的替代文本。`)
+    return description
+  }) } }
 }
 
 export function pdfDownloadFileType(format: PdfDownloadFormat, pageCount: number): { suffix: string; mimeType: string } {

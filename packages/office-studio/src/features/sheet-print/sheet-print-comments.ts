@@ -9,7 +9,7 @@ import { sheetTextGraphemes } from '../sheet-workbench/sheet-cell-text-layout.ts
 import { assertSheetPrintTask, numberSheetPrintPages, yieldSheetPrint, type SheetPrintPage, type SheetPrintPlan, type SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
 
-interface CommentInk { range: CellRange; commands: DrawCommand[] }
+interface CommentInk { sheetId: string; range: CellRange; commands: DrawCommand[] }
 export type SheetPrintCommentPages = Map<string, CommentInk[]>
 const font = '13px Arial', lineHeight = 14
 
@@ -56,6 +56,7 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
   for (const [sheetId, group] of bySheet) {
     const source = workbook.sheets.find(sheet => sheet.id === sheetId)!, { geometry } = plan.sheets.get(sheetId)!
     const atEnd = plan.settings.sheets?.[sheetId]?.cellComments === 'atEnd'
+    const allAuthors = atEnd && plan.sheets.get(sheetId)?.fullCommentAppendix
     const last = group[group.length - 1]!, body = printable(last), extra: SheetPrintPage[] = []
     const seen = new Set<SheetCellNote | SheetCellThread>()
     const items: { row: number; col: number; item: SheetCellNote | SheetCellThread; cell: CellRange }[] = []
@@ -81,27 +82,52 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
     }
     if (!items.length) continue
     items.sort((a, b) => a.row - b.row || a.col - b.col)
+    // A selection can start inside a merge. For appendices look back to the
+    // earliest owner whose range still reaches the printed fragment.
+    let ends: Uint32Array | undefined
+    if (atEnd && !allAuthors && items.some(item => item.row < item.cell.endRow)) {
+      reserve(items.length * Uint32Array.BYTES_PER_ELEMENT)
+      ends = new Uint32Array(items.length)
+      let lastRow = 0
+      for (let i = 0; i < items.length; i++) {
+        lastRow = Math.max(lastRow, items[i]!.cell.endRow)
+        ends[i] = lastRow
+      }
+    }
     function firstRow(row: number) {
       let start = 0, end = items.length
-      while (start < end) { const mid = Math.floor((start + end) / 2); if (items[mid]!.row < row) start = mid + 1; else end = mid }
+      while (start < end) {
+        const mid = Math.floor((start + end) / 2)
+        if ((ends?.[mid] ?? items[mid]!.row) < row) start = mid + 1
+        else end = mid
+      }
       return start
     }
     const add = (page: SheetPrintPage, range: CellRange): DrawCommand[] => {
       reserve(256)
       const ink = pages.get(page.id) ?? [], commands: DrawCommand[] = []
-      ink.push({ range, commands }); pages.set(page.id, ink)
+      ink.push({ sheetId, range, commands }); pages.set(page.id, ink)
       return commands
     }
-    let y = body.y, appendix: SheetPrintPage | undefined
-    for (const page of group) {
+    let y = body.y, appendix: SheetPrintPage | undefined = allAuthors && !last.fragments.length ? last : undefined
+    // A whole-sheet appendix can include authors on otherwise empty cells.
+    // Traverse once in address order without extending the physical print grid.
+    for (const page of allAuthors ? [last] : group) {
       assertSheetPrintTask(task)
-      for (const fragment of page.fragments) {
-        const { range, rect, sourceX, sourceY } = fragment
+      for (const fragment of allAuthors ? [undefined] : page.fragments) {
+        const range = fragment?.range ?? { startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }
         for (let index = firstRow(range.startRow); index < items.length; index++) {
           const { item, cell, row, col } = items[index]!
           if (row > range.endRow) break
           if (++work % 512 === 0) await yieldSheetPrint(task)
-          if (col < range.startCol || col > range.endCol || seen.has(item)) continue
+          if (seen.has(item) || col > range.endCol) continue
+          if (atEnd) {
+            if (cell.endRow < range.startRow || cell.endCol < range.startCol) continue
+            const visibleRow = geometry.rows.nextVisible(Math.max(row, range.startRow), 1)
+            const visibleCol = geometry.columns.nextVisible(Math.max(col, range.startCol), 1)
+            if (visibleRow === undefined || visibleRow > Math.min(cell.endRow, range.endRow)
+              || visibleCol === undefined || visibleCol > Math.min(cell.endCol, range.endCol)) continue
+          } else if (col < range.startCol) continue
           const top = geometry.rows.offset(cell.startRow), right = geometry.columns.offset(cell.endCol + 1)
           if (geometry.rows.offset(cell.endRow + 1) <= top || geometry.columns.offset(cell.startCol) >= right) continue
           assertRead(sheetId, cell)
@@ -125,7 +151,8 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
               }
               y += lineHeight
             }
-          } else if (!('root' in item)) {
+          } else if (fragment && !('root' in item)) {
+            const { rect, sourceX, sourceY } = fragment
             // Repeat headers are separate visible fragments. A split cell owns just one upper-right anchor.
             const x = rect.x + (right - sourceX) * page.scale, rowY = rect.y + (top - sourceY) * page.scale
             if (x <= rect.x || x > rect.x + rect.width + 1e-6 || rowY < rect.y || rowY >= rect.y + rect.height) continue

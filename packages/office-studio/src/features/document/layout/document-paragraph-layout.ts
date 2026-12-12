@@ -60,11 +60,13 @@ export function paragraphGeometry(block: DocumentBlock, list: ParagraphListMarke
 
 export function appendListMarker(line: LayoutLine, block: DocumentBlock, list: ParagraphListMarker | undefined, geometry: ParagraphGeometry, left: number, images: LayoutImage[]): void {
   if (!list || geometry.markerIndent === undefined) return
+  if (geometry.markerFont) line.markerStyle = { x: left + geometry.markerIndent, width: geometry.markerWidth,
+    font: geometry.markerFont, color: list.color, ...(list.picture?.src ? { picture: true as const } : {}) }
   if (list.picture?.src) {
-    images.push({ blockId: block.id, src: list.picture.src, alt: '项目符号', x: left + geometry.markerIndent,
+    images.push({ blockId: block.id, listMarkerTarget: { ...line.target }, tableCellId: line.tableCellId, src: list.picture.src, alt: '项目符号', x: left + geometry.markerIndent,
       y: line.y + (line.height - geometry.markerHeight) / 2, width: geometry.markerWidth, height: geometry.markerHeight, page: line.page,
       sectionId: line.sectionId, sectionFragment: line.sectionFragment, column: line.column })
-  } else if (geometry.markerFont) line.markerStyle = { x: left + geometry.markerIndent, width: geometry.markerWidth, font: geometry.markerFont, color: list.color }
+  }
 }
 
 export interface DocumentParagraphLineMeasurement {

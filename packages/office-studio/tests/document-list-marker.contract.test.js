@@ -222,3 +222,60 @@ test('empty numbered members print their actual marker while a text range ending
   const text = { anchor: { blockId: model.blocks[2].id, offset: 1 }, focus: { blockId: 'b', offset: 0 } }
   assert.equal(projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, text)).lines.some(line => line.target.blockId === 'b'), false)
 })
+
+
+test('picture bullets retain their paragraph in a disjoint print selection, including an empty item', () => {
+  const { model, native } = fixture()
+  native.levels[0].pictureBullet = { src: 'data:image/png;base64,AA==', widthPx: 12, heightPx: 12 }
+  model.blocks[3].runs = createParagraph('').runs
+  const ranges = documentListSelectionRanges(model, { markerBlockId: 'a', mode: 'level' }, { documentId: model.id, userId: 'reader' })
+  const layout = layoutDocument(model, { measure: text => text.length * 8 })
+  const plan = documentPrintSelectionPlan(model, undefined, undefined, 1, undefined, ranges)
+  const projected = projectDocumentPrintSelection(layout, plan)
+  assert.deepEqual(projected.images.map(image => image.listMarkerTarget.blockId), ['a', 'b'])
+  assert.deepEqual(layout.images.map(image => image.listMarkerTarget.blockId), ['a', 'b', 'other'])
+  const text = { anchor: { blockId: model.blocks[2].id, offset: 1 }, focus: { blockId: 'b', offset: 0 } }
+  assert.deepEqual(projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, text)).images, [])
+})
+
+
+test('picture markers use the translated first line for hit, clipping, highlighting and empty item printing', () => {
+  const { model, native } = fixture()
+  native.levels[0].pictureBullet = { src: 'data:image/png;base64,AA==', widthPx: 45, heightPx: 12 }
+  model.blocks[3].runs = createParagraph('').runs
+  const layout = layoutDocument(model, { measure: text => text.length * 8 })
+  const image = layout.images.find(image => image.listMarkerTarget?.blockId === 'b')
+  const line = hitDocumentListMarker(layout, image.x + 44, image.y + 6)
+  assert.equal(line.target.blockId, 'b')
+  assert.equal(line.markerStyle.picture, true)
+  assert.equal(documentListMarkerBounds(line).x, image.x)
+  assert.deepEqual(documentListMarkerHighlight(line, 'numbered', 2), documentListMarkerHighlight(line, 'bullet', 2))
+  const clipped = { ...line, clip: { x: image.x + 6, y: image.y, width: 4, height: 8 } }
+  assert.equal(hitDocumentListMarker({ lines: [clipped] }, image.x + 5, image.y), undefined)
+  assert.equal(documentListMarkerHighlight(clipped, 'bullet', 0.5).width, 4)
+  const ranges = documentListSelectionRanges(model, { markerBlockId: 'a', mode: 'level' }, { documentId: model.id, userId: 'reader' })
+  const projected = projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, undefined, undefined, 1, undefined, ranges))
+  assert.deepEqual(projected.lines.map(line => line.target.blockId), ['a', 'b'])
+})
+
+test('glyph overrides suppress inherited picture and number patterns through serialization and subsequent edits', () => {
+  for (const command of [{ id: symbolId, symbol: '★' }, { id: typeId, glyphType: 4 }]) {
+    const { model, run, native } = fixture()
+    const picture = { format: 'bullet', pictureBullet: { src: 'data:image/png;base64,AA==' }, pictureBulletId: 0,
+      minimumDigits: 4, customFormat: '0001' }
+    Object.assign(native.abstract.levels[0], picture)
+    Object.assign(native.levels[0], picture)
+    run({ ...command, mode: 'item' })
+    if (command.id === typeId) run({ id: prefixId, mode: 'item', prefix: '(', suffix: ')' })
+    const saved = JSON.parse(JSON.stringify(blockNumberingDefinition(model.blocks[0])))
+    const restored = numberingDefinitionFromParts(saved.abstract, saved.instance)
+    for (const key of ['pictureBullet', 'pictureBulletId', 'minimumDigits', 'customFormat']) {
+      assert.equal(restored.levels[0][key], undefined)
+      assert.deepEqual(saved.abstract.levels[0][key], picture[key])
+    }
+    assert.equal(restored.levels[0].text, command.id === typeId ? '(%1)' : '★')
+    assert.equal(restored.levels[0].start, 4)
+    assert.equal(restored.levels[1].text, '%2)')
+    assert.equal(blockNumberingDefinition(model.blocks[3]).levels[0].pictureBulletId, 0)
+  }
+})

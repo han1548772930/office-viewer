@@ -55,7 +55,7 @@ export function documentParagraphTabs(block: DocumentBlock, options: DocumentPar
   const snap = block.style.snapToGrid ?? authored.snapToGrid ?? inherited.snapToGrid ?? true
   const factor = (snap === true || snap === 1) ? options.tabCharacterGrid ?? 1 : 1
   const defaultStepPx = (authoredStep ?? fallbackStepPx) * factor
-  if (!Number.isFinite(defaultStepPx) || !Number.isFinite(factor) || factor <= 0) return undefined
+  if (!Number.isFinite(defaultStepPx) || !Number.isFinite(factor) || factor < 0) return undefined
   if (options.sourceStops === undefined) {
     for (const style of [inherited, authored]) for (const value of Array.isArray(style.tabStops) ? style.tabStops : []) {
       const stop = record(value), offset = stop.offset

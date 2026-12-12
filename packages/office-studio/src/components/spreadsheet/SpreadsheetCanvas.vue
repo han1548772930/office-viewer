@@ -189,7 +189,7 @@ interface PivotCanvasProps {
 const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; cellNoteLocks?: SheetCellNoteMenuLocks;
   defaultNoteSize?: { readonly width: number; readonly height: number }; cellNoteEditorKey?: string; openNotePreview?: (key: string) => void;
   threadPanelMark?: { row: number; column: number };
-  pictureHyperlinkCommands?: boolean
+  pictureHyperlinkCommands?: boolean | 'edit'
   hyperlinkEditor?: SheetLinkAnchor; hyperlinkLabels?: SheetHyperlinkLabels; hyperlinkAccess?: (key: string, target?: string) => SheetHyperlinkAccess | undefined;
   activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; protectionPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
@@ -823,7 +823,7 @@ function cellNotePlacement(sheetId: string, key: string) {
   const note = anchorKey && cellNotesByAddress.value.get(anchorKey)?.find(item => item.row === point.row && item.col === point.column)
   const anchor = note ? note.anchor : undefined
   const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor, props.defaultNoteSize), anchor, !!note && note.visible)
-  if (rect) return { host, rect, resize: (width: number, height: number) => sheetNoteResizeAnchor(layout, key, { width, height }, anchor) }
+  if (rect) return { host, rect, resize: (width: number, height: number) => sheetNoteResizeAnchor(layout, key, { width, height }, anchor, rect) }
 }
 const editingNoteAnchor = computed(() => props.cellNoteEditorKey && sheetNoteSelectionKey(geometry.value, props.cellNoteEditorKey))
 function activateNotePreview(row: number, col: number) {
@@ -1829,7 +1829,7 @@ const hyperlinkPreviewItems = computed(() => {
   return hit.group.flatMap(link => {
     const access = props.hyperlinkAccess ? props.hyperlinkAccess(link.key, link.target)
       : { valid: true, open: true, copy: false, insert: false, remove: false }
-    return access ? [{ link, access: props.readOnly || link.pictureId ? { ...access, insert: false, remove: false } : access }] : []
+    return access ? [{ link, access: props.readOnly || link.pictureId && props.pictureHyperlinkCommands !== 'edit' ? { ...access, insert: false, remove: false } : access }] : []
   })
 })
 let pendingHyperlink: CellLinkHit | undefined

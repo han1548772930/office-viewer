@@ -64,6 +64,7 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
       if (!sheet) throw new Error('找不到修订所属工作表。')
       const cells = entry.rowColumn?.removedCells ?? []
       if (axis.kind === 'insert' && cells.length) {
+        const restored = new Set<string>()
         for (const { row, column, cell, styleId } of cells) {
           const index = axis.axis === 'row' ? row : column
           if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || row < 0 || row >= (sheet.rowCount ?? 1_048_576)
@@ -79,6 +80,8 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
             throw new Error('无法恢复修订前的单元格格式。')
           }
           const key = `${row}:${column}`
+          if (restored.has(key)) throw new Error('修订中存在重复坐标，无法恢复单元格。')
+          restored.add(key)
           sheet.cells[key] = applyCellValue(sheet.cells[key], row, column,
             { v: cell.value, f: cell.formula ?? null, t: cell.dataType, ...(style ? { s: style } : {}) }, plan.workbook, sheet)
         }

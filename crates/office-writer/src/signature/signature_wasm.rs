@@ -11,7 +11,8 @@ use office_io_common::opc_signature::{
     ArchiveEvidence, ArchiveEvidenceKind, ExternalReferences, SignatureReport, TimestampKind,
 };
 use office_io_common::opc_signature_certificate;
-use office_io_common::opc_signature_certificate::{CertificateInfo, CertificateMetadata};
+use office_io_common::opc_signature_certificate::CertificateInfo;
+use office_io_common::certificate_material;
 use office_io_common::opc_signature_signing::SignatureCreationOptions;
 use office_io_common::opc_signature_timestamp::{TIMESTAMP_NONCE_BYTES, TIMESTAMP_RESPONSE_LIMIT};
 use office_wasm_bridge;
@@ -32,25 +33,8 @@ pub(crate) struct ByteSpan {
     byte_length: usize,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct EcdsaSignatureSpan {
-    pub(crate) coordinate_bytes: usize,
-    pub(crate) bytes: ByteSpan,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CertificateMaterial {
-    info: CertificateMetadata,
-    der: ByteSpan,
-    public_key: ByteSpan,
-    signed_certificate: ByteSpan,
-    certificate_signature: ByteSpan,
-    subject_name: ByteSpan,
-    issuer_name: ByteSpan,
-    ecdsa_signatures: Vec<EcdsaSignatureSpan>,
-}
+pub(crate) type EcdsaSignatureSpan = certificate_material::EcdsaSignatureSpan<ByteSpan>;
+pub(crate) type CertificateMaterial = certificate_material::CertificateMaterial<ByteSpan>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,38 +116,7 @@ impl MaterialBuffer {
         certificate: &CertificateInfo,
         maximum: usize,
     ) -> Result<CertificateMaterial, JsValue> {
-        let mut ecdsa_signatures = Vec::new();
-        if certificate
-            .certificate_signature_algorithm
-            .starts_with("1.2.840.10045.4.")
-        {
-            for coordinate_bytes in [32, 48, 66] {
-                if let Ok(raw) = opc_signature_certificate::ecdsa_der_to_raw(
-                    &certificate.certificate_signature,
-                    coordinate_bytes,
-                ) {
-                    ecdsa_signatures.push(EcdsaSignatureSpan {
-                        coordinate_bytes,
-                        bytes: self.append(&raw, maximum)?,
-                    });
-                }
-            }
-            if ecdsa_signatures.is_empty() {
-                return Err(failure(
-                    "SIGNATURE_INVALID_CERTIFICATE: invalid DER ECDSA signature",
-                ));
-            }
-        }
-        Ok(CertificateMaterial {
-            info: certificate.metadata().map_err(|error| failure(&error))?,
-            der: self.append(&certificate.der, maximum)?,
-            public_key: self.append(&certificate.subject_public_key_info, maximum)?,
-            signed_certificate: self.append(&certificate.tbs_certificate, maximum)?,
-            certificate_signature: self.append(&certificate.certificate_signature, maximum)?,
-            subject_name: self.append(&certificate.subject_der, maximum)?,
-            issuer_name: self.append(&certificate.issuer_der, maximum)?,
-            ecdsa_signatures,
-        })
+        certificate_material::encode(certificate, |value| self.append(value, maximum), failure)
     }
 }
 

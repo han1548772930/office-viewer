@@ -51,7 +51,11 @@ export function sheetCellRichTextFromPublicBody(value: unknown): Record<string, 
     let style: Record<string, unknown> = {}, runSource: Record<string, unknown> | undefined, linkSource: Record<string, unknown> | undefined
     for (const at of [...active].sort((left, right) => left - right)) {
       const span = spans[at]!
-      if (span.link) linkSource = span.source
+      if (span.link) {
+        // The drawing hit-test and native click writer resolve overlaps by
+        // latest start, then by source order for equal starts.
+        if (!linkSource || span.start >= Number(linkSource.startIndex)) linkSource = span.source
+      }
       else { style = { ...style, ...object(span.source.ts) }; runSource = span.source }
     }
     const normalized = normalizeSheetStyleInput(style)
@@ -94,6 +98,16 @@ export function clearSheetBodyLinks(metadata: Record<string, unknown>): boolean 
   return true
 }
 
+function sameLinkFields(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
+  // Do not discard vendor data or native tooltip aliases when rejoining
+  // slices of one link after an unrelated font operation.
+  const fields = (link: Record<string, unknown>) => Object.keys(link)
+    .filter(key => key !== 'startIndex' && key !== 'endIndex')
+  const keys = fields(left)
+  return keys.length === fields(right).length && keys.every(key => Object.hasOwn(right, key)
+    && (left[key] === right[key] || JSON.stringify(left[key]) === JSON.stringify(right[key])))
+}
+
 /** Current canonical runs replace known public font fields while retaining unknown source attributes. */
 export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown>, richText: ReadonlyArray<Record<string, unknown>> | null | undefined): void {
   if (!richText?.length) return
@@ -103,6 +117,26 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
   for (let index = 0; index < stream.length; index++) if (stream[index] !== '\u0008') positions.push(index)
   const at = (offset: number) => offset < positions.length ? positions[offset]! : stream.length
   const textRuns: Record<string, unknown>[] = [], links: Record<string, unknown>[] = []
+  // Preserve the original formatting layers of drawing slots and the final
+  // paragraph mark. Neither is represented in canonical text offsets.
+  const slots: number[] = []
+  for (let i = 0; i < stream.length; i++) if (stream[i] === '\u0008') slots.push(i)
+  const length = typeof body.dataStream === 'string' ? body.dataStream.length : stream.length
+  for (const raw of Array.isArray(body.textRuns) ? body.textRuns : []) {
+    const original = object(raw), start = Number(original.st), end = Number(original.ed)
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > length) continue
+    let lo = 0, hi = slots.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (slots[mid]! < start) lo = mid + 1
+      else hi = mid
+    }
+    for (let k = lo; k < slots.length && slots[k]! < end; k++) {
+      const st = slots[k]!
+      textRuns.push({ ...cloneModel(original), st, ed: st + 1 })
+    }
+    if (end > stream.length) textRuns.push({ ...cloneModel(original), st: Math.max(stream.length, start), ed: end })
+  }
   let offset = 0
   for (const run of richText) {
     const start = offset; offset += (run.text as string).length
@@ -112,15 +146,21 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
       const current = sheetCellRichTextFontValue(run, field)
       if (current !== undefined && current !== null) Object.assign(font, { [field]: current })
     }
-    textRuns.push({ ...cloneModel(source), st: at(start), ed: at(offset - 1) + 1,
-      ts: sheetStyleToPublicData({ font, metadata: { sourceStyle: object(source.ts) } }) })
+    const ts = sheetStyleToPublicData({ font, metadata: { sourceStyle: object(source.ts) } })
+    let segment = start
+    for (let end = start + 1; end <= offset; end++) {
+      if (end < offset && at(end) === at(end - 1) + 1) continue
+      textRuns.push({ ...cloneModel(source), st: at(segment), ed: at(end - 1) + 1, ts: cloneModel(ts) })
+      segment = end
+    }
     if (typeof run.hyperlink === 'string' && run.hyperlink) {
       const saved = object(metadata.sheetCellBodyHyperlinkRange)
       const rangeId = typeof run.hyperlinkId === 'string' ? run.hyperlinkId
         : typeof saved.rangeId === 'string' ? saved.rangeId : `cell-link-${start}-${offset}`
       const properties: Record<string, unknown> = { ...cloneModel(object(saved.properties)), url: run.hyperlink }
-      if (typeof run.hyperlinkTooltip === 'string') properties.tooltip = run.hyperlinkTooltip
-      else delete properties.tooltip
+      if (typeof run.hyperlinkTooltip === 'string') {
+        if (properties.tooltip !== undefined || properties._xlsxHyperlinkTooltip !== run.hyperlinkTooltip) properties.tooltip = run.hyperlinkTooltip
+      } else delete properties.tooltip
       if (properties._xlsxHyperlinkTooltip !== run.hyperlinkTooltip) delete properties._xlsxHyperlinkTooltip
       let first = start
       for (let end = start + 1; end <= offset; end++) {
@@ -130,14 +170,14 @@ export function synchronizeSheetCellBodyTextStyles(value: Record<string, unknown
       }
     }
   }
-  body.textRuns = textRuns
+  body.textRuns = textRuns.sort((left, right) => Number(left.st) - Number(right.st))
   const otherRanges = (Array.isArray(body.customRanges) ? body.customRanges : []).filter(raw => object(raw).rangeType !== 0)
   for (const [index, range] of sheetBodyPictureLinks(body)) links.push({ ...range, startIndex: index, endIndex: index })
   const joined: Record<string, unknown>[] = []
   for (const link of links.sort((left, right) => Number(left.startIndex) - Number(right.startIndex))) {
-    const previous = joined.at(-1), prior = object(previous?.properties), properties = object(link.properties)
+    const previous = joined.at(-1)
     if (previous && link.rangeId && previous.rangeId === link.rangeId && previous.endIndex === Number(link.startIndex) - 1
-      && prior.url === properties.url && sheetBodyLinkTooltip(prior) === sheetBodyLinkTooltip(properties)) previous.endIndex = link.endIndex
+      && sameLinkFields(previous, link)) previous.endIndex = link.endIndex
     else joined.push(link)
   }
   if (joined.length || otherRanges.length) body.customRanges = [...otherRanges, ...joined]

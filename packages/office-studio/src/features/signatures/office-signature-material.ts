@@ -114,6 +114,7 @@ function ecdsaSpans(value: unknown, length: number): boolean {
   return Array.isArray(value) && value.length <= 3 && value.every(item => isWasmRecord(item)
     && [32, 48, 66].includes(item.coordinateBytes as number) && span(item.bytes, length) && item.bytes.byteLength === Number(item.coordinateBytes) * 2)
 }
+export { certificate as isOfficeCertificateMaterial }
 function certificate(value: unknown, length: number): value is OfficeCertificateMaterial {
   return isWasmRecord(value) && isOfficeSignatureCertificate(value.info)
     && ['der', 'publicKey', 'signedCertificate', 'certificateSignature', 'subjectName', 'issuerName'].every(key => span(value[key], length))

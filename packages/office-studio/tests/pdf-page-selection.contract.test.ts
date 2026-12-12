@@ -17,6 +17,17 @@ describe('PDF organizer selected-page movement', () => {
     expect(pdfPrintPages(moved, { pageIds, reverse: true, copies: 2 }).map(p => p.id)).toEqual(['c', 'e', 'b', 'c', 'e', 'b'])
     expect(pageIds).toEqual(['b', 'e', 'c'])
   })
+  it('binds tagged archive descriptions to selected stable IDs before crossing the worker boundary', () => {
+    const pageIds = ['e', 'a'], first = { pageId: 'a', altText: '首页' }, last = { pageId: 'e', altText: '尾页' }
+    const archiveTags = { language: 'zh-CN', pages: [first, last] }
+    const output = nativePdfDownload('pdfa', pages, { pageIds, archiveTags })
+    expect(output.archiveTags).toEqual({ language: 'zh-CN', descriptions: ['尾页', '首页'] })
+    expect(() => nativePdfDownload('txt', pages, { pageIds, archiveTags })).toThrow()
+    for (const invalid of [{ language: 'en--US' }, { pages: [first, first] }, { pages: [last] },
+      { pages: [last, { ...first, altText: ' ' }] }, { pages: [last, { ...first, pageId: 'd' }] }]) {
+      expect(() => nativePdfDownload('pdfa', pages, { pageIds, archiveTags: { ...archiveTags, ...invalid } })).toThrow()
+    }
+  })
   it('never expands invalid or missing selection into a whole-document job', () => {
     for (const pageIds of [[], new Array<string>(1), ['a', 'a'], ['a', 'missing']]) {
       expect(() => nativePdfDownload('pdfa', pages, { pageIds })).toThrow()

@@ -103,6 +103,7 @@ export { PDF_BUILTIN_STAMPS, PDF_CUSTOM_IMAGE_STAMP, PDF_CUSTOM_TEXT_STAMP, vali
 export type { PdfVisualSignatureMethod } from './features/pdf/pdf-content-object-model.ts'
 export type { PdfAppendOptions, PdfAppendOutcome, PdfCopyPageCommandParams, PdfCopyPageOutcome, PdfMetadataPatch, PdfPageFrameChange, PdfReplaceOptions, PdfSanitizeOptions } from './api/pdf-facade.ts'
 export type { PdfOutlineChange } from './api/pdf-facade.ts'
+export type { PdfArchiveTags, PdfDownloadSettings } from './features/pdf/pdf-download-model.ts'
 export type { PdfDownloadFormat, PdfDownloadOptions } from './api/pdf-facade.ts'
 export type { PdfFilePermissions, PdfFilePermissionSettings, PdfProtectionOptions, PdfProtectionOutputOptions, PdfRedactionSelection } from './api/pdf-facade.ts'
 export type { PdfEditableOcrOptions, PdfOcrOptions, PdfOcrSelection, PdfOcrService, PdfOcrServiceFactory, PdfOcrSpan } from './features/pdf/pdf-ocr-model.ts'
@@ -581,7 +582,9 @@ export type { DocumentTableCellRange, DocumentTableGridCell } from './features/d
 export { documentTableCellContentContainers, documentTableCellBlocks, documentTableContinuationEntries,
   assertDocumentTableContinuationRows } from './features/document/model/document-table-continuations.ts'
 export type { DocumentStoryRange } from './features/document/model/document-story.ts'
-export { SET_DOCUMENT_INPUT_SELECTION_OPERATION, CLEAR_DOCUMENT_INPUT_MARKS_OPERATION, ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION,
+export { EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, type DocumentNoteImageRequest, type DocumentNoteObjectRequest } from './api/document-note-object.ts'
+export type { DocumentImageObjectCommand } from './features/document/commands/document-image-commands.ts'
+export { SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, type DocumentNoteObjectFocus, SET_DOCUMENT_INPUT_SELECTION_OPERATION, CLEAR_DOCUMENT_INPUT_MARKS_OPERATION, ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION,
   type DocumentInputLocation, type DocumentInputSession, type DocumentStoryInputCommit } from './features/document/model/document-input-session.ts'
 export type { DocumentInputSelectionRequest } from './api/document-input-commands.ts'
 export { useDocumentInputStore } from './features/document/stores/document-input-store.ts'

@@ -1,4 +1,5 @@
 import { documentBlockHostId } from '../model/document-block-host'
+import { documentImageInstanceKey } from './document-image-layout'
 import type { DocumentLayout, LayoutAuxiliaryContent, LayoutNoteDecoration, LayoutRect } from './document-layout-types'
 
 /** ONLYOFFICE SDK 9.4.0, sdkjs/word/sdk-all.js:12700-12707 (web-comp
@@ -26,7 +27,11 @@ function sourceEdges(content: LayoutAuxiliaryContent | LayoutNoteDecoration): un
     if (!line.repeatedHeader) { last = line; break }
   }
   const edge = (line: typeof first) => line ? [line.target, line.start, line.end] : undefined
-  return [edge(first), edge(last), content.lines.length, content.cells.length, content.images.length,
+  // Equal counts are common for image-only notes and repeated header copies.
+  // Keep only physical identity and occupied geometry, never bitmap data.
+  const images = content.images.map(image => [documentImageInstanceKey(image), image.groupInstanceKey,
+    image.listMarkerTarget, rect(image), rect(image.clip), rect(image.noteBodyLabel?.glyph)])
+  return [edge(first), edge(last), content.lines.length, content.cells.length, images,
     content.dividers.length, content.tableFragments?.length ?? 0, content.containers?.length ?? 0,
     content.sourceBreaks?.length ?? 0, content.structureFragments?.length ?? 0]
 }

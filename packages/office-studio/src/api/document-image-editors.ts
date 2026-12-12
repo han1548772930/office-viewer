@@ -1,14 +1,15 @@
+import type { DocumentNoteObjectFocus } from '../features/document/model/document-input-session.ts'
 import type { OfficeStudio } from './office-studio'
 import type { DocumentModel } from '../domain/model'
 import type { DocumentSelection } from '../features/document/model/document-model'
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 
 export type DocumentImageEditorMode = 'insert' | 'edit' | 'crop' | 'replace'
-export interface DocumentImageEditorTarget {
+export type DocumentImageEditorTarget = {
   unitId: string; source: DocumentModel; revision: number; historyGeneration: number; inputGeneration?: number
-  segmentId: string; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; imageId?: string
+  segmentId: string; host?: DocumentAuxiliaryBlockHost; imageId?: string
   mode: DocumentImageEditorMode; paragraphMenuPlacement?: 'below'
-}
+} & ({ selection: DocumentSelection; noteObject?: undefined } | { selection?: undefined; noteObject: DocumentNoteObjectFocus })
 export interface DocumentImageEditor { open(target: DocumentImageEditorTarget): boolean; close(force?: boolean): boolean }
 export interface DocumentImageEditorHandle { dispose(): void; isCurrent(): boolean }
 const editors = new WeakMap<OfficeStudio, Map<string, DocumentImageEditor>>()

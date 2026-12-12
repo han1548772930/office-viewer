@@ -1023,3 +1023,17 @@ test('PDF ribbon sequence reports a cancelled step without replaying the accepte
     return [rotation, pdf.getPages()[0]!.rotation]
   })).toEqual([(initial + 90) % 360, initial])
 })
+
+
+test('PDF workbench recording follows accepted edits and replays through ordinary undo history', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const result = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId()
+    const run = (id: string) => studio.executeCommandSync<{ unitId: string }, boolean>(`pdf.ui.${id}-recording`, { unitId })
+    const started = run('start'), first = pdf.getPageByIndex(0)!.rotate(90), stopped = run('stop')
+    const replayed = run('replay'), after = pdf.getPages()[0]!.rotation
+    return { started, first, stopped, replayed, after, undo: pdf.undo(), restored: pdf.getPages()[0]!.rotation }
+  })
+  expect(result).toEqual({ started: true, first: true, stopped: true, replayed: true, after: 180, undo: true, restored: 90 })
+  await expect(workbench.getByRole('button', { name: '撤销', exact: true })).toBeEnabled()
+})

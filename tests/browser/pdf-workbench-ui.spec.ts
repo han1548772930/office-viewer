@@ -3319,6 +3319,31 @@ test('PDF/A-2b download writes the selected archival page and reopens its paper 
   expect(paper).toEqual([{ width: 360, height: 300, rotation: 0 }])
 })
 
+test('tagged PDF facsimile requires language and descriptions and reopens the selected page', async ({ page }, testInfo) => {
+  await openSource(page)
+  const toolbar = page.getByRole('region', { name: 'PDF 功能区' })
+  await openPdfToolTab(toolbar, '文件')
+  await toolbar.getByRole('button', { name: '下载内容', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '下载 PDF 内容' })
+  await dialog.getByRole('combobox', { name: '文件格式' }).click()
+  await page.getByRole('option', { name: 'PDF/A-2b', exact: true }).click()
+  await dialog.getByRole('combobox', { name: '页码范围' }).click()
+  await page.getByRole('option', { name: '指定页码' }).click()
+  await dialog.getByRole('textbox', { name: '下载页码' }).fill('2')
+  await dialog.getByRole('checkbox', { name: /带标签的页面影像/ }).check()
+  await dialog.getByRole('button', { name: '导出并下载' }).click()
+  await expect(dialog.getByText('请填写当前归档页的替代文本。')).toBeVisible()
+  await dialog.getByRole('textbox', { name: '归档语言' }).fill('zh-CN')
+  await dialog.getByRole('textbox', { name: '替代文本' }).fill('第二页的图像内容')
+  const pending = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: '导出并下载' }).click()
+  const download = await pending
+  await download.saveAs(testInfo.outputPath('pdf-archive-2a-candidate.pdf'))
+  await expect(dialog).toBeHidden()
+  await reopenPdfDownload(page, download)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageCount())).toBe(1)
+})
+
 function authoredBookmarks(page: Page) {
   return evaluateWorkbench(page, ({ officeAPI }) => {
     const pdf = officeAPI.getActivePdf()!, pages = pdf.getPages()

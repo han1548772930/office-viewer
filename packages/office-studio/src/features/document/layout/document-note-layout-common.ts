@@ -14,6 +14,8 @@ import type { DocumentNoteKind } from '../notes/document-note-types'
 import { appendDocumentBlocks } from './document-block-layout'
 import { DocumentSectionFlow } from './document-section-flow'
 import { intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect } from './document-table-measurement'
+import { documentImageBox } from './document-image-layout'
+import { measureDocumentNoteImageLabel } from './document-note-image-label'
 import { paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, wrapRuns } from './document-text-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
@@ -52,8 +54,10 @@ export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNot
     })))
   }
   if (explicit) return { ...references, leadingLabels: undefined, positionedNoteLabels: positioned }
-  return { ...references, leadingLabels: label.reference.note.showBodyReference === false || !target ? undefined : new Map([
-    [target.cellBlockId ?? target.blockId, { noteKind: label.reference.kind, noteId: label.reference.note.id,
+  const first = scoped.blocks[0]
+  const owner = target ? target.cellBlockId ?? target.blockId : first?.type === 'image' ? first.id : undefined
+  return { ...references, leadingLabels: label.reference.note.showBodyReference === false || !owner ? undefined : new Map([
+    [owner, { noteKind: label.reference.kind, noteId: label.reference.note.id,
       label: label.label, textStyle: label.reference.note.referenceTextStyle }],
   ]) }
 }
@@ -70,7 +74,11 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
     return block.style.spaceBefore + (first?.end ?? Math.min(measured.height, 1)) + Math.max(0, table.style?.offsetY ?? 0)
   }
   const image = imageForBlock(block)
-  if (image) return block.style.spaceBefore + Math.min(Math.max(1, image.height), maximum, Math.max(1, image.height) * width / Math.max(1, image.width))
+  if (image) {
+    const marker = measureDocumentNoteImageLabel(display.leadingLabels?.get(block.id), measurer)
+    const box = documentImageBox(image, width - (marker?.width ?? 0), maximum)
+    return block.style.spaceBefore + Math.max(marker?.height ?? 1, (image.wrappingStyle ?? 'inline') === 'inline' ? box.height : 1)
+  }
   if (block.type === 'divider') return block.style.spaceBefore + 18
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
   const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,

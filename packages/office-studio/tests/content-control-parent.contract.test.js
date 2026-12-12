@@ -1,3 +1,5 @@
+import { documentContentControlPermissionTargets } from '../src/features/document/permissions/content-control-permissions.ts'
+import { documentControlBlockOwners } from '../src/features/document/model/content-control-owner.ts'
 import { assertDocumentOformFieldRole } from '../src/features/document/permissions/document-oform-field-roles.ts'
 import { contentControlValueCommandState } from '../src/features/document/commands/content-control-command-state.ts'
 import assert from 'node:assert/strict'
@@ -289,4 +291,80 @@ test('OFORM inherited permissions cannot skip a missing or ambiguous role owner'
   assert.throws(() => assertDocumentOformFieldRole(model, child, actor))
   model.contentControls = [child]
   assert.throws(() => assertDocumentOformFieldRole(model, child, actor))
+})
+
+test('range validation and OFORM reject cross-story ancestry before changing any wrappers', () => {
+  const model = fixture(), [parent, child] = model.contentControls
+  model.contentControls = [parent, child]
+  child.parentId = parent.id
+  const actor = { documentId: model.id, userId: 'one', oformRoles: ['reviewer'] }
+  parent.metadata.nativeOformRole = { role: 'reviewer' }
+  const header = modelUtils.createParagraph('NAME')
+  header.id = 'header-text'
+  model.sectionHeaderFooters = { first: { storyContent: { header: { blocks: [header] } } } }
+  parent.blockId = header.id
+  const before = copy(model)
+  assert.throws(() => assertDocumentOformFieldRole(model, child, actor))
+  assert.throws(() => controls.validateDocumentContentControlRanges(model))
+  assert.throws(() => documentControlBlockOwners(model, [{ ...child, blockRange: { blockIds: [child.blockId, header.id] } }]))
+  assert.throws(() => documentControlBlockOwners(model, [{ ...child, tableRowRange: { tableId: header.id } }]))
+  assert.deepEqual(model, before)
+  child.blockId = header.id
+  const owners = documentControlBlockOwners(model, [child, parent])
+  assert.equal(owners.get(child), owners.get(parent))
+  assert.equal(owners.get(parent).story, 'header')
+  assert.doesNotThrow(() => assertDocumentOformFieldRole(model, child, actor))
+})
+
+test('structural range validation rejects duplicate controls and duplicated target blocks without choosing a first owner', () => {
+  const model = fixture()
+  model.contentControls = [model.contentControls[1]]
+  assert.doesNotThrow(() => controls.validateDocumentContentControlRanges(model))
+  model.contentControls.push(copy(model.contentControls[0]))
+  assert.throws(() => controls.validateDocumentContentControlRanges(model), /Duplicate content control/)
+  model.contentControls.pop()
+  model.blocks.push(copy(model.blocks[0]))
+  assert.throws(() => controls.validateDocumentContentControlRanges(model), /块身份/)
+  assert.throws(() => controls.assertDocumentContentControlValueEditable(model, 'z-inner'), /块身份/)
+  assert.throws(() => controls.assertDocumentRepeatingSectionItemEditable(model, 'z-inner', 'duplicate'), /块身份/)
+})
+
+
+test('inactive linked header control reads its own stored paragraphs and keeps edit restrictions', () => {
+  const model = fixture()
+  model.blocks.push({ ...modelUtils.createParagraph(''), type: 'sectionBreak', id: 'second' })
+  const header = (id, text, linked) => {
+    const block = { ...modelUtils.createParagraph(text), id }
+    return { header: text, linkToPrevious: linked, storyContent: { header: { runs: block.runs, blocks: [block] } } }
+  }
+  model.sectionHeaderFooters = { first: header('shown', 'X', false), second: header('stored', 'NAME', true) }
+  const child = model.contentControls[1]
+  child.blockId = 'stored'
+  model.contentControls = [child]
+  const before = copy(model)
+  assert.equal(controls.contentControlText(model, child), 'NAME')
+  assert.doesNotThrow(() => controls.validateDocumentContentControlRanges(model))
+  assert.throws(() => controls.assertDocumentContentControlValueEditable(model, child.id))
+  assert.deepEqual(model, before)
+  child.endOffset = 5
+  assert.throws(() => controls.validateDocumentContentControlRanges(model))
+})
+
+
+test('inline form permissions follow cumulative source ranks around adjacent empty note references', () => {
+  const source = fixture(), control = source.contentControls[1]
+  const run = (id, text) => ({ ...modelUtils.createRun(text), id, metadata: { noteReference: { kind: 'footnote', noteId: id } } })
+  source.blocks[0].runs = [run('visible', '1'), run('first', ''), run('second', ''), modelUtils.createRun('B')]
+  source.footnotes = Object.fromEntries(['visible', 'first', 'second'].map(id => [id, { id, referenceRunId: id, text: id }]))
+  const targets = (start, end) => documentContentControlPermissionTargets(source, { ...control, startOffset: 1, endOffset: 1,
+    startNoteReferenceCount: start, endNoteReferenceCount: end }).filter(target => target.scope === 'entity'
+      && target.id.startsWith('footnote:')).map(target => target.id)
+  const before = copy(source)
+  assert.deepEqual(targets(1, 2), ['footnote:first'])
+  assert.deepEqual(targets(2, 3), ['footnote:second'])
+  assert.deepEqual(targets(1, 3), ['footnote:first', 'footnote:second'])
+  assert.deepEqual(targets(2, 2), [])
+  assert.throws(() => targets(0, 2))
+  assert.throws(() => targets(3, 1))
+  assert.deepEqual(source, before)
 })

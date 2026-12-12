@@ -10,11 +10,23 @@ export const SET_DOCUMENT_INPUT_SELECTION_OPERATION = 'doc.operation.set-input-s
 export const CLEAR_DOCUMENT_INPUT_MARKS_OPERATION = 'doc.operation.clear-input-marks'
 export const ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION = 'doc.operation.advance-input-marks'
 
+export const SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION = 'doc.operation.set-note-object-focus'
+export interface DocumentNoteObjectFocus {
+  host: Extract<DocumentAuxiliaryBlockHost, { kind: 'note' }>
+  imageId: string
+}
+
+export function sameDocumentNoteObjectFocus(left?: DocumentNoteObjectFocus, right?: DocumentNoteObjectFocus): boolean {
+  return !!left && !!right && left.imageId === right.imageId && sameDocumentBlockHost(left.host, right.host)
+}
+
 export type DocumentInputLocation = { kind: 'body'; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost;
   /** Explicit inspection of the real stored owner, including a dormant linked
    * story. This session flag never becomes a persisted block-host address. */
   stored?: true } | { kind: 'story'; range: DocumentStoryRange }
 export interface DocumentInputSession {
+  /** While an object owns focus, valid is false and location is only the previous real text position. */
+  noteObject?: DocumentNoteObjectFocus
   location: DocumentInputLocation
   marks: RunPatch
   modelRevision: number
@@ -89,5 +101,6 @@ export function sameDocumentInputMarks(left: RunPatch, right: RunPatch): boolean
 }
 
 export function cloneDocumentInputSession(session: DocumentInputSession): DocumentInputSession {
-  return { ...session, location: cloneDocumentInputLocation(session.location), marks: cloneDocumentInputMarks(session.marks) }
+  return { ...session, ...(session.noteObject ? { noteObject: cloneModel(session.noteObject) } : {}),
+    location: cloneDocumentInputLocation(session.location), marks: cloneDocumentInputMarks(session.marks) }
 }

@@ -1,7 +1,10 @@
-import type { DocumentPoint } from '../model/document-model'
-import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { targetKey, type DocumentPoint } from '../model/document-model'
+import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { hitDocumentListMarker } from './document-list-marker-hit'
+import { hitTestDocumentTable } from './document-table-interaction'
 import { hitTestDocument } from './document-layout'
 import { intersectTableRect } from './document-table-measurement'
+import { documentNoteImageLabel } from './document-note-image-label'
 import { documentPageAtPoint } from './document-viewport'
 import type { DocumentLayout, LayoutNoteGlyphAddress, LayoutRect } from './document-layout-types'
 
@@ -24,11 +27,21 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
     const rect = intersectTableRect(glyph, clip)
     if (contains(rect, x, y)) return { ...glyph.note, page: page.index, rect }
   }
+  for (const content of layout.auxiliaryContent ?? []) {
+    if (content.page !== page.index || content.host.kind !== 'note') continue
+    for (const image of content.images) {
+      const glyph = documentNoteImageLabel(image)?.glyph
+      if (!glyph?.note || glyph.note.noteId !== content.host.noteId || glyph.note.noteKind !== content.host.noteKind) continue
+      const rect = intersectTableRect(glyph, image.clip ? intersectTableRect(image.clip, page) : page)
+      if (contains(rect, x, y)) return { ...glyph.note, page: page.index, rect }
+    }
+  }
   return undefined
 }
 
 /** Route a real note column before ordinary body hit-testing can choose a nearby line. */
-export function hitTestDocumentNoteRegion(layout: DocumentLayout, x: number, y: number): DocumentNoteRegionHit | undefined {
+export function documentNoteFragmentAtPoint(layout: DocumentLayout, x: number, y: number):
+  { region: DocumentNoteRegionHit; fragment: DocumentLayout } | undefined {
   const page = documentPageAtPoint(layout.pages, x, y)
   if (!page || page.isParityBlank || !contains(page.content, x, y)) return undefined
   for (const content of layout.auxiliaryContent ?? []) {
@@ -39,16 +52,33 @@ export function hitTestDocumentNoteRegion(layout: DocumentLayout, x: number, y: 
     // Never borrow the nearest caret from another fragment of the same note.
     const inColumn = <T extends { column?: number }>(items: T[]) => !column || (content.columns?.length ?? 0) <= 1
       ? items : items.filter(item => (item.column ?? 0) === column.index)
-    const lines = inColumn(content.lines), cells = inColumn(content.cells)
+    const local = { lines: inColumn(content.lines), cells: inColumn(content.cells), images: inColumn(content.images),
+      dividers: inColumn(content.dividers), columnSeparators: [] }
+    const structures = { tableFragments: inColumn(content.tableFragments),
+      sourceBreaks: content.sourceBreaks && inColumn(content.sourceBreaks),
+      structureFragments: content.structureFragments && inColumn(content.structureFragments),
+      containers: content.containers && inColumn(content.containers) }
+    const bounds = column ? intersectTableRect(content, column) : content
+    const scoped = { ...content, ...bounds, ...local, ...structures, columns: column ? [column] : content.columns }
     const pageContent: DocumentLayout['pageContent'] = []
-    pageContent[page.index] = { lines, cells, images: content.images, dividers: content.dividers, columnSeparators: [] }
-    const fragment: DocumentLayout = { ...layout, ...pageContent[page.index]!, lines, cells, pageContent,
-      auxiliaryContent: [content], noteDecorations: [], tableFragments: inColumn(content.tableFragments),
-      sourceBreaks: content.sourceBreaks, structureFragments: content.structureFragments, containers: content.containers }
-    return { host: { ...content.host }, page: content.page,
-      point: lines.length ? hitTestDocument(fragment, x, y) : undefined }
+    pageContent[page.index] = local
+    const fragment: DocumentLayout = { ...layout, ...local, ...structures, pageContent, headings: [], pageHeaderFooters: [],
+      auxiliaryContent: [scoped], noteDecorations: [] }
+    return { fragment, region: { host: { ...content.host }, page: content.page,
+      point: local.lines.length ? hitTestDocument(fragment, x, y) : undefined } }
   }
   return undefined
+}
+
+export function hitTestDocumentNoteRegion(layout: DocumentLayout, x: number, y: number): DocumentNoteRegionHit | undefined {
+  return documentNoteFragmentAtPoint(layout, x, y)?.region
+}
+
+/** Dragging outside the active note retains the last endpoint, even when another
+ * fragment has a nearby line. Table selection still sees local empty cells. */
+export function activeDocumentNoteFragment(layout: DocumentLayout, host: DocumentAuxiliaryBlockHost, x: number, y: number) {
+  const hit = documentNoteFragmentAtPoint(layout, x, y)
+  return hit && sameDocumentBlockHost(host, hit.region.host) ? hit : undefined
 }
 
 export function hitTestDocumentNoteDecoration(layout: DocumentLayout, x: number, y: number): boolean {
@@ -56,4 +86,26 @@ export function hitTestDocumentNoteDecoration(layout: DocumentLayout, x: number,
     const page = layout.pages[content.page]
     return !!page && !page.isParityBlank && contains(intersectTableRect(content, page.content), x, y)
   })
+}
+
+/** Resolve only the pointed note slice. Text in ordinary table cells keeps
+ * its normal caret navigation. Empty slices and repeat headers select cells. */
+export function documentNoteControlAtPoint(layout: DocumentLayout, x: number, y: number) {
+  const hit = documentNoteFragmentAtPoint(layout, x, y)
+  if (!hit) return
+  const { fragment, region } = hit
+  const cellHit = hitTestDocumentTable(fragment, x, y)
+  const marker = hitDocumentListMarker(fragment, x, y)
+  if (marker && (!cellHit || !cellHit.fragment.repeatedHeader && !cellHit.cell.repeatedHeader
+    && cellHit.cell.cellId === marker.tableCellId)) {
+    const key = JSON.stringify(['marker', marker.page, marker.sectionId, marker.sectionFragment, marker.column,
+      marker.tableCellId, marker.fragmentIndex, targetKey(marker.target), marker.start])
+    return { kind: 'marker' as const, key, host: region.host,
+      point: { ...marker.target, offset: marker.start, pageAffinity: marker.page } }
+  }
+  if (!cellHit || region.point) return
+  const { cell, fragment: table } = cellHit
+  const key = JSON.stringify(['table', table.page, table.sectionId, table.sectionFragment, table.column,
+    table.tableId, table.depth, table.sourceStart, table.sourceEnd, table.repeatedHeader, cell.cellId, cell.row, cell.columnIndex])
+  return { kind: 'table' as const, key, host: region.host, cellHit, point: undefined }
 }

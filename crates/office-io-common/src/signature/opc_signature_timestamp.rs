@@ -716,6 +716,8 @@ pub struct DetachedCmsMaterial {
     pub signed_attributes: Vec<u8>,
     pub signature: Vec<u8>,
     pub signer: CertificateInfo,
+    /// Other embedded certificates are untrusted issuer candidates.
+    pub candidates: Vec<CertificateInfo>,
 }
 
 /// Validate a single-signer detached CMS over ordered byte slices. The input
@@ -753,7 +755,7 @@ pub fn inspect_detached_cms(
     if decode::<ObjectIdentifier>(&mut payload)? != CMS_DATA || !payload.is_finished() {
         return Err(DetachedCmsError::Unsupported);
     }
-    let certificates = embedded_certificates(&mut data)?;
+    let mut certificates = embedded_certificates(&mut data)?;
     optional(&mut data, context(TagNumber::N1, true))?;
     let mut signers = reader(decode(&mut data)?, Tag::Set)?;
     data.finish(()).map_err(|_| DetachedCmsError::Invalid)?;
@@ -787,14 +789,14 @@ pub fn inspect_detached_cms(
     if !(1..=16 * 1024).contains(&signature.as_bytes().len()) {
         return Err(DetachedCmsError::Invalid);
     }
-    let mut matching = certificates.into_iter().filter(|certificate| {
+    let mut matching = certificates.iter().enumerate().filter(|(_, certificate)| {
         id.matches(certificate)
             && identities
                 .iter()
                 .all(|ids| certificate_id_matches(certificate, &ids[0]))
     });
-    let signer = matching.next().ok_or(DetachedCmsError::Invalid)?;
-    if matching.any(|candidate| candidate.fingerprint_sha256 != signer.fingerprint_sha256) {
+    let (index, signer) = matching.next().ok_or(DetachedCmsError::Invalid)?;
+    if matching.any(|(_, candidate)| candidate.fingerprint_sha256 != signer.fingerprint_sha256) {
         return Err(DetachedCmsError::Invalid);
     }
     let signature = signature.as_bytes();
@@ -814,7 +816,8 @@ pub fn inspect_detached_cms(
         algorithm,
         signed_attributes: signed_attributes_der(attributes)?,
         signature,
-        signer,
+        signer: certificates.swap_remove(index),
+        candidates: certificates,
     })
 }
 

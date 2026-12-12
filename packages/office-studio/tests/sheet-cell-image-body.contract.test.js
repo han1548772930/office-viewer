@@ -203,3 +203,46 @@ test('current plain native text clears the retained body font fields', () => {
   assert.ok(body.body.textRuns.every(run => run.ts.ff === undefined && run.ts.bl === undefined && run.ts.it === undefined))
   assert.equal(native.richText, undefined); assert.equal(body.vendorBody, 9)
 })
+
+test('out-of-order links agree across text and image slots and preserve native tooltip spelling', () => {
+  const value = { body: { dataStream: 'a\u0008bc\r\n', customRanges: [
+    { startIndex: 1, endIndex: 2, rangeId: 'inner', rangeType: 0, properties: { url: 'https://inner.test', _xlsxHyperlinkTooltip: 'tip' } },
+    { startIndex: 0, endIndex: 3, rangeId: 'outer', rangeType: 0, properties: { url: 'https://outer.test' } },
+  ] } }
+  const runs = sheetCellRichTextFromPublicBody(value)
+  assert.deepEqual(runs.map(run => [run.text, run.hyperlinkId]), [['a', 'outer'], ['b', 'inner'], ['c', 'outer']])
+  synchronizeSheetCellBodyTextStyles(value, runs)
+  assert.deepEqual(value.body.customRanges.map(range => [range.startIndex, range.endIndex, range.rangeId]),
+    [[0, 0, 'outer'], [1, 2, 'inner'], [3, 3, 'outer']])
+  assert.deepEqual(value.body.customRanges[1].properties, { url: 'https://inner.test', _xlsxHyperlinkTooltip: 'tip' })
+})
+
+test('font edits keep differing extension fields on adjacent same-ID text and drawing ranges', () => {
+  const value = { body: { dataStream: 'a\u0008bc\r\n', customRanges: [0, 1, 2, 3].map(at => ({
+    startIndex: at, endIndex: at, rangeId: 'shared', rangeType: 0, vendor: at > 1 ? 'second' : 'first',
+    properties: { url: 'https://example.test', vendor: { id: at === 0 ? 1 : 2 } },
+  })) } }
+  const runs = sheetCellRichTextFromPublicBody(value)
+  synchronizeSheetCellBodyTextStyles(value, runs.map(run => ({ ...run, font: { italic: true } })))
+  assert.deepEqual(value.body.customRanges.map(r => [r.startIndex, r.endIndex, r.vendor, r.properties.vendor.id]),
+    [[0, 0, 'first', 1], [1, 1, 'first', 2], [2, 3, 'second', 2]])
+})
+
+
+test('font edits skip drawing slots and keep original paragraph metadata through repeated projection', () => {
+  const body = { dataStream: '😀\u0008\u0008A\r\n', textRuns: [
+    { st: 0, ed: 7, ts: { ff: 'Original' }, vendor: 7 },
+    { st: 2, ed: 3, ts: { opaque: 3 }, slot: 'first' },
+  ] }
+  const runs = [{ text: '😀A', font: { family: 'Edited' }, hyperlink: '#A2' }]
+  for (let pass = 0; pass < 2; pass++) {
+    synchronizeSheetCellBodyTextStyles({ body }, runs)
+    assert.deepEqual(body.textRuns.map(({ st, ed, ts }) => [st, ed, ts.ff]), [
+      [0, 2, 'Edited'], [2, 3, 'Original'], [2, 3, undefined], [3, 4, 'Original'], [4, 5, 'Edited'], [5, 7, 'Original'],
+    ])
+    assert.equal(body.textRuns[2].slot, 'first')
+    assert.equal(body.textRuns.at(-1).vendor, 7)
+    assert.deepEqual(body.customRanges.map(link => [link.startIndex, link.endIndex]), [[0, 1], [4, 4]])
+    assert.deepEqual(sheetCellRichTextFromPublicBody({ body }).map(run => run.text), ['😀', 'A'])
+  }
+})

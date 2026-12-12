@@ -8,7 +8,7 @@ import { documentId, textTargets, clampPoint, type DocumentSelection, type Docum
 import { sameDocumentBlockHost } from '../features/document/model/document-block-host'
 import { documentImageEntries, documentImageEntryMetadata, normalizeDocumentImage, type DocumentImageEntry, type DocumentImagePatch,
   type DocumentImagePosition, type DocumentImageWrappingStyle, type DocumentImageArrange } from '../features/document/images/document-image-model'
-import type { DocumentImageCommand } from '../features/document/commands/document-image-commands'
+import type { DocumentImageCommand, DocumentImageObjectCommand } from '../features/document/commands/document-image-commands'
 import { assertDocumentPermission, permissionTargetsForImage } from '../features/document/permissions/document-permissions'
 import { documentSelectionAtPublicBodyRange } from './document-public-body'
 import { documentSegmentIdForHost } from './document-segments'
@@ -107,9 +107,11 @@ export class FDocumentImage {
         ...(image.positionH ? { positionH: { ...bodyRecord(bodyRecord(raw.docTransform).positionH), ...cloneModel(image.positionH) } } : {}),
         ...(image.positionV ? { positionV: { ...bodyRecord(bodyRecord(raw.docTransform).positionV), ...cloneModel(image.positionV) } } : {}) } })
   }
-  private execute(command: DocumentImageCommand): boolean {
+  private execute(command: DocumentImageObjectCommand): boolean {
     if (!this.source()) return false
     const host = this.document.getSegmentHost(this.segmentId)
+    const focus = this.document.getInputState()?.noteObject
+    if (focus && sameDocumentBlockHost(host, focus.host)) return this.document.executeNoteImageCommand(command)
     return this.document.executeCommand({ ...command, ...(host ? { host } : {}) }, documentImageLegalSelection(this.document, this.segmentId)).changed
   }
   update(patch: DocumentImagePatch): boolean {

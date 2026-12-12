@@ -1,3 +1,8 @@
+import { captureNoteObjectRequest, editNoteImage, EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, type DocumentNoteImageRequest, type DocumentNoteObjectRequest } from './document-note-object.ts'
+import { SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, type DocumentNoteObjectFocus } from '../features/document/model/document-input-session.ts'
+import { resolveDocumentNoteObjectFocus } from '../features/document/controllers/document-note-navigation.ts'
+import type { DocumentImageObjectCommand } from '../features/document/commands/document-image-commands.ts'
+import { pdfCertificatePins } from '../features/pdf/pdf-signature-verification.ts'
 import { captureSheetSparklineUiCommandTarget, SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR } from './sheet-sparkline-ui-commands.ts'
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { captureOfficeHistoryCommandTarget, registerOfficeHistoryCommands } from './office-history-commands.ts'
@@ -276,7 +281,7 @@ import type { SheetTextMeasure } from '../features/sheet-workbench/sheet-cell-te
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import { registerSheetFormatPainterCommands } from './sheet-format-painter-commands.ts'
 import { OFFICE_EXPORT_COMMANDS, registerOfficeExportCommands, captureOfficeExportCommandTarget, officeExportCommandData } from './office-export-commands.ts'
-import { activePdfUnitId, pdfUnitsFor, capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
+import { activePdfUnitId, pdfUnitsFor, captureQueuedPdfOutput, capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
 import { useSheetClipboardStore } from '../features/sheet-workbench/sheet-clipboard-store.ts'
@@ -422,6 +427,8 @@ export interface OfficeStudioOptions {
   signatureFactory?: OfficeSignatureFactory
   /** Configure a PDF viewer for this instance. PDF editing is enabled by default. */
   pdfEditor?: {
+    /** Opt into the project-specific command recorder on the File tab. */
+    commandRecording?: boolean
     readonly enabled?: boolean
     /** Module URL or host-owned dedicated Worker implementing the studio PDF native protocol. */
     readonly thumbnailWorkerURL?: string | URL | Worker
@@ -437,6 +444,10 @@ export interface OfficeStudioOptions {
   signatureTrustedCertificates?: readonly Uint8Array[]
   /** Pinned PDF signer DER SHA-256 fingerprints, in hexadecimal. Never read from a document. */
   pdfTrustedSignerFingerprints?: readonly string[]
+  /** SHA-256 of explicitly trusted CA certificates for detached PDF signatures. */
+  pdfTrustedAuthorityFingerprints?: readonly string[]
+  /** Optional public DER certificate or PEM chain. Only configured CA pins establish trust. */
+  pdfAuthorityCertificates?: Blob
   /** Per-instance dictionary assets and spelling Worker boundary. */
   documentSpelling?: DocumentSpellingWorkerOptions
   numericIndexMinRows?: number
@@ -526,6 +537,8 @@ export class OfficeStudio {
   readonly oleOptions: OfficeOleConfig
   readonly signatureTrustedCertificates: readonly Uint8Array[]
   readonly pdfTrustedSignerFingerprints: readonly string[]
+  readonly pdfTrustedAuthorityFingerprints: readonly string[]
+  readonly pdfAuthorityCertificates?: Blob
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
   private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
   private readonly instanceNoteSize: SheetNoteSize
@@ -543,6 +556,10 @@ export class OfficeStudio {
   private readonly instanceMobilePagePanel: boolean
   get pdfMobilePagePanel(): boolean {
     return this.authority === this ? this.instanceMobilePagePanel : this.authority.pdfMobilePagePanel
+  }
+  private readonly instancePdfCommandRecording: boolean
+  get pdfCommandRecording(): boolean {
+    return this.authority === this ? this.instancePdfCommandRecording : this.authority.pdfCommandRecording
   }
   private readonly instancePdfEditorEnabled: boolean
   get pdfEditorEnabled(): boolean {
@@ -647,6 +664,9 @@ export class OfficeStudio {
     if (!Number.isSafeInteger(refreshInterval) || refreshInterval < 0 || refreshInterval > 2_147_483_647) throw new TypeError('外部链接刷新间隔无效。')
     this.workbookExternalLinkRefreshIntervalMs = refreshInterval
     this.instanceNoteSize = normalizeDefaultNoteSize(options.sheetsNoteUi?.defaultNoteSize)
+    const recording = options.pdfEditor?.commandRecording
+    if (recording !== undefined && typeof recording !== 'boolean') throw new TypeError('Invalid PDF recorder configuration.')
+    this.instancePdfCommandRecording = recording === true
     const pdfEditorEnabled = options.pdfEditor?.enabled
     if (pdfEditorEnabled !== undefined && typeof pdfEditorEnabled !== 'boolean') throw new TypeError('Invalid PDF editor configuration.')
     this.instancePdfEditorEnabled = pdfEditorEnabled ?? true
@@ -668,11 +688,15 @@ export class OfficeStudio {
       this.instanceThumbnailWorker = thumbnailWorker
     }
     this.oleOptions = { ...options.ole }
-    const pins = options.pdfTrustedSignerFingerprints ?? []
-    if (!Array.isArray(pins) || pins.length > 32 || Array.from(pins).some(pin => typeof pin !== 'string' || !/^[a-f0-9]{64}$/i.test(pin))) {
-      throw new TypeError('PDF 签署证书需要最多 32 个 SHA-256 十六进制指纹。')
+    this.pdfTrustedSignerFingerprints = pdfCertificatePins(options.pdfTrustedSignerFingerprints)
+    this.pdfTrustedAuthorityFingerprints = pdfCertificatePins(options.pdfTrustedAuthorityFingerprints)
+    const supplemental = options.pdfAuthorityCertificates
+    if (supplemental !== undefined) {
+      if (!(supplemental instanceof Blob) || !supplemental.size || supplemental.size > 256 * 1024 || !this.pdfTrustedAuthorityFingerprints.length) {
+        throw new TypeError('请配置 PDF 颁发机构指纹和不超过 256 KiB 的公开 DER 证书或 PEM 证书链。')
+      }
+      this.pdfAuthorityCertificates = supplemental
     }
-    this.pdfTrustedSignerFingerprints = Object.freeze([...new Set(pins.map(pin => pin.toLowerCase()))])
     this.signatureTrustedCertificates = (options.signatureTrustedCertificates ?? []).map(certificate => certificate.slice())
     if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
     if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
@@ -1566,6 +1590,18 @@ export class OfficeStudio {
     }
     this.documentFieldCacheAdapters.set(unitId, adapter)
     return adapter
+  }
+
+  setDocumentNoteObjectFocus(unitId: string, focus: DocumentNoteObjectFocus): boolean {
+    return this.executeCommandSync<DocumentNoteObjectRequest, boolean>(SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, { unitId, focus })
+  }
+
+  executeDocumentNoteImageCommand(unitId: string, command: DocumentImageObjectCommand): boolean {
+    const session = this.getDocumentInputState(unitId)
+    if (!session?.noteObject) return false
+    return this.executeCommandSync<DocumentNoteImageRequest, boolean>(EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, {
+      unitId, command, focus: session.noteObject, generation: session.generation, revision: session.modelRevision,
+    })
   }
 
   setDocumentInputSelection(unitId: string, selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost, stored = false): boolean {
@@ -2816,6 +2852,9 @@ export class OfficeStudio {
   }
 
   executeCommand<P = Record<string, unknown>, R = boolean>(id: string, params?: P, execution?: { cancelled: boolean }): Promise<R> {
+    let queuedPdf: ReturnType<typeof captureQueuedPdfOutput>
+    try { queuedPdf = captureQueuedPdfOutput(this, id, params) }
+    catch (error) { return Promise.reject(error) }
     return Promise.resolve().then(async () => {
       let exportTarget: ReturnType<typeof captureOfficeExportCommandTarget>
       let signatureTarget: ReturnType<typeof captureOfficeSignatureCommandTarget>
@@ -2828,7 +2867,8 @@ export class OfficeStudio {
         if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
         exportTarget = captureOfficeExportCommandTarget(this, id, params)
         signatureTarget = captureOfficeSignatureCommandTarget(this, id, params)
-        const commandTarget = this.captureWorkbenchUiCommandTarget(id, params) ?? capturePdfCommandTarget(this, id, params)
+        queuedPdf?.assertCurrent()
+        const commandTarget = queuedPdf ?? this.captureWorkbenchUiCommandTarget(id, params) ?? capturePdfCommandTarget(this, id, params)
           ?? captureOfficeHistoryCommandTarget(this, id, params)
           ?? this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
           ?? this.captureWorkbookCommandTarget(id, params) ?? exportTarget ?? signatureTarget
@@ -2838,9 +2878,11 @@ export class OfficeStudio {
         commandTarget?.assertCurrent()
         this.assertCommandEnabled(id, commandTarget?.unitId ?? commandUnitId(params))
         const result = await (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
+        queuedPdf?.assertCurrent()
         const recheckSelection = this.captureDocumentResultSelection(params, result)
         this.publishObserverEvent('CommandExecuted', () => ({ ...event, ...(params === undefined ? {} : { params: commandObserverPayload(id, params) }) }))
         recheckSelection()
+        queuedPdf?.assertCurrent()
         return result
       } finally {
         exportTarget?.release(); signatureTarget?.release()
@@ -4032,6 +4074,27 @@ export class OfficeStudio {
         return this.replayContentHistory(target.kind, target.unitId, action.direction, id)
       })
     }
+    this.registerCommand<DocumentNoteObjectRequest, boolean>(SET_DOCUMENT_NOTE_OBJECT_FOCUS_OPERATION, ({ unitId, focus }) => {
+      const model = this.getDocumentModel(unitId), session = this.documentInput.get(unitId)
+      const userId = this.currentUserId, revision = this.getDocumentRevision(unitId)
+      if (!model || !session || (!session.valid && !session.noteObject) || session.modelRevision !== revision) return false
+      const resolve = () => resolveDocumentNoteObjectFocus(model, focus, { documentId: unitId, userId, oformRoles: this.getDocumentFormRoles(unitId) })
+      const initial = resolve()
+      if (!initial) return false
+      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document') this.activateDocument(unitId)
+      if (this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document' || this.getDocumentModel(unitId) !== model
+        || this.currentUserId !== userId || this.getDocumentRevision(unitId) !== revision || this.documentInput.get(unitId)?.generation !== session.generation) return false
+      const resolved = resolve()
+      if (!resolved || resolved.imageId !== initial.imageId || !sameDocumentBlockHost(resolved.host, initial.host)
+        || !this.documentInput.selectNoteObject(unitId, resolved, revision)) return false
+      this.publishDocumentInputState(unitId)
+      return true
+    })
+    this.registerCommand<DocumentNoteImageRequest, boolean>(EDIT_DOCUMENT_NOTE_IMAGE_COMMAND, request => {
+      if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false
+      this.assertCommandEnabled(request.command.id, request.unitId)
+      return editNoteImage(this, request, () => this.publishDocumentInputState(request.unitId))
+    })
     this.registerCommand<DocumentInputSelectionRequest, boolean>(SET_DOCUMENT_INPUT_SELECTION_OPERATION, params => {
       const request = parseDocumentInputSelectionRequest(params), model = this.getDocumentModel(request.unitId)
       if (!model) throw new Error(`Document not found: ${request.unitId}`)
@@ -5156,6 +5219,8 @@ export class OfficeStudio {
   /** A Before listener may reopen the same ID with revision zero. Capture the
    * model owner and history generation before dispatching view/page operations. */
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+    const noteTarget = captureNoteObjectRequest(this, commandId, params)
+    if (noteTarget) return noteTarget
     const tableUiTarget = captureDocumentTableUiCommandTarget(this, commandId, params)
     if (tableUiTarget) return tableUiTarget
     const workbenchUiTarget = captureDocumentWorkbenchUiCommandTarget(this, commandId, params)

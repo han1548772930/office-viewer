@@ -1,6 +1,6 @@
 import type { DocumentBlock } from '../../../domain/model'
 import { blockListPreset, presetNumberingDefinition } from '../model/document-lists'
-import { blockNumberingDefinition, cloneNumberingDefinition, numberingRecord, type DocumentNumberingLevel } from '../model/document-numbering'
+import { blockNumberingDefinition, cloneNumberingDefinition, numberingRecord } from '../model/document-numbering'
 
 export type DocumentListMarkerMode = 'item' | 'level' | 'list'
 export type DocumentListGlyphType = 2 | 3 | 4 | 5 | 6 | 7
@@ -61,7 +61,14 @@ export function documentListMarkerDefinition(block: DocumentBlock, command: Docu
       delete level.minimumDigits
     }
     const index = overrides.findIndex(value => value.ilvl === level.ilvl)
-    const updated: DocumentNumberingLevel = { ...level }
+    const updated: Record<string, unknown> = { ...level }
+    // A missing key inherits the abstract value during DOCX export. Persist explicit
+    // clears on this instance, including when a later edit only changes the suffix.
+    const base = Array.isArray(definition.abstract.levels)
+      ? definition.abstract.levels.map(numberingRecord).find(value => value.ilvl === level.ilvl) : undefined
+    for (const key of ['pictureBullet', 'pictureBulletId', 'customFormat', 'minimumDigits'] as const) {
+      if (level[key] === undefined && (base?.[key] != null || overrides[index]?.[key] === null)) updated[key] = null
+    }
     // startOverride belongs to the instance's first use, not every nested restart.
     const originalStart = overrides[index]?.start
     if (typeof originalStart === 'number') updated.start = originalStart

@@ -301,3 +301,33 @@ test('locked picture ranges disable context mutation and KeepAlive deactivation 
   await page.evaluate(() => window.documentImageFixture.reactivate()); assert.equal((await datum('image')).alt, 'image')
   assert.equal((await history()).undo, 0)
 })
+
+for (const kind of ['footnote', 'endnote']) test(`object-only ${kind} changes focus without a text bridge and returns to real input`, async () => {
+  await load('?object-note=' + kind)
+  const before = await page.evaluate(() => {
+    const fixture = window.documentImageFixture
+    fixture.select('p', 2)
+    return { input: fixture.input(), snapshot: fixture.snapshot(), selected: fixture.focusNoteImage('b') }
+  })
+  assert.equal(before.selected, true)
+  const region = page.locator('.document-scroll[data-note-image="b"]')
+  await expect(region).toBeFocused()
+  await expect(page.locator('.document-input-bridge')).toHaveCount(0)
+  await page.keyboard.type('untargeted')
+  const object = await page.evaluate(() => window.documentImageFixture.input())
+  assert.equal(object.valid, false)
+  assert.deepEqual(object.location, before.input.location)
+  assert.equal(object.noteObject.imageId, 'b')
+  assert.deepEqual(await page.evaluate(() => window.documentImageFixture.snapshot()), before.snapshot)
+  await page.keyboard.press('Enter'); await expect(format()).toBeVisible()
+  await page.evaluate(() => window.documentImageFixture.focusNoteImage('a'))
+  await expect(apply(format())).toBeDisabled()
+  await page.keyboard.press('Escape'); await expect(format()).toBeHidden()
+  await page.locator('.document-scroll[data-note-image="a"]').focus()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
+  const returned = await page.evaluate(() => window.documentImageFixture.input())
+  assert.equal(returned.valid, true)
+  assert.equal(returned.noteObject, undefined)
+  assert.deepEqual(returned.location, before.input.location)
+}, 120_000)

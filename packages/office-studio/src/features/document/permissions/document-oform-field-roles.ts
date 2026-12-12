@@ -1,3 +1,4 @@
+import { documentControlBlockOwners } from '../model/content-control-owner'
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import type { DocumentPermissionContext } from './document-permissions'
 
@@ -14,9 +15,11 @@ export function assertDocumentOformFieldRole(model: DocumentModel, control: Docu
   const first = actor.oformRoles?.[0]
   let field: DocumentContentControl | undefined = control
   const seen = new Set<string>()
+  const chain: DocumentContentControl[] = []
   while (field) {
     if (seen.has(field.id)) throw denied()
     seen.add(field.id)
+    chain.push(field)
     const binding = field.metadata?.nativeOformRole
     if (binding !== undefined || field === control && rolePackage) {
       if (!binding || typeof binding !== 'object' || !('role' in binding) || typeof binding.role !== 'string' || !binding.role
@@ -27,5 +30,9 @@ export function assertDocumentOformFieldRole(model: DocumentModel, control: Docu
     const parents: DocumentContentControl[] = model.contentControls?.filter(item => item.id === parentId) ?? []
     if (parents.length !== 1) throw denied()
     field = parents[0]
+  }
+  if (chain.length > 1) {
+    const owners = documentControlBlockOwners(model, chain)
+    if (chain.some(item => owners.get(item) !== owners.get(control))) throw denied()
   }
 }

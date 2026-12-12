@@ -337,6 +337,39 @@ mod tests {
     }
 
     #[test]
+    fn native_revision_uid_can_follow_a_renamed_carrier_but_cannot_override_another_root() {
+        use super::{CellNote, CellThread, ThreadBudget, reconcile_legacy};
+        use std::collections::BTreeMap;
+        let id = "{10000000-0000-4000-8000-000000000002}";
+        let other = "{10000000-0000-4000-8000-000000000003}";
+        let thread = |row, id: &str| serde_json::from_value::<CellThread>(json!({"row":row,"col":1,"root":{
+            "id":id,"text":"original","author":{"id":"{10000000-0000-4000-8000-000000000001}","displayName":"Li"}
+        },"replies":[],"resolved":false})).unwrap();
+        let mut notes = BTreeMap::from([((5, 2), CellNote { row: 5, col: 2, author: "Edited".into(), ..Default::default() })]);
+        let ids = BTreeMap::from([((5, 2), id.to_owned())]);
+        let mut budget = ThreadBudget::default();
+        let roots = || BTreeMap::from([((1, 1), thread(1, id)), ((2, 1), thread(2, other))]);
+        let mut collision = BTreeMap::from([((2, 1), CellNote { row: 2, col: 1, author: "Edited".into(), ..Default::default() })]);
+        let conflicting = BTreeMap::from([((2, 1), id.to_owned())]);
+        assert!(reconcile_legacy(roots(), &mut collision, &conflicting, "s", &mut budget).is_err());
+        assert!(collision.contains_key(&(2, 1)));
+        let moved = reconcile_legacy(roots(), &mut notes, &ids, "s", &mut budget).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved[0].root.id, other);
+        assert_eq!((moved[1].row, moved[1].col), (5, 2));
+        assert_eq!(moved[1].root.text, "original");
+        notes.insert((5, 2), CellNote { row: 5, col: 2, author: format!("tc={id}"), ..Default::default() });
+        let legacy = reconcile_legacy(roots(), &mut notes, &ids, "s", &mut budget).unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].root.id, id);
+        notes.insert((5, 2), CellNote { row: 5, col: 2, author: format!("tc={other}"), ..Default::default() });
+        let roots = BTreeMap::from([((1, 1), thread(1, id)), ((2, 1), thread(2, other))]);
+        assert!(reconcile_legacy(roots, &mut notes, &ids, "s", &mut budget).is_err());
+        assert!(notes.contains_key(&(5, 2)));
+    }
+
+    #[test]
     fn unbound_tc_authors_do_not_consume_notes_or_suppress_unrelated_threads() {
         use super::{CellNote, CellThread, ThreadBudget, reconcile_legacy};
         use std::collections::BTreeMap;
@@ -348,14 +381,14 @@ mod tests {
             text: "preserved".into(), visible: true, ..Default::default() };
         let mut notes = BTreeMap::from([((2, 3), orphan.clone())]);
         let mut budget = ThreadBudget::default();
-        let discussions = reconcile_legacy(BTreeMap::from([((1, 1), thread.clone())]), &mut notes, "sheet1", &mut budget).unwrap();
+        let discussions = reconcile_legacy(BTreeMap::from([((1, 1), thread.clone())]), &mut notes, &BTreeMap::new(), "sheet1", &mut budget).unwrap();
         assert_eq!(discussions.len(), 1);
         assert_eq!(discussions[0].root.id, root);
         assert_eq!(notes[&(2, 3)], orphan);
         for row in [4, 5] {
             notes.insert((row, 0), CellNote { row, col: 0, author: format!("tc={root}"), ..Default::default() });
         }
-        let moved = reconcile_legacy(BTreeMap::from([((1, 1), thread)]), &mut notes, "sheet1", &mut budget).unwrap();
+        let moved = reconcile_legacy(BTreeMap::from([((1, 1), thread)]), &mut notes, &BTreeMap::new(), "sheet1", &mut budget).unwrap();
         assert_eq!(moved.len(), 2);
         assert_eq!((moved[0].row, moved[1].row), (4, 5));
         assert_eq!(moved[0].root.id, root);
@@ -426,6 +459,7 @@ pub(crate) fn restore<R: Read + Seek>(
     rels: &[Relationship],
     people: &People,
     legacy: Option<&mut BTreeMap<Position, CellNote>>,
+    identities: &BTreeMap<Position, String>,
     budget: &mut ThreadBudget,
 ) -> Result<Vec<CellThread>, String> {
     let path = relationship(owner, rels, threads::THREAD_REL)?;
@@ -441,12 +475,13 @@ pub(crate) fn restore<R: Read + Seek>(
     if path.is_none() {
         return Ok(Vec::new());
     }
-    reconcile_legacy(threads, legacy, owner, budget)
+    reconcile_legacy(threads, legacy, identities, owner, budget)
 }
 
 fn reconcile_legacy(
     threads: BTreeMap<Position, CellThread>,
     legacy: &mut BTreeMap<Position, CellNote>,
+    identities: &BTreeMap<Position, String>,
     owner: &str,
     budget: &mut ThreadBudget,
 ) -> Result<Vec<CellThread>, String> {
@@ -455,35 +490,39 @@ fn reconcile_legacy(
         .map(|thread| (thread.root.id.as_str(), (thread.row, thread.col)))
         .collect();
     let mut anchors = BTreeMap::<Position, Vec<Position>>::new();
-    let mut has_compatibility_anchors = false;
-    legacy.retain(|&cell, note| {
-        let Some(id) = note
-            .author
-            .strip_prefix("tc=")
-            .and_then(threads::normalize_id)
-        else {
-            return true;
-        };
-        let source = by_id
-            .get(id.as_str())
-            .copied()
-            .or_else(|| threads.contains_key(&cell).then_some(cell));
-        // An unrelated author (or an orphaned legacy copy from another sheet)
-        // is not proof that this client synchronized a set of placeholders.
-        let Some(source) = source else { return true };
-        has_compatibility_anchors = true;
+    let mut has_author_directory = false;
+    // A legacy client may rename the generated author but preserve xr:uid.
+    // Resolve both identities against this worksheet before consuming any Note.
+    for (&cell, note) in legacy.iter() {
+        let tc = note.author.strip_prefix("tc=").and_then(threads::normalize_id);
+        let uid = identities.get(&cell);
+        let by_author = tc.as_deref().and_then(|id| by_id.get(id)).copied();
+        let by_uid = uid.and_then(|id| by_id.get(id.as_str())).copied();
+        if by_author.is_some() && by_uid.is_some() && by_author != by_uid {
+            return Err("Conflicting XLSX discussion carrier identities".into());
+        }
+        let source = by_author.or(by_uid).or_else(|| {
+            (tc.is_some() && uid.is_none_or(|id| id == ZERO_GUID) && threads.contains_key(&cell))
+                .then_some(cell)
+        });
+        let Some(source) = source else { continue };
+        // A matching revision UID alone identifies this carrier, but says
+        // nothing about whether other roots ever had legacy carriers.
+        has_author_directory |= by_author.is_some();
         anchors.entry(source).or_default().push(cell);
-        false
-    });
+    }
+    if !has_author_directory && threads.keys().any(|cell| {
+        !anchors.contains_key(cell) && legacy.contains_key(cell)
+    }) {
+        return Err("Native discussion and legacy Note claim the same cell".into());
+    }
+    let consumed: Vec<_> = anchors.values().flatten().copied().collect();
     drop(by_id);
     let mut result = Vec::new();
     for (former, mut thread) in threads {
         let Some(cells) = anchors.remove(&former) else {
             // A sheet can have modern records and unrelated, plain Notes but no compatibility markers.
-            if !has_compatibility_anchors {
-                if legacy.contains_key(&former) {
-                    return Err("Native discussion and legacy Note claim the same cell".into());
-                }
+            if !has_author_directory {
                 result.push(thread);
             }
             continue;
@@ -501,6 +540,7 @@ fn reconcile_legacy(
         (thread.row, thread.col) = primary;
         result.push(thread);
     }
+    for cell in consumed { legacy.remove(&cell); }
     result.sort_unstable_by_key(|thread| (thread.row, thread.col));
     Ok(result)
 }

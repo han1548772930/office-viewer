@@ -79,7 +79,10 @@ export function finalizeSheetClipboardFormulaContent(cell: SpreadsheetCell, sour
   }
   if (owner && mode !== 'values' && options.sourceSpillAnchorIncluded) return clearFormulaSpillCell(cell)
   if (calculated && !cell.formula) {
-    if (calculated.kind === 'hyperlink') cell.hyperlink = calculated.target
+    if (calculated.kind === 'hyperlink') {
+      cell.hyperlink = calculated.target
+      if (cell.metadata) delete cell.metadata.hyperlinkTooltip
+    }
     else {
       const image = formulaPresentationImage(calculated, crypto.randomUUID())
       if (/^data:/i.test(image.resource.source)) {
@@ -201,7 +204,12 @@ export function createSheetClipboardPastedCell(
   }
   if (options.contentOnly) {
     const content = createSheetClipboardPastedCell(source, target, position, source?.formula ? 'formulas' : 'values', { ...options, sourceDate1904: undefined })
-    if (content && !readFormulaPresentation(source)) content.hyperlink = source?.hyperlink ?? null
+    if (content && !readFormulaPresentation(source)) {
+      content.hyperlink = source?.hyperlink ?? null
+      const tooltip = source?.metadata?.hyperlinkTooltip
+      if (content.hyperlink && typeof tooltip === 'string') content.metadata = { ...content.metadata, hyperlinkTooltip: tooltip }
+      else if (content.metadata) delete content.metadata.hyperlinkTooltip
+    }
     return content
   }
   if (!source && (mode === 'all' || target.style.border === undefined)) return undefined

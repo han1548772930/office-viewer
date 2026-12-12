@@ -28,7 +28,7 @@ use crate::export::download::{
     self, PdfImageArchive, PdfImageDownloadFormat, PdfImageDownloadOptions, PdfImageDownloadPage,
     PdfTextDownload,
 };
-use crate::export::pdfa::PdfArchiveDownload;
+use crate::export::pdfa::{PdfArchiveDownload, PdfArchiveTags};
 use crate::export::rtf::PdfRtfDownload;
 use crate::forms::form::PdfNativeFormField;
 use crate::forms::form_action::PdfNativeFormSubmission;
@@ -265,6 +265,26 @@ pub async fn inspect_native_pdf_signatures(
     source: Uint8Array,
     password: Option<Uint8Array>,
 ) -> Result<JsValue, JsValue> {
+    signature_inspection(control, source, password, false, None).await
+}
+
+#[wasm_bindgen]
+pub async fn inspect_native_pdf_signature_paths(
+    control: JsValue,
+    source: Uint8Array,
+    password: Option<Uint8Array>,
+    supplemental: Option<Uint8Array>,
+) -> Result<JsValue, JsValue> {
+    signature_inspection(control, source, password, true, supplemental).await
+}
+
+async fn signature_inspection(
+    control: JsValue,
+    source: Uint8Array,
+    password: Option<Uint8Array>,
+    include_paths: bool,
+    supplemental: Option<Uint8Array>,
+) -> Result<JsValue, JsValue> {
     #[derive(Serialize)]
     struct SignatureResult<'a> {
         context: &'a TaskControl,
@@ -277,10 +297,15 @@ pub async fn inspect_native_pdf_signatures(
         control_dto_conversions: 2,
         ..Default::default()
     };
+    let limit = remaining_input(&context, Some(&source))?
+        .min(office_io_common::opc_signature_certificate::CERTIFICATE_BYTE_LIMIT as u32);
+    let supplemental = supplemental
+        .map(|bytes| bridge::copy_bytes_in(&bytes, limit, &mut stats))
+        .transpose()?;
     let source = bridge::copy_bytes_in(&source, input_limit(&context), &mut stats)?;
     let password = copy_password(password, &mut stats)?;
     bridge::yield_to_browser().await?;
-    let result = signatures::inspect_pdf_signatures(
+    let result = signatures::inspect_pdf_signature_paths(
         source.as_slice(),
         password
             .as_deref()
@@ -288,6 +313,8 @@ pub async fn inspect_native_pdf_signatures(
             .transpose()?,
         context.budget.max_working_bytes as usize,
         context.budget.max_output_bytes as usize,
+        include_paths,
+        supplemental.as_ref().map(|bytes| bytes.as_slice()),
     )
     .map_err(pdf_error)?;
     let bytes = if result.bytes.is_empty() {
@@ -366,6 +393,7 @@ pub async fn write_native_pdf(
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 enum PdfNativeTransform {
+    PrepareSignature,
     Sanitize {
         flags: PdfSanitizeOptions,
     },
@@ -450,7 +478,17 @@ pub async fn transform_native_pdf(
     .map_err(pdf_error)?;
     drop(images);
     let changing_protection = matches!(operation, PdfNativeTransform::Protection { .. });
+    let mut signature_start = None;
     let output = match operation {
+        PdfNativeTransform::PrepareSignature => {
+            if source.as_ref().is_some_and(|input| input.protection.is_some()) {
+                return Err(pdf_error(PdfError::Protected));
+            }
+            crate::security::signing::prepare(&base, working, output_limit).map(|(bytes, start)| {
+                signature_start = Some(start);
+                bytes
+            })
+        }
         PdfNativeTransform::Sanitize { flags } => {
             sanitize::sanitize_pdf(&base, flags, working, output_limit)
         }
@@ -520,6 +558,9 @@ pub async fn transform_native_pdf(
         context: &context,
         transfer: &stats,
     })?;
+    if let Some(start) = signature_start {
+        Reflect::set(&result, &JsValue::from_str("signatureStart"), &JsValue::from_f64(start as f64))?;
+    }
     Reflect::set(&result, &JsValue::from_str("bytes"), bytes.as_ref())?;
     Ok(result)
 }
@@ -548,6 +589,7 @@ struct DownloadPage {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DownloadRequest {
+    archive_tags: Option<PdfArchiveTags>,
     format: PdfDownloadFormat,
     pages: Vec<DownloadPage>,
     dpi: u32,
@@ -569,6 +611,11 @@ pub async fn download_native_pdf(
     let context = validate_control(control, TaskKind::Export)?;
     let plan: Vec<PdfPageSpec> = bridge::from_control(plan)?;
     let request: DownloadRequest = bridge::from_control(output)?;
+    if request.archive_tags.as_ref().is_some_and(|tags| {
+        !matches!(&request.format, PdfDownloadFormat::Pdfa) || tags.descriptions.len() != request.pages.len()
+    }) {
+        return Err(pdf_error(PdfError::Invalid("Invalid tagged PDF archive request")));
+    }
     if request.pages.is_empty() || request.pages.len() > plan.len() || plan.len() > 4_000 {
         return Err(pdf_error(PdfError::Invalid(
             "Invalid PDF download page selection",
@@ -673,13 +720,14 @@ pub async fn download_native_pdf(
             let title = request
                 .title
                 .ok_or_else(|| pdf_error(PdfError::Invalid("Missing PDF archive title")))?;
-            let mut archive = PdfArchiveDownload::new(
+            let mut archive = PdfArchiveDownload::with_tags(
                 base,
                 title,
                 request.dpi,
                 request.include_annotations,
                 working,
                 output_limit,
+                request.archive_tags,
             )
             .map_err(pdf_error)?;
             for page in request.pages {
@@ -905,6 +953,8 @@ pub async fn merge_native_pdf(
 struct RenderPage {
     #[serde(default)]
     bounds_only: bool,
+    #[serde(default)]
+    native_paint_edges: Option<[f64; 4]>,
     page: PdfPageSpec,
     dpi: u32,
     include_annotations: bool,
@@ -975,7 +1025,12 @@ fn painted_result(
     let painted_bounds = if request.include_annotations {
         image.painted_bounds()
     } else {
-        render::vector_painted_bounds(&request.page).or_else(|| image.painted_bounds())
+        let page = &request.page;
+        let use_native = page.source_index.is_some() && page.text_edits.is_empty() && page.content_objects.is_none();
+        render::vector_painted_bounds(page).or_else(|| {
+            let edges = if use_native { request.native_paint_edges } else { None };
+            image.native_painted_bounds(edges, page.rotation)
+        })
     }
     .map(Vec::from)
     .unwrap_or_default();

@@ -11,7 +11,7 @@ import { resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritanc
 import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
 import { sheetFormulaSpillRanges } from '../sheet-workbench/sheet-formula-spill-protection.ts'
 import { indexFixedFormulaRanges, protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
-import { sheetCommandRangeIndexIntersections, subtractSheetCommandRange, type SheetRangeIndexNode } from '../sheet-workbench/sheet-range-command.ts'
+import { sheetCommandRangeIndexIntersections, sheetRangesIntersect, subtractSheetCommandRange, type SheetRangeIndexNode } from '../sheet-workbench/sheet-range-command.ts'
 import { revisionCellHasContent, workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
 
 export type WorkbookRevisionAction = 'accept' | 'reject'
@@ -127,7 +127,8 @@ function axisRange(sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof 
   current: WorkbookRevisionAxis['currentInterval'], location: boolean): CellRange | undefined {
   const rows = sheet.rowCount ?? sheetAxisMaximum('row'), columns = sheet.columnCount ?? sheetAxisMaximum('column')
   const limit = edit.axis === 'row' ? rows : columns
-  if (current === null) return undefined
+  if (current === null || current && (!Number.isSafeInteger(current.start) || !Number.isSafeInteger(current.end)
+    || current.start < 0 || current.start > current.end || current.end >= sheetAxisMaximum(edit.axis))) return undefined
   const range = currentSheetAxisInterval(sheet, edit.axis, current ?? { start: edit.start, end: edit.start + edit.count - 1 })
   if (!range || location && range.start >= limit) return undefined
   const end = location ? Math.min(edit.kind === 'insert' ? range.start : range.end, limit - 1) : Math.max(range.end, range.start + edit.count - 1)
@@ -146,10 +147,28 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
     : edit.kind === 'insert' ? 'insertColumns' : 'deleteColumns'
   if (nativeSheetRestriction(sheet.nativeProtection, operation)) return false
   const limit = (edit.axis === 'row' ? sheet.rowCount : sheet.columnCount) ?? sheetAxisMaximum(edit.axis)
-  if (edit.kind === 'insert') return edit.start <= limit && edit.start + edit.count <= sheetAxisMaximum(edit.axis)
-    && !entry.rowColumn?.removedCells?.some(({ cell, styleId }) =>
-      (cell.formula && sheet.nativeProtection?.flags.sheet)
-      || (styleId !== undefined && (nativeSheetRestriction(sheet.nativeProtection, 'formatCells') || !restoredWorkbookRevisionStyle(workbook, styleId))))
+  if (edit.kind === 'insert') {
+    if (edit.start > limit || edit.start + edit.count > sheetAxisMaximum(edit.axis)) return false
+    // Inserting inside a merge extends it over the restored coordinates.
+    // Such cells would be covered and the historical values inaccessible.
+    const crossing = sheet.mergedRanges.filter(merge => edit.axis === 'row'
+      ? merge.startRow < edit.start && edit.start <= merge.endRow
+      : merge.startCol < edit.start && edit.start <= merge.endCol)
+    const seen = new Set<number>()
+    const crossLimit = edit.axis === 'row' ? sheet.columnCount ?? sheetAxisMaximum('column') : sheet.rowCount ?? sheetAxisMaximum('row')
+    for (const { row, column, cell, styleId } of entry.rowColumn?.removedCells ?? []) {
+      const axis = edit.axis === 'row' ? row : column, cross = edit.axis === 'row' ? column : row
+      if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || axis < edit.start || axis >= edit.start + edit.count
+        || cross < 0 || cross >= crossLimit || row >= sheetAxisMaximum('row') || column >= sheetAxisMaximum('column')) return false
+      if (crossing.some(merge => edit.axis === 'row' ? column >= merge.startCol && column <= merge.endCol
+        : row >= merge.startRow && row <= merge.endRow)) return false
+      const key = row * sheetAxisMaximum('column') + column
+      if (seen.has(key) || cell.formula && sheet.nativeProtection?.flags.sheet
+        || styleId !== undefined && (nativeSheetRestriction(sheet.nativeProtection, 'formatCells') || !restoredWorkbookRevisionStyle(workbook, styleId))) return false
+      seen.add(key)
+    }
+    return true
+  }
   if (edit.count >= limit || edit.start + edit.count > limit) return false
   const last = edit.start + edit.count - 1
   const removed = edit.axis === 'row'
@@ -172,6 +191,10 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
 
 function canRestoreCell(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, target: ReturnType<typeof workbookRevisionTarget>): boolean {
   if (!entry.canReject || !entry.before || !entry.after || !target || sheet.metadata?.officeAxisIdentity) return false
+  // A revision of a now-covered cell cannot be restored by writing through
+  // the merge: the visible owner and the recorded address are different.
+  if (sheet.mergedRanges.some(merge => sheetRangesIntersect(merge, target.range)
+    && (merge.startRow !== target.row || merge.startCol !== target.col))) return false
   const cell = sheet.cells[`${target.row}:${target.col}`]
   if (cell?.richText?.length || cell?.image || cell?.sparkline || cell?.metadata?.nativeFormula || cell?.metadata?.formulaSpillOwner
     || protectedFormulaArrayRange(cell, target.row, target.col)) return false
@@ -232,6 +255,12 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
     return !overlapsArray(sheet, band(edit.start, edit.start), edit.axis)
       && !overlapsArray(sheet, band(limit - edit.count, limit - 1))
   }
+  // A visible cell can include protected coordinates outside a historical
+  // selection. Retain the exact location for review, but check the owner too.
+  const permitted = (action: 'canView' | 'canEdit', sheet: SpreadsheetSheet, range?: CellRange) =>
+    access[action](sheet, range) && (!range || sheet.mergedRanges.every(merge => !sheetRangesIntersect(merge, range)
+      || range.startRow <= merge.startRow && range.endRow >= merge.endRow && range.startCol <= merge.startCol && range.endCol >= merge.endCol
+      || access[action](sheet, merge)))
   const styles = new Map<string, RevisionStyleChange[]>()
   const changesFor = (ids: NonNullable<WorkbookRevisionEntry['cellStyles']>) => {
     const key = `${ids.before}:${ids.after}`
@@ -257,22 +286,29 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
     const cellRange = sheet && target ? currentCellRange(sheet, target.range) : undefined
     const scope = cellRange ?? moveDestinationRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, false) : undefined)
     const liveRange = cellRange ?? moveDestinationRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, true) : undefined)
-    if (sheet ? !access.canView(sheet, scope) : !workbook.sheets.every(sheet => access.canView(sheet))) continue
-    if (moved && (movedSource ? !access.canView(movedSource, moveSourceRange) : !workbook.sheets.every(sheet => access.canView(sheet)))) continue
+    if (sheet ? !permitted('canView', sheet, scope) : !workbook.sheets.every(sheet => access.canView(sheet))) continue
+    if (moved && (movedSource ? !permitted('canView', movedSource, moveSourceRange) : !workbook.sheets.every(sheet => access.canView(sheet)))) continue
+    const owner = cellRange && sheet?.mergedRanges.find(merge => sheetRangesIntersect(merge, cellRange))
     const hideFormula = !sheet || (cellRange ? nativeFormulaHidden(workbook, sheet, cellRange.startRow, cellRange.startCol)
+      || !!owner && nativeFormulaHidden(workbook, sheet, owner.startRow, owner.startCol)
       : !!entry.before?.formula || !!entry.after?.formula || sheet.nativeProtection?.flags.sheet
         && entry.rowColumn?.removedCells?.some(({ cell }) => cell.formula))
     const redact = (cell?: WorkbookRevisionCell) => cell && hideFormula && cell.formula
       ? { value: cell.value, dataType: cell.dataType } : cell && { ...cell }
     const reviewed = decisions.get(decisionKey(entry)) ?? entry.reviewed
-    const canAccept = !locked && !reviewed && !!sheet && access.canEdit(sheet, scope)
-      && (!moved || !!movedSource && access.canEdit(movedSource, moveSourceRange))
+    const canAccept = !locked && !reviewed && !!sheet && permitted('canEdit', sheet, scope)
+      && (!moved || !!movedSource && permitted('canEdit', movedSource, moveSourceRange))
     const rename = entry.sheetRename
     const canRestoreName = entry.canReject && !!sheet && !!rename && sheet.name === rename.currentName
       && workbook.nativeProtection?.flags.structure !== true && validateSheetName(rename.previousName, workbook.sheets, sheet.id).valid
     const canRestoreMove = canAccept && entry.canReject && !!moveTargets && !!movedSource && !!sheet
       && !movedSource.metadata?.officeAxisIdentity && !sheet.metadata?.officeAxisIdentity
       && workbookRevisionMoveCanReturn(movedSource, moveTargets)
+      // A cut expands to entire merges. Do not offer a restore if that would
+      // include another cell outside the recorded destination.
+      && !sheet.mergedRanges.some(merge => sheetRangesIntersect(moveTargets.destination, merge)
+        && (merge.startRow < moveTargets.destination.startRow || merge.endRow > moveTargets.destination.endRow
+          || merge.startCol < moveTargets.destination.startCol || merge.endCol > moveTargets.destination.endCol))
       && !overlapsArray(sheet, moveTargets.destination, 'whole')
       && !(movedSource === sheet ? subtractSheetCommandRange(moveTargets.source, moveTargets.destination) : [moveTargets.source])
         .some(range => overlapsArray(movedSource, range))

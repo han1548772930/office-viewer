@@ -101,3 +101,29 @@ test('pinned native notes remain on their own pane when the source scrolls offsc
   assert.equal(sheetNotePreviewRect(hidden, viewport, 'T99', sheetNoteSize(hidden, anchor), anchor, true), undefined)
   assert.equal(sheetNotePreviewRect(geometry, viewport, 'T99', sheetNoteSize(geometry, anchor), anchor), undefined)
 })
+
+test('an oversized native note is readable in a narrow viewport without shrinking its VML size', () => {
+  const anchor = [0, 0, 0, 0, 15, 0, 50, 0]
+  const size = sheetNoteSize(geometry, anchor)
+  const small = { ...viewport, width: 320, height: 190 }
+  for (const pinned of [true, false]) {
+    assert.deepEqual(sheetNotePreviewRect(geometry, small, 'A1', size, anchor, pinned),
+      { x: 8, y: 8, width: 304, height: 174 })
+  }
+  assert.equal(sheetNotePreviewRect(geometry, { ...small, height: 16 }, 'A1', size, anchor, true), undefined)
+  const full = sheetNotePreviewRect(geometry, { ...viewport, width: 4000, height: 4000 }, 'A1', size, anchor, true)
+  assert.deepEqual({ width: full.width, height: full.height }, sheetNoteSize(geometry, anchor))
+  assert.equal(sheetNotePreviewRect(geometry, small, 'A1', size), undefined)
+})
+
+test('one-axis note resize keeps the other native marker even if its extent is clipped', () => {
+  const anchor = [0, 7, 0, 3, 14, 132, 51, 47]
+  const displayed = sheetNotePreviewRect(geometry, viewport, 'A1', sheetNoteSize(geometry, anchor), anchor, true)
+  const wide = sheetNoteResizeAnchor(geometry, 'A1', { width: 230, height: displayed.height }, anchor, displayed)
+  assert.deepEqual(wide.slice(6), [51, 47])
+  assert.equal(sheetNoteSize(geometry, wide).width, 230)
+  const short = sheetNoteResizeAnchor(geometry, 'A1', { width: displayed.width, height: 95 }, anchor, displayed)
+  assert.deepEqual(short.slice(4, 6), [14, 132])
+  assert.equal(sheetNoteSize(geometry, short).height, 95)
+  assert.deepEqual(sheetNoteResizeAnchor(geometry, 'A1', displayed, anchor, displayed), anchor)
+})

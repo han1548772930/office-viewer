@@ -39,10 +39,11 @@ fn chart_index(
             "native Word chart has competing graphical references",
         ));
     }
-    let id = reference
-        .attribute_ns(sheet_shape::REL_NS, "id")
-        .or_else(|| reference.attribute_ns(document_drawing_package::STRICT_REL_NS, "id"))
-        .ok_or_else(|| super::invalid("native Word chart has no typed graphical relationship"))?;
+    let id = match (reference.attribute_ns(sheet_shape::REL_NS, "id"),
+        reference.attribute_ns(document_drawing_package::STRICT_REL_NS, "id")) {
+        (Some(id), None) | (None, Some(id)) if !id.trim().is_empty() => id,
+        _ => return Err(super::invalid("native Word chart needs one typed graphical relationship")),
+    };
     let relationship = package
         .relationships
         .iter()
@@ -71,6 +72,60 @@ fn chart_xml(part: &document_drawing_package::Part) -> Result<String, ExportErro
     document_custom_xml::decode_xml_text(&bytes, document_drawing_package::MAX_PART_BYTES)
         .map(|(text, _, _)| text)
         .map_err(ExportError::invalid)
+}
+
+/// Older snapshots may not name the workbook. When an owner is declared it
+/// must be the one referenced by the chart, even if retired parts still exist.
+fn validate_workbook_owner(
+    value: &Value,
+    chart: &Element,
+    part: &document_drawing_package::Part,
+) -> Result<(), ExportError> {
+    let mut bindings = chart.children.iter().filter(|node| {
+        node.is(super::CHART_NS, "externalData")
+            || node.is(chart_native_merge::STRICT_CHART_NS, "externalData")
+    });
+    let claimed = value.get("embeddedWorkbookPartName").filter(|name| !name.is_null());
+    let claimed_id = value.get("embeddedWorkbookRelationshipId").filter(|id| !id.is_null());
+    let Some(owner) = bindings.next() else {
+        if claimed.is_some() || claimed_id.is_some() {
+            return Err(super::invalid("native Word chart workbook has no externalData owner"));
+        }
+        return Ok(());
+    };
+    if bindings.next().is_some() {
+        return Err(super::invalid("native Word chart has competing externalData owners"));
+    }
+    let id = match (owner.attribute_ns(sheet_shape::REL_NS, "id"),
+        owner.attribute_ns(document_drawing_package::STRICT_REL_NS, "id")) {
+        (Some(id), None) | (None, Some(id)) if !id.trim().is_empty() => id,
+        _ => return Err(super::invalid("native Word chart needs one typed workbook relationship")),
+    };
+    if claimed_id.is_some_and(|claim| claim.as_str() != Some(id) || claimed.is_none()) {
+        return Err(super::invalid("declared Word chart relationship differs from externalData"));
+    }
+    let relationship = part.relationships.iter().find(|entry| entry.id == id)
+        .ok_or_else(|| super::invalid("native Word chart externalData is missing its relationship"))?;
+    if relationship.external {
+        if claimed.is_some() || claimed_id.is_some() {
+            return Err(super::invalid("linked Word chart cannot claim an embedded workbook"));
+        }
+        return Ok(());
+    }
+    if !document_custom_xml::relationship_is(&relationship.kind, "package") {
+        return Err(super::invalid("native Word chart workbook relationship has the wrong type"));
+    }
+    if let Some(name) = claimed {
+        let claimed = name.as_str().ok_or_else(|| super::invalid("invalid Word chart workbook name"))?;
+        let target = document_custom_xml::resolve_target(&part.part_name, &relationship.target)
+            .map_err(ExportError::invalid)?;
+        if document_custom_xml::part_name_key(&target).map_err(ExportError::invalid)?
+            != document_custom_xml::part_name_key(claimed).map_err(ExportError::invalid)?
+        {
+            return Err(super::invalid("declared Word chart workbook differs from externalData"));
+        }
+    }
+    Ok(())
 }
 
 fn source(value: &Value) -> Result<NativeSource, ExportError> {
@@ -136,6 +191,7 @@ fn source(value: &Value) -> Result<NativeSource, ExportError> {
     {
         return Err(super::invalid("native Word chart root must be chartSpace"));
     }
+    validate_workbook_owner(value, &actual, &package.parts[root])?;
     Ok(NativeSource {
         graphic,
         package,
@@ -150,6 +206,73 @@ pub(super) fn replay(value: &Value) -> Result<Projection, ExportError> {
         package: source.package,
         warnings: Vec::new(),
     })
+}
+
+/// A document may contain vendor workbooks, other sheets or shared relationships.
+/// Only update a generated dependency if it is byte-identical to the workbook
+/// independently projected from the saved baseline and exclusively bound here.
+fn reusable_workbook(
+    package: &document_drawing_package::Package,
+    root: usize,
+    chart: &Element,
+    baseline: &document_drawing_package::Package,
+) -> Option<(usize, String)> {
+    let mut bindings = chart.children.iter().filter(|node| {
+        node.is(super::CHART_NS, "externalData")
+            || node.is(chart_native_merge::STRICT_CHART_NS, "externalData")
+    });
+    let owner = bindings.next()?;
+    if bindings.next().is_some() {
+        return None;
+    }
+    let id = owner.attribute_ns(sheet_shape::REL_NS, "id")
+        .or_else(|| owner.attribute_ns(document_drawing_package::STRICT_REL_NS, "id"))?;
+    let suffix = id.strip_prefix("rIdOfficeEditedChartData")
+        .or_else(|| id.strip_prefix("rIdWordChartData"))?;
+    if !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    fn references(node: &Element, id: &str) -> usize {
+        let own = node.attrs.iter().filter(|(name, value)| {
+            value.as_str() == id && node.attribute_namespaces.get(*name).is_some_and(|ns| {
+                document_drawing_package::relationship_attribute(ns, name)
+            })
+        }).count();
+        own + node.children.iter().map(|child| references(child, id)).sum::<usize>()
+    }
+    if references(chart, id) != 1 {
+        return None;
+    }
+    let source = &package.parts[root];
+    let link = source.relationships.iter().find(|relation| relation.id == id)?;
+    if link.external || !document_custom_xml::relationship_is(&link.kind, "package") {
+        return None;
+    }
+    let target = document_custom_xml::resolve_target(&source.part_name, &link.target).ok()?;
+    let key = document_custom_xml::part_name_key(&target).ok()?;
+    let mut owners = 0;
+    for (name, links) in package.parts.iter().map(|part| (&part.part_name, &part.relationships))
+        .chain(std::iter::once((&package.owner_part, &package.relationships)))
+    {
+        for other in links.iter().filter(|other| !other.external) {
+            let path = document_custom_xml::resolve_target(name, &other.target).ok()?;
+            if document_custom_xml::part_name_key(&path).ok()? == key {
+                owners += 1;
+            }
+        }
+    }
+    if owners != 1 {
+        return None;
+    }
+    let index = package.parts.iter().position(|part| part.part_name == target)?;
+    let part = &package.parts[index];
+    let previous = baseline.parts.iter().find(|item| item.part_name == "word/documentChartData.xlsx")?;
+    if part.content_type != super::WORKBOOK_MIME || !part.relationships.is_empty()
+        || part.data_base64 != previous.data_base64
+    {
+        return None;
+    }
+    Some((index, id.to_owned()))
 }
 
 pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportError> {
@@ -209,16 +332,19 @@ pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportE
         return Ok(current);
     }
 
-    let mut relationship_id = "rIdOfficeEditedChartData".to_owned();
-    let mut suffix = 0usize;
-    while original.parts[root]
-        .relationships
-        .iter()
-        .any(|item| item.id == relationship_id)
-    {
-        suffix += 1;
-        relationship_id = format!("rIdOfficeEditedChartData{suffix}");
-    }
+    let old_root = xml::parse(&old_xml).map_err(ExportError::invalid)?;
+    let reusable = reusable_workbook(&original, root, &old_root, &before.package);
+    let relationship_id = if let Some((_, id)) = &reusable {
+        id.clone()
+    } else {
+        let mut id = "rIdOfficeEditedChartData".to_owned();
+        let mut suffix = 0usize;
+        while original.parts[root].relationships.iter().any(|item| item.id == id) {
+            suffix += 1;
+            id = format!("rIdOfficeEditedChartData{suffix}");
+        }
+        id
+    };
     let external = generated
         .children
         .iter_mut()
@@ -248,16 +374,6 @@ pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportE
             document_custom_xml::part_name_key(&part.part_name).is_ok_and(|name| name == target_key)
         })
         .ok_or_else(|| super::invalid("edited Word chart workbook bytes are missing"))?;
-    let mut workbook_name = "word/embeddings/officeEditedChartData.xlsx".to_owned();
-    let mut suffix = 0usize;
-    while original
-        .parts
-        .iter()
-        .any(|part| part.part_name.eq_ignore_ascii_case(&workbook_name))
-    {
-        suffix += 1;
-        workbook_name = format!("word/embeddings/officeEditedChartData{suffix}.xlsx");
-    }
     let merged = chart_native_merge::merge(
         &old_xml,
         &before_xml,
@@ -269,20 +385,34 @@ pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportE
     )
     .map_err(ExportError::invalid)?;
     original.parts[root].data_base64 = document_custom_xml::encode_resource(merged.xml.as_bytes());
-    original.parts[root]
-        .relationships
-        .push(document_drawing_package::Relationship {
-            id: relationship_id,
-            kind: relation.kind.clone(),
-            target: format!("/{workbook_name}"),
-            external: false,
+    if let Some((index, _)) = reusable {
+        original.parts[index].data_base64.clone_from(&workbook.data_base64);
+    } else {
+        let mut workbook_name = "word/embeddings/officeEditedChartData.xlsx".to_owned();
+        let mut suffix = 0usize;
+        while original
+            .parts
+            .iter()
+            .any(|part| part.part_name.eq_ignore_ascii_case(&workbook_name))
+        {
+            suffix += 1;
+            workbook_name = format!("word/embeddings/officeEditedChartData{suffix}.xlsx");
+        }
+        original.parts[root]
+            .relationships
+            .push(document_drawing_package::Relationship {
+                id: relationship_id,
+                kind: relation.kind.clone(),
+                target: format!("/{workbook_name}"),
+                external: false,
+            });
+        original.parts.push(document_drawing_package::Part {
+            part_name: workbook_name,
+            content_type: workbook.content_type.clone(),
+            data_base64: workbook.data_base64.clone(),
+            relationships: workbook.relationships.clone(),
         });
-    original.parts.push(document_drawing_package::Part {
-        part_name: workbook_name,
-        content_type: workbook.content_type.clone(),
-        data_base64: workbook.data_base64.clone(),
-        relationships: workbook.relationships.clone(),
-    });
+    }
     original.validate().map_err(ExportError::invalid)?;
     current.graphic = source.graphic;
     current.package = original;

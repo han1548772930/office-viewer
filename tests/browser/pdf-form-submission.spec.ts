@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
-function submissionFixture(flags = 12, readOnly = false, variant?: 'mapped' | 'reset'): Buffer {
+function submissionFixture(flags = 12, readOnly = false, variant?: 'mapped' | 'reset' | 'password'): Buffer {
   const art = 'BT /F1 12 Tf 30 260 Td (Native AcroForm submission) Tj ET'
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /URI << /Base (https://forms.example.test/) >> >>',
@@ -19,6 +19,7 @@ function submissionFixture(flags = 12, readOnly = false, variant?: 'mapped' | 'r
   if (variant) {
     objects[5] = objects[5]!.replace('/T (Name)', '/T (Name) /TM (customer.name) /DV (Initial)')
     objects[7] = objects[7]!.replace('/T (Send)', '/T (Send) /TM (Apply)')
+    if (variant === 'password') objects[5] = objects[5]!.replace('/Ff 2 ', '/Ff 8192 ')
     if (variant === 'reset') {
       objects[7] = objects[7]!.replace('(Send application)', '(Restore name)')
       objects[9] = '<< /S /ResetForm /Fields [6 0 R] >>'
@@ -216,5 +217,24 @@ for (const variant of ['mapped', 'reset'] as const) {
       expect(reopened.actions).toMatchObject([{ actionType: 'ResetForm', diagnostic: null }])
     } else expect(reopened.actions).toMatchObject([{ actionType: 'SubmitForm', requiresCoordinates: true }])
     expect(requests).toHaveLength(variant === 'reset' ? 0 : 1)
+  })
+}
+
+
+for (const variant of ['password', 'reset'] as const) {
+  test(`editing a ${variant === 'password' ? 'password' : 'non-exportable'} PDF value discards the active recording`, async ({ page }) => {
+    await page.goto('/')
+    await page.locator('.file-picker-host input[type=file]').setInputFiles({
+      name: 'Private.pdf', mimeType: 'application/pdf', buffer: submissionFixture(12, false, variant),
+    })
+    await expect(page.locator('.pdf-workbench [data-pdf-current-page="true"] .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+    const result = await evaluateWorkbench(page, ({ officeAPI }, name) => {
+      const pdf = officeAPI.getActivePdf()!, field = pdf.getFormFields().find(entry => entry.name === name)!
+      const started = pdf.startRecording(), edited = pdf.setFormFieldValue(field.fieldId, { kind: 'text', text: 'private edit' })
+      let rejected = false
+      try { pdf.stopRecording() } catch { rejected = true }
+      return { started, edited, rejected, recording: pdf.isRecording() }
+    }, variant === 'password' ? 'Name' : 'Private')
+    expect(result).toEqual({ started: true, edited: true, rejected: true, recording: false })
   })
 }

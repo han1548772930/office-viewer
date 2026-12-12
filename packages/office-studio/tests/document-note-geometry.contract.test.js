@@ -104,3 +104,16 @@ test('real multi-column note layout has repeatable frame signatures and preserve
   assert.ok(!first.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
   assert.deepEqual(model, before)
 })
+
+test('textless note fragments retain image identity, column, clipping and repeated table source without retaining image bytes', () => {
+  const image = { ...box(21, 160, 15, 14), page: 0, blockId: 'object', sectionId: 's', column: 0, sectionFragment: 1,
+    tableRootId: 'table', tableCellId: 'cell', clip: box(20, 158, 40, 40), src: 'private-image-bytes', alt: 'private-description' }
+  const geometry = patch => documentNoteLayoutGeometry(derived([line()], [note(0, { lines: [], images: [{ ...image, ...patch }] })]))
+  const original = geometry({})
+  for (const patch of [{ blockId: 'another' }, { column: 1 }, { sectionFragment: 2 }, { x: 22 }, { repeatedHeader: true },
+    { tableCellId: 'other' }, { clip: box(20, 158, 14, 40) }, { groupInstanceKey: 'copy' }]) {
+    assert.equal(sameDocumentNoteLayoutGeometry(original, geometry(patch)), false)
+  }
+  assert.equal(sameDocumentNoteLayoutGeometry(original, geometry({ x: 21.00000001, src: 'new', alt: 'new' })), true)
+  assert.doesNotMatch(original.notes.get('footnote:n')[0].signature, /private-/)
+})

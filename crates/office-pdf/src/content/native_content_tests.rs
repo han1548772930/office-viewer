@@ -379,6 +379,33 @@ fn replacement_counts_native_records_once_including_repeated_forms() {
 }
 
 #[test]
+fn ordinal_in_second_draw_preserves_the_first_identical_text_and_rejects_stale_records() {
+    let (mut document, pages) = fixture();
+    let stream = document.add_object(Stream::new(Dictionary::new(),
+        b"BT /F1 12 Tf 40 400 Td (Hello) Tj [(Hel) (lo)] TJ ET".to_vec()));
+    document.get_dictionary_mut(pages[0]).unwrap().set("Contents", stream);
+    let source = targets(&document, pages[0]).into_iter().find(|t| t.object.text == "HelloHello").unwrap();
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    for text in ["HelloHello", "EditedHello"] {
+        let request: text_edit::PageTextEditRequest = serde_json::from_value(serde_json::json!({
+            "sourceIndex": 0,
+            "edits": [{"query":"Hello", "replacement":"新", "matchCase":true, "wholeWord":false, "occurrence":1}],
+            "objects": [{"id":"1", "text":text, "sourceObjectId":source.object.id}],
+        })).unwrap();
+        let result = serde_json::to_value(text_edit::validate_text_edits(Some(&bytes), &[request], MEMORY).unwrap()).unwrap();
+        assert_eq!(result[0]["count"], 0);
+        if text == "HelloHello" {
+            assert_eq!(result[0]["objects"], serde_json::json!([{
+                "id":"1", "text":"Hello新", "count":1, "edits":[{"start":5,"end":10,"text":"新"}]
+            }]));
+        } else {
+            assert_eq!(result[0]["objects"], serde_json::json!([]));
+        }
+    }
+}
+
+#[test]
 fn ordinal_replacement_targets_the_exact_showing_operation_and_can_use_new_glyphs() {
     let (document, pages) = fixture();
     let objects: Vec<_> = targets(&document, pages[0]).into_iter()
@@ -882,5 +909,25 @@ fn protected_native_ordinals_count_without_changing_the_selected_or_next_operand
         ).unwrap();
         assert_eq!(result[0]["count"], expected);
         assert_eq!(result[0]["objects"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn mixed_native_paint_preserves_fractional_crop_edges_before_page_rotation() {
+    let (mut document, pages) = fixture();
+    let stream = document.add_object(Stream::new(Dictionary::new(),
+        b"q 20.25 35.5 100 80 re f Q BT /F1 12 Tf 30 70 Td (Inside) Tj ET".to_vec()));
+    let page = document.get_dictionary_mut(pages[0]).unwrap();
+    page.set("Contents", stream);
+    page.set("MediaBox", vec![0.into(), 0.into(), 300.into(), 300.into()]);
+    page.set("CropBox", vec![10.into(), 20.into(), 210.into(), 220.into()]);
+    page.set("Rotate", 90);
+    let bytes = page_tree::serialize(&mut document, MEMORY).unwrap();
+    let opened = document_info::inspect_pdf_document(&bytes, MEMORY).unwrap();
+    assert_eq!(opened.pages[0].rotation, 90);
+    assert!(opened.content_objects.iter().any(|entry| entry.object.text == "Inside"));
+    let edges = opened.information.native_paint_edges[0].unwrap();
+    for (measured, expected) in edges.into_iter().zip([0.05125, 0.5225, 0.55125, 0.9225]) {
+        assert!((measured - expected).abs() < 1e-10);
     }
 }

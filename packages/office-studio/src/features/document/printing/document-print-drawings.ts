@@ -8,7 +8,7 @@ import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model
 import { resolveDocumentBlockHost } from '../services/document-block-host'
 import { documentDrawingEffectiveProperties, documentDrawingLeafOwners } from '../shapes/document-drawing-state'
 import { documentImageInstanceKey } from '../layout/document-image-layout'
-import { documentDrawingInstanceKey } from '../layout/document-drawing-group-layout'
+import { documentDrawingInstanceKey, documentLayoutGroupInstances } from '../layout/document-drawing-group-layout'
 import { DocumentPrintError, type DocumentPrintOptions } from './document-print-task'
 
 function invalid(): never {
@@ -74,6 +74,60 @@ export function snapshotDocumentPrintInstances(roots: ReadonlySet<string>, input
   return captured.size ? captured : undefined
 }
 
+/** Freeze the selection before the print dialog can outlive the canvas selection. */
+export function captureDocumentPrintDialogInstances(refs: readonly DocumentDrawingRef[],
+  requested: DocumentPrintOptions['drawingInstances'], pageCount: number) {
+  if (!isIndex(pageCount) || !pageCount) invalid()
+  const roots = new Set(refs.map(ref => drawingRefKey(ref)))
+  if (roots.size !== refs.length) invalid()
+  const snapshot = snapshotDocumentPrintInstances(roots, requested)
+  if (snapshot) for (const instance of snapshot.values()) if (instance.page >= pageCount) invalid()
+  return snapshot
+}
+
+/** A repeated group must be complete at every printed anchor. A bitmap on
+ * another column or page cannot supply a missing member of this occurrence. */
+export function assertDocumentPrintPlacements(layout: DocumentLayout, visibleLeaves: ReadonlyMap<string, string>,
+  instances: DocumentPrintOptions['drawingInstances']): void {
+  const remaining = new Set(visibleLeaves.keys())
+  const sizes = new Map<string, number>()
+  for (const root of visibleLeaves.values()) sizes.set(root, (sizes.get(root) ?? 0) + 1)
+  const copies = new Map<string, Map<string, { page: number; members: Set<string> }>>()
+  for (const { group, line, glyph } of documentLayoutGroupInstances(layout)) {
+    const root = 'group:' + group.id, key = documentDrawingInstanceKey(line, glyph)
+    const entries = copies.get(root) ?? new Map<string, { page: number; members: Set<string> }>()
+    if (!sizes.has(root) || entries.has(key) || !matchesDocumentPrintDrawingInstance(instances, root, line, glyph)) invalid()
+    entries.set(key, { page: line.page, members: new Set() })
+    copies.set(root, entries)
+  }
+  const place = (id: string, page: number, key: string | undefined, group?: string) => {
+    const root = group ? 'group:' + group : id
+    if (visibleLeaves.get(id) !== root) invalid()
+    const expected = instances?.get(root)
+    if (expected && (page !== expected.page || expected.key !== undefined && expected.key !== key)) invalid()
+    if (group) {
+      const copy = key && copies.get(root)?.get(key)
+      if (!copy || copy.page !== page || copy.members.has(id)) invalid()
+      copy.members.add(id)
+    }
+    if (!remaining.delete(id) && expected?.key !== undefined) invalid()
+  }
+  for (const content of [...layout.pageContent, ...layout.auxiliaryContent ?? [], ...layout.noteDecorations ?? []]) {
+    for (const image of content.images) place('image:' + image.blockId, image.page,
+      image.drawingGroupId ? image.groupInstanceKey : documentImageInstanceKey(image), image.drawingGroupId)
+  }
+  for (const { shape, line, glyph, key, drawingGroupId } of documentLayoutShapes(layout)) {
+    place('shape:' + shape.id, line.page, drawingGroupId ? documentDrawingInstanceKey(line, glyph) : key, drawingGroupId)
+  }
+  for (const { chart, line, glyph, key, drawingGroupId } of documentLayoutCharts(layout)) {
+    place('chart:' + chart.id, line.page, drawingGroupId ? documentDrawingInstanceKey(line, glyph) : key, drawingGroupId)
+  }
+  for (const [root, entries] of copies) for (const { members } of entries.values()) {
+    if (members.size !== sizes.get(root)) invalid()
+  }
+  if (remaining.size) throw new DocumentPrintError('DOC_PRINT_EMPTY_SELECTION', '选中的绘图未完整排入当前打印区域。')
+}
+
 /** Validate roots on the full author model. Linked headers identify their original owner. */
 export function documentPrintDrawings(source: DocumentModel, refs: readonly DocumentDrawingRef[], host?: DocumentAuxiliaryBlockHost, requested?: DocumentPrintOptions['drawingInstances'], currentPage?: number) {
   if (!Array.isArray(refs) || !refs.length) invalid()
@@ -118,18 +172,7 @@ export function documentPrintDrawings(source: DocumentModel, refs: readonly Docu
         (image.drawingGroupId ? image.groupInstanceKey : documentImageInstanceKey(image)))
     },
     assertPlaced(layout: DocumentLayout) {
-      const remaining = new Set(visibleLeaves.keys())
-      const place = (id: string, group?: string) => {
-        const root = group ? 'group:' + group : id
-        if (visibleLeaves.get(id) !== root) invalid()
-        if (!remaining.delete(id) && instances?.get(root)?.key !== undefined) invalid()
-      }
-      for (const content of [...layout.pageContent, ...layout.auxiliaryContent ?? [], ...layout.noteDecorations ?? []]) {
-        for (const image of content.images) place('image:' + image.blockId, image.drawingGroupId)
-      }
-      for (const { shape, drawingGroupId } of documentLayoutShapes(layout)) place('shape:' + shape.id, drawingGroupId)
-      for (const { chart, drawingGroupId } of documentLayoutCharts(layout)) place('chart:' + chart.id, drawingGroupId)
-      if (remaining.size) throw new DocumentPrintError('DOC_PRINT_EMPTY_SELECTION', '选中的绘图未完整排入当前打印区域。')
+      assertDocumentPrintPlacements(layout, visibleLeaves, instances)
     },
   }
 }

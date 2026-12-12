@@ -1,12 +1,13 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { arrangeDocumentImageOrder, documentImageEntries, documentImageEntryMetadata, normalizeDocumentImage, patchDocumentImage, setDocumentImageEntry, type DocumentImageArrange, type DocumentImagePatch } from '../images/document-image-model'
-import { createParagraph, clampPoint, collapsedSelection, findDocumentBlock, sameTarget, type DocumentImage, type DocumentSelection } from '../model/document-model'
+import { textTargets, createParagraph, clampPoint, collapsedSelection, findDocumentBlock, sameTarget, type DocumentImage, type DocumentSelection } from '../model/document-model'
 import { documentContentControlOwnedBlockIds, resolveDocumentContentControlBlocks } from '../model/content-control-block-range'
 import { reconcileDocumentContentControlBlockEdits } from '../model/content-control-block-edits'
 import { getDocumentContentControls, validateDocumentContentControlRanges } from '../services/content-controls'
 import { assertDocumentPermission, permissionTargetsForChangedBlocks, permissionTargetsForImage, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { assertDocumentTextSelectionEditable } from '../services/document-text-formatting'
+import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
 import { synchronizeDocumentPictureControlImages } from '../services/document-image-controls'
 import { alignDocumentImageBatch, assertDocumentImageBatchMembers, transformDocumentImageBatch,
   type DocumentImageAlign, type DocumentImageBatchMember, type DocumentImageBatchTransform } from '../images/document-image-batch'
@@ -105,6 +106,27 @@ export function executeDocumentImageCommand(model: DocumentModel, selection: Doc
     Object.assign(model, candidate)
     return selection
   }
+  return applySingleImageCommand(model, command, context, selection, replaceText)!
+}
+
+/** The owner has already resolved the note and isolated its block model. No
+ * text position exists here, including during control range reconciliation. */
+export function applyDocumentNoteImageCommand(model: DocumentModel, command: DocumentImageObjectCommand,
+  context: DocumentPermissionContext): void {
+  if (!command || !['doc.command.update-image', 'doc.command.replace-image', 'doc.command.remove-image',
+    'doc.command.reset-image-size', 'doc.command.arrange-image'].includes(command.id) || textTargets(model).length) {
+    throw new RangeError('纯图片注释需要单个图片对象命令。')
+  }
+  const entries = documentImageEntries(model).filter(entry => entry.imageId === command.imageId)
+  if (entries.length !== 1 || entries[0]!.inline) throw new RangeError('注释图片不存在或身份不唯一。')
+  if (model.drawingState?.groups.some(group => group.members.some(ref => ref.kind === 'image' && ref.id === command.imageId))) {
+    throw new RangeError('组合成员需要通过所属组合编辑。')
+  }
+  applySingleImageCommand(model, command, context)
+}
+
+function applySingleImageCommand(model: DocumentModel, command: DocumentImageObjectCommand, context: DocumentPermissionContext,
+  selection?: DocumentSelection, replaceText?: DocumentImageTextMutation): DocumentSelection | undefined {
   if (typeof command.imageId !== 'string' || !command.imageId.trim()) throw new TypeError('图片身份无效。')
   assertDocumentImageEditable(model, command.imageId, command.id === 'doc.command.remove-image')
   const targets = permissionTargetsForImage(model, command.imageId)
@@ -115,6 +137,7 @@ export function executeDocumentImageCommand(model: DocumentModel, selection: Doc
   let nextSelection = selection
   if (command.id === 'doc.command.remove-image') {
     if (entry.inline) {
+      if (!selection || !replaceText) throw new RangeError('行内图片需要真实的文字选区。')
       const atom = entry.inline
       replaceText(candidate, { anchor: { ...atom.target, offset: atom.startOffset }, focus: { ...atom.target, offset: atom.endOffset } }, '')
       const transform = (point: DocumentSelection['focus']) => sameTarget(point, atom.target)
@@ -143,11 +166,13 @@ export function executeDocumentImageCommand(model: DocumentModel, selection: Doc
   } else {
     arrangeImages(candidate, [command.imageId], command.arrange)
   }
+  if (command.id === 'doc.command.remove-image' && !selection) reconcileDocumentDrawingOwners(model, candidate)
   synchronizeDocumentPictureControlImages(model, candidate)
-  reconcileDocumentContentControlBlockEdits(model, candidate, { selection })
+  reconcileDocumentContentControlBlockEdits(model, candidate, selection ? { selection } : {})
   validateDocumentContentControlRanges(candidate)
   assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
   Object.assign(model, candidate)
+  if (!nextSelection) return undefined
   const focus = clampPoint(model, nextSelection.focus)
   return findDocumentBlock(model, nextSelection.anchor.cellBlockId ?? nextSelection.anchor.blockId)
     && findDocumentBlock(model, nextSelection.focus.cellBlockId ?? nextSelection.focus.blockId) ? nextSelection : collapsedSelection(focus)

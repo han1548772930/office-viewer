@@ -1,5 +1,9 @@
 /** Inspect control DTOs before reads or spreads can invoke user accessors. */
 export function assertPdfControlData(input: unknown, denseArrays = false): void {
+  pdfControlSize(input, denseArrays)
+}
+
+export function pdfControlSize(input: unknown, denseArrays: boolean): { bytes: number; work: number } {
   const visiting = new Set<object>()
   const maxBytes = 16 * 1024 * 1024
   let work = 0, bytes = 0
@@ -38,4 +42,5 @@ export function assertPdfControlData(input: unknown, denseArrays = false): void 
     visiting.delete(value)
   }
   inspect(input, 0)
+  return { bytes, work }
 }

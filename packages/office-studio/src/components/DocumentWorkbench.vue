@@ -102,7 +102,7 @@ import {useDocumentChartEditor} from './document/use-document-chart-editor'
 import DocumentChartPanel from './document/DocumentChartPanel.vue'
 import { documentShapeClipboardData, documentShapeClipboardPermissions } from '../features/document/services/document-clipboard'
 import { documentDrawingClipboardData, documentDrawingClipboardPermissions } from '../features/document/services/document-drawing-clipboard'
-import { assertDocumentImageEditable, isDocumentImageCommand } from '../features/document/commands/document-image-commands'
+import { applyDocumentNoteImageCommand, assertDocumentImageEditable, isDocumentImageCommand, type DocumentImageObjectCommand } from '../features/document/commands/document-image-commands'
 import { documentImageFromResource, prepareDocumentImageSource } from '../api/document-images'
 import { trackDocumentImageTask } from '../api/document-image-editors'
 import type { DocumentImage } from '../features/document/model/document-model'
@@ -189,7 +189,8 @@ import type { DocumentNoteKind, DocumentNoteMutationRequest } from '../features/
 import { DOCUMENT_NOTE_COMMANDS, mapDocumentNoteSelection } from '../api/document-note-commands'
 import { documentNoteEditState, documentNoteInsertState, documentNoteSettingsState } from '../features/document/commands/document-note-command-state'
 import { headerFooterFieldLegacyRange, resolveHeaderFooterFieldPlan, type DocumentHeaderFooterFieldInput } from '../features/document/controllers/document-header-footer-field'
-import { adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
+import { documentNotePermissionTargets } from '../features/document/permissions/document-note-permissions'
+import { documentNoteObjectPosition, resolveDocumentNoteObjectFocus, adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
 import { documentNoteReferenceLocation } from '../features/document/notes/document-note-references'
@@ -215,11 +216,11 @@ import { documentHyperlinkSelectionState, type DocumentHyperlink, type DocumentH
 import { documentBookmarkLocation, documentBookmarkMutationCapability, documentBookmarkSelectionCapability, isDocumentBookmarkCommand,
   visibleDocumentBookmarks, type DocumentBookmarkCommand } from '../features/document/services/document-bookmarks'
 import { DOCUMENT_STORY_KEYS, clampDocumentTextRange, type DocumentStoryKey, type DocumentStoryRange } from '../features/document/model/document-story'
-import type { DocumentInputSession, DocumentStoryInputCommit } from '../features/document/model/document-input-session'
-import { sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
+import type { DocumentNoteObjectFocus, DocumentInputSession, DocumentStoryInputCommit } from '../features/document/model/document-input-session'
+import { sameDocumentNoteObjectFocus, sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
 import { cloneDocumentSelection, documentTableSelectedTextTargets, sameDocumentTableViewSelection } from '../features/document/model/document-table-selection'
 import { documentBlockHostForId, documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
-import { documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForInspectionBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
+import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForInspectionBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
 import { documentLayoutForBlockHost } from '../features/document/layout/document-auxiliary-layout'
 import DocumentWatermarkDialog from './document/DocumentWatermarkDialog.vue'
 import { useDocumentWatermarkEditor } from './document/use-document-watermark-editor'
@@ -300,6 +301,8 @@ let tocDialogEditorHandle: DocumentTocDialogEditorHandle | undefined
 let tocLayoutApi: FDocument | undefined
 const layoutSource = shallowRef<DocumentModel>()
 const editingHost = shallowRef<DocumentAuxiliaryBlockHost>()
+// selection remains the last real text position while the canvas owns object focus.
+const noteObjectFocus = shallowRef<DocumentNoteObjectFocus>()
 const returnBodySelection = shallowRef<DocumentSelection>()
 interface DocumentBlockHostInspectionState {
   host: DocumentAuxiliaryBlockHost; documentId: string | undefined; scroll?: DocumentScrollOffset; zoom: number; stored?: true
@@ -412,7 +415,7 @@ watch([liveDocumentApi, () => model.value.id], () => {
 const searchHost = computed(() => searchInSelection.value ? searchSelectionHost.value : editingHost.value)
 const searchResult = shallowRef<{ matches: DocumentContentSearchMatch[]; error: string }>({ matches: [], error: '' })
 const searchMatches = computed(() => searchResult.value.matches)
-const searchDisabled = computed(() => !canViewDocument.value || !inputStateActive.value || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
+const searchDisabled = computed(() => !!noteObjectFocus.value || !canViewDocument.value || !inputStateActive.value || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
 const canReplaceCurrentSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && !!searchMatches.value[currentSearchMatchIndex()]?.replaceable)
 const canReplaceAllSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && searchMatches.value.some(match => match.replaceable))
 const activePageIndex = ref(0)
@@ -896,7 +899,7 @@ const footerPhysicalStatistics = computed(() => {
 const toolbarState = computed<DocumentToolbarState>(() => {
   const story = currentStoryRange.value
   if (story) return documentStoryToolbarState(model.value, story, pendingMarks.value)
-  if (legacyStoryActive.value || tableInputCleared.value) return { marks: {}, mixedMarks: [], paragraph: {}, hasSelection: false }
+  if (noteObjectFocus.value || legacyStoryActive.value || tableInputCleared.value) return { marks: {}, mixedMarks: [], paragraph: {}, hasSelection: false }
   return documentToolbarState(editingModel.value, selection.value, pendingMarks.value)
 })
 const tableRibbonContext = computed<DocumentTableRibbonContext>(() => {
@@ -946,7 +949,7 @@ const selectedTocId = computed(() => !editingHost.value && !legacyStoryActive.va
   : undefined)
 const selectedTocOptions = computed(() => documentTocOptionsAtBlock(blockAtPoint(model.value, selection.value.focus)) ?? { ...DEFAULT_DOCUMENT_TOC_OPTIONS })
 const previousTabBeforeToc = ref<string>()
-const canEditContextSelection = computed(() => resolveDocumentPermission(
+const canEditContextSelection = computed(() => !noteObjectFocus.value && resolveDocumentPermission(
   model.value.permissionRules ?? [], permissionContext.value, 'edit', permissionTargetsForSelection(editingModel.value, selection.value),
 ).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
 const editingDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
@@ -1704,7 +1707,15 @@ watch(() => props.modelValue, (value) => {
     try { resolveDocumentBlockHost(model.value, editingHost.value) }
     catch (error) { if (error instanceof RangeError) closeStory(false); else throw error }
   }
-  const normalizedSelection = sanitizeDocumentInputSelection(editingModel.value, sameDocument ? selection.value : { anchor: selection.value.anchor, focus: selection.value.focus })
+  if (noteObjectFocus.value && (!sameDocument || !resolveDocumentNoteObjectFocus(next, noteObjectFocus.value, permissionContext.value)
+    || liveDocumentApi.value && !sameDocumentNoteObjectFocus(liveDocumentApi.value.getInputState()?.noteObject, noteObjectFocus.value))) {
+    noteObjectFocus.value = undefined
+    editingHost.value = undefined
+    blockHostInspection.value = undefined
+    selection.value = returnBodySelection.value ?? selection.value
+    returnBodySelection.value = undefined
+  }
+  const normalizedSelection = noteObjectFocus.value ? selection.value : sanitizeDocumentInputSelection(editingModel.value, sameDocument ? selection.value : { anchor: selection.value.anchor, focus: selection.value.focus })
   selection.value = editingHost.value ? normalizedSelection : normalizeDocumentHeadingSelection(model.value, normalizedSelection, headingVisibility.value)
   if (returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(model.value, returnBodySelection.value)
   if (!sameDocument) { searchScopeSelection.value = undefined; searchInSelection.value = false }
@@ -1734,7 +1745,7 @@ function refreshDocumentFieldsOnOpen() {
 function clearInputMarks() {
   standalonePendingMarks.value = {}
   const api = liveDocumentApi.value
-  if (api && !api.isDisposed && api.getInputState()) api.clearInputMarks()
+  if (api && !api.isDisposed && api.getInputState() && !noteObjectFocus.value) api.clearInputMarks()
 }
 function inputFocusAvailable(): boolean {
   const workbench = workbenchRef.value
@@ -1745,6 +1756,15 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
   const epoch = ++inputStateEpoch
   if (api === liveDocumentApi.value) inputStateVersion.value++
   const state = event.state
+  if (api === liveDocumentApi.value && event.unitId === api.id && noteObjectFocus.value && !state?.valid && !state?.noteObject) {
+    // A successful edit may renew object focus synchronously after invalidation.
+    // Never turn a displaced or deleted object into a text insertion request.
+    void nextTick(() => {
+      if (!noteObjectFocus.value || api !== liveDocumentApi.value || api.isDisposed || epoch !== inputStateEpoch
+        || !inputStateActive.value || api.getInputState()?.noteObject || api.getInputState()?.valid) return
+      releaseNoteObjectView()
+    })
+  }
   const activeElement = workbenchRef.value?.ownerDocument.activeElement
   const controlInputFocused = !!activeElement?.closest('.content-control-overlay, .content-control-editor, .document-character-picker, .document-character-picker__variants, .document-character-picker__tone-menu')
   const restoreFocus = !searchPanelDispatch && !activeElement?.closest('.find-replace-toolbar') && !applyingOpenFieldCache && !applyingPageSetup && !applyingHeaderFooterOperation && !pageSettingsOpen.value
@@ -1756,7 +1776,19 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
     return latest?.valid === true && latest.generation === state.generation && latest.modelRevision === state.modelRevision
       && state.modelRevision === api.getModelRevision() && epoch === inputStateEpoch
   }
+  if (state?.noteObject && !state.valid) {
+    if (!inputStateActive.value || api !== liveDocumentApi.value || api.isDisposed || api.id !== model.value.id || event.unitId !== api.id
+      || state.modelRevision !== api.getModelRevision() || documentInputComposing.value) return
+    const currentState = api.getInputState()
+    if (currentState?.generation !== state.generation || !sameDocumentNoteObjectFocus(currentState.noteObject, state.noteObject)) return
+    const next = api.getModel(), focus = resolveDocumentNoteObjectFocus(next, state.noteObject, permissionContext.value)
+    if (!focus || epoch !== inputStateEpoch) return
+    if (model.value !== next) model.value = next
+    showNoteObject(focus, false, restoreFocus && controlFocusReleased())
+    return
+  }
   if (!current() || !state) return
+  noteObjectFocus.value = undefined
   const next = api.getModel()
   applyingInputState = true
   try {
@@ -1896,8 +1928,8 @@ function syncCurrentInput(api: FDocument) {
   const next = api.getModel()
   model.value = next
   documentTitle.value = next.name
-  if (state?.valid) applyInputState(api, { unitId: api.id, state })
-  else selection.value = sanitizeDocumentInputSelection(editingModel.value, selection.value)
+  if (state?.valid || state?.noteObject) applyInputState(api, { unitId: api.id, state })
+  else if (!noteObjectFocus.value) selection.value = sanitizeDocumentInputSelection(editingModel.value, selection.value)
 }
 function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number, feedback?: { selectionCurrent: boolean; modelRevision?: number }): boolean {
   const adapter = props.fieldCacheAdapter, source = model.value, epoch = inputStateEpoch
@@ -1932,6 +1964,11 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
   if (fieldTarget && (editingHost.value?.kind !== 'story' || legacyStoryActive.value
     || command.id !== 'doc.command.insert-text' && command.id !== 'doc.command.insert-page-field')) return false
   const editSelection = fieldTarget ?? selection.value
+  if (noteObjectFocus.value) {
+    if (!isDocumentImageCommand(command) || !('imageId' in command) || !sameDocumentBlockHost(command.host, noteObjectFocus.value.host)) return false
+    const { host: _host, ...image } = command
+    return executeNoteImage(image, feedback)
+  }
   if (tableInputCleared.value && !legacyStoryActive.value) return false
   const list = fieldTarget ? undefined : activeListSelection.value
   if (list && list.ranges.length > 1 && documentCommandSupportsListSelection(command)) {
@@ -2406,13 +2443,70 @@ function onNoteCanvasNavigation(request: DocumentNoteCanvasNavigationRequest) {
   if (request.type === 'body') { activateNotePosition({ selection: collapsedSelection(request.point) }); return }
   if (!request.toReference && request.point) {
     activateNotePosition({ host: { kind: 'note', noteKind: request.kind, noteId: request.noteId }, selection: collapsedSelection(request.point) })
-  } else navigateNote(request.kind, request.noteId, request.toReference)
+  } else navigateNote(request.kind, request.noteId, request.toReference, request.imageId)
 }
-function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean) {
+function releaseNoteObjectView() {
+  if (!noteObjectFocus.value) return
+  canvasRef.value?.cancelInput(false)
+  noteObjectFocus.value = undefined
+  editingHost.value = undefined
+  blockHostInspection.value = undefined
+  inspectionLayoutSource.value = undefined
+  if (returnBodySelection.value) selection.value = sanitizeDocumentInputSelection(model.value, returnBodySelection.value)
+  returnBodySelection.value = undefined
+  selectedImageId.value = undefined
+  imageEditor.close(true)
+}
+function showNoteObject(focus: DocumentNoteObjectFocus, inspect = false, restoreFocus = true) {
+  const source = model.value, closingNotes = notesPanelOpen.value, api = liveDocumentApi.value
+  const generation = api?.getInputState()?.generation
+  if (!editingHost.value && !storyLocation.value) {
+    previousStoryTab.value = activeTab.value
+    returnBodySelection.value = cloneDocumentSelection(selection.value)
+  }
+  canvasRef.value?.cancelInput(false)
+  if (api && generation !== api.getInputState()?.generation) return
+  const epoch = ++inputStateEpoch
+  clipboardRequest++; clipboardMediaAbort?.abort(); abortPictureImageRead()
+  standalonePendingMarks.value = {}; activeContentControlId.value = undefined
+  painter.value = undefined; documentContextMenu.value = undefined; notesPanelOpen.value = false
+  storyLocation.value = undefined; headerFooterRibbonVisible.value = false
+  updateBlockHostInspection(source, focus.host, inspect)
+  noteObjectFocus.value = focus
+  editingHost.value = { ...focus.host }
+  activeTab.value = 'references'
+  if (closingNotes) notesClosingFocus = captureNoteOverlayFocus()
+  void nextTick(() => {
+    if (epoch !== inputStateEpoch || !inputStateActive.value || model.value !== source || liveDocumentApi.value !== api
+      || api && (api.isDisposed || generation !== api.getInputState()?.generation || !captureInputSession()?.noteObject)
+      || !sameDocumentNoteObjectFocus(focus, noteObjectFocus.value) || !sameDocumentBlockHost(editingHost.value, focus.host)
+      || !resolveDocumentNoteObjectFocus(source, focus, permissionContext.value)) return
+    imageEditor.selectImages([focus.imageId])
+    if (restoreFocus && inputFocusAvailable()) canvasRef.value?.focus()
+  })
+}
+function activateNoteObject(focus: DocumentNoteObjectFocus, inspect = false) {
+  const api = liveDocumentApi.value
+  if (!api) { showNoteObject(focus, inspect); return }
+  if (api.isDisposed || api.id !== model.value.id || !inputStateActive.value) return
+  const previous = captureInputSession(model.value)
+  if (!previous?.valid && !previous?.noteObject) return
+  if (!api.setNoteObjectFocus(focus)) return
+  const current = api.getInputState()
+  if (api !== liveDocumentApi.value || !current || current.valid || current.modelRevision !== previous.modelRevision
+    || current.generation !== previous.generation + 1 || !sameDocumentNoteObjectFocus(current.noteObject, focus)) return
+  if (!sameDocumentNoteObjectFocus(noteObjectFocus.value, focus)) showNoteObject(focus, inspect)
+  else if (inspect) updateBlockHostInspection(model.value, focus.host, true)
+}
+function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean, imageId?: string) {
   if (!inputStateActive.value || documentInputComposing.value) return
   try {
     const position = documentNoteNavigationPosition(model.value, kind, id, toReference)
-    if (!position) throw new RangeError('注释没有可导航的引用或内容。')
+    if (!position && !toReference) {
+      const focus = documentNoteObjectPosition(model.value, { kind: 'note', noteKind: kind, noteId: id }, permissionContext.value, imageId)
+      if (focus) { activateNoteObject(focus); return }
+    }
+    if (!position) throw new RangeError('注释没有可访问的引用、段落或图片。')
     activateNotePosition(position, false, { kind: 'note', noteKind: kind, noteId: id })
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
@@ -2429,7 +2523,13 @@ function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryB
   if (source !== model.value || !inputStateActive.value || documentInputComposing.value) return
   try {
     const scoped = documentModelForBlockHost(source, host), target = textTargets(scoped)[0]
-    if (!target) throw new RangeError('此内容区没有可输入段落，请先保留原始内容并补齐其输入锚点。')
+    if (!target) {
+      const focus = documentNoteObjectPosition(source, host, permissionContext.value)
+      if (!focus) throw new RangeError('此内容区没有可访问的段落或图片。')
+      activateNoteObject(focus, true)
+      if (noteSettings.value?.source === source && sameDocumentBlockHost(editingHost.value, host)) noteSettings.value = undefined
+      return
+    }
     activateNotePosition({ host: { ...host }, selection: collapsedSelection({ ...target, offset: 0 }) }, true)
     if (noteSettings.value?.source === source && sameDocumentBlockHost(editingHost.value, host)) noteSettings.value = undefined
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
@@ -2437,7 +2537,7 @@ function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryB
 function activateNotePosition(position: DocumentNoteNavigationPosition, inspect = false, origin?: DocumentAuxiliaryBlockHost) {
   const source = model.value, api = liveDocumentApi.value
   const previousSession = api ? captureInputSession(source) : undefined, closingNotes = notesPanelOpen.value
-  if (api && (api.id !== source.id || !previousSession?.valid)) return
+  if (api && (api.id !== source.id || !previousSession?.valid && !previousSession?.noteObject)) return
   const revision = api?.getModelRevision()
   const body = !editingHost.value && !legacyStoryActive.value ? sanitizeDocumentInputSelection(source, selection.value) : returnBodySelection.value
   const scoped = position.host ? documentModelForBlockHost(source, position.host) : source
@@ -2448,7 +2548,8 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
     notify('当前内容区没有查看权限。'); return
   }
   noteNavigationMemory.observe(source, { selection: selection.value, host: editingHost.value })
-  canvasRef.value?.cancelInput(false); clearInputMarks()
+  canvasRef.value?.cancelInput(false)
+  if (!previousSession?.noteObject) clearInputMarks()
   if (source !== model.value || api !== liveDocumentApi.value || !inputStateActive.value) return
   const afterMarks = api?.getInputState()
   if (api && (!afterMarks || api.getModelRevision() !== revision || previousSession?.valid
@@ -2456,6 +2557,9 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
       || afterMarks.generation < previousSession.generation || afterMarks.generation > previousSession.generation + 1))) return
   if (!editingHost.value && !storyLocation.value) previousStoryTab.value = activeTab.value
   clipboardRequest++; abortPictureImageRead(); inputStateEpoch++
+  if (previousSession?.noteObject && (afterMarks?.generation !== previousSession.generation
+    || !sameDocumentNoteObjectFocus(previousSession.noteObject, afterMarks.noteObject))) return
+  noteObjectFocus.value = undefined
   updateBlockHostInspection(source, position.host, inspect)
   editingHost.value = position.host ? { ...position.host } : undefined; storyLocation.value = undefined
   returnBodySelection.value = position.host ? body ?? sanitizeDocumentInputSelection(source, selection.value) : undefined
@@ -2517,6 +2621,7 @@ function onUnresolvedTableInput(source: DocumentModel, previous: DocumentSelecti
   clearInputMarks()
 }
 function onSelection(value: DocumentSelection) {
+  if (noteObjectFocus.value) return
   if (!sameDocumentInputLocation({ kind: 'body', selection: value }, { kind: 'body', selection: selection.value })) clipboardMediaAbort?.abort()
   if (!editingHost.value && !legacyStoryActive.value) value = normalizeDocumentHeadingSelection(model.value, value, headingVisibility.value)
   activeContentControlId.value = undefined
@@ -3532,11 +3637,19 @@ watch([workbenchRef, menuExtensions], ([root, registry], _previous, cleanup) => 
 }, { immediate: true, flush: 'post' })
 const imageEditor = useDocumentImageEditor({ source: () => model.value, model: () => editingModel.value, host: () => editingHost.value, selection: () => selection.value,
   api: () => liveDocumentApi.value, session: () => captureInputSession(), permission: () => permissionContext.value,
+  noteObject: () => noteObjectFocus.value,
   inactive: () => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
   layout: () => editingLayoutSource.value === model.value ? editingLayout.value : undefined, execute, focus: () => canvasRef.value?.focus(), notify })
 const { selectedId: selectedImageId, selectedIds: selectedImageIds, open: imagePanelOpen, mode: imagePanelMode, image: imagePanelImage, editorKey: imagePanelKey,
   busy: imagePanelBusy, error: imagePanelError, readOnly: imagePanelReadOnly, composing: imagePanelComposing,
   close: closeImageEditor, apply: applyImageEditor, choose: chooseImageEditor, closed: closedImageEditor } = imageEditor
+watch([model, () => permissionContext.value.userId, () => model.value.permissionRules, liveDocumentApi],
+  ([source, user, , api], [oldSource, oldUser, , oldApi]) => {
+    const object = noteObjectFocus.value
+    if (!object) return
+    if (user !== oldUser || api !== oldApi || source.id !== oldSource.id || !resolveDocumentNoteObjectFocus(source, object, permissionContext.value)
+      || api && !captureInputSession()?.noteObject) releaseNoteObjectView()
+  }, { flush: 'post' })
 const shapeEditor=useDocumentShapes({source:()=>model.value,model:()=>editingModel.value,host:()=>editingHost.value,selection:()=>selection.value,
   api:()=>liveDocumentApi.value,session:()=>captureInputSession(),permission:()=>permissionContext.value,inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value,
   layout:()=>editingLayoutSource.value===model.value?editingLayout.value:undefined,execute,focus:()=>canvasRef.value?.focus(),navigate:navigateShapeOwner})
@@ -3607,13 +3720,47 @@ function onShapeOperation(request:DocumentShapeCanvasOperationRequest){if(shapeC
 watch(selectedShapeId,id=>{if(id){selectedImageId.value=undefined;activeTab.value='docs-shape-ui.ribbon.shape-format'}})
 watch(selectedImageId,id=>{if(id)shapeEditor.select()})
 watch(imagePanelOpen, open => { imageOverlayActive.value = open; if (open) inputStateEpoch++ }, { flush: 'sync' })
+function executeNoteImage(command: DocumentImageObjectCommand, feedback?: { selectionCurrent: boolean; error?: string }): boolean {
+  const object = noteObjectFocus.value, source = model.value, api = liveDocumentApi.value, context = permissionContext.value
+  if (!object || !inputStateActive.value || documentInputComposing.value || object.imageId !== command.imageId
+    || !sameDocumentBlockHost(object.host, editingHost.value) || !resolveDocumentNoteObjectFocus(source, object, context)
+    || !resolveDocumentPermission(source.permissionRules ?? [], context, 'edit',
+      documentNotePermissionTargets(source, object.host.noteKind, object.host.noteId)).allowed) return false
+  try {
+    if (api) {
+      const before = captureInputSession(source)
+      if (!before?.noteObject || !sameDocumentNoteObjectFocus(before.noteObject, object)) return false
+      const changed = api.executeNoteImageCommand(command)
+      const current = captureInputSession()
+      if (feedback) feedback.selectionCurrent = changed && current?.generation === before.generation + 1
+        && current.modelRevision === before.modelRevision + 1 && sameDocumentNoteObjectFocus(current.noteObject, object)
+      return changed
+    }
+    const next = cloneModel(source), scoped = documentModelForBlockHost(next, object.host, true)
+    applyDocumentNoteImageCommand(scoped, command, context)
+    applyDocumentBlockHostModel(next, object.host, scoped)
+    if (JSON.stringify(next) === JSON.stringify(source)) return false
+    publish(next, true)
+    const retained = resolveDocumentNoteObjectFocus(next, object, context)
+    if (feedback) feedback.selectionCurrent = !!retained
+    if (!retained && model.value === next) closeStory()
+    return true
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (feedback) feedback.error = message
+    else notify(message)
+    return false
+  }
+}
 function imageCanvasCurrent(target: DocumentImageCanvasTarget, requireImageSelection = false): boolean {
+  if (noteObjectFocus.value && (noteObjectFocus.value.imageId !== target.imageId || (target.imageIds?.length ?? 1) !== 1
+    || !resolveDocumentNoteObjectFocus(model.value, noteObjectFocus.value, permissionContext.value))) return false
   return documentImageCanvasTargetCurrent(target, { source: model.value, model: editingModel.value, selection: selection.value, host: editingHost.value,
     ...(requireImageSelection ? { imageIds: selectedImageIds.value } : {}),
     session: captureInputSession(), requireSession: !!liveDocumentApi.value, disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
 }
 function onImageSelection(target?: DocumentImageCanvasTarget) {
-  if (!target) { selectedImageId.value = undefined; return }
+  if (!target) { if (!noteObjectFocus.value) selectedImageId.value = undefined; return }
   if (imageCanvasCurrent(target)) { imageEditor.selectImages(target.imageIds ?? [target.imageId]); documentContextMenu.value = undefined }
 }
 function onImageCommand(request: DocumentImageCanvasCommandRequest) {
@@ -4846,6 +4993,7 @@ watch(() => {
 }, { flush: 'sync' })
 watch(editingHost, (host, previous) => {
   if (sameDocumentBlockHost(host, previous)) return
+  if (noteObjectFocus.value && !sameDocumentBlockHost(host, noteObjectFocus.value.host)) noteObjectFocus.value = undefined
   if (!applyingInputState) standalonePendingMarks.value = {}
   documentContextMenu.value = undefined
   if (tableProperties.value && !sameDocumentBlockHost(tableProperties.value.host, host)) tableProperties.value = undefined
@@ -4863,6 +5011,12 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
   const api = liveDocumentApi.value
   if (!inputStateActive.value || !api || api.isDisposed || api.id !== model.value.id) return undefined
   let state = api.getInputState()
+  if (noteObjectFocus.value || state?.noteObject) {
+    if (!state?.noteObject || state.valid || !sameDocumentNoteObjectFocus(state.noteObject, noteObjectFocus.value)
+      || !sameDocumentBlockHost(state.noteObject.host, editingHost.value) || sourceModel && sourceModel !== model.value
+      || state.modelRevision !== api.getModelRevision() || !inputStateActive.value) return undefined
+    return state
+  }
   const locationCurrent = (candidate: DocumentInputSession | undefined) => {
     const story = currentStoryRange.value
     if (!candidate) return false
@@ -5495,7 +5649,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"
             :selected-shape-id="selectedShapeId" :shape-toolbar-visible="shapeToolbarVisible" @shape-selection="onShapeSelection" @shape-command="onShapeCommand" @shape-operation="onShapeOperation"
-            :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
+            :note-object-focus="noteObjectFocus" :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
             :active-content-control-id="activeContentControlId" :active-content-control-popup-mode="activeContentControlPopupMode" @content-control-selection="onContentControlSelection" @content-control-command="onContentControlCommand"
             @content-control-signature="onContentControlSignature"
             @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"

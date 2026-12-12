@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { validatePdfTextEdits } from '../src/features/pdf/pdf-page-plan.ts'
 import type { PdfSnapshot } from '../src/api/pdf-facade.ts'
 import { OfficeServerClient } from '../src/features/collaboration/office-server-client.ts'
 import type { OfficeServerPolicy, SyncChangeset, SyncRecord, SyncRequest, SyncSnapshot } from '../src/features/collaboration/office-server-protocol.ts'
@@ -38,6 +39,17 @@ test('the collaborative PDF page keeps source object claims and the legacy edit 
     textEditsBeforeObjects: 1 }
   const wire = officePdfAuthorFields({ ...original, pages: [page] }).pages[0]!
   assert.deepEqual(officePdfSnapshotPage(structuredClone(wire)), page)
+})
+
+test('PDF replay rejects holes and incompatible adjacent-show records before dispatch', () => {
+  const edit = { query: 'ab', replacement: 'c', matchCase: true, wholeWord: true, expectedCount: 1,
+    unmanagedSourceOnly: true as const, joinAdjacentShows: true as const }
+  const page = { ...original.pages[0]!, sourceContentObjectIds: [], textEdits: [edit] }
+  assert.doesNotThrow(() => validatePdfTextEdits([page]))
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: Array(1) }]), TypeError)
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEditsBeforeObjects: 1 }]), TypeError)
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, occurrence: 0 }] }]), TypeError)
+  assert.throws(() => validatePdfTextEdits([{ ...page, textEdits: [{ ...edit, unmanagedSourceOnly: undefined }] }]), TypeError)
 })
 
 test('PDF layer order uses stable wire ids and requires comment permission even for an editor', () => {

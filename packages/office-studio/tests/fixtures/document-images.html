@@ -23,6 +23,7 @@ import { documentLayoutForBlockHost } from '/packages/office-studio/src/features
 import { documentModelForBlockHost } from '/packages/office-studio/src/features/document/services/document-block-host'
 import { createDocumentContentControl, replacePictureContentControlImage } from '/packages/office-studio/src/features/document/services/content-controls'
 import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
+import { insertDocumentNote } from '/packages/office-studio/src/features/document/notes/document-notes'
 import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
 import { encodeDocumentBody } from '/packages/office-studio/src/api/document-body-codec'
 import { documentSegmentIdForHost } from '/packages/office-studio/src/api/document-segments'
@@ -75,6 +76,15 @@ if (query.has('picture-control')) {
   createDocumentContentControl(initial, { id: 'picture-control', type: 'picture', placement: 'block', blockRange: { blockIds: ['picture-anchor'] },
     blockId: 'picture-anchor', startOffset: 0, endOffset: 1 })
   replacePictureContentControlImage(initial, 'picture-control', picture('fixture').metadata.image)
+}
+let objectNote
+if (query.has('object-note')) {
+  initial.blocks = [paragraph('p', 'Body'), paragraph('tail', 'Tail')]
+  const kind = query.get('object-note'), point = { blockId: 'p', offset: 1 }
+  objectNote = insertDocumentNote(initial, { anchor: point, focus: point }, kind).host
+  const content = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: ['a', 'b'].map(id =>
+    picture(id, { wrappingStyle: 'inline', width: 90, height: 45, positionH: undefined, positionV: undefined })) }).content
+  initial[kind + 's'][objectNote.noteId].content = content
 }
 if (query.has('auxiliary')) {
   initial.blocks.find(block => block.id === 'image').metadata.image.positionH.posOffset = 360
@@ -169,6 +179,8 @@ function chartPoint(part = 'data', index = 0, chartId = 'chart') {
     viewport: { x: bounds.x, y: bounds.y, width: viewport.clientWidth, height: viewport.clientHeight } }
 }
 window.documentImageFixture = {
+  objectNote, input: () => copy(api.value?.getInputState()),
+  focusNoteImage: imageId => api.value.setNoteObjectFocus({ host: objectNote, imageId }),
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   diagnose: () => {
     const state = workbench.value?.$.setupState, canvas = workbench.value?.$refs.canvasRef?.$, core = canvas?.setupState

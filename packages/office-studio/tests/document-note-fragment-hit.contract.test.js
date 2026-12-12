@@ -1,6 +1,10 @@
+import { documentNoteArrivalCurrent } from '../src/features/document/controllers/document-note-canvas.ts'
+import { documentImageAtPoint } from '../src/features/document/controllers/document-image-canvas.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph } from '../src/features/document/model/document-model.ts'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { hitTestDocumentNoteRegion } from '../src/features/document/layout/document-note-hit.ts'
+import { activeDocumentNoteFragment, documentNoteControlAtPoint, hitTestDocumentNoteRegion } from '../src/features/document/layout/document-note-hit.ts'
 import { documentFlowContentFragments } from '../src/features/document/layout/document-note-layout-common.ts'
 import { documentLayoutForBlockHost } from '../src/features/document/layout/document-auxiliary-layout.ts'
 
@@ -41,4 +45,77 @@ test('one note layout with multiple columns accepts the pointed column and exclu
   assert.equal(hitTestDocumentNoteRegion(layout, 120, 33).point.blockId, 'text')
   assert.equal(hitTestDocumentNoteRegion(layout, 20, 33).point, undefined)
   assert.equal(hitTestDocumentNoteRegion(layout, 105, 33), undefined)
+})
+
+test('the drag endpoint is local to the active note and an image-only fragment remains directly hittable', () => {
+  const { layout, host } = notes()
+  const model = createBlankDocument()
+  model.blocks = [{ ...createParagraph(''), id: 'photo', type: 'image', runs: [], metadata: {
+    image: { src: 'data:image/png;base64,AA==', width: 60, height: 18, wrappingStyle: 'inFrontOfText' } } }]
+  const photo = layout.auxiliaryContent[1].images[0]
+  Object.assign(photo, { objectImage: true, host })
+  assert.equal(activeDocumentNoteFragment(layout, host, 120, 33).region.point.blockId, 'text')
+  assert.equal(activeDocumentNoteFragment(layout, host, 105, 33), undefined)
+  assert.equal(activeDocumentNoteFragment(layout, { ...host, noteId: 'other' }, 20, 133), undefined)
+  const hit = activeDocumentNoteFragment(layout, host, 20, 133)
+  assert.equal(hit.region.point, undefined)
+  assert.equal(documentImageAtPoint(model, hit.fragment, 20, 133), photo)
+  photo.clip = { x: 40, y: 130, width: 20, height: 18 }
+  assert.equal(documentImageAtPoint(model, hit.fragment, 20, 133), undefined)
+  photo.drawingGroupId = 'group'
+  assert.equal(documentImageAtPoint(model, hit.fragment, 45, 133), undefined)
+})
+
+
+test('column projections cannot reintroduce another column via auxiliary or page content', () => {
+  const { layout, host } = notes(), [content] = layout.auxiliaryContent
+  Object.assign(content, { x: 10, width: 190, columns: layout.pages[0].sections[0].columns })
+  const { fragment } = activeDocumentNoteFragment(layout, host, 20, 33)
+  const [local] = fragment.auxiliaryContent
+  assert.deepEqual(local.columns.map(column => column.index), [0])
+  assert.equal(local.width, 90)
+  assert.deepEqual(local.lines, [])
+  assert.deepEqual(local.sourceBreaks, [])
+  assert.equal(local.lines, fragment.pageContent[0].lines)
+  assert.equal(content.lines.length, 1)
+  assert.equal(content.columns.length, 2)
+})
+
+test('note image arrival accepts the host transition and rejects stale or inspection sessions', () => {
+  const { host } = notes()
+  const before = { valid: true, generation: 4, modelRevision: 8, location: { kind: 'body' } }
+  const current = { ...before, generation: 5, location: { kind: 'body', host } }
+  assert.equal(documentNoteArrivalCurrent(host, before, current), true)
+  for (const stale of [undefined, before, { ...current, valid: false }, { ...current, modelRevision: 9 },
+    { ...current, location: { kind: 'body', host, stored: true } },
+    { ...current, location: { kind: 'body', host: { ...host, noteId: 'b' } } }]) {
+    assert.equal(documentNoteArrivalCurrent(host, before, stale), false)
+  }
+})
+
+
+test('inactive note controls retain cell and fragment identity and repeated headers do not become editable markers', () => {
+  const { layout, host } = notes(), [content] = layout.auxiliaryContent
+  const line = content.lines[0]
+  Object.assign(line, { tableCellId: 'cell', markerStyle: { x: 110, width: 16, picture: true } })
+  const area = { x: 110, y: 30, width: 60, height: 18, page: 0, column: 1, sectionFragment: 2,
+    depth: 0, host, tableId: 'table', repeatedHeader: false }
+  const cell = { ...area, cellId: 'cell', row: 0, columnIndex: 0 }
+  const table = { ...area, sourceStart: 0, sourceEnd: 18, columnWidths: [60], rows: [] }
+  content.cells = [cell]
+  content.tableFragments = [table]
+  const marker = documentNoteControlAtPoint(layout, 120, 33)
+  assert.equal(marker.kind, 'marker')
+  assert.equal(marker.point.pageAffinity, 0)
+  assert.equal(documentNoteControlAtPoint(layout, 105, 33), undefined)
+  table.repeatedHeader = cell.repeatedHeader = line.repeatedHeader = true
+  const repeated = documentNoteControlAtPoint(layout, 120, 33)
+  assert.equal(repeated.kind, 'table')
+  assert.equal(repeated.cellHit.cell, cell)
+  assert.notEqual(repeated.key, marker.key)
+  table.sourceStart = 40
+  assert.notEqual(documentNoteControlAtPoint(layout, 120, 33).key, repeated.key)
+  table.repeatedHeader = cell.repeatedHeader = false
+  content.lines = []
+  assert.equal(documentNoteControlAtPoint(layout, 120, 33).kind, 'table')
 })

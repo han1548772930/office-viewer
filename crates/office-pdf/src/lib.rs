@@ -61,7 +61,7 @@ pub use export::download::{
     PdfImageArchive, PdfImageDownloadFormat, PdfImageDownloadOptions, PdfImageDownloadPage,
     PdfTextDownload, download_pdf_image, download_pdf_images_zip, download_pdf_text,
 };
-pub use export::pdfa::PdfArchiveDownload;
+pub use export::pdfa::{PdfArchiveDownload, PdfArchiveTags};
 pub use export::rtf::{PdfRtfDownload, download_pdf_rtf};
 pub use forms::form::{
     PdfFormChoice, PdfFormTabOrder, PdfFormValue, PdfFormValueSpec, PdfFormWidgetKind,
@@ -88,5 +88,5 @@ pub use security::sanitize::{
 };
 pub use security::signatures::{
     PdfSignatureByteSpan, PdfSignatureInspection, PdfSignatureProof, PdfSignatureRecord,
-    PdfSignatureStatus, inspect_pdf_signatures,
+    PdfSignatureStatus, inspect_pdf_signature_paths, inspect_pdf_signatures,
 };

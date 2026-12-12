@@ -1,11 +1,13 @@
+import { capturePdfOutputRequest, snapshotPdfOutputOptions } from './pdf-output-request.ts'
+import { assertPdfControlData } from '../features/pdf/pdf-control-data.ts'
 import { workbookCommandParamsSignature } from './workbook-command-guards.ts'
-import { PDF_SEQUENCE_COMMANDS, pdfSequenceSnapshot, type PdfExtensionCapabilities, type PdfSequenceCommand, type PdfSequenceRequest, type PdfSequenceResult, type PdfSequenceStep } from '../features/pdf/pdf-command-sequence.ts'
+import { PDF_SEQUENCE_COMMANDS, PdfCommandRecording, PdfSequenceBindings, pdfSequenceSnapshot, type PdfExtensionCapabilities, type PdfSequenceCommand, type PdfSequenceRequest, type PdfSequenceResult, type PdfSequenceStep } from '../features/pdf/pdf-command-sequence.ts'
 import { retainPdfMentions } from '../features/pdf/pdf-annotation-mentions.ts'
 import { pdfElementSlots, pdfElementStack, projectPdfElementStack, pdfStackProjectionOwner, validPdfElementStack, type PdfElementLayer, type PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
 export type { PdfElementLayer, PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
 import { pdfLinkAppearancePlan, pdfLinkTranslation, type PdfLinkTransformPreview } from '../features/pdf/pdf-link-appearance.ts'
 import { previewAnnotationTransform, withAnnotationReplacement, type PdfAnnotationTransformPreview } from '../features/pdf/pdf-annotation-transform.ts'
-import { shallowRef, type ShallowRef } from 'vue'
+import { shallowRef, watch, type ShallowRef } from 'vue'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import { getPdfDividers, insertPdfDivider, FPdfDivider, type PdfDividerInsertOptions } from './pdf-divider.ts'
@@ -83,6 +85,10 @@ export interface PdfSubmitFormOptions extends NativePdfTaskOptions {
 
 export const PDF_COMMANDS = Object.freeze({
   runSequence: 'pdf.command.run-sequence',
+  runSequenceAsync: 'pdf.command.run-sequence-async',
+  startRecording: 'pdf.operation.start-recording',
+  stopRecording: 'pdf.operation.stop-recording',
+  cancelRecording: 'pdf.operation.cancel-recording',
   extensionCapabilities: 'pdf.operation.extension-capabilities',
   changePages: 'pdf.command.change-pages',
   pageNumbers: 'pdf.command.page-numbers',
@@ -294,6 +300,7 @@ interface PdfUnit extends PdfContentState {
   tasks: Set<AbortController>
   permissions: Set<PdfPermissionProvider>
   listeners: Set<() => void>
+  recording: ShallowRef<PdfCommandRecording | undefined>
   closeListeners: Set<() => void>
   writeGuards: Set<(before: PdfSnapshot, after: PdfSnapshot) => void>
   formGuards: Set<(fieldId: string, pageIds: readonly string[]) => boolean>
@@ -375,6 +382,8 @@ function inspectedState(source: Blob | null, pages: readonly PdfPage[], inspecti
     permissions: information.permissions ? Object.freeze({ ...information.permissions }) : null,
     readerPermissions: information.readerPermissions ? Object.freeze({ ...information.readerPermissions }) : null,
     ...(information.pageLabels ? { pageLabels: Object.freeze([...information.pageLabels]) } : {}),
+    ...(information.nativePaintEdges && { nativePaintEdges: Object.freeze(information.nativePaintEdges.map(box => box
+      ? Object.freeze([box[0], box[1], box[2], box[3]] as const) : null)) }),
     ocrPages: Object.freeze([...(information.ocrPages ?? [])]),
   }) : null,
     outline: inspection?.outline ?? [], links: indexSourcePages(inspection?.links),
@@ -485,6 +494,17 @@ function pdfFileFromRemoteSource({ target, bytes }: { target: URL; bytes: ArrayB
   let name = part
   try { name = decodeURIComponent(part) } catch { /* Retain literal filename. */ }
   return new File([bytes], name.replace(/[\\/\x00-\x1f]/g, '_'), { type: 'application/pdf' })
+}
+
+const outputCommands = new Set<string>([PDF_COMMANDS.export, PDF_COMMANDS.downloadAs, PDF_COMMANDS.print,
+  PDF_COMMANDS.sanitize, PDF_COMMANDS.protect, PDF_COMMANDS.removeProtection, PDF_COMMANDS.exportEditableOcr])
+
+/** Capture before the async command queue. Only non-mutating output commands are rechecked after delivery. */
+export function captureQueuedPdfOutput(studio: OfficeStudio, id: string, params: unknown) {
+  if (!outputCommands.has(id)) return
+  const units = registries.get(studio.authority)
+  if (!units) throw cancelPdfTask()
+  return units.capture(id, params)
 }
 
 function pdfOutputCapability(options: unknown): 'save' | 'export' {
@@ -818,12 +838,39 @@ export class FPdf {
     catch { return false }
   }
 
+  /** Begin a copy-authorized recording for the current user and unit. */
+  startRecording(): boolean {
+    this.owner.assert(this.unit, 'copy')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.startRecording, { unitId: this.unit.id })
+  }
+  isRecording(): boolean {
+    return this.unit.recording.value?.user === this.owner.commands.currentUserId
+  }
+  stopRecording(): readonly PdfSequenceStep[] {
+    const user = this.owner.commands.currentUserId
+    this.owner.assert(this.unit, 'copy')
+    const steps = this.owner.commands.executeCommandSync<{ unitId: string }, readonly PdfSequenceStep[] | false>(
+      PDF_COMMANDS.stopRecording, { unitId: this.unit.id })
+    if (!steps) throw cancelPdfTask()
+    this.owner.assert(this.unit, 'copy')
+    if (this.owner.commands.currentUserId !== user) throw cancelPdfTask()
+    return steps
+  }
+  cancelRecording(): boolean {
+    this.owner.assert(this.unit, 'view')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.cancelRecording, { unitId: this.unit.id })
+  }
   /** Execute synchronous editing steps with their own history entries. A failed step stops the sequence. */
   runSequence(steps: readonly PdfSequenceStep[]): PdfSequenceResult {
     this.owner.assert(this.unit, 'view')
     const request = pdfSequenceSnapshot({ unitId: this.unit.id, steps })
     return this.owner.commands.executeCommandSync<PdfSequenceRequest, PdfSequenceResult | false>(PDF_COMMANDS.runSequence, request)
       || { result: false, index: -1 }
+  }
+  /** Cooperatively replay the same editor steps, checking cancellation and revision before every write. */
+  async runSequenceAsync(steps: readonly PdfSequenceStep[], options: { signal?: AbortSignal } = {}): Promise<PdfSequenceResult> {
+    this.owner.assert(this.unit, 'view')
+    return this.owner.sequenceThroughCommand(this.unit, pdfSequenceSnapshot({ unitId: this.unit.id, steps }), options.signal)
   }
   getExtensionCapabilities(): PdfExtensionCapabilities {
     this.owner.assert(this.unit, 'view')
@@ -887,6 +934,7 @@ export class PdfUnits {
   private readonly sourceObjectsAfterTextEdits = new WeakMap<readonly PdfTextEdit[], readonly NativePdfContentObject[]>()
   private readonly asyncTargets = new WeakMap<object, { unit: PdfUnit; revision: number; userId: string; assertCurrent?: () => void }>()
   private readonly sequences = new WeakSet<PdfUnit>()
+  private readonly recordingWrites = new WeakSet<PdfUnit>()
   private readonly stepGuards = new WeakMap<PdfUnit, () => void>()
   private readonly formSubmissions = new WeakMap<PdfUnit, Set<string>>()
   private readonly credentials = new WeakMap<PdfUnit, Uint8Array<ArrayBuffer>>()
@@ -925,13 +973,88 @@ export class PdfUnits {
   constructor(commands: OfficeStudio) {
     this.commands = commands
     this.active = pdfFocusFor(commands)
+    const registerStep = <P extends { unitId: string }, R>(id: PdfSequenceCommand, apply: (input: P) => R) =>
+      commands.registerCommand<P, R>(id, input => {
+        const unit = this.requireUnit(input.unitId), recording = unit.recording.value
+        if (!recording) return apply(input)
+        const revision = unit.revision
+        let step: PdfSequenceStep | undefined
+        try {
+          assertPdfControlData(input, true)
+          const { unitId, ...params } = input
+          if (id === PDF_COMMANDS.setFormFieldValue) {
+            const targets = unit.fields.filter(field => field.fieldId === Reflect.get(params, 'fieldId'))
+            if (!targets.length || targets.some(field => field.password || field.noExport)) throw cancelPdfTask()
+          }
+          step = pdfSequenceSnapshot({ unitId, steps: [{ id, params }] }).steps[0]
+        } catch { /* Unsupported parameters invalidate only a committed recording. */ }
+        let result: R | undefined
+        if (this.recordingWrites.has(unit)) {
+          unit.recording.value = undefined
+          return apply(input)
+        }
+        this.recordingWrites.add(unit)
+        try {
+          result = apply(input)
+          return result
+        } finally {
+          this.recordingWrites.delete(unit)
+          if (unit.recording.value === recording && unit.revision !== revision) {
+            if (!step || !result || this.sequences.has(unit) || recording.revision !== revision || unit.revision !== revision + 1
+              || recording.user !== commands.currentUserId) unit.recording.value = undefined
+            else {
+              try { recording.append(step, result) }
+              catch { unit.recording.value = undefined }
+            }
+          }
+        }
+      })
+    const stopIdentity = watch(() => commands.currentUserId, () => {
+      for (const unit of this.units.values()) unit.recording.value = undefined
+    }, { flush: 'sync' })
     this.subscriptions = [
+      { dispose: stopIdentity },
       ...Object.values(PDF_WORKBENCH_ACTIONS).map(action =>
         commands.registerCommand(action, (input: unknown) => this.workbench.run(action, input))),
-      commands.registerCommand(PDF_COMMANDS.runSequence, (request: PdfSequenceRequest) => this.runSequence(pdfSequenceSnapshot(request), this.menuOwners.get(request))),
+      commands.registerCommand(PDF_COMMANDS.startRecording, ({ unitId }: { unitId: string }) => {
+        const unit = this.requireUnit(unitId)
+        this.assert(unit, 'copy')
+        if (unit.recording.value || this.sequences.has(unit)) return false
+        unit.recording.value = new PdfCommandRecording(unitId, commands.currentUserId, unit.revision)
+        return true
+      }),
+      commands.registerCommand(PDF_COMMANDS.stopRecording, ({ unitId }: { unitId: string }) => {
+        const unit = this.requireUnit(unitId), recording = unit.recording.value
+        this.assert(unit, 'copy')
+        if (!recording || unit.recording.value !== recording) return false
+        unit.recording.value = undefined
+        if (recording.user !== commands.currentUserId || recording.revision !== unit.revision) throw cancelPdfTask()
+        return recording.finish()
+      }),
+      commands.registerCommand(PDF_COMMANDS.cancelRecording, ({ unitId }: { unitId: string }) => {
+        const unit = this.requireUnit(unitId)
+        if (!unit.recording.value) return false
+        unit.recording.value = undefined
+        return true
+      }),
+      commands.registerCommand(PDF_COMMANDS.runSequence, (request: PdfSequenceRequest) => {
+        const iterator = this.sequenceSteps(pdfSequenceSnapshot(request), false, this.menuOwners.get(request))
+        let next = iterator.next()
+        while (!next.done) next = iterator.next()
+        return next.value
+      }),
+      commands.registerCommand(PDF_COMMANDS.runSequenceAsync, async (request: PdfSequenceRequest) => {
+        const iterator = this.sequenceSteps(pdfSequenceSnapshot(request), true, this.menuOwners.get(request), this.sequenceSignals.get(request))
+        let next = iterator.next()
+        while (!next.done) {
+          await new Promise<void>(resolve => setTimeout(resolve, 0))
+          next = iterator.next()
+        }
+        return next.value
+      }, { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.extensionCapabilities, ({ unitId }: { unitId: string }) => this.extensionCapabilities(this.requireUnit(unitId))),
-      commands.registerCommand(PDF_COMMANDS.changePages, ({ unitId, change }: { unitId: string; change: PdfPageChange }) => this.change(unitId, change)),
-      commands.registerCommand(PDF_COMMANDS.pageNumbers, ({ unitId, change }: { unitId: string; change: PdfPageNumberChange }) =>
+      registerStep(PDF_COMMANDS.changePages, ({ unitId, change }: { unitId: string; change: PdfPageChange }) => this.change(unitId, change)),
+      registerStep(PDF_COMMANDS.pageNumbers, ({ unitId, change }: { unitId: string; change: PdfPageNumberChange }) =>
         this.changePageNumbers(this.requireUnit(unitId), change)),
       commands.registerCommand(PDF_COMMANDS.changePageFrame, ({ unitId, change, options }:
         { unitId: string; change: PdfPageFrameChange; options?: NativePdfTaskOptions }) =>
@@ -953,31 +1076,31 @@ export class PdfUnits {
         this.recognizeText(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.exportEditableOcr, ({ unitId, options }:
         { unitId: string; options?: PdfEditableOcrOptions }) =>
-        this.exportEditableOcr(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
+        this.exportEditableOcr(this.requireUnit(unitId), snapshotPdfOutputOptions(options ?? {})), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.undo, ({ unitId }: { unitId: string }) => this.travel(unitId, 'undo')),
       commands.registerCommand(PDF_COMMANDS.redo, ({ unitId }: { unitId: string }) => this.travel(unitId, 'redo')),
       commands.registerCommand(PDF_COMMANDS.export, ({ unitId, options }: { unitId: string; options?: PdfExportOptions }) =>
-        this.exportUnit(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
-      commands.registerCommand(PDF_COMMANDS.downloadAs, ({ unitId, format, options }:
+        this.exportUnit(this.requireUnit(unitId), snapshotPdfOutputOptions(options ?? {})), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.downloadAs, (params:
         { unitId: string; format: PdfDownloadFormat; options?: PdfDownloadOptions }) =>
-        this.downloadAs(this.requireUnit(unitId), format, options ?? {}), { asynchronous: true }),
+        this.downloadAs(this.requireUnit(params.unitId), params.format, snapshotPdfOutputOptions(params.options ?? {}), this.menuOwners.get(params)), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.sanitize, ({ unitId, options }: { unitId: string; options?: PdfSanitizeOptions }) =>
-        this.sanitizeUnit(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
+        this.sanitizeUnit(this.requireUnit(unitId), snapshotPdfOutputOptions(options ?? {})), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.inspectSignatures, ({ unitId, options }:
         { unitId: string; options?: NativePdfTaskOptions }) =>
         this.inspectSignatures(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.protect, (params: { unitId: string; options: PdfProtectionOutputOptions & PdfFilePermissionSettings }) => {
         const secrets = this.newCredentials.get(params)
         if (!secrets) throw new TypeError('PDF protection requires credentials.')
-        return this.protectionOutput(this.requireUnit(params.unitId), params.options ?? {}, secrets)
+        return this.protectionOutput(this.requireUnit(params.unitId), snapshotPdfOutputOptions(params.options ?? {}), secrets)
       }, { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.removeProtection, ({ unitId, options }: { unitId: string; options?: PdfProtectionOutputOptions }) =>
-        this.protectionOutput(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
+        this.protectionOutput(this.requireUnit(unitId), snapshotPdfOutputOptions(options ?? {})), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.print, (params: { unitId: string; options?: PdfPrintOptions }) => {
         if (this.isPrinting()) return false
         const unit = this.requireUnit(params.unitId), options = params.options ?? {}
         if (!this.asyncTargets.has(params)) this.prepareOutput(unit, 'print', options.signal)
-        return this.printUnit(unit, options)
+        return this.printUnit(unit, snapshotPdfOutputOptions(options), this.menuOwners.get(params))
       }, { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.search, ({ unitId, query, options }: { unitId: string; query: string; options?: PdfSearchOptions }) =>
         this.searchUnit(this.requireUnit(unitId), query, options ?? {}), { asynchronous: true }),
@@ -1004,38 +1127,38 @@ export class PdfUnits {
       }) => this.layoutContent(this.requireUnit(unitId), pageId, objectId, options ?? {}, 'resizeShape'), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.followLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
         this.links(this.requireUnit(unitId), pageId).find(link => link.id === linkId)?.target ?? null),
-      commands.registerCommand(PDF_COMMANDS.addLink, ({ unitId, pageId, rectangle, target }:
+      registerStep(PDF_COMMANDS.addLink, ({ unitId, pageId, rectangle, target }:
         { unitId: string; pageId: string; rectangle: PdfRectangle; target: PdfLinkTarget }) =>
         this.addLink(this.requireUnit(unitId), pageId, rectangle, target)),
-      commands.registerCommand(PDF_COMMANDS.removeLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
+      registerStep(PDF_COMMANDS.removeLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
         this.removeLink(this.requireUnit(unitId), pageId, linkId)),
-      commands.registerCommand(PDF_COMMANDS.updateLink, ({ unitId, pageId, linkId, target, position }:
+      registerStep(PDF_COMMANDS.updateLink, ({ unitId, pageId, linkId, target, position }:
         { unitId: string; pageId: string; linkId: string; target?: PdfLinkTarget; position?: Pick<PdfRectangle, 'x' | 'y'> }) =>
         this.updateLink(this.requireUnit(unitId), pageId, linkId, target, position)),
-      commands.registerCommand(PDF_COMMANDS.addAnnotation, ({ unitId, pageId, input, insertion }:
+      registerStep(PDF_COMMANDS.addAnnotation, ({ unitId, pageId, input, insertion }:
         { unitId: string; pageId: string; input: PdfAnnotationInput; insertion?: PdfContentObjectInsertion }) =>
         this.addAnnotation(this.requireUnit(unitId), pageId, input, insertion)),
-      commands.registerCommand(PDF_COMMANDS.updateAnnotation, ({ unitId, pageId, id, patch }:
+      registerStep(PDF_COMMANDS.updateAnnotation, ({ unitId, pageId, id, patch }:
         { unitId: string; pageId: string; id: string; patch: Partial<PdfAnnotationInput> }) =>
         this.updateAnnotation(this.requireUnit(unitId), pageId, id, patch)),
-      commands.registerCommand(PDF_COMMANDS.moveElement, ({ unitId, pageId, layer, id, index }:
+      registerStep(PDF_COMMANDS.moveElement, ({ unitId, pageId, layer, id, index }:
         { unitId: string; pageId: string; layer: PdfElementLayer; id: string; index: number }) =>
         this.moveElement(this.requireUnit(unitId), pageId, layer, id, index)),
-      commands.registerCommand(PDF_COMMANDS.moveAnnotation, ({ unitId, pageId, id, index }:
+      registerStep(PDF_COMMANDS.moveAnnotation, ({ unitId, pageId, id, index }:
         { unitId: string; pageId: string; id: string; index: number }) =>
         this.moveAnnotation(this.requireUnit(unitId), pageId, id, index)),
-      commands.registerCommand(PDF_COMMANDS.removeAnnotation, ({ unitId, pageId, id }:
+      registerStep(PDF_COMMANDS.removeAnnotation, ({ unitId, pageId, id }:
         { unitId: string; pageId: string; id: string }) =>
         this.removeAnnotation(this.requireUnit(unitId), pageId, id)),
-      commands.registerCommand(PDF_COMMANDS.clearInk, ({ unitId, pageId }: { unitId: string; pageId: string }) =>
+      registerStep(PDF_COMMANDS.clearInk, ({ unitId, pageId }: { unitId: string; pageId: string }) =>
         this.clearInk(this.requireUnit(unitId), pageId)),
-      commands.registerCommand(PDF_COMMANDS.setFormFieldValue, ({ unitId, fieldId, value }:
+      registerStep(PDF_COMMANDS.setFormFieldValue, ({ unitId, fieldId, value }:
         { unitId: string; fieldId: string; value: PdfFormValue }) =>
         this.changeFormValues(this.requireUnit(unitId), new Map([[fieldId, { fieldId, value }]]))),
       commands.registerCommand(PDF_COMMANDS.submitForm, ({ unitId, actionId, options }:
         { unitId: string; actionId: string; options?: PdfSubmitFormOptions }) =>
         this.submitForm(this.requireUnit(unitId), actionId, options), { asynchronous: true }),
-      commands.registerCommand(PDF_COMMANDS.resetFormFields, ({ unitId, fieldIds, actionId }:
+      registerStep(PDF_COMMANDS.resetFormFields, ({ unitId, fieldIds, actionId }:
         { unitId: string; fieldIds?: readonly string[]; actionId?: string }) => {
         const unit = this.requireUnit(unitId)
         if (actionId === undefined) return this.resetFormValues(unit, fieldIds, 'default')
@@ -1046,12 +1169,12 @@ export class PdfUnits {
         const selected = targets.filter(id => available.has(id))
         return selected.length > 0 && this.resetFormValues(unit, selected, 'default')
       }),
-      commands.registerCommand(PDF_COMMANDS.clearFormFields, ({ unitId, fieldIds }:
+      registerStep(PDF_COMMANDS.clearFormFields, ({ unitId, fieldIds }:
         { unitId: string; fieldIds?: readonly string[] }) => this.resetFormValues(this.requireUnit(unitId), fieldIds, 'empty')),
       commands.registerCommand(PDF_COMMANDS.designFormFields, ({ unitId, change, options }:
         { unitId: string; change: PdfFormDesignChange; options?: NativePdfTaskOptions }) =>
         this.designFormFields(this.requireUnit(unitId), change, options ?? {}), { asynchronous: true }),
-      commands.registerCommand(PDF_COMMANDS.addContentObject, ({ unitId, pageId, input, insertion }:
+      registerStep(PDF_COMMANDS.addContentObject, ({ unitId, pageId, input, insertion }:
         { unitId: string; pageId: string; input: PdfContentObjectInput; insertion?: PdfContentObjectInsertion }) =>
         this.addContentObject(this.requireUnit(unitId), pageId, input, insertion)),
       commands.registerCommand(PDF_COMMANDS.copyContentObject, ({ unitId, pageId, id, options }:
@@ -1060,7 +1183,7 @@ export class PdfUnits {
       commands.registerCommand(PDF_COMMANDS.pasteContentObject, ({ unitId, pageId, data, options }:
         { unitId: string; pageId: string; data: PdfObjectClipboardData; options?: NativePdfTaskOptions }) =>
         this.pasteContentObject(this.requireUnit(unitId), pageId, data, options), { asynchronous: true }),
-      commands.registerCommand(PDF_COMMANDS.updateContentObject, ({ unitId, pageId, id, patch }:
+      registerStep(PDF_COMMANDS.updateContentObject, ({ unitId, pageId, id, patch }:
         { unitId: string; pageId: string; id: string; patch: Partial<PdfContentObjectInput> }) =>
         this.updateContentObject(this.requireUnit(unitId), pageId, id, patch)),
       commands.registerCommand(PDF_COMMANDS.cropImage, (params: PdfImageCropCommandParams) => {
@@ -1082,9 +1205,9 @@ export class PdfUnits {
         check()
         return !patch || this.updateContentObject(unit, page.id, image.id, patch, check)
       }),
-      commands.registerCommand(PDF_COMMANDS.removeContentObject, ({ unitId, pageId, id }:
+      registerStep(PDF_COMMANDS.removeContentObject, ({ unitId, pageId, id }:
         { unitId: string; pageId: string; id: string }) => this.removeContentObject(this.requireUnit(unitId), pageId, id)),
-      commands.registerCommand(PDF_COMMANDS.moveContentObject, ({ unitId, pageId, id, index }:
+      registerStep(PDF_COMMANDS.moveContentObject, ({ unitId, pageId, id, index }:
         { unitId: string; pageId: string; id: string; index: number }) => this.moveContentObject(this.requireUnit(unitId), pageId, id, index)),
       commands.registerCommand(PDF_COMMANDS.addImage, ({ unitId, pageId, file, bounds, options }:
         PdfImageInsertCommandParams) =>
@@ -1359,9 +1482,14 @@ export class PdfUnits {
       if (authoredAnnotations && new Set(authoredAnnotations.map(annotation => annotation.id)).size !== authoredAnnotations.length) {
         throw new TypeError('Duplicate PDF snapshot annotation.')
       }
-      if (textEdits !== undefined && (!Array.isArray(textEdits) || textEdits.length > 128
-        || textEdits.some(edit => edit?.expectedCount === undefined))) throw new TypeError('Invalid PDF snapshot replacements.')
-      const replacements = textEdits?.map(normalizePdfTextEdit)
+      if (textEdits !== undefined && (!Array.isArray(textEdits) || textEdits.length > 128)) {
+        throw new TypeError('Invalid PDF snapshot replacements.')
+      }
+      const replacements = textEdits === undefined ? undefined : Array.from(textEdits, edit => {
+        const normalized = normalizePdfTextEdit(edit)
+        if (normalized.expectedCount === undefined) throw new TypeError('Invalid PDF snapshot replacements.')
+        return normalized
+      })
       if (formValues !== undefined && (!Array.isArray(formValues) || formValues.length > 1024 || sourceIndex === null && formValues.length > 0)) {
         throw new TypeError('Invalid PDF snapshot form values.')
       }
@@ -1644,10 +1772,10 @@ export class PdfUnits {
   }
 
   async exportThroughCommand(unit: PdfUnit, options: PdfExportOptions): Promise<File> {
+    options = snapshotPdfOutputOptions(options)
     const action = pdfOutputCapability(options)
     this.prepareOutput(unit, action, options.signal)
-    const { password: _password, ...output } = options
-    const params = { unitId: unit.id, options: output }
+    const params = { unitId: unit.id, options }
     const revision = unit.revision, userId = this.commands.currentUserId
     this.asyncTargets.set(params, { unit, revision, userId })
     try {
@@ -1660,6 +1788,7 @@ export class PdfUnits {
   }
 
   async sanitizeThroughCommand(unit: PdfUnit, options: PdfSanitizeOptions): Promise<File> {
+    options = snapshotPdfOutputOptions(options)
     this.prepareOutput(unit, 'export', options.signal)
     const revision = unit.revision, userId = this.commands.currentUserId
     const params = { unitId: unit.id, options }
@@ -1674,6 +1803,7 @@ export class PdfUnits {
 
   async protectionThroughCommand(unit: PdfUnit, options: PdfProtectionOutputOptions & PdfFilePermissionSettings,
     input?: { openingPassword: string; ownerPassword: string }): Promise<File> {
+    options = snapshotPdfOutputOptions(options)
     this.prepareOutput(unit, 'export', options.signal)
     const revision = unit.revision, userId = this.commands.currentUserId
     const params = { unitId: unit.id, options }
@@ -1699,6 +1829,7 @@ export class PdfUnits {
   }
 
   async downloadAsThroughCommand(unit: PdfUnit, format: PdfDownloadFormat, options: PdfDownloadOptions): Promise<File> {
+    options = snapshotPdfOutputOptions(options)
     this.assert(unit, 'export')
     if (pdfDownloadRequiresCopy(format)) this.assert(unit, 'copy')
     this.prepareOutput(unit, 'export', options.signal)
@@ -1717,6 +1848,7 @@ export class PdfUnits {
   isPrinting(): boolean { return this.printing.value }
 
   async printThroughCommand(unit: PdfUnit, options: PdfPrintOptions): Promise<boolean> {
+    options = snapshotPdfOutputOptions(options)
     if (this.isPrinting()) return false
     this.assertCommandAvailable(PDF_COMMANDS.print, unit.id)
     this.prepareOutput(unit, 'print', options.signal)
@@ -1839,6 +1971,7 @@ export class PdfUnits {
   }
 
   async exportEditableOcrThroughCommand(unit: PdfUnit, options: PdfEditableOcrOptions): Promise<File | null> {
+    options = snapshotPdfOutputOptions(options)
     this.assert(unit, 'export')
     this.assert(unit, 'copy')
     const params = { unitId: unit.id, options }
@@ -1993,6 +2126,7 @@ export class PdfUnits {
 
   private async inspectSignatures(unit: PdfUnit, options: NativePdfTaskOptions): Promise<readonly PdfNativeSignatureReport[]> {
     this.assert(unit, 'view')
+    this.assertCommandAvailable(PDF_COMMANDS.inspectSignatures, unit.id)
     options.signal?.throwIfAborted()
     if (!unit.source) return []
     const controller = new AbortController()
@@ -2001,11 +2135,13 @@ export class PdfUnits {
     unit.tasks.add(controller)
     try {
       const reports = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
-        { type: 'signatures', source: unit.source, sourcePassword: this.credentials.get(unit) }, { ...options, signal })
+        { type: 'signatures', source: unit.source, sourcePassword: this.credentials.get(unit),
+          authorityPins: this.commands.pdfTrustedAuthorityFingerprints, supplemental: this.commands.pdfAuthorityCertificates }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'view')
+      this.assertCommandAvailable(PDF_COMMANDS.inspectSignatures, unit.id)
       if (unit.revision !== revision || this.commands.currentUserId !== user) throw cancelPdfTask()
-      return applyPdfSignerPins(reports, this.commands.pdfTrustedSignerFingerprints)
+      return applyPdfSignerPins(reports, this.commands.pdfTrustedSignerFingerprints, undefined, this.commands.pdfTrustedAuthorityFingerprints)
     } finally { unit.tasks.delete(controller) }
   }
 
@@ -2062,6 +2198,10 @@ export class PdfUnits {
     if (!params || typeof params !== 'object' || !('unitId' in params)) {
       throw new TypeError('Invalid PDF command unit.')
     }
+    const output = outputCommands.has(commandId) ? capturePdfOutputRequest(params) : undefined
+    const needsCopy = commandId === PDF_COMMANDS.exportEditableOcr || commandId === PDF_COMMANDS.downloadAs
+      && pdfDownloadRequiresCopy(output?.format as PdfDownloadFormat)
+    const owner = output && this.menuOwners.get(params)
     const menu = this.captureMenuTarget(params)
     menu?.()
     const copying = commandId === PDF_COMMANDS.copyPage ? pdfPageCopyCommandParts(params) : undefined
@@ -2074,7 +2214,7 @@ export class PdfUnits {
       throw cancelPdfTask()
     }
     const unit = this.requireUnit(unitId), revision = unit.revision
-    const sequenceKey = commandId === PDF_COMMANDS.runSequence ? workbookCommandParamsSignature(pdfSequenceSnapshot(params)) : undefined
+    const sequenceKey = commandId === PDF_COMMANDS.runSequence || commandId === PDF_COMMANDS.runSequenceAsync ? workbookCommandParamsSignature(pdfSequenceSnapshot(params)) : undefined
     const elementParams = commandId === PDF_COMMANDS.changePages || commandId === PDF_COMMANDS.pageNumbers || commandId === PDF_COMMANDS.setFormFieldValue
       || commandId === PDF_COMMANDS.updateLink || commandId === PDF_COMMANDS.addLink || commandId === PDF_COMMANDS.removeLink
       || commandId === PDF_COMMANDS.resetFormFields || commandId === PDF_COMMANDS.clearFormFields
@@ -2092,11 +2232,17 @@ export class PdfUnits {
     const inkPageId = (commandId === PDF_COMMANDS.clearInk || commandId === PDF_COMMANDS.paintedBounds) && 'pageId' in params ? params.pageId : undefined
     const action = this.commandCapability(unit, commandId, 'options' in params ? params.options : undefined)
     this.assert(unit, action)
-    if (copying) this.assert(unit, 'copy')
+    if (copying || needsCopy) this.assert(unit, 'copy')
     return { unitId, assertCurrent: () => {
+      if (output) {
+        owner?.()
+        this.assertCommandAvailable(commandId, unitId)
+        if (needsCopy) this.assert(unit, 'copy')
+      }
       this.assert(unit, action)
       target?.assertCurrent?.()
       menu?.()
+      output?.assertCurrent()
       if (copying) { this.assert(unit, 'copy'); copying.assertCurrent() }
       if (params.unitId !== unitId || this.commands.currentUserId !== userId || unit.revision !== revision) throw cancelPdfTask()
       if (sequenceKey !== undefined && workbookCommandParamsSignature(pdfSequenceSnapshot(params)) !== sequenceKey) throw cancelPdfTask()
@@ -2134,7 +2280,12 @@ export class PdfUnits {
     const host = registry.findService(OFFICE_PLATFORM_SERVICES.pdfFormSubmission)
     const transport = host ?? defaultFormSubmission
     const result: PdfExtensionCapabilities = Object.freeze({ permissions: Object.freeze(permissions), commands: Object.freeze(commands),
-      sequenceEnabled: enabled(PDF_COMMANDS.runSequence) && !this.sequences.has(unit) && Object.values(commands).some(Boolean),
+      sequenceEnabled: enabled(PDF_COMMANDS.runSequence) && !this.sequences.has(unit) && !unit.recording.value && Object.values(commands).some(Boolean),
+      asyncSequenceEnabled: enabled(PDF_COMMANDS.runSequenceAsync) && enabled(PDF_COMMANDS.runSequence)
+        && !this.sequences.has(unit) && !unit.recording.value && Object.values(commands).some(Boolean),
+      recordingEnabled: permissions.copy && enabled(PDF_COMMANDS.startRecording) && enabled(PDF_COMMANDS.stopRecording)
+        && !this.sequences.has(unit) && !unit.recording.value,
+      recording: unit.recording.value?.user === this.commands.currentUserId,
       plugins: Object.freeze(registry.installed()), services: Object.freeze({
         uuidImageResolver: !!registry.findService(OFFICE_PLATFORM_SERVICES.pdfImageResolver),
         ocr: !!registry.findService(OFFICE_PLATFORM_SERVICES.pdfOcr), formSubmission: host ? 'host' as const : 'browser' as const,
@@ -2144,34 +2295,59 @@ export class PdfUnits {
     return result
   }
 
-  private runSequence({ unitId, steps }: PdfSequenceRequest, assertOwner?: () => void): PdfSequenceResult {
+  private readonly sequenceSignals = new WeakMap<PdfSequenceRequest, AbortSignal>()
+  async sequenceThroughCommand(unit: PdfUnit, request: PdfSequenceRequest, signal?: AbortSignal): Promise<PdfSequenceResult> {
+    if (signal?.aborted) throw cancelPdfTask()
+    if (signal) this.sequenceSignals.set(request, signal)
+    this.asyncTargets.set(request, { unit, userId: this.commands.currentUserId, revision: unit.revision })
+    try {
+      return await this.commands.executeCommand<PdfSequenceRequest, PdfSequenceResult | false>(PDF_COMMANDS.runSequenceAsync, request)
+        || { result: false, index: -1 }
+    } finally {
+      this.asyncTargets.delete(request)
+      this.sequenceSignals.delete(request)
+    }
+  }
+
+  private *sequenceSteps({ unitId, steps }: PdfSequenceRequest, cooperative: boolean, assertOwner?: () => void,
+    signal?: AbortSignal): Generator<void, PdfSequenceResult, void> {
     const unit = this.requireUnit(unitId), user = this.commands.currentUserId
-    if (this.sequences.has(unit)) throw new Error('PDF sequence already running.')
+    if (this.sequences.has(unit) || unit.recording.value) throw new Error('A PDF sequence is running or being recorded.')
     this.sequences.add(unit)
     try {
+      if (signal?.aborted) throw cancelPdfTask()
+      this.assertCommandAvailable(PDF_COMMANDS.runSequence, unitId)
+      const bindings = new PdfSequenceBindings()
       const currentHost = this.workbench.prepareSequence(unitId)
       if (!currentHost) return { result: false, index: -1 }
+      let expected = unit.revision
       for (const [index, step] of steps.entries()) {
         try {
-          const revision = unit.revision
+          if (cooperative && index) yield
+          const revision = expected
           const assertStep = () => {
+            if (signal?.aborted) throw cancelPdfTask()
             assertOwner?.()
+            if (cooperative) this.assertCommandAvailable(PDF_COMMANDS.runSequenceAsync, unitId)
             this.assertCommandAvailable(PDF_COMMANDS.runSequence, unitId)
             this.assertCommandAvailable(step.id, unitId)
             if (!currentHost() || user !== this.commands.currentUserId || unit.revision !== revision || this.units.get(unitId) !== unit) throw cancelPdfTask()
           }
           this.assert(unit, 'view')
           assertStep()
-          const params = { ...step.params, unitId }
+          const params = bindings.prepare(step, unitId, () => pdfRecordId('pdf-page'))
           this.menuTargets.set(params, assertStep)
           this.stepGuards.set(unit, assertStep)
           try {
-            if (!this.commands.executeCommandSync<unknown, unknown>(step.id, params)) return { result: false, index }
+            const result = this.commands.executeCommandSync<unknown, unknown>(step.id, params)
+            if (!result) return { result: false, index }
+            bindings.accept(step, result)
           } finally {
             this.stepGuards.delete(unit)
             this.menuTargets.delete(params)
           }
           if (this.units.get(unitId) !== unit || this.commands.currentUserId !== user || unit.revision !== revision + 1) throw cancelPdfTask()
+          expected++
         } catch (error) { return { result: false, index, error } }
       }
       return { result: true, index: -1 }
@@ -2189,9 +2365,13 @@ export class PdfUnits {
       case PDF_COMMANDS.removeProtection:
         return 'export'
       case PDF_COMMANDS.print: return 'print'
+      case PDF_COMMANDS.startRecording:
+      case PDF_COMMANDS.stopRecording:
       case PDF_COMMANDS.readText:
       case PDF_COMMANDS.copyContentObject: return 'copy'
+      case PDF_COMMANDS.cancelRecording:
       case PDF_COMMANDS.runSequence:
+      case PDF_COMMANDS.runSequenceAsync:
       case PDF_COMMANDS.extensionCapabilities:
       case PDF_COMMANDS.search:
       case PDF_COMMANDS.paintedBounds:
@@ -2229,6 +2409,7 @@ export class PdfUnits {
     }
     const unit = this.units.get(id)
     if (!unit) return !!opening
+    unit.recording.value = undefined
     this.units.delete(id)
     this.workbench.close(id)
     for (const listener of unit.closeListeners) {
@@ -2261,6 +2442,7 @@ export class PdfUnits {
   refreshPermission(id: string): void { this.permissionChanged(this.requireUnit(id)) }
 
   private permissionChanged(unit: PdfUnit): void {
+    unit.recording.value = undefined
     this.cancelTasks(unit)
     this.notify(unit)
   }
@@ -3014,6 +3196,7 @@ export class PdfUnits {
 
   private async measurePagePaint(unit: PdfUnit, pageId: string, options: NativePdfTaskOptions): Promise<PdfPaintedBounds | null> {
     this.assert(unit, 'view')
+    this.assertCommandAvailable(PDF_COMMANDS.paintedBounds, unit.id)
     const revision = unit.revision, user = this.commands.currentUserId
     const page = unit.pages.find(item => item.id === pageId)
     if (!page) throw new RangeError('PDF page not found.')
@@ -3024,12 +3207,15 @@ export class PdfUnits {
       const plan = { ...textPagePlan(page), ...annotationPlan(page, this.nativeAnnotations(unit, page)) }
       const source = page.sourceIndex !== null || page.blankFrameSourceIndex !== undefined && page.contentObjects?.length ? unit.source : null
       if (!source) delete plan.blankFrameSourceIndex
+      const nativePaintEdges = page.sourceIndex !== null && !page.textEdits?.length && page.contentObjects === undefined
+        ? unit.information?.nativePaintEdges?.[page.sourceIndex] : undefined
       const result = await runNativePdf(this.renderWorker(unit.id, false), unit.id, revision, {
         type: 'render', source, sourcePassword: source ? this.credentials.get(unit) : undefined,
-        input: { page: plan, dpi: 144, includeAnnotations: false, boundsOnly: true }, images: contentImageAssets([page], unit.imageAssets),
+        input: { page: plan, dpi: 144, includeAnnotations: false, boundsOnly: true, ...(nativePaintEdges && { nativePaintEdges }) }, images: contentImageAssets([page], unit.imageAssets),
       }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'view')
+      this.assertCommandAvailable(PDF_COMMANDS.paintedBounds, unit.id)
       if (revision !== unit.revision || this.commands.currentUserId !== user) throw cancelPdfTask()
       return result
     } finally { unit.tasks.delete(controller) }
@@ -3190,7 +3376,7 @@ export class PdfUnits {
     this.availableId(id)
     this.validateBlank(paperSize)
     const unit: PdfUnit = { id, name, ...inspectedState(source, pages, inspection, assets), revision: 0,
-      before: [], after: [], tasks: new Set(), permissions: new Set(), listeners: new Set(), closeListeners: new Set(), writeGuards: new Set(), formGuards: new Set(),
+      before: [], after: [], tasks: new Set(), permissions: new Set(), listeners: new Set(), recording: shallowRef<PdfCommandRecording>(), closeListeners: new Set(), writeGuards: new Set(), formGuards: new Set(),
       paperSize: Object.freeze({ width: paperSize.width, height: paperSize.height }) }
     if (inspection?.information.permissions) this.credentials.set(unit, pdfPassword(password ?? ''))
     this.units.set(id, unit)
@@ -3361,6 +3547,7 @@ export class PdfUnits {
   private publish(unit: PdfUnit, content: PdfContentState): void {
     Object.assign(unit, content)
     unit.revision++
+    if (!this.recordingWrites.has(unit)) unit.recording.value = undefined
     this.cancelTasks(unit)
     this.notify(unit)
   }
@@ -3368,6 +3555,7 @@ export class PdfUnits {
   private async exportUnit(unit: PdfUnit, options: PdfExportOptions): Promise<File> {
     const action = pdfOutputCapability(options)
     this.assert(unit, action)
+    this.assertCommandAvailable(PDF_COMMANDS.export, unit.id)
     const revision = unit.revision, userId = this.commands.currentUserId
     const base = unit.pages, ids = options.pageIds
     const pages = ids === undefined ? base : pdfSelectedPageIndices(base, ids).map(index => base[index]!)
@@ -3381,6 +3569,7 @@ export class PdfUnits {
         { type: 'write', source: unit.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(pages, unit.links, unit.annotations), extraction: ids !== undefined,
           images: contentImageAssets(pages, unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
+      this.assertCommandAvailable(PDF_COMMANDS.export, unit.id)
       this.assert(unit, action)
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return new File([bytes], fileName, { type: 'application/pdf' })
@@ -3492,6 +3681,7 @@ export class PdfUnits {
     }
     const base = capturePdfContent(unit)
     const fileName = nameValue(options.fileName ?? `${unit.name.replace(/\.pdf$/i, '')}-clean.pdf`).replace(/[\\/:*?"<>|]/g, '_')
+    this.assertCommandAvailable(PDF_COMMANDS.sanitize, unit.id)
     const revision = unit.revision, userId = this.commands.currentUserId
     const controller = new AbortController()
     unit.tasks.add(controller)
@@ -3502,13 +3692,14 @@ export class PdfUnits {
         images: contentImageAssets(base.pages, base.imageAssets), flags: { metadata, annotations, attachments, forms, ...(croppedContent && { croppedContent }), ...(croppedImagePixels && { croppedImagePixels }), ...(hiddenLayers && { hiddenLayers }) },
       }, { ...options, signal })
       signal.throwIfAborted()
+      this.assertCommandAvailable(PDF_COMMANDS.sanitize, unit.id)
       this.assert(unit, 'export')
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return new File([bytes], /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`, { type: 'application/pdf' })
     } finally { unit.tasks.delete(controller) }
   }
 
-  private async downloadAs(unit: PdfUnit, format: PdfDownloadFormat, options: PdfDownloadOptions): Promise<File> {
+  private async downloadAs(unit: PdfUnit, format: PdfDownloadFormat, options: PdfDownloadOptions, assertOwner?: () => void): Promise<File> {
     this.assert(unit, 'export')
     if (pdfDownloadRequiresCopy(format)) this.assert(unit, 'copy')
     options.signal?.throwIfAborted()
@@ -3518,12 +3709,15 @@ export class PdfUnits {
     const fallback = unit.name.replace(/\.pdf$/i, '') + (format === 'pdfa' ? '-pdfa' : '')
     const requested = nameValue(options.fileName ?? fallback).replace(/[\\/:*?"<>|]/g, '_')
     const name = requested.toLowerCase().endsWith(`.${suffix}`) ? requested : `${requested}.${suffix}`
+    this.assertCommandAvailable(PDF_COMMANDS.downloadAs, unit.id)
     const revision = unit.revision, userId = this.commands.currentUserId
     const controller = new AbortController()
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     const check = () => {
       signal.throwIfAborted()
+      assertOwner?.()
+      this.assertCommandAvailable(PDF_COMMANDS.downloadAs, unit.id)
       this.assert(unit, 'export')
       if (pdfDownloadRequiresCopy(format)) this.assert(unit, 'copy')
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
@@ -3569,6 +3763,7 @@ export class PdfUnits {
     const suffix = secrets ? 'protected' : 'unprotected'
     const requested = nameValue(options.fileName ?? `${unit.name.replace(/\.pdf$/i, '')}-${suffix}.pdf`).replace(/[\\/:*?"<>|]/g, '_')
     const name = /\.pdf$/i.test(requested) ? requested : `${requested}.pdf`
+    this.assertCommandAvailable(secrets ? PDF_COMMANDS.protect : PDF_COMMANDS.removeProtection, unit.id)
     const revision = unit.revision, userId = this.commands.currentUserId
     const controller = new AbortController()
     unit.tasks.add(controller)
@@ -3580,6 +3775,7 @@ export class PdfUnits {
         plan: pagePlan(base.pages, base.links, base.annotations), images: contentImageAssets(base.pages, base.imageAssets),
       }, { ...options, signal })
       signal.throwIfAborted()
+      this.assertCommandAvailable(secrets ? PDF_COMMANDS.protect : PDF_COMMANDS.removeProtection, unit.id)
       this.assert(unit, 'export')
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return new File([bytes], name, { type: 'application/pdf' })
@@ -3820,7 +4016,7 @@ export class PdfUnits {
     } finally { unit.tasks.delete(controller) }
   }
 
-  private async printUnit(unit: PdfUnit, options: PdfPrintOptions): Promise<boolean> {
+  private async printUnit(unit: PdfUnit, options: PdfPrintOptions, assertOwner?: () => void): Promise<boolean> {
     if (this.isPrinting()) return false
     const revision = unit.revision, userId = this.commands.currentUserId
     const controller = new AbortController()
@@ -3835,6 +4031,7 @@ export class PdfUnits {
       const check = () => {
         signal.throwIfAborted()
         this.assert(unit, 'print')
+        assertOwner?.()
         this.assertCommandAvailable(PDF_COMMANDS.print, unit.id)
         if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       }

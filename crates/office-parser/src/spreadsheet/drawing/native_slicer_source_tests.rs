@@ -180,3 +180,104 @@ fn mixed_control_choice_keeps_real_objects_and_inherits_group_state_locally() {
     assert_eq!(group.children.iter().map(|node| node.name.as_str()).collect::<Vec<_>>(),
         ["nvGrpSpPr", "sp", "cxnSp", "pic"]);
 }
+
+#[test]
+fn control_requires_observes_prefix_scope_and_first_supported_choice() {
+    use super::{DRAWING, DRAWING_SLICER, MC, XDR, xml};
+    let frame = |name: &str| format!(r#"<x:graphicFrame><a:graphic><a:graphicData>
+        <s:slicer name="{name}"/></a:graphicData></a:graphic></x:graphicFrame>"#);
+    let first = frame("Skipped");
+    let second = frame("Supported");
+    let fallback = frame("Fallback");
+    let mut root = xml::parse(&format!(r#"<x:wsDr xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}"
+      xmlns:s="{DRAWING_SLICER}" xmlns:v="urn:unknown"><x:twoCellAnchor><x:grpSp>
+      <mc:AlternateContent><mc:Choice Requires="s v">{first}</mc:Choice>
+        <mc:Choice Requires="a s">{second}<x:pic name="real"/></mc:Choice>
+        <mc:Fallback><x:pic name="ghost"/></mc:Fallback></mc:AlternateContent>
+      <mc:AlternateContent xmlns:support="{DRAWING_SLICER}"><mc:Choice xmlns:support="urn:unknown" Requires="support">{first}</mc:Choice>
+        <mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>
+      <mc:AlternateContent><mc:Choice Requires="s"><x:sp name="preserve"/></mc:Choice>
+        <mc:Choice Requires="s">{first}</mc:Choice></mc:AlternateContent>
+      </x:grpSp></x:twoCellAnchor></x:wsDr>"#)).unwrap();
+    let mut frames = Vec::new();
+    super::collect_controls(&root, None, None, &mut frames).unwrap();
+    assert_eq!(frames.iter().map(|frame| super::attribute(frame.control, "name").unwrap()).collect::<Vec<_>>(),
+        ["Supported", "Fallback"]);
+    let names = [("slicer", "Supported"), ("slicer", "Fallback")].into_iter().collect();
+    super::prune_controls(&mut root, &names);
+    let output = root.render();
+    assert!(output.contains("real") && output.contains("preserve"));
+    assert!(!output.contains("ghost") && !output.contains("Supported") && !output.contains("name=\"Fallback\""));
+}
+
+#[test]
+fn inactive_nested_slicer_name_does_not_unwrap_an_unrelated_alternate_drawing() {
+    use super::{DRAWING, DRAWING_SLICER, MC, XDR, xml};
+    let frame = r#"<x:graphicFrame><a:graphic><a:graphicData><s:slicer name="Area"/>
+        </a:graphicData></a:graphic></x:graphicFrame>"#;
+    let mut root = xml::parse(&format!(r#"<x:wsDr xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}" xmlns:s="{DRAWING_SLICER}">
+        <x:oneCellAnchor>{frame}</x:oneCellAnchor>
+        <mc:AlternateContent><mc:Choice Requires="s"><x:twoCellAnchor>
+          <mc:AlternateContent><mc:Choice Requires="s"><x:sp name="active"/></mc:Choice>
+          <mc:Fallback>{frame}</mc:Fallback></mc:AlternateContent>
+        </x:twoCellAnchor></mc:Choice><mc:Fallback><x:oneCellAnchor><x:pic name="backup"/></x:oneCellAnchor></mc:Fallback>
+        </mc:AlternateContent></x:wsDr>"#)).unwrap();
+    let original = root.children[1].render();
+    let mut frames = Vec::new();
+    super::collect_controls(&root, None, None, &mut frames).unwrap();
+    assert_eq!(frames.len(), 1);
+    let names = [("slicer", "Area")].into_iter().collect();
+    super::prune_controls(&mut root, &names);
+    assert_eq!(root.children.len(), 1);
+    assert_eq!(root.children[0].render(), original);
+    super::prune_controls(&mut root, &names);
+    assert_eq!(root.children[0].render(), original);
+}
+
+#[test]
+fn fallback_transform_is_owned_by_one_replacement_object_only() {
+    use super::{DRAWING, MC, XDR, xml};
+    let picture = |width| format!(r#"<x:pic><x:extLst><a:xfrm><a:ext cx="999" cy="999"/></a:xfrm></x:extLst>
+        <x:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{width}" cy="78"/></a:xfrm></x:spPr></x:pic>"#);
+    let fallback = |body: &str| xml::parse(&format!(r#"<mc:Fallback xmlns:x="{XDR}" xmlns:a="{DRAWING}" xmlns:mc="{MC}">
+        <x:twoCellAnchor>{body}</x:twoCellAnchor></mc:Fallback>"#)).unwrap();
+    let replacement = fallback(&picture(120));
+    let transform = super::fallback_transform(&replacement).unwrap();
+    assert_eq!(super::number::<i64>(&transform.children[1], "cx"), Some(120));
+    for body in [picture(0), format!("{}{}", picture(1), picture(2)), format!("<x:grpSp>{}</x:grpSp>", picture(3))] {
+        assert!(super::fallback_transform(&fallback(&body)).is_none());
+    }
+}
+
+#[test]
+fn grouped_control_resolves_local_replacement_without_reading_extension_frames() {
+    use super::{DRAWING, DRAWING_TIMELINE, MC, XDR, xml};
+    let fake = r#"<a:graphic><a:graphicData><t:timeslicer name="Fake"/></a:graphicData></a:graphic>"#;
+    let root = xml::parse(&format!(r#"<x:oneCellAnchor xmlns:x="{XDR}" xmlns:a="{DRAWING}"
+        xmlns:mc="{MC}" xmlns:t="{DRAWING_TIMELINE}"><x:grpSp>
+        <x:grpSpPr><a:xfrm><a:off x="95250" y="190500"/><a:ext cx="190500" cy="190500"/>
+        <a:chOff x="0" y="0"/><a:chExt cx="95250" cy="95250"/></a:xfrm></x:grpSpPr>
+        <x:graphicFrame><x:extLst>{fake}<x:graphicFrame>{fake}</x:graphicFrame></x:extLst></x:graphicFrame>
+        <mc:AlternateContent><mc:Choice Requires="t"><x:graphicFrame>
+        <x:extLst>{fake}<x:cNvPr title="Wrong"/><x:cNvGraphicFramePr>
+        <a:graphicFrameLocks noSelect="1"/></x:cNvGraphicFramePr></x:extLst>
+        <x:nvGraphicFramePr><x:cNvPr title="Timeline"/><x:cNvGraphicFramePr>
+        <a:graphicFrameLocks noSelect="0"/></x:cNvGraphicFramePr></x:nvGraphicFramePr>
+        <x:xfrm><a:ext cx="0" cy="0"/></x:xfrm>
+        <a:graphic><a:graphicData><t:timeslicer name="Date"/></a:graphicData></a:graphic></x:graphicFrame>
+        </mc:Choice><mc:Fallback><x:pic><x:spPr><a:xfrm><a:off x="9525" y="19050"/>
+        <a:ext cx="38100" cy="28575"/></a:xfrm></x:spPr></x:pic></mc:Fallback></mc:AlternateContent>
+        </x:grpSp></x:oneCellAnchor>"#)).unwrap();
+    let mut frames = Vec::new();
+    super::collect_controls(&root, None, None, &mut frames).unwrap();
+    assert_eq!(frames.len(), 1);
+    let item = &frames[0];
+    assert_eq!(super::attribute(item.control, "name"), Some("Date"));
+    let (properties, locks) = super::control_metadata(item.frame);
+    assert_eq!(super::attribute(properties.unwrap(), "title"), Some("Timeline"));
+    assert_eq!(super::boolean(locks.unwrap(), "noSelect"), Some(false));
+    let replacement = item.fallback.and_then(super::fallback_transform);
+    let geometry = super::grouped_control(item.anchor, item.frame, replacement, false).unwrap().unwrap();
+    assert_eq!((geometry.width, geometry.height), (4.0, 3.0));
+    assert_eq!((geometry.matrix.e, geometry.matrix.f), (12.0, 24.0));
+}

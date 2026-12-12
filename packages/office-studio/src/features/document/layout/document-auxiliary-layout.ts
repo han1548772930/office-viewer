@@ -111,6 +111,9 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
   output.y = top; output.height = measured.height
   output.lines = output.lines.map(line => {
     const translated = translateTableLine(sourceLineOffsets(line, display.offsets), bounds.x, top)
+    if (translated.codeBlock?.gutterClip) {
+      translated.codeBlock.gutterClip = intersectTableRect(translated.codeBlock.gutterClip, clip)
+    }
     return { ...translated, host: { ...host }, page, sectionId: view.sectionId, clip: translated.clip ? intersectTableRect(translated.clip, clip) : clip }
   })
   const positioned = <T extends LayoutRect & { clip?: LayoutRect }>(item: T): T & { host: DocumentAuxiliaryBlockHost; page: number; sectionId: string } => ({

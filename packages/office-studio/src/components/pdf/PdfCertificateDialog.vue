@@ -15,7 +15,7 @@ const statuses = {
   invalid: { title: '签名校验失败', color: 'red' },
   unsupported: { title: '签名格式无法校验', color: 'default' },
 }
-const trust = { pinned: '签署证书与宿主指纹一致（未检查证书链与吊销）', untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
+const trust = { authorityPinned: '证书链已连接到宿主指定的颁发机构（未检查吊销与可信时间）', pinned: '签署证书与宿主指纹一致（未检查证书链与吊销）', untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
 
 watch(() => props.request, (request, _previous, cleanup) => {
   reports.value = []
@@ -48,6 +48,7 @@ watch(() => props.request, (request, _previous, cleanup) => {
           <DescriptionsItem label="证书 SHA-256">{{ item.certificate.fingerprintSha256 }}</DescriptionsItem>
           <DescriptionsItem label="证书有效期">{{ new Date(item.certificate.notBefore * 1000).toLocaleString() }} – {{ new Date(item.certificate.notAfter * 1000).toLocaleString() }}</DescriptionsItem>
         </template>
+        <DescriptionsItem v-if="item.trust === 'authorityPinned'" label="颁发机构 SHA-256">{{ item.authorityFingerprint }}</DescriptionsItem>
         <DescriptionsItem v-if="item.signingTime" label="签署时间">{{ item.signingTime }}</DescriptionsItem>
         <DescriptionsItem v-if="item.detail" label="详情">{{ item.detail }}</DescriptionsItem>
       </Descriptions>

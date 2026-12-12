@@ -1,6 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
+import { sameDocumentNoteObjectFocus, sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
 import { collapsedSelection, runText, runsForTarget, sameTarget, tableForBlock, textTargets, type DocumentPoint } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
@@ -13,12 +13,24 @@ import { permissionTargetsForSelection, resolveDocumentPermission, type Document
 
 export type DocumentNoteCanvasNavigationRequest = {
   source: DocumentModel; originHost?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession
-} & ({ type: 'note'; kind: DocumentNoteKind; noteId: string; toReference: boolean; point?: DocumentPoint }
+} & ({ type: 'note'; kind: DocumentNoteKind; noteId: string; toReference: boolean; point?: DocumentPoint; imageId?: string }
   | { type: 'body'; point: DocumentPoint })
 
 export interface DocumentNoteCanvasContext {
   source: DocumentModel; host?: DocumentAuxiliaryBlockHost; session?: DocumentInputSession; requireSession?: boolean; disabled?: boolean;
   permission?: DocumentPermissionContext
+}
+
+/** The navigation itself changes the input generation. Only a live session in
+ * the intended note at the same document revision can accept its next action. */
+export function documentNoteArrivalCurrent(host: Extract<DocumentAuxiliaryBlockHost, { kind: 'note' }>,
+  before: DocumentInputSession | undefined, current: DocumentInputSession | undefined, imageId?: string): boolean {
+  if (!before) return !current
+  if (!current || before.modelRevision !== current.modelRevision || !before.valid && !before.noteObject) return false
+  if (current.noteObject) return !current.valid && !!imageId && current.generation === before.generation + 1
+    && sameDocumentNoteObjectFocus(current.noteObject, { host, imageId })
+  return current.valid
+    && current.location.kind === 'body' && !current.location.stored && sameDocumentBlockHost(host, current.location.host)
 }
 
 function validPoint(model: DocumentModel, point: DocumentPoint): boolean {
@@ -31,9 +43,15 @@ function validPoint(model: DocumentModel, point: DocumentPoint): boolean {
 export function documentNoteCanvasRequestCurrent(request: DocumentNoteCanvasNavigationRequest, context: DocumentNoteCanvasContext): boolean {
   if (context.disabled || request.source !== context.source || !sameDocumentBlockHost(request.originHost, context.host)) return false
   const captured = request.inputSession, current = context.session
-  if (context.requireSession && (!captured?.valid || !current?.valid)) return false
-  if (captured && (!captured.valid || !current?.valid || captured.generation !== current.generation
-    || captured.modelRevision !== current.modelRevision || !sameDocumentInputLocation(captured.location, current.location))) return false
+  if (context.requireSession && (!captured || !current)) return false
+  if (captured) {
+    if (!current || captured.generation !== current.generation || captured.modelRevision !== current.modelRevision
+      || !sameDocumentInputLocation(captured.location, current.location)) return false
+    if (captured.noteObject || current.noteObject) {
+      if (captured.valid || current.valid || !sameDocumentNoteObjectFocus(captured.noteObject, current.noteObject)
+        || !sameDocumentBlockHost(context.host, current.noteObject?.host)) return false
+    } else if (!captured.valid || !current.valid) return false
+  }
   const permission = context.permission ?? { documentId: context.source.id ?? '', userId: 'local-user' }
   if (request.type === 'body') return validPoint(context.source, request.point)
     && resolveDocumentPermission(context.source.permissionRules ?? [], permission, 'view',

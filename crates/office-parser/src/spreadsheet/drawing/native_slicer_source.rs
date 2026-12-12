@@ -721,18 +721,89 @@ fn control_frame(node: &Element) -> Option<(Kind, &Element)> {
     if !xdr(node, "graphicFrame") {
         return None;
     }
-    descendant(node, &|part| drawing(part, "graphicData"))?
+    node.children.iter().find(|child| drawing(child, "graphic"))?
+        .children.iter().find(|child| drawing(child, "graphicData"))?
         .children.iter().find_map(|part| Some((Kind::from_drawing(part)?, part)))
+}
+
+fn control_metadata(frame: &Element) -> (Option<&Element>, Option<&Element>) {
+    let Some(nv) = frame.children.iter().find(|node| xdr(node, "nvGraphicFramePr")) else {
+        return (None, None);
+    };
+    let properties = nv.children.iter().find(|child| xdr(child, "cNvPr"));
+    let locks = nv.children.iter().find(|child| xdr(child, "cNvGraphicFramePr"))
+        .and_then(|node| node.children.iter().find(|child| drawing(child, "graphicFrameLocks")));
+    (properties, locks)
 }
 
 fn is_anchor(node: &Element) -> bool {
     ["twoCellAnchor", "oneCellAnchor", "absoluteAnchor"].iter().any(|name| xdr(node, name))
 }
 
-fn control_branch(node: &Element) -> Option<&Element> {
-    node.children.iter().filter(|child| child.is(MC, "Choice"))
-        .chain(node.children.iter().filter(|child| child.is(MC, "Fallback")))
-        .find(|branch| descendant(branch, &|child| control_frame(child).is_some()).is_some())
+// Resolve Requires in the lexical scope of each Choice. Prefixes can be
+// rebound on a nested AlternateContent or on the choice itself.
+#[derive(Default)]
+struct DrawingBindings(Vec<(String, String)>);
+
+impl DrawingBindings {
+    fn enter(&mut self, node: &Element) -> usize {
+        let mark = self.0.len();
+        for (key, value) in &node.attrs {
+            if let Some(prefix) = key.strip_prefix("xmlns:") {
+                self.0.push((prefix.to_owned(), value.clone()));
+            }
+        }
+        mark
+    }
+
+    fn supports(&self, branch: &Element) -> bool {
+        let Some(requires) = branch.attribute_ns("", "Requires") else { return false };
+        !requires.trim().is_empty() && requires.split_ascii_whitespace().all(|prefix| {
+            let local = branch.attrs.get(&format!("xmlns:{prefix}"));
+            let bound = local.or_else(|| self.0.iter().rev().find(|(key, _)| key == prefix).map(|(_, value)| value));
+            matches!(bound.map(String::as_str), Some(DRAWING_SLICER | DRAWING_TIMELINE | DRAWING | STRICT_DRAWING
+                | XDR | STRICT_XDR | xml::X14_NAMESPACE | X15))
+        })
+    }
+}
+
+fn control_branch<'a>(node: &'a Element, bindings: &DrawingBindings) -> Option<&'a Element> {
+    node.children.iter().find(|child| child.is(MC, "Choice") && bindings.supports(child))
+        .or_else(|| node.children.iter().find(|child| child.is(MC, "Fallback")))
+}
+
+// A fallback is a replacement for the entire selected branch. Never use a
+// sibling's geometry, a group coordinate system or a nested extension transform.
+fn single_drawing(mut node: &Element) -> Option<&Element> {
+    loop {
+        let mut drawings = node.children.iter().filter(|part| {
+            is_anchor(part) || part.is(MC, "AlternateContent")
+                || ["sp", "cxnSp", "pic", "graphicFrame", "grpSp", "contentPart"].iter().any(|name| xdr(part, name))
+        });
+        let child = drawings.next()?;
+        if drawings.next().is_some() { return None; }
+        if !is_anchor(child) { return Some(child); }
+        node = child;
+    }
+}
+
+fn fallback_transform(branch: &Element) -> Option<&Element> {
+    let drawing_node = single_drawing(branch)?;
+    let transform = if xdr(drawing_node, "graphicFrame") {
+        drawing_node.children.iter().find(|child| xdr(child, "xfrm") || drawing(child, "xfrm"))?
+    } else if xdr(drawing_node, "pic") || xdr(drawing_node, "sp") {
+        drawing_node.children.iter().find(|child| xdr(child, "spPr"))?
+            .children.iter().find(|child| drawing(child, "xfrm"))?
+    } else {
+        return None;
+    };
+    has_frame_extent(transform).then_some(transform)
+}
+
+fn has_frame_extent(node: &Element) -> bool {
+    node.children.iter().any(|child| drawing(child, "ext")
+        && number::<i64>(child, "cx").is_some_and(|value| value > 0)
+        && number::<i64>(child, "cy").is_some_and(|value| value > 0))
 }
 
 struct ControlFrame<'a> {
@@ -751,6 +822,17 @@ fn collect_controls<'a>(
     fallback: Option<&'a Element>,
     frames: &mut Vec<ControlFrame<'a>>,
 ) -> Result<(), String> {
+    collect_scoped(node, anchor, fallback, frames, &mut DrawingBindings::default())
+}
+
+fn collect_scoped<'a>(
+    node: &'a Element,
+    anchor: Option<&'a Element>,
+    fallback: Option<&'a Element>,
+    frames: &mut Vec<ControlFrame<'a>>,
+    bindings: &mut DrawingBindings,
+) -> Result<(), String> {
+    let mark = bindings.enter(node);
     if let Some((kind, control)) = control_frame(node) {
         let anchor = anchor.ok_or("XLSX_SLICER_INVALID: native control lacks a drawing anchor")?;
         if frames.len() >= MAX_CONTROL_PARTS {
@@ -759,10 +841,11 @@ fn collect_controls<'a>(
         frames.push(ControlFrame { anchor, frame: node, kind, control, fallback,
             group_hidden: false, group_no_select: false });
     } else if node.is(MC, "AlternateContent") {
-        if let Some(branch) = control_branch(node) {
-            let sibling = node.children.iter().find(|child| child.is(MC, "Fallback") && !std::ptr::eq(*child, branch));
+        if let Some(branch) = control_branch(node, bindings) {
+            let sibling = single_drawing(branch).filter(|part| control_frame(part).is_some())
+                .and_then(|_| node.children.iter().find(|child| child.is(MC, "Fallback") && !std::ptr::eq(*child, branch)));
             let start = frames.len();
-            collect_controls(branch, anchor, sibling, frames)?;
+            collect_scoped(branch, anchor, sibling, frames, bindings)?;
             // A single alternate picture cannot supply the position of every child of a group.
             if frames.len() > start + 1 {
                 for frame in &mut frames[start..] {
@@ -772,11 +855,13 @@ fn collect_controls<'a>(
                 }
             }
         }
-    } else {
+    } else if is_anchor(node) || xdr(node, "wsDr") || xdr(node, "grpSp")
+        || node.is(MC, "Choice") || node.is(MC, "Fallback")
+    {
         let anchor = if is_anchor(node) { Some(node) } else { anchor };
         let start = frames.len();
         for child in &node.children {
-            collect_controls(child, anchor, fallback, frames)?;
+            collect_scoped(child, anchor, fallback, frames, bindings)?;
         }
         // Flattened controls lose their parent. Preserve constraints from every
         // enclosing group, without leaking them to the next drawing sibling.
@@ -794,6 +879,7 @@ fn collect_controls<'a>(
             }
         }
     }
+    bindings.0.truncate(mark);
     Ok(())
 }
 
@@ -809,16 +895,29 @@ impl NativeSlicerSource {
     }
 }
 
-fn prune_controls(node: &mut Element, names: &BTreeSet<(&str, &str)>) -> bool {
+#[derive(PartialEq, Eq)]
+enum Pruned {
+    Unchanged,
+    Retained,
+    Removed,
+}
+
+fn prune_controls(node: &mut Element, names: &BTreeSet<(&str, &str)>) {
+    prune_scoped(node, names, &mut DrawingBindings::default());
+}
+
+fn prune_scoped(node: &mut Element, names: &BTreeSet<(&str, &str)>, bindings: &mut DrawingBindings) -> Pruned {
     if let Some((kind, control)) = control_frame(node) {
-        return attribute(control, "name").is_some_and(|name| names.contains(&(kind.record_name(), name)));
+        return if attribute(control, "name").is_some_and(|name| names.contains(&(kind.record_name(), name))) {
+            Pruned::Removed
+        } else {
+            Pruned::Unchanged
+        };
     }
     if !(is_anchor(node) || xdr(node, "wsDr") || xdr(node, "grpSp") || node.is(MC, "Choice") || node.is(MC, "Fallback")) {
-        return false;
+        return Pruned::Unchanged;
     }
-    // Unwrap only a selected control branch. A mixed Choice can leave more
-    // than one real sibling. Passing its Fallback to the ordinary group reader
-    // would bring the removed control back as a picture.
+    let mark = bindings.enter(node);
     let mut removed = false;
     let mut children: Vec<_> = std::mem::take(&mut node.children).into_iter().map(Some).collect();
     for part in std::mem::take(&mut node.content) {
@@ -827,40 +926,62 @@ fn prune_controls(node: &mut Element, names: &BTreeSet<(&str, &str)>) -> bool {
             continue;
         };
         let Some(mut child) = children[index].take() else { continue };
-        if child.is(MC, "AlternateContent")
-            && let Some(branch) = control_branch(&child)
-            && descendant(branch, &|part| control_frame(part).is_some_and(|(kind, control)| {
-                attribute(control, "name").is_some_and(|name| names.contains(&(kind.record_name(), name)))
-            })).is_some()
-        {
-            let mut selected = child.detached_child(branch);
-            removed = true;
-            if !prune_controls(&mut selected, names) {
-                for sibling in &selected.children {
-                    node.push(selected.detached_child(sibling));
+        if child.is(MC, "AlternateContent") {
+            let outer = bindings.enter(&child);
+            // Only unwrap a branch if a selected descendant actually changed.
+            // An inactive nested Choice can reuse the name of a live slicer.
+            let selected = control_branch(&child, bindings).and_then(|branch| {
+                child.children.iter().position(|element| std::ptr::eq(element, branch))
+            });
+            if let Some(index) = selected {
+                let change = prune_scoped(&mut child.children[index], names, bindings);
+                bindings.0.truncate(outer);
+                if change != Pruned::Unchanged {
+                    removed = true;
+                    if change == Pruned::Retained {
+                        let branch = child.detached_child(&child.children[index]);
+                        for sibling in &branch.children {
+                            node.push(branch.detached_child(sibling));
+                        }
+                    }
+                    continue;
                 }
+            } else {
+                bindings.0.truncate(outer);
             }
-        } else if prune_controls(&mut child, names) {
-            removed = true;
         } else {
-            node.push(child);
+            let change = prune_scoped(&mut child, names, bindings);
+            removed |= change != Pruned::Unchanged;
+            if change == Pruned::Removed { continue; }
         }
+        node.push(child);
     }
+    bindings.0.truncate(mark);
     if !removed {
-        return false;
+        Pruned::Unchanged
+    } else if node.children.iter().any(|child| is_anchor(child) || child.is(MC, "AlternateContent")
+        || ["sp", "cxnSp", "pic", "graphicFrame", "grpSp", "contentPart"].iter().any(|name| xdr(child, name))) {
+        Pruned::Retained
+    } else {
+        Pruned::Removed
     }
-    !node.children.iter().any(|child| is_anchor(child) || child.is(MC, "AlternateContent")
-        || ["sp", "cxnSp", "pic", "graphicFrame", "grpSp", "contentPart"].iter().any(|name| xdr(child, name)))
 }
 
 // The group and frame already own their world offset. Applying the outer
 // two-cell anchor as a translation here would move the control twice.
-fn grouped_control(node: &Element, target: &Element, grouped: bool) -> Result<Option<Affine>, String> {
+fn grouped_control(node: &Element, target: &Element, replacement: Option<&Element>, grouped: bool) -> Result<Option<Affine>, String> {
     if std::ptr::eq(node, target) {
-        return if grouped { native_groups::ink_frame(node).map(Some) } else { Ok(None) };
+        if !grouped { return Ok(None); }
+        // Decode only the selected local transform. Do not mutate the original MC source.
+        if let Some(transform) = replacement {
+            let mut local = Element::new(&transform.namespace, "graphicFrame");
+            local.push(transform.clone());
+            return native_groups::ink_frame(&local).map(Some);
+        }
+        return native_groups::ink_frame(node).map(Some);
     }
     for child in &node.children {
-        if let Some(mut geometry) = grouped_control(child, target, grouped || xdr(node, "grpSp"))? {
+        if let Some(mut geometry) = grouped_control(child, target, replacement, grouped || xdr(node, "grpSp"))? {
             if xdr(node, "grpSp") {
                 let (matrix, _) = native_groups::transform(node)?;
                 geometry.matrix = native_groups::multiply(&matrix, &geometry.matrix);
@@ -906,17 +1027,8 @@ fn drawing_anchors(
                 .children
                 .iter()
                 .find(|node| xdr(node, "xfrm") || drawing(node, "xfrm"));
-            let fallback = fallback
-                .and_then(|node| descendant(node, &|node| drawing(node, "xfrm")));
-            let transform = authored
-                .filter(|node| {
-                    node.children.iter().any(|node| {
-                        drawing(node, "ext")
-                            && number::<i64>(node, "cx").is_some_and(|value| value > 0)
-                            && number::<i64>(node, "cy").is_some_and(|value| value > 0)
-                    })
-                })
-                .or(fallback)
+            let transform = authored.filter(|node| has_frame_extent(node))
+                .or_else(|| fallback.and_then(fallback_transform))
                 .or(authored);
             let off = anchor
                 .children
@@ -937,10 +1049,11 @@ fn drawing_anchors(
                 ("oneCellAnchor", _) | (_, Some("oneCell")) => "position",
                 _ => "both",
             };
-            let properties = descendant(frame, &|node| xdr(node, "cNvPr"));
-            let locks = descendant(frame, &|node| xdr(node, "cNvGraphicFramePr"))
-                .and_then(|node| node.children.iter().find(|child| drawing(child, "graphicFrameLocks")));
-            let drawing_geometry = grouped_control(anchor, frame, false)?;
+            let (properties, locks) = control_metadata(frame);
+            // A fallback with its own anchor belongs to sheet coordinates.
+            let local = fallback.filter(|branch| !branch.children.iter().any(is_anchor))
+                .filter(|_| !authored.is_some_and(has_frame_extent)).and_then(fallback_transform);
+            let drawing_geometry = grouped_control(anchor, frame, local, false)?;
             result.push(NativeDrawing {
                 drawing_geometry,
                 keep_ratio: locks.and_then(|node| boolean(node, "noChangeAspect")),
