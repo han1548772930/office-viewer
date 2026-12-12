@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef, type CSSProperties } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Sigma } from 'lucide-vue-next'
+import { Sigma, Table2 } from 'lucide-vue-next'
 import { Button, Divider, Drawer, Dropdown, Menu, Popover, Tooltip, type MenuItemType } from 'antdv-next'
 import type { DocumentCodeConfig } from '../../domain/model'
 import type { RibbonItem } from '../../platform/ribbon/ribbon-schema'
@@ -12,16 +12,18 @@ import { documentStructuredCodeLanguageOptions } from '../../features/document/c
 import DocumentCodeControls from './DocumentCodeControls.vue'
 import '../../platform/ribbon/office-menu-popup.css'
 import { documentLatexMountedMenuItem } from './document-latex-menu'
+import { DOCUMENT_TABLE_BLOCK_MENU_SIZE } from '../../features/document/layout/document-table-interaction'
 
 interface Control { key?: string; style: CSSProperties; context: DocumentStructuredParagraphMenuContext; empty?: boolean }
+interface TableBlockControl extends Control { key: string; page: number; title: string; items: RibbonItem[] }
 const props = defineProps<{ active?: DocumentStructureRibbonContext & { title: string }; toolbarStyle: CSSProperties;
-  paragraph?: Control; contentInsert?: Control; tables: Control[]; mobile: boolean; disabled: boolean;
+  paragraph?: Control; contentInsert?: Control; tables: Control[]; tableBlock?: TableBlockControl; mobile: boolean; disabled: boolean;
   latexState?: { available: boolean; reason?: string }; floatLatex?: { item: RibbonItem; style: CSSProperties };
   mobileLatex?: { items: RibbonItem[]; style: CSSProperties };
   captureTarget: () => DocumentStructuredCanvasTarget; targetCurrent: (target: DocumentStructuredCanvasTarget) => boolean }>()
 const emit = defineEmits<{ command: [request: DocumentStructuredCanvasCommandRequest]; operation: [request: DocumentStructuredCanvasOperationRequest]; focus: [target: DocumentStructuredCanvasTarget] }>()
 const { t } = useI18n({ useScope: 'global' })
-type MenuKind = 'paragraph' | 'content' | 'table' | 'structure'
+type MenuKind = 'paragraph' | 'content' | 'table' | 'table-block' | 'structure'
 interface MenuSession { kind: MenuKind; key?: string; title: string; target: DocumentStructuredCanvasTarget; items: RibbonItem[] }
 type CodeControlKind = 'font' | 'language' | 'settings'
 interface CodeSession { kind: CodeControlKind; blockId: string; target: DocumentStructuredCanvasTarget; config: DocumentCodeConfig; fontFamily: string; actions: RibbonItem[] }
@@ -33,6 +35,8 @@ const codeTitle = computed(() => code.value?.kind === 'font' ? '等宽字体' : 
 const languageTitle = computed(() => documentStructuredCodeLanguageOptions(props.active?.code?.language ?? 'plaintext').find(value => value.value === props.active?.code?.language)?.label ?? '代码语言')
 const floatingStyle = computed(() => props.mobile ? { maxWidth: '100%' } : props.toolbarStyle)
 const paragraphStyle = computed(() => props.mobile ? undefined : props.paragraph?.style)
+const tableBlockOpen = computed(() => menu.value?.kind === 'table-block' && menu.value.key === props.tableBlock?.key)
+const tableBlockButtonStyle = { width: `${DOCUMENT_TABLE_BLOCK_MENU_SIZE.width}px`, height: `${DOCUMENT_TABLE_BLOCK_MENU_SIZE.height}px` }
 
 function paragraphItems(control: Control): RibbonItem[] {
   const context = control.context, mount = control.empty ? 'quick-insert' : 'quick-edit'
@@ -48,6 +52,7 @@ function paragraphItems(control: Control): RibbonItem[] {
 }
 function itemsFor(kind: MenuKind, control?: Control): RibbonItem[] {
   if (kind === 'structure') return props.active ? documentStructureContextItems(props.active) : []
+  if (kind === 'table-block') return props.tableBlock?.key === control?.key ? props.tableBlock?.items ?? [] : []
   if (!control) return []
   return kind === 'paragraph' ? paragraphItems(control) : documentStructuredMountedMenuItems(control.context, kind === 'table' ? 'table-below' : 'content-insert')
 }
@@ -63,8 +68,10 @@ function selectedKeys(items: readonly RibbonItem[]): string[] {
   return items.flatMap(item => [...(item.activated ? [item.id] : []), ...selectedKeys(item.children ?? [])])
 }
 function menuConfig(kind: MenuKind, control?: Control) {
-  const items = menu.value?.kind === kind && menu.value.key === control?.key ? menu.value.items : itemsFor(kind, control)
-  return { rootClass: 'office-command-menu', items: items.filter(item => !item.hidden).map(convertItem), selectedKeys: selectedKeys(items), onClick: clickMenu }
+  const session = menu.value?.kind === kind && menu.value.key === control?.key ? menu.value : undefined
+  const items = kind === 'table-block' ? itemsFor(kind, control) : session?.items ?? itemsFor(kind, control)
+  return { rootClass: 'office-command-menu', items: items.filter(item => !item.hidden).map(convertItem), selectedKeys: selectedKeys(items),
+    onClick: (info: { key: string | number }) => { if (session && session === menu.value) clickMenu(info) } }
 }
 function closeMenu(refocus = false) {
   const pending = menu.value; menu.value = undefined
@@ -75,12 +82,13 @@ function closeCode(refocus = false) {
   if (refocus && pending && props.targetCurrent(pending.target)) emit('focus', pending.target)
 }
 function openMenu(kind: MenuKind, open: boolean, control?: Control) {
-  if (!open) { if (menu.value?.kind === kind && menu.value.key === control?.key) closeMenu(true); return }
+  if (!open) { if (menu.value?.kind === kind && menu.value.key === control?.key) closeMenu(kind !== 'table-block'); return }
   if (props.disabled || control?.context.disabled) return
+  if (kind === 'table-block' && (!props.tableBlock || props.tableBlock.key !== control?.key || tableBlockOpen.value)) return
   const target = props.captureTarget(), resolved = control ?? (kind === 'paragraph' ? props.paragraph : undefined)
   if (!props.targetCurrent(target)) return
   closeCode(); menu.value = { kind, key: resolved?.key, target, items: itemsFor(kind, resolved),
-    title: kind === 'table' ? '在表格下方插入' : kind === 'content' ? '插入内容' : kind === 'structure' ? '高级块操作' : '段落操作' }
+    title: kind === 'table-block' ? props.tableBlock!.title : kind === 'table' ? '在表格下方插入' : kind === 'content' ? '插入内容' : kind === 'structure' ? '高级块操作' : '段落操作' }
 }
 function menuOpenChange(kind: MenuKind, open: boolean, info: { source: 'trigger' | 'menu' }, control?: Control) {
   // Dropdown's menu override can notify closure before the item callback. Keep
@@ -103,7 +111,9 @@ function dispatch(item: RibbonItem, target: DocumentStructuredCanvasTarget) {
   else emit('operation', { ...target, id: item.commandId, params: item.params })
 }
 function clickMenu(info: { key: string | number }) {
-  const pending = menu.value, item = pending && findItem(pending.items, String(info.key))
+  const pending = menu.value
+  const items = pending?.kind === 'table-block' ? props.tableBlock?.key === pending.key ? props.tableBlock?.items ?? [] : [] : pending?.items ?? []
+  const item = findItem(items, String(info.key))
   closeMenu()
   if (pending && item) dispatch(item, pending.target)
 }
@@ -136,8 +146,9 @@ function clickLatexItem(item: RibbonItem) {
   dispatch(item, pending?.itemId === item.id ? pending.target : props.captureTarget())
 }
 function cancelInteraction(refocus = false) { closeMenu(refocus); closeCode(refocus); direct.value = undefined; directLatex.value = undefined }
+function closeTableBlockMenu() { if (menu.value?.kind === 'table-block') closeMenu() }
 function hasInteraction() { return !!menu.value || !!code.value }
-defineExpose({ cancelInteraction, hasInteraction })
+defineExpose({ cancelInteraction, closeTableBlockMenu, hasInteraction })
 </script>
 
 <template>
@@ -206,8 +217,20 @@ defineExpose({ cancelInteraction, hasInteraction })
     <Dropdown v-if="!mobile" :open="menu?.kind === 'table' && menu.key === control.key" :trigger="[]" :menu="menuConfig('table', control)" :disabled="disabled" destroy-on-hidden @open-change="(open, info) => menuOpenChange('table', open, info, control)"><Button size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', menu?.kind !== 'table' || menu.key !== control.key, control)">＋</Button></Dropdown>
     <Button v-else size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', true, control)">＋</Button>
   </div>
+  <div v-if="tableBlock" :key="tableBlock.key" class="structured-table-block" :style="tableBlock.style" data-document-table-block-menu
+    :data-document-table-id="tableBlock.context.afterBlockId" :data-document-table-page="tableBlock.page">
+    <Dropdown v-if="!mobile" :open="tableBlockOpen" :trigger="['hover', 'click']" :menu="menuConfig('table-block', tableBlock)"
+      :mouse-enter-delay="0.8" :mouse-leave-delay="0.24" placement="rightTop" :disabled="tableBlock.context.disabled" destroy-on-hidden
+      @open-change="(open, info) => menuOpenChange('table-block', open, info, tableBlock)">
+      <Button class="structured-table-block__button" size="small" :style="tableBlockButtonStyle" :disabled="tableBlock.context.disabled"
+        :aria-label="tableBlock.title" aria-haspopup="menu" :aria-expanded="tableBlockOpen" @pointerdown.prevent><Table2 :size="16" /></Button>
+    </Dropdown>
+    <Button v-else class="structured-table-block__button" size="small" :style="tableBlockButtonStyle" :disabled="tableBlock.context.disabled"
+      :aria-label="tableBlock.title" aria-haspopup="dialog" :aria-expanded="tableBlockOpen" @click="openMenu('table-block', true, tableBlock)"><Table2 :size="16" /></Button>
+  </div>
   <Drawer :open="mobile && !!menu" :title="menu?.title" placement="bottom" size="min(360px, calc(100dvh - 16px))" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeMenu(true)">
-    <Menu v-if="menu" class="office-command-menu" :items="menu.items.filter(item => !item.hidden).map(convertItem)" :selected-keys="selectedKeys(menu.items)" mode="inline" @click="clickMenu" />
+    <Menu v-if="menu" class="office-command-menu" :items="(menu.kind === 'table-block' ? itemsFor('table-block', tableBlock) : menu.items).filter(item => !item.hidden).map(convertItem)"
+      :selected-keys="selectedKeys(menu.items)" mode="inline" @click="clickMenu" />
   </Drawer>
   <Drawer :open="mobile && !!code" :title="codeTitle" placement="bottom" size="min(440px, calc(100dvh - 16px))" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeCode(true)">
     <template v-if="code">
@@ -228,6 +251,7 @@ defineExpose({ cancelInteraction, hasInteraction })
 .structured-code-control :deep(.structured-code-control__label) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .structured-latex-toolbar { position: absolute; display: flex; gap: 4px; padding: 4px; border: 1px solid var(--structured-border); border-radius: 6px; background: var(--structured-bg); box-shadow: var(--structured-shadow); pointer-events: auto; }
 .structured-latex-toolbar :deep(.ant-btn) { display: inline-flex; align-items: center; gap: 4px; }
-.structured-paragraph-control, .structured-content-insert, .structured-table-insert { position: absolute; pointer-events: auto; }
+.structured-paragraph-control, .structured-content-insert, .structured-table-insert, .structured-table-block { position: absolute; pointer-events: auto; }
 .structured-paragraph-control :deep(.ant-btn), .structured-content-insert :deep(.ant-btn) { padding-inline: 5px; }
+.structured-table-block__button { display: grid; place-items: center; padding: 0; border-color: var(--structured-border); background: var(--structured-bg); }
 </style>

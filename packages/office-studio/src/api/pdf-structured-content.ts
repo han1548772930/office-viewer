@@ -75,7 +75,7 @@ function insert(page: StructuredPage, options: PdfPageElementPlacement, body: Pd
   return inserted
 }
 
-abstract class FPdfEditableElement<Data extends PdfContentObject> {
+export abstract class FPdfEditableElement<Data extends PdfContentObject> {
   protected readonly page: StructuredPage
   private readonly id: string
   constructor(page: StructuredPage, id: string) { this.page = page; this.id = id }

@@ -39,11 +39,14 @@ export interface SheetPivotChartInsertHost {
 function reference(sheet: SpreadsheetSheet, range: CellRange): string {
   return `'${sheet.name.replaceAll("'", "''")}'!${pivotRangeAddress(range)}`
 }
-export function createSheetPivotTableInsertDraft(request: Pick<SheetPivotChartUiRequest, 'source' | 'sourceRangeInfo'>): SheetPivotTableInsertDraft {
+export function createSheetPivotTableInsertDraft(request: Pick<SheetPivotChartUiRequest, 'source' | 'sourceRangeInfo'> & { userId?: string }): SheetPivotTableInsertDraft {
   const info = request.sourceRangeInfo, sheet = request.source.sheets.find(item => item.id === info.subUnitId)
   if (!sheet) throw new Error('数据透视表来源工作表已被删除。')
   const input = { startRow: info.range.startRow, endRow: info.range.endRow, startCol: info.range.startColumn, endCol: info.range.endColumn }
-  const range = input.startRow === input.endRow && input.startCol === input.endCol ? expandSheetContinuousRange(sheet, input) : input
+  const singleCell = input.startRow === input.endRow && input.startCol === input.endCol || sheet.mergedRanges.some(range =>
+    range.startRow === input.startRow && range.endRow === input.endRow && range.startCol === input.startCol && range.endCol === input.endCol)
+  const expanded = singleCell ? expandSheetContinuousRange(sheet, input) : input
+  const range = request.userId !== undefined && !canViewProtectedRanges(sheet, [expanded], request.userId) ? input : expanded
   return { sourceReference: reference(sheet, range), positionType: 'new', positionReference: '' }
 }
 function readReference(workbook: WorkbookModel, sheetId: string, value: string): { sheet: SpreadsheetSheet; range: CellRange } {
@@ -58,10 +61,10 @@ export function prepareSheetPivotTableInsert(workbook: WorkbookModel, sheetId: s
   userId: string): SheetPivotTableInsertPlan {
   if (!workbook.id || draft.positionType !== 'new' && draft.positionType !== 'existing') throw new TypeError('透视表放置方式无效。')
   const source = readReference(workbook, sheetId, draft.sourceReference), range = source.range
+  if (!canViewWorksheetProtection(source.sheet, userId) || !canViewProtectedRanges(source.sheet, [range], userId)) throw new Error('当前用户无法查看数据源范围。')
   if (range.endRow <= range.startRow) throw new RangeError('数据源范围需要包含标题行和至少一行数据。')
   if (!Object.values(source.sheet.cells).some(cell => cell.row >= range.startRow && cell.row <= range.endRow
     && cell.col >= range.startCol && cell.col <= range.endCol)) throw new RangeError('数据源范围为空。')
-  if (!canViewWorksheetProtection(source.sheet, userId) || !canViewProtectedRanges(source.sheet, [range], userId)) throw new Error('当前用户无法查看数据源范围。')
   const sourceInfo: PivotTableSourceInput = { unitId: workbook.id, subUnitId: source.sheet.id, sheetName: source.sheet.name,
     range: { startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol } }
   if (draft.positionType === 'new') {

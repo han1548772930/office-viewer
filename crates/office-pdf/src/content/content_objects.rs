@@ -626,6 +626,7 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
             crop: numeric_array(document, owner, b"Crop")?,
             width: Some(native.info.width),
             height: Some(native.info.height),
+            opacity: owner.has(b"ImageOpacity").then(|| number(b"ImageOpacity")).transpose()?,
             visual_signature: owner
                 .get_deref(b"VisualSignature", document)
                 .and_then(Object::as_name)
@@ -883,6 +884,9 @@ fn write_spec(
     if let Some(image) = &spec.image {
         metadata.set("ImageID", lopdf::text_string(&image.asset_id));
         metadata.set("Crop", numbers(image.crop));
+        if let Some(alpha) = image.opacity {
+            metadata.set("ImageOpacity", alpha);
+        }
         if let Some(method) = image.visual_signature {
             metadata.set("VisualSignature", method.pdf_name());
         }
@@ -1750,6 +1754,13 @@ fn object_form(
         paint_shape(&mut output, spec, placement);
     }
     if let (Some(spec), Some(image)) = (&spec.image, image) {
+        if let Some(alpha) = spec.opacity.filter(|alpha| *alpha < 1.0) {
+            resources.set(
+                "ExtGState",
+                dictionary! { "OfficeImageOpacity" => dictionary! { "Type" => "ExtGState", "ca" => alpha } },
+            );
+            output.push_str("/OfficeImageOpacity gs\n");
+        }
         content_images::draw_image(&mut output, spec, image, w, h);
         resources.set("XObject", dictionary! { "Image" => image.id });
     } else if let Some(body) = &spec.body {
@@ -3669,6 +3680,7 @@ mod tests {
             crop: [0.2, 0.1, 0.8, 0.9],
             width: Some(2),
             height: Some(1),
+            opacity: Some(0.5),
             visual_signature: Some(PdfVisualSignatureMethod::Drawn),
         });
         let mut duplicate = photo.clone();
@@ -3727,6 +3739,22 @@ mod tests {
             .as_stream()
             .expect("image form stream");
         let operations = content_operations(appearance).operations;
+        let alpha = appearance
+            .dict
+            .get_deref(b"Resources", &saved)
+            .and_then(Object::as_dict)
+            .and_then(|resources| resources.get_deref(b"ExtGState", &saved))
+            .and_then(Object::as_dict)
+            .and_then(|states| states.get_deref(b"OfficeImageOpacity", &saved))
+            .and_then(Object::as_dict)
+            .and_then(|state| state.get_deref(b"ca", &saved))
+            .and_then(Object::as_float_f64)
+            .expect("nonstroking alpha is defined in the image Form resources");
+        assert_eq!(alpha, 0.5);
+        let alpha_at = operations.iter().position(|op| op.operator == "gs");
+        let image_at = operations.iter().position(|op| op.operator == "Do");
+        assert!(alpha_at.zip(image_at).is_some_and(|(gs, draw)| gs < draw),
+            "the graphics state must be active when the image is drawn");
         assert!(
             operations.iter().any(|op| op.operator == "W"),
             "the crop is applied before drawing the complete original image"
@@ -3747,6 +3775,7 @@ mod tests {
             .as_mut()
             .expect("reopened image metadata");
         assert_eq!((image.width, image.height), (Some(2), Some(1)));
+        assert_eq!(image.opacity, Some(0.5));
         assert_eq!(
             image.visual_signature,
             Some(PdfVisualSignatureMethod::Drawn)
@@ -3758,6 +3787,7 @@ mod tests {
             crop: [0.0, 0.0, 1.0, 1.0],
             width: None,
             height: None,
+            opacity: None,
             visual_signature: None,
         });
         let replacement = PdfContentImageAssetSpec {
@@ -3848,6 +3878,7 @@ mod tests {
                 crop: [0.2, 0.1, 0.8, 0.9],
                 width: None,
                 height: None,
+                opacity: None,
                 visual_signature: None,
             });
             objects.push(object);

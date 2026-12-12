@@ -410,8 +410,9 @@ impl From<PdfTableThemeOptionsDto> for PdfTableThemeOptions {
 
 impl From<PdfTableThemeOptions> for PdfTableThemeOptionsDto {
     fn from(options: PdfTableThemeOptions) -> Self {
-        let present =
-            |index, value| (value || (options.present_fields & (1u8 << index)) != 0u8).then_some(value);
+        let present = |index, value| {
+            (value || (options.present_fields & (1u8 << index)) != 0u8).then_some(value)
+        };
         Self {
             first_row: present(0, options.first_row),
             first_col: present(1, options.first_col),

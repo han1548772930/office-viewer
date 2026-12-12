@@ -116,6 +116,34 @@ export function documentTableFloatingPosition(anchor: LayoutRect, popup: Pick<La
     top: Math.max(8, Math.min(documentTableFloatingPopupAnchor(anchor).y - popup.height, viewport.height - popup.height - 8)) }
 }
 
+export const DOCUMENT_TABLE_CORNER_OFFSET = 14
+export const DOCUMENT_TABLE_CORNER_SIZE = 20
+export const DOCUMENT_TABLE_BLOCK_MENU_SIZE = { width: 34, height: 28 }
+
+/** Project the top-right block popup from the physical table corner in CSS pixels. */
+export function documentTableBlockMenuPosition(corner: { x: number; y: number }, viewport: Pick<LayoutRect, 'width' | 'height'>, reserveCorner: boolean) {
+  const gap = 4, inset = 8
+  const { width, height } = DOCUMENT_TABLE_BLOCK_MENU_SIZE
+  const maxLeft = viewport.width - width - inset, maxTop = viewport.height - height - inset
+  if (maxLeft < inset || maxTop < inset) return undefined
+  const left = Math.max(inset, Math.min(corner.x - gap - width, maxLeft))
+  const top = Math.max(inset, Math.min(corner.y - gap - height, maxTop))
+  const cornerRadius = DOCUMENT_TABLE_CORNER_SIZE / 2
+  const cornerLeft = corner.x - DOCUMENT_TABLE_CORNER_OFFSET - cornerRadius
+  const cornerTop = corner.y - DOCUMENT_TABLE_CORNER_OFFSET - cornerRadius
+  const cornerRight = cornerLeft + DOCUMENT_TABLE_CORNER_SIZE, cornerBottom = cornerTop + DOCUMENT_TABLE_CORNER_SIZE
+  if (!reserveCorner || left >= cornerRight || left + width <= cornerLeft || top >= cornerBottom || top + height <= cornerTop) return { left, top }
+
+  // Keep the existing whole-table selection button available near the clipped edge.
+  const above = cornerTop - gap - height, before = cornerLeft - gap - width
+  const after = cornerRight + gap, below = cornerBottom + gap
+  if (above >= inset) return { left, top: above }
+  if (before >= inset) return { left: before, top }
+  if (after <= maxLeft) return { left: after, top }
+  if (below <= maxTop) return { left, top: below }
+  return undefined
+}
+
 export function documentTableSelectionAtHit(model: DocumentModel, hit: DocumentTableHit, fallback: DocumentSelection): DocumentSelection {
   const row = hit.cell.row!, column = hit.cell.columnIndex!
   return createDocumentTableViewSelection(model, hit.fragment.tableId, { startRow: row, endRow: row + (hit.cell.rowSpan ?? 1) - 1,

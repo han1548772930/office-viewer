@@ -34,6 +34,7 @@ import { sheetToolbarBorderApiStyleLocales, sheetToolbarColorLocales } from './s
 import { sheetsTranslations } from './sheets/locales/generated.ts'
 import { reviewedSheetsTranslations } from './sheets/locales/reviewed.ts'
 import { sheetFindReplaceLocales } from './sheets/locales/find-replace.ts'
+import { sheetNoteContextLocales } from './sheets/locales/cell-notes.ts'
 import { sheetFormulaClipboardLocales } from './sheets/locales/formula-clipboard.ts'
 import { sheetQuickValidationLocales } from './sheets/locales/quick-validation.ts'
 import { sheetValidationInputLocales } from './sheets/locales/validation-input.ts'
@@ -211,6 +212,7 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
       ...sheetsTranslations[locale],
       ...reviewedSheetsTranslations[locale],
       ...sheetFindReplaceLocales[locale],
+      ...sheetNoteContextLocales[locale],
       ...sheetFormulaClipboardLocales[locale],
       ...sheetQuickValidationLocales[locale],
       ...sheetValidationInputLocales[locale],

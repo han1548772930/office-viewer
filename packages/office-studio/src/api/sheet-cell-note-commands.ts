@@ -9,6 +9,7 @@ import { readChartSheet } from '../features/charts/chart-sheet-model'
 export const SHEET_CELL_NOTE_COMMANDS = {
   open: 'sheet.operation.open-cell-note', read: 'sheet.operation.read-cell-note',
   set: 'sheet.command.set-cell-note', remove: 'sheet.command.remove-cell-note',
+  toggleVisibility: 'sheet.command.toggle-note-popup',
 } as const
 
 export interface SheetCellNoteTarget {
@@ -58,6 +59,13 @@ export function changeSheetCellNote(sheet: SpreadsheetSheet, range: CellRange, a
   return true
 }
 
+export function toggleSheetCellNoteVisibility(sheet: SpreadsheetSheet, range: CellRange, point: { row: number; col: number }): boolean {
+  const note = sheetCellCommentAt(sheet.cellNotes, point, range)
+  if (!note) return false
+  note.visible = !note.visible
+  return true
+}
+
 export function captureSheetCellCommentTarget(api: OfficeStudio, target: SheetCellNoteTarget) {
   if (api.isDisposed || !target || !validSheetNoteCell(target.row, target.col)) throw new Error('批注目标已失效。')
   const { unitId, sheetId } = target, book = api.getWorkbookModel(unitId), sheet = book?.sheets.find(sheet => sheet.id === sheetId)
@@ -91,16 +99,20 @@ export function registerSheetCellNoteCommands(api: OfficeStudio): void {
     const note = sheetCellCommentAt(context.sheet.cellNotes, target, context.range)
     return note && cloneModel(note)
   })
-  const write = (target: SheetCellNoteTarget, change?: SheetCellNoteChange) => {
+  const write = (target: SheetCellNoteTarget, label: string,
+    mutate: (sheet: SpreadsheetSheet, range: CellRange, user: string) => boolean) => {
     const context = captureSheetCellCommentTarget(api, target)
     context.check(true)
-    return api.commitWorkbook(target.unitId, change ? '编辑单元格批注' : '删除单元格批注', draft => {
-      changeSheetCellNote(draft.sheets.find(sheet => sheet.id === target.sheetId)!, context.range, context.user, change, target)
+    return api.commitWorkbook(target.unitId, label, draft => {
+      mutate(draft.sheets.find(sheet => sheet.id === target.sheetId)!, context.range, context.user)
     }, { expectedRevision: context.revision, expectedHistoryGeneration: context.generation, assertCurrent: () => context.check(true), recalculate: false })
   }
   api.registerCommand(SHEET_CELL_NOTE_COMMANDS.set, (input: SheetCellNoteTarget & { change: SheetCellNoteChange }) => {
     if (!input?.change) throw new TypeError('缺少批注编辑内容。')
-    return write(input, input.change)
+    return write(input, '编辑单元格批注', (sheet, range, user) => changeSheetCellNote(sheet, range, user, input.change, input))
   })
-  api.registerCommand(SHEET_CELL_NOTE_COMMANDS.remove, (target: SheetCellNoteTarget) => write(target))
+  api.registerCommand(SHEET_CELL_NOTE_COMMANDS.remove, (target: SheetCellNoteTarget) =>
+    write(target, '删除单元格批注', (sheet, range, user) => changeSheetCellNote(sheet, range, user, undefined, target)))
+  api.registerCommand(SHEET_CELL_NOTE_COMMANDS.toggleVisibility, (target: SheetCellNoteTarget) =>
+    write(target, '显示/隐藏单元格批注', (sheet, range) => toggleSheetCellNoteVisibility(sheet, range, target)))
 }

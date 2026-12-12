@@ -65,6 +65,16 @@ test('table context follows logical selection and exposes executable structural 
   const tableTab = tabs.find(candidate => candidate.id === 'table')
   assert.equal(tableTab.contextual, true)
   assert.deepEqual(tableTab.groups.map(group => [group.id, group.items.length]), [['doc-table-style', 5], ['doc-table-layout', 6], ['doc-table-data', 2], ['doc-table-options', 4]])
+  const align = items => items.find(item => item.id === 'doc-table-align')
+  assert.equal(align(tableTab.groups.flatMap(group => group.items)).disabled, false)
+  const pin = tableTab.groups.flatMap(group => group.items).find(item => item.id === 'doc-table-header')
+  assert.equal(pin.commandId, 'doc.command.table-set-header-row-count')
+  assert.equal(pin.params.count, 2)
+  const modern = ribbon.createDocumentRibbon({ ...context, table: { ...context.table, mode: 'modern' } })
+    .find(candidate => candidate.id === 'table').groups.flatMap(group => group.items)
+  assert.equal(align(modern).disabled, true)
+  assert.ok(align(modern).children.every(item => item.disabled))
+  assert.ok(modern.filter(item => ['doc-table-title', 'doc-table-header'].includes(item.id)).every(item => item.hidden))
   // Docs Table UI MAIN_AREA structure group exposes insert and delete submenus.
   const menus = ribbon.documentTableContextMenuItems()
   assert.deepEqual(menus.map(menu => [menu.id, menu.type, menu.children.length]), [['doc.menu.table-insert', 'menu', 4], ['doc.menu.table-delete', 'menu', 3]])
@@ -77,8 +87,26 @@ test('table context follows logical selection and exposes executable structural 
   assert.equal(ribbon.createDocumentRibbon({ ...context, state: plain, table: { ...context.table, selection: models.collapsedSelection({ blockId: 'before', offset: 0 }) } }).some((candidate) => candidate.id === 'table'), false)
 })
 
-test('table floating paragraph style checks and updates only the top-left cell, retaining the structural range', () => {
+test('floating border replacement clears inactive edges and ordinary border patches retain those edges', () => {
+  const make = () => fixture(2, 2).model
+  const preset = { tableId: 'table', range: { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }, preset: 'top' }
+  for (const replacePreset of [false, true]) {
+    const model = make(), view = createDocumentTableViewSelection(model, 'table', preset.range)
+    commands.executeDocumentCommand(model, view, { id: 'doc.command.table-set-border', ...preset, preset: 'all',
+      border: { width: 3, style: 'dash', color: '#123456' } })
+    const command = ribbon.documentCommandFromRibbon('doc.command.table-set-border', { ...preset, replacePreset })
+    commands.executeDocumentCommand(model, view, command)
+    const cell = currentTable(model).rows[0].cells[0]
+    assert.equal(cell.style.borders.top.width, 1)
+    assert.equal(cell.style.borders.bottom.width, replacePreset ? 0 : 3)
+    assert.equal(cell.style.borders.left.width, replacePreset ? 0 : 3)
+  }
+  assert.equal(ribbon.documentCommandFromRibbon('doc.command.table-set-border', { ...preset, replacePreset: 'true' }), undefined)
+})
+
+test('table floating paragraph and list types check and update only the top-left cell, retaining the structural range', () => {
   const { model } = fixture(2, 2)
+  const permission = { documentId: model.id, userId: 'local-user' }
   const view = createDocumentTableViewSelection(model, 'table', { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 })
   model.permissionRules = [{ id: 'locked-neighbor', scope: 'paragraph', targetId: 'r0c1', action: 'edit', effect: 'deny', userIds: [] }]
   const command = ribbon.documentCommandFromRibbon('doc.command.set-paragraph-named-style', { namedStyle: 'heading2', tableScope: 'top-left' })
@@ -89,8 +117,15 @@ test('table floating paragraph style checks and updates only the top-left cell, 
   assert.deepEqual(applied.tableSelection, view.tableSelection)
   assert.deepEqual(currentTable(model).rows.flatMap(row => row.cells).map(cell => cell.blocks[0].metadata.namedStyleType),
     ['heading2', undefined, undefined, undefined])
+  const list = ribbon.documentCommandFromRibbon('doc.command.set-block-type', { type: 'checklist', tableScope: 'top-left' })
+  assert.equal(commands.canFormatDocumentParagraphs(model, view, permission), false)
+  assert.equal(commands.canFormatDocumentParagraphs(model, view, permission, 'top-left'), true)
+  assert.equal(ribbon.documentCommandFromRibbon('doc.command.set-block-type', { type: 'paragraph', tableScope: 'top-left' }), undefined)
+  assert.deepEqual(commands.executeDocumentCommand(model, view, list).tableSelection, view.tableSelection)
+  assert.deepEqual(currentTable(model).rows.flatMap(row => row.cells).map(cell => cell.blocks[0].type), ['checklist', 'paragraph', 'paragraph', 'paragraph'])
   model.permissionRules = [{ ...model.permissionRules[0], targetId: 'r0c0' }]
   assert.equal(commands.documentNamedParagraphStyleState(model, view, undefined, 'top-left').available, false)
+  assert.equal(commands.canFormatDocumentParagraphs(model, view, permission, 'top-left'), false)
 })
 
 test('Docs brush and clear formatting resolve the fixed UI keys, not Sheets item translations', () => {

@@ -26,6 +26,22 @@ function setup(t, customize) {
 const item = (formula, row, column, endRow = row, endColumn = column) => ({ range: { startRow: row, startColumn: column, endRow, endColumn },
   primary: { row, column }, formula })
 
+test('the function catalog operation uses the live editor without publishing content', t => {
+  const h = setup(t), before = h.book.save(), command = sdk.SHEET_MORE_FUNCTIONS_OPERATION
+  let editable = true, opened = 0
+  assert.equal(h.studio.executeCommandSync(command), false)
+  const owner = sdk.registerSheetFunctionEditor(h.studio, h.book.getId(), {
+    canInsert: () => editable, open: () => false, openCatalog: () => { opened++; return true }, release: () => {},
+  })
+  assert.equal(h.studio.executeCommandSync(command, { sheetId: h.sheet.getSheetId() }), true)
+  editable = false
+  assert.equal(h.studio.executeCommandSync(command), false)
+  owner.dispose()
+  assert.equal(h.studio.executeCommandSync(command), false)
+  assert.equal(opened, 1)
+  assert.deepEqual(h.book.save(), before)
+})
+
 test('automatic numeric matrix insertion uses one transaction and survives undo, redo and native snapshot reopening', async t => {
   const h = setup(t); h.sheet.getRange('A1:B3').activate()
   const depth = h.history().undo.length, events = []

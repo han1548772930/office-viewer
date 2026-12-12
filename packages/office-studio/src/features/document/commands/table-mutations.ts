@@ -291,16 +291,18 @@ function borderPresetApplies(owner: DocumentTableGridCell, side: DocumentTableBo
 
 function setBorders(grid: DocumentTableGrid, source: DocumentTableCellRange, command: Extract<DocumentTableCommand, { id: 'doc.command.table-set-border' }>): void {
   if (!DOCUMENT_TABLE_BORDER_PRESETS.includes(command.preset)) throw new TypeError('表格边框预设无效')
+  if (command.replacePreset !== undefined && typeof command.replacePreset !== 'boolean') throw new TypeError('表格边框替换参数无效')
   if (command.borderPatch !== undefined) {
     if (command.border !== undefined) throw new TypeError('表格边框完整值与局部更改不能同时提供')
     assertDocumentTableBorderPatch(command.borderPatch)
   }
   const range = expandDocumentTableRange(grid, source)
   const changes = documentTableCellsInRange(grid, range).flatMap(owner => DOCUMENT_TABLE_BORDER_SIDES.flatMap(side => {
-    if (!borderPresetApplies(owner, side, range, command.preset)) return []
+    const applies = borderPresetApplies(owner, side, range, command.preset)
+    if (!applies && !command.replacePreset) return []
     const base = command.borderPatch ? documentTableCellBorder(grid, owner, side) : command.border ?? DOCUMENT_TABLE_DEFAULT_BORDER
     const border = { ...(command.borderPatch ? documentTableBorderWithPatch(base, command.borderPatch) : base),
-      ...(command.preset === 'none' ? { width: 0 } : {}) }
+      ...(!applies || command.preset === 'none' ? { width: 0 } : {}) }
     assertDocumentTableBorder(border)
     return [{ owner, side, border }]
   }))
@@ -699,6 +701,7 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
     case 'doc.command.table-set-background': assertDocumentTableColor(command.color); break
     case 'doc.command.table-set-border':
       if (!DOCUMENT_TABLE_BORDER_PRESETS.includes(command.preset)) throw new TypeError('表格边框预设无效')
+      if (command.replacePreset !== undefined && typeof command.replacePreset !== 'boolean') throw new TypeError('表格边框替换参数无效')
       if (command.borderPatch !== undefined) {
         if (command.border !== undefined) throw new TypeError('表格边框完整值与局部更改不能同时提供')
         assertDocumentTableBorderPatch(command.borderPatch)

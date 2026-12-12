@@ -49,6 +49,28 @@ for (const variant of ['classic', 'grid']) test(`${variant}: the regular pivot-t
   assert.equal((await state()).model.pivotTables[0].id, pivot.id); assert.equal((await state()).model.charts.length, 0)
 })
 
+test('cell and column context commands open the pivot selector with their clicked source', async () => {
+  await source()
+  const address = page.getByRole('textbox', { name: '名称框', exact: true })
+  await address.fill('J10'); await address.press('Enter')
+  const before = await state(), point = await page.evaluate(() => window.pivotChartUIFixture.cellPoint(2, 3))
+  const gridPosition = await grid().boundingBox()
+  assert.ok(gridPosition)
+  for (const [y, reference] of [[point.y, "'Data'!D3:H7"], [gridPosition.y + 8, "'Data'!D1:D120"]]) {
+    await page.mouse.click(point.x, y, { button: 'right' })
+    await page.locator('.sheet-context-menu:visible').getByRole('menuitem', { name: '数据透视表', exact: true }).click()
+    await expect(selector()).toBeVisible()
+    await expect(selector().getByRole('textbox', { name: '数据源范围', exact: true })).toHaveValue(reference)
+    await selector().getByRole('button', { name: /^取\s*消$/ }).click()
+    await expect(selector()).not.toBeVisible(); await expect(grid()).toBeFocused()
+    await expect(address).toHaveValue('J10')
+  }
+  const after = await state()
+  assert.deepEqual(after.model, before.model)
+  assert.deepEqual(after.cellSelections, before.cellSelections)
+  assert.equal(after.history.undo, before.history.undo)
+})
+
 for (const variant of ['classic', 'grid']) test(`${variant}: chart-only menu publishes the real chart before opening a 360px side panel and narrows Canvas`, async () => {
   await source(variant); const before = await state(), frame = await page.locator('.sheet-canvas-stack').boundingBox()
   await openMenu(); await expect(selector()).not.toBeVisible(); await expect(sidebar()).toBeVisible()

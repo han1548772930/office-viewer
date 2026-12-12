@@ -7,7 +7,7 @@ import { SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../src/fe
 import { QUICK_CONDITIONAL_FORMAT_COMMANDS as conditional } from '../src/features/conditional-formatting/quick-conditional-formatting.ts'
 import { frozenPaneCountsForSelection } from '../src/features/sheet-workbench/sheet-workbench.ts'
 import { createSheetOutlineState } from '../src/features/sheet-outline/sheet-outline.ts'
-import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../src/api/sheet-function-commands.ts'
+import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION, SHEET_MORE_FUNCTIONS_OPERATION } from '../src/api/sheet-function-commands.ts'
 import { OFFICE_HISTORY_COMMANDS } from '../src/features/history/office-history-ui.ts'
 import { SHEET_PIVOT_CHART_UI_COMMANDS as PIVOT_UI } from '../src/api/sheet-pivot-chart-ui-commands.ts'
 
@@ -77,7 +77,7 @@ test('the sheet Ribbon exposes only populated semantic categories and stable edi
   assert.ok(items.some(item => item.commandId === 'sheet.command.paste-formulas'))
   assert.ok(items.some(item => item.commandId === 'sheet.operation.open-range-protection'))
   const leafItems = items.filter(item => item.type !== 'menu')
-  assert.ok(leafItems.every(item => /^sheet\.(command|operation)\./.test(item.commandId) || ['base-ui.operation.toggle-shortcut-panel', 'ui.operation.open-feature-search', 'office.operation.open-signatures', SHEET_INSERT_FUNCTION_OPERATION, SHEET_CALCULATION_OPTIONS_OPERATION].includes(item.commandId)))
+  assert.ok(leafItems.every(item => /^sheet\.(command|operation)\./.test(item.commandId) || ['base-ui.operation.toggle-shortcut-panel', 'ui.operation.open-feature-search', 'office.operation.open-signatures', SHEET_INSERT_FUNCTION_OPERATION, SHEET_MORE_FUNCTIONS_OPERATION, SHEET_CALCULATION_OPTIONS_OPERATION].includes(item.commandId)))
   assert.ok(!items.some(item => item.title === '剪切' || item.title === '复制'))
   assert.ok(items.some(item => item.id === 'sheet.menu.print' && item.title === '打印'))
 })
@@ -510,6 +510,9 @@ test('formula categories expose populated dropdowns and dispatch the selected fu
 
   assert.equal(picker.type, 'button')
   assert.deepEqual(ribbonInvocation(picker), { commandId: 'sheet.operation.open-function', params: undefined })
+  const allFunctions = categories[0].children.find(item => item.id === SHEET_MORE_FUNCTIONS_OPERATION)
+  assert.equal(allFunctions.title, '全部函数')
+  assert.deepEqual(ribbonInvocation(allFunctions), { commandId: SHEET_MORE_FUNCTIONS_OPERATION, params: undefined })
   assert.deepEqual(categories.map(item => item.title), supportedCategories)
   assert.ok(categories.every(item => item.type === 'menu' && item.children.length > 0))
   assert.equal(categories.find(item => item.title === '文本').icon, TextCursor)
@@ -652,6 +655,24 @@ test('data validation ribbon entry opens the worksheet rule panel operation', ()
   const validation = items.find(item => item.id === 'sheet.operation.open-data-validation')
   assert.equal(validation.disabled, false)
   assert.deepEqual(ribbonInvocation(validation), { commandId: 'sheet.operation.open-data-validation', params: undefined })
+})
+
+test('Data Tools Find keeps its grid placement and follows worksheet input availability', () => {
+  const find = current => createSheetRibbon(current).find(tab => tab.id === 'data')
+    .groups.find(group => group.id === 'data-tools').items[0]
+  const active = find({ ...state, findPanelAvailable: true })
+  assert.equal(active.disabled, false)
+  assert.deepEqual(active.gridLayout, { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true })
+  assert.deepEqual(ribbonInvocation(active), { commandId: 'sheet.operation.find', params: undefined })
+  assert.equal(find({ ...state, findPanelAvailable: false }).disabled, true)
+})
+
+test('Formula Calculation Options uses workbook availability independently of cell editing', () => {
+  const options = current => flatten(createSheetRibbon(current)).find(item => item.id === SHEET_CALCULATION_OPTIONS_OPERATION)
+  const permitted = options({ ...state, formulaEditable: false, calculationOptionsAvailable: true })
+  assert.equal(permitted.disabled, false)
+  assert.deepEqual(ribbonInvocation(permitted), { commandId: SHEET_CALCULATION_OPTIONS_OPERATION, params: undefined })
+  assert.equal(options({ ...state, calculationOptionsAvailable: false }).disabled, true)
 })
 
 test('conditional formatting management exposes the ten source actions with shared commands and scope permissions', () => {

@@ -165,11 +165,12 @@ export function documentTableCommandFromRibbon(id: string, input?: unknown): Doc
     return id === 'doc.command.table-set-background' ? { ...target, id, color: params.color, ...(params.scope === 'table' || params.scope === 'selection' ? { scope: params.scope } : {}) } : { ...target, id, color: params.color }
   }
   if (id === 'doc.command.table-set-border') {
-    if (!isPreset(params.preset)) return undefined
+    if (!isPreset(params.preset) || params.replacePreset !== undefined && typeof params.replacePreset !== 'boolean') return undefined
     if (params.border !== undefined && params.borderPatch !== undefined) return undefined
     const parsed = params.border === undefined ? undefined : border(params.border), patch = params.borderPatch === undefined ? undefined : borderPatch(params.borderPatch)
     return params.border !== undefined && !parsed || params.borderPatch !== undefined && !patch ? undefined
-      : { ...target, id, preset: params.preset, ...(parsed ? { border: parsed } : {}), ...(patch ? { borderPatch: patch } : {}) }
+      : { ...target, id, preset: params.preset, ...(parsed ? { border: parsed } : {}), ...(patch ? { borderPatch: patch } : {}),
+        ...(params.replacePreset === true ? { replacePreset: true } : {}) }
   }
   if (id === 'doc.command.table-set-border-width' && typeof params.width === 'number') return { ...target, id, width: params.width }
   if (id === 'doc.command.table-set-border-style' && (params.style === 'solid' || params.style === 'dot' || params.style === 'dash')) return { ...target, id, style: params.style }

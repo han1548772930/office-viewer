@@ -9,10 +9,49 @@ import { createSheetRangeProtectionRule } from '../src/features/sheet-protection
 import { collectFeatureSearchResults } from '../src/platform/ribbon/feature-search.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { sparklineWorkbook } from './fixtures/sparkline-workbench-fixture.js'
+import { SHEET_CELL_NOTE_COMMANDS } from '../src/api/sheet-cell-note-commands.ts'
 
 const options = { sheetId: 'sheet-a', canDeleteRow: true, canDeleteColumn: true, frozen: true, hasHiddenRows: true, hasHiddenColumns: true, canConvertText: true }
 const flattenItems = (items) => items.flatMap(item => [item, ...flattenItems(item.children ?? [])])
 const commands = (hit, state = options) => flattenItems(createSheetContextMenuItems(hit, state)).filter(item => item.commandId).map(item => item.commandId)
+
+test('legacy note actions use the captured anchor and independent command locks', () => {
+  const cell = { kind: 'cell', row: 1, column: 1, key: 'B2' }
+  const params = { key: 'A2', unitId: 'book', sheetId: options.sheetId, expectedRevision: 2, expectedHistoryGeneration: 4, expectedUserId: 'editor' }
+  const note = { params, present: true, editable: true, visible: true, locked: { toggleVisibility: true } }
+  const noteActions = context => createSheetContextMenuItems(cell, { ...options, cellNote: note, ...context })
+    .filter(item => [SHEET_CELL_NOTE_COMMANDS.open, SHEET_CELL_NOTE_COMMANDS.remove, SHEET_CELL_NOTE_COMMANDS.toggleVisibility].includes(item.commandId))
+  const [edit, remove, toggle] = noteActions({})
+  assert.equal(edit.commandId, SHEET_CELL_NOTE_COMMANDS.open)
+  assert.equal(remove.commandId, SHEET_CELL_NOTE_COMMANDS.remove)
+  assert.equal(toggle.commandId, SHEET_CELL_NOTE_COMMANDS.toggleVisibility)
+  for (const action of [edit, remove, toggle]) assert.deepEqual(action.params, params)
+  assert.equal(toggle.active, true)
+  assert.equal(toggle.disabled, true)
+  assert.ok(!remove.disabled)
+  assert.deepEqual(noteActions({ readOnly: true }).map(item => item.commandId), [SHEET_CELL_NOTE_COMMANDS.open])
+  assert.deepEqual(noteActions({ cellNote: { ...note, present: false } }).map(item => item.commandId), [SHEET_CELL_NOTE_COMMANDS.open])
+  assert.equal(noteActions({ cellNote: { ...note, editable: false, locked: {} } })[1].disabled, true)
+  assert.ok(!commands({ kind: 'column', column: 1 }, { ...options, cellNote: note }).includes(SHEET_CELL_NOTE_COMMANDS.toggleVisibility))
+})
+
+test('the regular pivot selector is available for cells and column headers with its captured target', () => {
+  const id = 'sheet.operation.open-pivot-table-range-selector-panel'
+  const input = { unitId: 'book', sheetId: options.sheetId, sourceRange: { startRow: 1, endRow: 4, startCol: 2, endCol: 3 } }
+  const state = { ...options, pivotTableInsert: { disabled: false, input } }
+  const cell = { kind: 'cell', row: 1, column: 2, key: 'C2' }, column = { kind: 'column', column: 2 }
+  for (const hit of [cell, column]) {
+    const item = createSheetContextMenuItems(hit, state).find(item => item.id === id)
+    assert.equal(item.commandId, id)
+    assert.deepEqual(item.params, input)
+    assert.equal(item.disabled, false)
+  }
+  assert.equal(createSheetContextMenuItems(column, { ...state, pivotTableInsert: { ...state.pivotTableInsert, disabled: true } })
+    .find(item => item.id === id).disabled, true)
+  assert.ok(!commands({ kind: 'row', row: 1 }, state).includes(id))
+  assert.ok(!commands({ kind: 'all' }, state).includes(id))
+  assert.ok(!commands(cell, { ...state, readOnly: true }).includes(id))
+})
 
 test('the main cell menu shares sort payloads and applies separate command locks', () => {
   const hit = { kind: 'cell', row: 2, column: 1, key: 'B3' }

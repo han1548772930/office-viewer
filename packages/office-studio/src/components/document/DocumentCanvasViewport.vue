@@ -4,6 +4,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { Alert, Button, Popover, Tooltip, theme, TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
 import type { OfficeStudio } from '../../api/office-studio'
+import type { OfficeFontList } from '../../platform/ribbon/ribbon-fonts'
 import type { ComputeClientOptions } from '../../compute/client'
 import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
@@ -128,14 +129,16 @@ import { documentUsesTraditionalPagination } from '../../features/document/model
 import { documentFooterLocales } from '../../i18n/docs/locales/document-footer'
 import type { OfficeLocale } from '../../i18n/regional-settings'
 import type { OfficeTranslator } from '../../i18n/office-i18n'
+import type { WorkbenchMenuOverride } from '../../platform/ribbon/workbench-menu-registry'
 import { useDocumentScrollbar } from './use-document-scrollbar'
 
-const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean }>()
+const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; tableFonts?: OfficeFontList; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean;
+  tableBlockMenuOverride?: (id: string, commandId?: string) => WorkbenchMenuOverride | undefined }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
 const contentControlReadOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'fillForm'))
 const emit = defineEmits<{
-  command: [command: DocumentCommand]
+  command: [command: DocumentCommand, restoreFocus?: boolean]
   'clipboard-copy': [transfer: DataTransfer, cut: boolean]
   'clipboard-paste': [data: DocumentClipboardData, mode: DocumentPasteMode]
   'change-paste-mode': [mode: DocumentPasteMode]
@@ -825,12 +828,12 @@ function clearImageSelection() {
   if (!selectedImageIds.value.length) return
   imageSelectionRequest++; cancelImageGesture(); imageContextPoint.value = undefined; emit('image-selection', undefined)
 }
-function dispatchCommand(command: DocumentCommand) {
+function dispatchCommand(command: DocumentCommand, restoreFocus?: boolean) {
   if (readOnly.value && (!protectedFormTextInput.value || (command.id !== 'doc.command.insert-text' && command.id !== 'doc.command.delete'))) return
   if (documentContentControlCommandIsTextInput(command)) clearImageSelection()
   const input = documentContentControlCommandIsTextInput(command) && !documentContentControlCommandUsesWholeCellInput(command, props.selection)
     ? { ...command, activeContentControlId: command.activeContentControlId ?? explicitInputControlId() } : command
-  emit('command', props.host ? { ...input, host: { ...props.host } } : input)
+  emit('command', props.host ? { ...input, host: { ...props.host } } : input, restoreFocus)
 }
 function structuredTargetCurrent(target: DocumentStructuredCanvasTarget): boolean {
   return documentStructuredCanvasTargetCurrent(target, { source: props.model, selection: props.selection, host: props.host,
@@ -2797,13 +2800,16 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @remove="removeCanvasImages" @reset="resetCanvasImage"
       @arrange="arrangeCanvasImages" @align="alignCanvasImages" />
     <DocumentTableOverlay ref="tableOverlay" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable"
-      :floating-toolbar="tableFloatingToolbar" :command-locked="tableCommandLocked" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive" @selection="select" @command="command => dispatchCommand(command)" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @context-menu="tableHeaderContextMenu" @preview="value => tablePreview = value" @delete-preview="value => tableDeleteHeaders = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
+      :font-list="tableFonts" :locale="locale" :translate="translate" :floating-toolbar="tableFloatingToolbar" :command-locked="tableCommandLocked"
+      :disabled="!contentControlActive || !documentVisible || readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive"
+      @selection="select" @command="dispatchCommand" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @context-menu="tableHeaderContextMenu" @preview="value => tablePreview = value" @delete-preview="value => tableDeleteHeaders = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
     <DocumentHeadingCollapseOverlay v-if="!host && !inspectionActive && !legacyStoryActive" :model="model" :layout="layout" :viewport="viewport"
       :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="readOnly || !contentControlActive || composing || storyComposing"
       @command="dispatchCommand" />
     <DocumentStructuredOverlay ref="structuredOverlay" :source="model" :model="displayEditingModel" :layout="editingLayout" :source-layout="sourceEditingLayout" :code-scroll-regions="sourceCodeScrollRegions" :selection="displaySelection" :viewport="viewport"
       :host="host" :permission="permissionContext" :capture-input-session="captureInputSession" :code-scroll-offsets="codeScrollOffsets" :content-control-label="!!activeContentControl && activeContentControl.appearance !== 'hidden'"
-      :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :chart-command-disabled="chartCommandDisabled"
+      :inactive="legacyStoryActive || !contentControlActive || !documentVisible" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :chart-command-disabled="chartCommandDisabled"
+      :table-command-locked="tableCommandLocked" :table-block-menu-override="tableBlockMenuOverride"
       @command="dispatchStructuredCommand" @operation="dispatchStructuredOperation" @code-scroll="scrollCode" @focus="focusStructured" />
    <Popover :open="!!noteHover" placement="bottomLeft" :title="noteHover ? `${noteHover.preview.kind === 'footnote' ? '脚注' : '尾注'} ${noteHover.preview.label}` : ''">
       <template #content>

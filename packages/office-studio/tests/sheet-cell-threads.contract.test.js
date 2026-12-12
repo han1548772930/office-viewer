@@ -21,6 +21,40 @@ function workbook() {
   return book
 }
 
+test('the legacy note visibility command preserves native content and shares worksheet history', t => {
+  const model = workbook(), unitId = model.id, source = model.sheets[0], sheetId = source.id
+  source.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
+  const note = { row: 0, col: 0, text: 'Original', author: 'First author', visible: false,
+    nativeText: '<text><r><t>Original</t></r></text>', anchor: [1, 0, 0, 0, 3, 0, 4, 0] }
+  source.cellNotes = [note]
+  const studio = new sdk.OfficeStudio({ workbook: model, currentUserId: 'editor' })
+  t.onTestFinished(() => studio.dispose())
+  const book = sdk.FOffice.newAPI(studio).getActiveWorkbook(), sheet = book.getActiveSheet()
+  const target = { unitId, sheetId, row: 0, col: 1 }
+  const command = sdk.SHEET_CELL_NOTE_COMMANDS.toggleVisibility
+  const originalRevision = studio.getWorkbookRevision(unitId)
+  const originalHistory = studio.editor.history.units[unitId]?.undo.length ?? 0
+  const run = (params = target) => studio.executeCommandSync(command, params)
+  assert.equal(run({ ...target, row: 1 }), false)
+  assert.equal(studio.getWorkbookRevision(unitId), originalRevision)
+  const lock = studio.acquireCommandLock([command], { id: 'note-lock', message: '批注编辑暂不可用' }, { unitId })
+  try { assert.throws(() => run(), /批注编辑暂不可用/) }
+  finally { lock.dispose() }
+  assert.equal(run(), true)
+  assert.deepEqual(sheet.getCellNote(0, 1), { ...note, visible: true })
+  assert.equal(studio.editor.history.units[unitId].undo.length, originalHistory + 1)
+  assert.throws(() => run({ ...target, expectedRevision: originalRevision }), /历史已改变/)
+  const view = studio.createWorkbenchContext(unitId, { readOnly: true })
+  t.onTestFinished(() => view.dispose())
+  assert.throws(() => view.executeCommandSync(command, target), /只读/)
+  book.undo(); assert.deepEqual(sheet.getCellNote(0, 0), note)
+  book.redo(); assert.deepEqual(sheet.getCellNote(0, 0), { ...note, visible: true })
+  assert.equal(sheet.removeCellNote(0, 1), true)
+  assert.equal(sheet.getCellNote(0, 0), undefined)
+  book.undo(); assert.deepEqual(sheet.getCellNote(0, 1), { ...note, visible: true })
+  assert.equal(studio.getWorkbookModel(unitId).sheets[0].cells['0:0'].value, 'source value')
+})
+
 test('Facade publication isolates comments, honors the whole merged area, and rejects obsolete transactions', t => {
   const model = workbook(), id = model.id, sheetId = model.sheets[0].id
   model.sheets[0].mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]

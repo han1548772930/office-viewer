@@ -376,6 +376,7 @@ class PdfServerUnits {
   }
 
   async restore(unitId: string, sourceRevision: number, signal?: AbortSignal): Promise<number> {
+    if (!this.studio.pdfEditorEnabled) throw new OfficeServerError('PERMISSION_DENIED', '当前 PDF 工作台配置为只读。', 403)
     const binding = this.requireBinding(unitId)
     const session = binding.session!
     const scoped = this.signal(signal)

@@ -1,5 +1,6 @@
 import { ChartColumn, CornerDownLeft, FileCog, ImagePlus, Layers2, SeparatorHorizontal, Trash2 } from 'lucide-vue-next'
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
+import type { OfficeTranslator } from '../../i18n/office-i18n'
 import type { DocumentCodeConfig, DocumentColumnGroup } from '../../domain/model'
 import type { DocumentStructureCommand } from '../../features/document/commands/document-structure-commands'
 import { DOCUMENT_COLUMN_GROUP_MIN_COLUMNS, DOCUMENT_COLUMN_GROUP_MAX_COLUMNS } from '../../features/document/model/document-structural-blocks'
@@ -53,6 +54,18 @@ export interface DocumentStructuredParagraphMenuContext {
   activeBlockId?: string; activeType?: DocumentStructureRibbonContext['type']; codeAllowed?: boolean
   columns?: DocumentColumnGroup; columnId?: string; columnGroupId?: string
   chartInsertion?: DocumentChartMenuState
+}
+
+export function documentTableBlockMenuItems(context: DocumentStructuredParagraphMenuContext, translate: OfficeTranslator,
+  commandLocked?: (id: string) => boolean, canDelete = false): RibbonItem[] {
+  const tableId = context.afterBlockId
+  if (!tableId) return []
+  const children = documentStructuredMountedMenuItems(context, 'table-below')
+  return [
+    { id: 'doc.menu.table-block.delete', type: 'button', title: translate('doc.table-block.delete', '删除表格'), icon: Trash2,
+      commandId: 'doc.command.table-delete', params: { tableId }, disabled: !canDelete || commandLocked?.('doc.command.table-delete') },
+    { id: 'doc.menu.table-block.insert-below', type: 'menu', title: translate('doc.table-block.insert-below', '在下方插入'), children },
+  ]
 }
 
 /** The six fixed paragraph registrations and table-below registration share checked content commands. */

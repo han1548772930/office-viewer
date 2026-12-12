@@ -7,6 +7,24 @@ import type { NativePdfContentObject } from '../src/features/pdf/pdf-content-obj
 import type { NativePdfRequest, PdfInspection } from '../src/features/pdf/pdf-native-client.ts'
 import type { WasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 
+test('PDF startup editor configuration is scoped to the instance and guards native commands', () => {
+  const reader = new OfficeStudio({ pdfEditor: { enabled: false } }), editor = new OfficeStudio()
+  try {
+    const readOnly = pdfUnitsFor(reader).create(), editable = pdfUnitsFor(editor).create()
+    expect(reader.pdfEditorEnabled).toBe(false)
+    expect(editor.pdfEditorEnabled).toBe(true)
+    expect((['view', 'print', 'export', 'copy'] as const).map(action => readOnly.can(action)))
+      .toEqual([true, true, true, true])
+    expect((['edit', 'assemble', 'annotate', 'fill'] as const).map(action => readOnly.can(action)))
+      .toEqual([false, false, false, false])
+    expect(() => readOnly.insertPage()).toThrow('PDF editing is disabled')
+    expect(readOnly.getPageCount()).toBe(1)
+    expect(readOnly.canUndo()).toBe(false)
+    expect(editable.insertPage()).not.toBeNull()
+    expect(editable.getPageCount()).toBe(2)
+  } finally { reader.dispose(); editor.dispose() }
+})
+
 // Unified-validation drafts. The input is an ordinary, hand-authored PDF with
 // native Tj/TJ/Do operations, not an officeAPI.createPdf() output. Mock inspection
 // establishes the model/command/permission boundary only. Native parsing, source

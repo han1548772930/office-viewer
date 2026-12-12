@@ -193,7 +193,7 @@ const chineseDocumentFontOptions: RibbonOption[] = [
   ...chineseFontSizes.map(([label, fontSize]) => ({ label, value: label, params: { patch: { fontSize }, fontSizeNotation: 'named' } })),
   ...chineseNumericFontSizes.map(value => ({ label: String(value), value })),
 ]
-function documentRibbonFontOptions(locale?: string): RibbonOption[] {
+export function documentRibbonFontOptions(locale?: string): RibbonOption[] {
   const language = locale?.toLowerCase().replaceAll('_', '-')
   return language?.split('-')[0] === 'zh' && language !== 'zh-tw' ? chineseDocumentFontOptions : documentFontSizes
 }
@@ -807,11 +807,12 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
       : undefined
   }
   if (id === 'doc.command.set-block-type') {
-    const type = params.type
+    const { type, tableScope } = params
     if (type !== 'paragraph' && type !== 'heading' && type !== 'bullet' && type !== 'numbered' && type !== 'checklist' && type !== 'quote') return undefined
     const level = params.level
     if (level !== undefined && (typeof level !== 'number' || !Number.isInteger(level) || level < 0 || level > 6)) return undefined
-    return { id, type, level }
+    if (tableScope !== undefined && (tableScope !== 'top-left' || !['bullet', 'numbered', 'checklist'].includes(type))) return undefined
+    return { id, type, level, ...(tableScope ? { tableScope } : {}) }
   }
   if (!record(params.patch)) return undefined
   const patch = params.patch

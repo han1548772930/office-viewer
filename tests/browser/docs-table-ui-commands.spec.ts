@@ -113,12 +113,145 @@ test('floating toolbar owns its dropdown and reads back the active paragraph sty
   expect(table(after.model).rows[0]!.cells[0]!.blocks[0]!.metadata.namedStyleType).toBe('heading2')
   expect(table(after.model).rows[0]!.cells[1]).toEqual(table(before.model).rows[0]!.cells[1])
   expect(table(after.model).rows[1]).toEqual(table(before.model).rows[1])
+  await style.click()
+  await options.getByText('编号列表', { exact: true }).click()
+  await expect(style).toContainText('编号列表')
+  const listed = await snapshot(page)
+  expect(table(listed.model).rows[0]!.cells[0]!.blocks[0]!.list?.preset).toBe('ORDER_LIST')
+  expect(table(listed.model).rows[0]!.cells[1]).toEqual(table(before.model).rows[0]!.cells[1])
+  expect(listed.undo).toBe(after.undo + 1)
   await expect(input(page)).toBeFocused()
   await ribbon(page).getByRole('tab', { name: '表格', exact: true }).click()
   await expect(toolbar).toBeHidden()
-  expect((await snapshot(page)).undo).toBe(after.undo)
+  expect((await snapshot(page)).undo).toBe(listed.undo)
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.selectColumn(1))).toBe(true)
   await expect(toolbar).toBeVisible()
+})
+
+test('floating table font and size inputs format the entire selection, with one history step each', async ({ page }) => {
+  await seed(page, 'classic')
+  expect(await evaluateWorkbench(page, ({ officeAPI }, id) => officeAPI.getActiveDocument()!.executeTableUiCommand(id), FLOATING)).toBe(true)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.selectRange({
+    startRow: 0, endRow: 0, startColumn: 0, endColumn: 1,
+  }))).toBe(true)
+  const toolbar = tableToolbar(page), before = await snapshot(page)
+  const family = toolbar.getByLabel('字体', { exact: true }), size = toolbar.getByLabel('字号', { exact: true })
+  await family.fill('Verdana')
+  await family.press('Enter')
+  await expect(family).toHaveValue('Verdana')
+  await size.fill('17.5')
+  await size.press('Enter')
+  await expect(size).toHaveValue('17.5')
+  const after = await snapshot(page), beforeRow = table(before.model).rows[0]!, afterRow = table(after.model).rows[0]!
+  for (const cell of afterRow.cells.slice(0, 2)) {
+    expect(cell.blocks[0]!.runs[0]!.fontFamily).toBe('Verdana')
+    expect(cell.blocks[0]!.runs[0]!.fontSize).toBe(17.5)
+  }
+  expect(afterRow.cells[2]).toEqual(beforeRow.cells[2])
+  expect(after.undo).toBe(before.undo + 2)
+  await expect(input(page)).toBeFocused()
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.undo())
+  const undone = table((await snapshot(page)).model).rows[0]!.cells[0]!.blocks[0]!.runs[0]!
+  expect(undone.fontFamily).toBe('Verdana')
+  expect(undone.fontSize).toBe(beforeRow.cells[0]!.blocks[0]!.runs[0]!.fontSize)
+})
+
+test('floating border fields keep their parent open and applying a preset replaces inactive edges', async ({ page }) => {
+  await seed(page, 'grid')
+  expect(await evaluateWorkbench(page, ({ officeAPI }, id) => officeAPI.getActiveDocument()!.executeTableUiCommand(id), FLOATING)).toBe(true)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.selectRange({
+    startRow: 0, endRow: 0, startColumn: 0, endColumn: 1,
+  }))).toBe(true)
+  const before = await snapshot(page)
+  const button = tableToolbar(page).getByRole('button', { name: '表格边框', exact: true })
+  await button.click()
+  const panel = page.getByRole('group', { name: '表格边框', exact: true })
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.document-table-border-presets button')).toHaveCount(10)
+  await panel.getByLabel('边框宽度', { exact: true }).click()
+  await panel.locator('.ant-select-dropdown:visible').getByText('2.25 pt', { exact: true }).click()
+  await expect(button).toHaveAttribute('aria-expanded', 'true')
+  await panel.getByLabel('边框样式', { exact: true }).click()
+  await panel.locator('.ant-select-dropdown:visible').getByText('虚线', { exact: true }).click()
+  await expect(panel).toBeVisible()
+  const styled = await snapshot(page)
+  expect(styled.undo).toBe(before.undo + 2)
+  for (const cell of table(styled.model).rows[0]!.cells.slice(0, 2)) {
+    expect(cell.style.borders?.top?.width).toBe(3)
+    expect(cell.style.borders?.top?.style).toBe('dash')
+  }
+  await panel.getByRole('button', { name: '上边框', exact: true }).click()
+  await expect(panel).toBeHidden()
+  await expect(input(page)).toBeFocused()
+  const after = await snapshot(page), cells = table(after.model).rows[0]!.cells
+  expect(after.undo).toBe(before.undo + 3)
+  for (const cell of cells.slice(0, 2)) {
+    expect(cell.style.borders?.top?.width).toBe(1)
+    expect(cell.style.borders?.top?.style).toBe('solid')
+    expect(cell.style.borders?.bottom?.width).toBe(0)
+  }
+  expect(cells[2]!.blocks).toEqual(table(before.model).rows[0]!.cells[2]!.blocks)
+})
+
+test('floating paragraph format panel remains open across text and alignment changes and returns Escape focus', async ({ page }) => {
+  await seed(page, 'classic')
+  expect(await evaluateWorkbench(page, ({ officeAPI }, id) => officeAPI.getActiveDocument()!.executeTableUiCommand(id), FLOATING)).toBe(true)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.selectRange({
+    startRow: 0, endRow: 0, startColumn: 0, endColumn: 1,
+  }))).toBe(true)
+  const before = await snapshot(page), button = tableToolbar(page).getByRole('button', { name: '文字格式', exact: true })
+  await button.click()
+  const panel = page.getByRole('group', { name: '文字格式', exact: true })
+  const bold = panel.getByRole('button', { name: '粗体', exact: true })
+  await bold.click()
+  await expect(bold).toHaveAttribute('aria-pressed', 'true')
+  await panel.getByRole('button', { name: '两端对齐', exact: true }).click()
+  await panel.getByRole('button', { name: '底端对齐', exact: true }).click()
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+  await expect(button).toBeFocused()
+  const after = await snapshot(page), cells = table(after.model).rows[0]!.cells
+  expect(after.undo).toBe(before.undo + 3)
+  for (const cell of cells.slice(0, 2)) {
+    expect(cell.blocks[0]!.runs[0]!.bold).toBe(true)
+    expect(cell.blocks[0]!.style.align).toBe('justify')
+    expect(cell.style.verticalAlign).toBe('bottom')
+  }
+  expect(cells[2]).toEqual(table(before.model).rows[0]!.cells[2])
+})
+
+test.describe('touch table tools', () => {
+  test.use({ hasTouch: true })
+
+  test('narrow table selection opens style and layout drawers with the same table commands', async ({ page }) => {
+    await seed(page, 'grid')
+    await page.setViewportSize({ width: 560, height: 850 })
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.selectRange({
+      startRow: 0, endRow: 0, startColumn: 0, endColumn: 0,
+    }))).toBe(true)
+    const before = await snapshot(page), toolbar = tableToolbar(page)
+    await toolbar.getByRole('button', { name: '表格样式', exact: true }).tap()
+    const style = page.getByRole('dialog', { name: '表格样式', exact: true })
+    await style.getByRole('tab', { name: '单元格', exact: true }).tap()
+    const align = style.getByRole('button', { name: '底端对齐', exact: true })
+    await align.tap()
+    await expect(align).toHaveAttribute('aria-pressed', 'true')
+    const changed = await snapshot(page)
+    expect(table(changed.model).rows[0]!.cells[0]!.style.verticalAlign).toBe('bottom')
+    expect(table(changed.model).rows[0]!.cells[1]!.style.verticalAlign).toBe(table(before.model).rows[0]!.cells[1]!.style.verticalAlign)
+    expect(changed.undo).toBe(before.undo + 1)
+    await align.press('Escape')
+    await expect(style).toBeHidden()
+    await expect(input(page)).toBeFocused()
+
+    await toolbar.getByRole('button', { name: '表格布局', exact: true }).tap()
+    const layout = page.getByRole('dialog', { name: '表格布局', exact: true })
+    await layout.getByRole('menuitem', { name: '插入', exact: true }).tap()
+    await layout.getByRole('menuitem', { name: '在下方插入行', exact: true }).tap()
+    await expect.poll(async () => table((await snapshot(page)).model).rows.length).toBe(3)
+    expect((await snapshot(page)).undo).toBe(before.undo + 2)
+  })
 })
 
 test('table header context actions clear the selected cells or delete their row through separate commands', async ({ page }) => {
@@ -163,6 +296,55 @@ test('a table context submenu closes when its input selection changes', async ({
   const after = await snapshot(page)
   expect(after.model).toEqual(before.model)
   expect(after.undo).toBe(before.undo)
+})
+
+test('content control tools take priority within tables and respect a manually chosen ordinary Ribbon tab', async ({ page }) => {
+  await seed(page, 'grid')
+  const tabs = ribbon(page), tableTab = tabs.getByRole('tab', { name: '表格', exact: true })
+  const controlTab = tabs.getByRole('tab', { name: '内容控件', exact: true })
+  const insert = tabs.getByRole('tab', { name: '插入', exact: true })
+  const selectCellText = (column: number, addControl = false) => evaluateWorkbench(page, ({ officeAPI }, args) => {
+    const document = officeAPI.getActiveDocument()!
+    const table = document.getModel().blocks.find(block => block.id === 'table-ui-browser')!.metadata.table as DocumentTable
+    const blockId = table.rows[0]!.cells[args.column]!.blocks[0]!.id
+    if (args.addControl) document.addContentControl({ id: 'table-ribbon-control', blockId, type: 'text', startOffset: 0, endOffset: 1 })
+    const point = { blockId: 'table-ui-browser', row: 0, col: args.column, cellBlockId: blockId, offset: 0 }
+    return document.setInputSelection({ anchor: point, focus: { ...point, offset: 1 } })
+  }, { column, addControl })
+  expect(await selectCellText(0, true)).toBe(true)
+  await expect(controlTab).toHaveAttribute('aria-selected', 'true')
+  await expect(tableTab).toBeVisible()
+  await insert.click()
+  expect(await selectCellText(1)).toBe(true)
+  await expect(controlTab).toBeHidden()
+  await expect(insert).toHaveAttribute('aria-selected', 'true')
+  expect(await selectCellText(0)).toBe(true)
+  await expect(controlTab).toHaveAttribute('aria-selected', 'true')
+  expect(await selectCellText(1)).toBe(true)
+  await expect(tableTab).toHaveAttribute('aria-selected', 'true')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const document = officeAPI.getActiveDocument()!
+    const point = { blockId: document.getModel().blocks.find(block => block.type === 'paragraph')!.id, offset: 0 }
+    return document.setInputSelection({ anchor: point, focus: point })
+  })).toBe(true)
+  await expect(tableTab).toBeHidden()
+  await expect(insert).toHaveAttribute('aria-selected', 'true')
+})
+
+test('pin header sets the prefix through the selected row and records a single table history entry', async ({ page }) => {
+  await seed(page, 'grid')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getTables()[0]!.selectRow(1))).toBe(true)
+  const before = await snapshot(page)
+  await ribbon(page).getByRole('tab', { name: '表格', exact: true }).click()
+  const pin = ribbon(page).locator('[data-ribbon-item="doc-table-header"]:visible').getByRole('button', { name: '固定表头', exact: true })
+  await pin.click()
+  await expect.poll(async () => table((await snapshot(page)).model).headerRowCount).toBe(2)
+  await expect(input(page)).toBeFocused()
+  expect((await snapshot(page)).undo).toBe(before.undo + 1)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.undo())
+  expect(table((await snapshot(page)).model).headerRowCount).toBe(table(before.model).headerRowCount)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.redo())
+  expect(table((await snapshot(page)).model).headerRowCount).toBe(2)
 })
 
 for (const variant of ['classic', 'grid'] as const) {

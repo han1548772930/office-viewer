@@ -84,14 +84,17 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
         startCol: range.startColumn, endCol: range.endColumn })) }) }
   }
   const hasPivotTableSource = computed(() => !!source()?.menu?.pivotTable)
-  const canInsertPivotTable = computed(() => {
+  const canOpenPivotTableSelector = computed(() => {
     if (running.value || open.value || options.blocked(SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange)) return false
     const context = source(), sheet = context?.workbook.sheets.find(item => item.id === options.sheetId())
-    return !!context?.menu && !!sheet && !context.studio.isReadOnly
-      && canViewWorksheetProtection(sheet, context.studio.currentUserId)
-      && canViewProtectedRanges(sheet, [context.menu.range], context.studio.currentUserId)
+    return !!context && !!sheet && !sheet.chartSheet && !context.studio.isReadOnly && canViewWorksheetProtection(sheet, context.studio.currentUserId)
       && canEditWorksheetProtection(sheet, context.studio.currentUserId)
       && !context.studio.getCommandDisabledReasons(SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange, context.unitId).length
+  })
+  const canInsertPivotTable = computed(() => {
+    if (!canOpenPivotTableSelector.value) return false
+    const context = source(), sheet = context?.workbook.sheets.find(item => item.id === options.sheetId())
+    return !!context?.menu && !!sheet && canViewProtectedRanges(sheet, [context.menu.range], context.studio.currentUserId)
   })
   const canInsert = computed(() => {
     if (running.value || open.value || options.blocked(SHEET_PIVOT_CHART_UI_COMMANDS.insert)) return false
@@ -339,6 +342,6 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
     if (session && open.value) finish(session, false)
     dialog.value = undefined; running.value = undefined
   })
-  return { dialog, open, publishing, error, running, hasPivotTableSource, canInsert, canInsertPivotTable, withPivotTableAvailable,
+  return { dialog, open, publishing, error, running, hasPivotTableSource, canInsert, canInsertPivotTable, canOpenPivotTableSelector, withPivotTableAvailable,
     picking, picked, rangeCanvas, beginPick, stopPick, updateDraft, displayPickSheet, pickRange, confirm, cancel, closed, execute }
 }

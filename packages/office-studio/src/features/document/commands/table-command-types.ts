@@ -80,7 +80,7 @@ export type DocumentTableCommand = DocumentTableCommandTarget & (
   | { id: 'doc.command.table-distribute-rows'; heights?: number[] }
   | { id: 'doc.command.table-distribute-columns' }
   | { id: 'doc.command.table-set-background'; color: string | null; scope?: 'table' | 'selection' }
-  | { id: 'doc.command.table-set-border'; preset: DocumentTableBorderPreset; border?: DocumentTableBorder; borderPatch?: Partial<DocumentTableBorder> }
+  | { id: 'doc.command.table-set-border'; preset: DocumentTableBorderPreset; border?: DocumentTableBorder; borderPatch?: Partial<DocumentTableBorder>; replacePreset?: boolean }
   | { id: 'doc.command.table-set-border-color'; color: string | null }
   | { id: 'doc.command.table-set-border-width'; width: number }
   | { id: 'doc.command.table-set-border-style'; style: 'solid' | 'dot' | 'dash' }

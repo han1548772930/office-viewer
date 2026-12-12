@@ -79,6 +79,32 @@ const reopen = (page: Page) => evaluateWorkbench(page, async ({ officeAPI }) => 
 
 const occurrences = (value: string, query: string) => value.split(query).length - 1
 
+test('the image inspector and Facade edit imported image opacity through one durable action', async ({ page }) => {
+  const { workbench } = await importFixture(page)
+  const paper = await currentPaper(page, workbench, 0)
+  const before = await model(page, 0)
+  const original = before.objects.find(object => object.kind === 'image' && object.image)!
+  await paper.click({ position: await objectPosition(paper, original) })
+  const opened = await evaluateWorkbench(page, ({ officeAPI, studio }) =>
+    studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() }))
+  expect(opened).toBe(true)
+  const opacity = workbench.getByRole('spinbutton', { name: '图片不透明度' })
+  await expect(opacity).toHaveValue('100')
+  await opacity.fill('50')
+  await workbench.getByRole('button', { name: /^应\s*用$/ }).click()
+  const inspect = () => evaluateWorkbench(page, ({ officeAPI }, id) => {
+    const pdf = officeAPI.getActivePdf()!, image = pdf.getPageByIndex(0)!.getImages().find(entry => entry.getId() === id)!
+    return { opacity: image.getOpacity(), asset: image.getAssetId(), revision: pdf.getRevision() }
+  }, original.id)
+  await expect.poll(inspect).toEqual({ opacity: .5, asset: original.image!.assetId, revision: before.revision + 1 })
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())
+  await expect.poll(async () => (await inspect()).opacity).toBe(1)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())
+  await expect.poll(async () => (await inspect()).opacity).toBe(.5)
+  const saved = await reopen(page)
+  expect(saved[0]!.objects.find(object => object.id === original.id)?.image?.opacity).toBe(.5)
+})
+
 test('ordinal replacement updates the editable native target with one undo and retains the other showing operation', async ({ page }) => {
   const { errors } = await importFixture(page)
   const before = await model(page, 0)

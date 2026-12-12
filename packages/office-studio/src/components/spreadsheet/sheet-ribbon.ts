@@ -27,7 +27,7 @@ import {
 import type { RibbonItem, RibbonOption, RibbonTab } from '../../platform/ribbon/ribbon-schema.ts'
 import { fontSizeOptions, ribbonFontOptions, type OfficeFontList } from '../../platform/ribbon/ribbon-fonts.ts'
 import { SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../../features/sheet-workbench/sheet-function-catalog.ts'
-import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../../api/sheet-function-commands.ts'
+import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION, SHEET_MORE_FUNCTIONS_OPERATION } from '../../api/sheet-function-commands.ts'
 import { SHEET_TABLE_COMMANDS } from '../../features/sheet-tables/sheet-table-create.ts'
 import { quickDropdownPresets } from '../../features/sheet-validation/quick-validation.ts'
 import QuickDropdownPicker from './QuickDropdownPicker.vue'
@@ -127,6 +127,9 @@ export interface SheetRibbonState {
   tableAvailable?: boolean
   tableEditable?: boolean
   dataValidationAvailable: boolean
+  findPanelAvailable?: boolean
+  functionCatalogAvailable?: boolean
+  calculationOptionsAvailable?: boolean
   quickValidationEditable?: boolean
   quickConditional?: QuickConditionalFormatSelection
   quickConditionalEditable?: boolean
@@ -618,7 +621,8 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             hidden: !state.pivotChartAvailable, disabled: !state.pivotChartAvailable, gridLayout: { row: 2, column: 3, showLabel: true } }),
         ] },
         { id: 'data-tools', title: '工具', order: 50, items: [
-          button('sheet.operation.find', '查找', { icon: Search, showLabel: true, shortcut: 'Ctrl+F', gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true } }),
+          button('sheet.operation.find', '查找', { icon: Search, showLabel: true, shortcut: 'Ctrl+F', disabled: !state.hasSheet || state.findPanelAvailable === false,
+            gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true } }),
         ] },
       ],
     },
@@ -638,11 +642,15 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               entry.name,
               { commandId: SHEET_INSERT_FUNCTION_OPERATION, params: { value: entry.name }, disabled: formulaDisabled,
                 ...(entry.name === 'SUM' ? { shortcut: typeof navigator !== 'undefined' && /Mac|iPhone|iPad/u.test(navigator.platform) ? 'Cmd+Alt+=' : 'Alt+=' } : {}) },
-            )), ...(index === 0 ? [button('sheet.operation.open-function', '插入函数', { icon: FunctionSquare, disabled: formulaDisabled })] : [])],
+            )), ...(index === 0 ? [
+              button(SHEET_MORE_FUNCTIONS_OPERATION, '全部函数', { titleKey: 'function-catalog.all', disabled: formulaDisabled || state.functionCatalogAvailable === false }),
+              button('sheet.operation.open-function', '插入函数', { icon: FunctionSquare, disabled: formulaDisabled }),
+            ] : [])],
           })),
         ] },
         { id: 'calculation-options', title: '计算选项', order: 10, items: [
-          button(SHEET_CALCULATION_OPTIONS_OPERATION, '计算选项', { icon: Calculator, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true } }),
+          button(SHEET_CALCULATION_OPTIONS_OPERATION, '计算选项', { icon: Calculator, showLabel: true,
+            disabled: !state.hasSheet || state.calculationOptionsAvailable === false, gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true } }),
           { id: 'sheet.command.set-calculation-mode', commandId: 'sheet.command.set-calculation-mode', type: 'select', title: '计算模式', width: 116, disabled: !state.hasSheet, value: state.calculationMode ?? 'automatic', gridLayout: { row: 1, column: 3, rowSpan: 2, columnSpan: 2, width: 116, showLabel: true }, options: [
             { label: '自动', value: 'automatic' }, { label: '手动', value: 'manual' },
           ] },

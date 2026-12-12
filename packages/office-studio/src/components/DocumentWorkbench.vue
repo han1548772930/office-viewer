@@ -1558,7 +1558,10 @@ onDeactivated(() => {
   if (hostDocument.fullscreenElement !== workbench) return
   void hostDocument.exitFullscreen().catch((error: unknown) => notify(error instanceof Error ? error.message : '无法退出全屏'))
 })
-const previousTabBeforeTable = ref('home')
+let lastOrdinaryRibbonTab = 'home'
+watch(activeTab, tab => {
+  if (ribbonTabs.value.some(item => item.id === tab && !item.contextual)) lastOrdinaryRibbonTab = tab
+}, { flush: 'sync' })
 watch(latexPanelOpen, open => {
   if (open) { previousTabBeforeLatex.value = activeTab.value; activeTab.value = DOCUMENT_LATEX_RIBBON_TAB }
   else if (activeTab.value === DOCUMENT_LATEX_RIBBON_TAB) activeTab.value = previousTabBeforeLatex.value
@@ -1606,13 +1609,13 @@ watch([() => liveDocumentApi.value, () => liveDocumentApi.value?.getHistoryGener
   headerFooterEditorOwner.value = handle
   onCleanup(() => { handle.dispose(); if (headerFooterEditorOwner.value === handle) headerFooterEditorOwner.value = undefined })
 }, { immediate: true, flush: 'sync' })
-watch(() => toolbarState.value.table?.blockId, (id, previous) => {
-  if (id && id !== previous) { if (activeTab.value !== 'table') previousTabBeforeTable.value = activeTab.value; activeTab.value = 'table' }
-  else if (!id && activeTab.value === 'table') activeTab.value = previousTabBeforeTable.value === 'table' ? 'home' : previousTabBeforeTable.value
-})
-watch(selectedContentControlId, (id) => {
-  if (id && !selectedTocId.value) activeTab.value = 'content-control'
-  else if (activeTab.value === 'content-control') activeTab.value = 'home'
+watch([() => !!toolbarState.value.table, () => !!selectedContentControlId.value], ([table, control], [hadTable, hadControl]) => {
+  const before = hadControl ? 'content-control' : hadTable ? 'table' : undefined
+  const next = control ? 'content-control' : table ? 'table' : undefined
+  if (before === next || selectedTocId.value) return
+  const entering = next === 'content-control' && !hadControl || next === 'table' && !hadTable
+  if (next && (entering || !before || activeTab.value === before)) activeTab.value = next
+  else if (!next && activeTab.value === before) activeTab.value = lastOrdinaryRibbonTab
 })
 watch([() => liveDocumentApi.value, () => model.value, () => selection.value, () => editingHost.value,
   () => permissionContext.value, () => documentInputComposing.value, () => legacyStoryActive.value, inputStateVersion], () => {
@@ -1914,6 +1917,7 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
 }
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
+  const topLeftParagraph = (command.id === 'doc.command.set-paragraph-named-style' || command.id === 'doc.command.set-block-type') && command.tableScope === 'top-left'
   if ((command.id === 'doc.command.horizontal-line' || command.id === 'doc.command.insert-divider')
     && command.afterBlockId === undefined && (selectionHasCode.value || !legacyStoryActive.value && selection.value.tableSelection)) return false
   if ((command.id === 'doc.command.wrap-structured-block' || command.id === 'doc.command.wrap-column-group')
@@ -1932,7 +1936,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     && (!inputStateActive.value || documentInputComposing.value)) return false
   if ((command.id === 'doc.command.format-paragraph' || command.id === 'doc.command.toggle-paragraph-spacing'
     || command.id === 'doc.command.change-list-type' || command.id === 'doc.command.set-block-type' && ['numbered', 'bullet', 'checklist'].includes(command.type))
-    && paragraphFormattingDisabled.value) return false
+    && !topLeftParagraph && paragraphFormattingDisabled.value) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
     && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting'
     && command.id !== 'doc.command.change-font-size') {
@@ -1951,9 +1955,9 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     const state = documentTableCommandState(editingModel.value, selection.value, command, permissionContext.value)
     if (!state.available) { if (state.reason) notify(state.reason); return false }
   }
-  const topLeftParagraphStyle = command.id === 'doc.command.set-paragraph-named-style' && command.tableScope === 'top-left'
-  if (topLeftParagraphStyle && (!inputStateActive.value || documentInputComposing.value
-    || !documentNamedParagraphStyleState(editingModel.value, selection.value, permissionContext.value, 'top-left').available)) return false
+  if (topLeftParagraph && (!inputStateActive.value || documentInputComposing.value || (command.id === 'doc.command.set-block-type'
+    ? !canFormatDocumentParagraphs(editingModel.value, selection.value, permissionContext.value, 'top-left')
+    : !documentNamedParagraphStyleState(editingModel.value, selection.value, permissionContext.value, 'top-left').available))) return false
   if (command.id === 'doc.command.clear-formatting' && (applyingPainter || !clearFormattingState.value.available)) return false
   if (command.id === 'doc.command.change-font-size' && !fontSizeFormattingState.value.available) return false
   const documentApi = liveDocumentApi.value
@@ -1965,7 +1969,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
-  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !topLeftParagraphStyle && !canDocumentPermission('edit', targets)) return false
+  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !topLeftParagraph && !canDocumentPermission('edit', targets)) return false
   // Clear exits the local painter session even if the content command is later cancelled.
   const clearing = command.id === 'doc.command.clear-formatting'
   if (clearing) applyingPainter = true
@@ -5304,7 +5308,8 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             @content-control-signature="onContentControlSignature"
             @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"
             @structured-command="onStructuredCanvasCommand" @structured-operation="onStructuredCanvasOperation" @latex-edit="onLatexCanvasEdit"
-            :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" :table-command-locked="documentCommandLocked" @operation="onRibbonExecute"
+            :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" :table-command-locked="documentCommandLocked" :table-fonts="documentFontList" @operation="onRibbonExecute"
+            :table-block-menu-override="(id, commandId) => menuExtensions?.getMenuConfig(id, commandId)"
             @clipboard-copy="onNativeClipboardCopy" @clipboard-paste="pasteFromCanvas"
             :paste-options-mode="visiblePasteOptions?.mode" :paste-options-busy="pasteOptionsBusy" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="dismissRecentPaste"
             @selection-committed="applyPainter"

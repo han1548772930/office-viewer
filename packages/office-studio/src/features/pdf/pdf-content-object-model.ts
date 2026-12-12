@@ -37,6 +37,7 @@ export interface PdfContentImage {
   readonly crop: PdfAnnotationBounds
   readonly width: number
   readonly height: number
+  readonly opacity?: number
   readonly visualSignature?: PdfVisualSignatureMethod
 }
 
@@ -212,6 +213,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
       || image.width < 1 || image.height < 1 || image.width * image.height > 8_000_000
       || !Array.isArray(image.crop) || image.crop.length !== 4 || !image.crop.every(normalizedPoint)
       || image.crop[0] >= image.crop[2] || image.crop[1] >= image.crop[3]
+      || image.opacity !== undefined && !normalizedPoint(image.opacity)
       || image.visualSignature !== undefined && !['drawn', 'typed', 'image'].includes(image.visualSignature)) {
       throw new TypeError('Invalid PDF image source or crop.')
     }

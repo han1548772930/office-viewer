@@ -2,7 +2,7 @@
 import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { Button, Menu, Tooltip, theme } from 'antdv-next'
 import type { MenuItemType, MenuRef } from 'antdv-next'
-import { ArrowDownAZ, ArrowDownToLine, ArrowDownWideNarrow, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, ArrowUpToLine, ChartLine, ClipboardPaste, Columns3, Copy, Download, Eraser, Eye, EyeOff, Grid2X2, Group, Hash, Image, Link, LockKeyhole, Minus, PinOff, Plus, Rows3, Scissors, ShieldCheck, Snowflake, Trash2 } from 'lucide-vue-next'
+import { ArrowDownAZ, ArrowDownToLine, ArrowDownWideNarrow, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, ArrowUpToLine, ChartLine, ClipboardPaste, Columns3, Copy, Download, Eraser, Eye, EyeOff, Grid2X2, Group, Hash, Image, Link, LockKeyhole, Minus, PinOff, Plus, Rows3, Scissors, ShieldCheck, Snowflake, Table2, Trash2 } from 'lucide-vue-next'
 import type { SheetContextMenuContext } from './sheet-context-menu.ts'
 import type { GridHit, GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { createSheetContextMenuItems, translateSheetContextMenuItems } from './sheet-context-menu.ts'
@@ -28,6 +28,8 @@ const props = defineProps<{
   canFormat?: boolean
   canConvertText?: boolean
   hasHyperlink?: boolean
+  cellNote?: SheetContextMenuContext['cellNote']
+  cellThread?: SheetContextMenuContext['cellThread']
   hasCellImages?: boolean
   canSaveCellImages?: boolean
   contextImage?: { id: string; row: number; column: number }
@@ -45,6 +47,7 @@ const props = defineProps<{
   outline?: SheetContextMenuContext['outline']
   table?: SheetContextMenuContext['table']
   sort?: SheetContextMenuContext['sort']
+  pivotTableInsert?: SheetContextMenuContext['pivotTableInsert']
 }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
@@ -83,6 +86,7 @@ const itemById = computed(() => {
 })
 const quickItems = computed(() => items.value.filter(item => item.quick))
 const regularItems = computed(() => items.value.filter(item => !item.quick))
+const selectedKeys = computed(() => regularItems.value.filter(item => item.active).map(item => item.id))
 function contextSubmenus(entries: MenuItemType[]): MenuItemType[] {
   return entries.map(item => item && 'children' in item && item.children
     ? { ...item, popupClassName: submenuClass, children: contextSubmenus(item.children) }
@@ -112,6 +116,9 @@ const menuIcons = {
   ProtectIcon: ShieldCheck,
   LockIcon: LockKeyhole,
   EyeIcon: Eye,
+  AddNoteIcon: Plus,
+  DeleteNoteIcon: Trash2,
+  HideNoteIcon: EyeOff,
   HideDoubleIcon: EyeOff,
   InsertDoubleIcon: Plus,
   ReduceDoubleIcon: Minus,
@@ -134,6 +141,7 @@ const menuIcons = {
   ImageIcon: Image,
   SaveImagesIcon: Download,
   SparklineIcon: ChartLine,
+  PivotTableIcon: Table2,
   OutlineIcon: Group,
   AscendingIcon: ArrowUpAZ,
   ExpandAscendingIcon: ArrowUpAZ,
@@ -251,7 +259,8 @@ onBeforeUnmount(() => {
           </span>
         </Tooltip>
       </div>
-      <Menu v-if="menuItems.length" ref="menuRef" class="office-command-menu" mode="vertical" :aria-label="translate('sheet.context-menu.aria-label', '单元格上下文菜单')" :items="menuItems" :selectable="false" @click="({ key }) => selectMenu(String(key))" />
+      <Menu v-if="menuItems.length" ref="menuRef" class="office-command-menu" mode="vertical" :aria-label="translate('sheet.context-menu.aria-label', '单元格上下文菜单')"
+        :items="menuItems" :selected-keys="selectedKeys" :selectable="false" @click="({ key }) => selectMenu(String(key))" />
     </div>
   </Teleport>
 </template>

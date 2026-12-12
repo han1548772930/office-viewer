@@ -11,6 +11,7 @@ import { expandSheetFunctionInsertions, planSheetFunctionInsertion, sheetInserti
   type SheetFunctionInsertion, type SheetFunctionSelection } from '../features/formula/sheet-function-insertion.ts'
 
 export const SHEET_INSERT_FUNCTION_OPERATION = 'formula-ui.operation.insert-function'
+export const SHEET_MORE_FUNCTIONS_OPERATION = 'formula-ui.operation.more-functions'
 export const INSERT_SHEET_FUNCTION_COMMAND = 'formula.command.insert-function'
 export const SHEET_CALCULATION_OPTIONS_OPERATION = 'sheets-formula-ui.operation.calculation-options'
 export interface SheetFunctionTargetInput {
@@ -27,6 +28,7 @@ export interface SheetFunctionEditTarget extends SheetFunctionInsertion { unitId
 export interface SheetFunctionEditor {
   canInsert(): boolean
   open(target: SheetFunctionEditTarget): boolean
+  openCatalog?(): boolean
   openCalculationOptions?(): boolean
   release(): void
 }
@@ -199,5 +201,14 @@ export function registerSheetFunctionCommands(api: OfficeStudio): Disposable {
     const owner = editors.get(api)?.get(unitId)
     return owner && !owner.disposed ? owner.editor.openCalculationOptions?.() ?? false : false
   })
-  return { dispose() { command.dispose(); operation.dispose(); calculationOptions.dispose(); disposeSheetFunctionEditors(api) } }
+  const catalog = api.registerCommand<SheetFunctionTargetInput | undefined, boolean>(SHEET_MORE_FUNCTIONS_OPERATION, raw => {
+    const input = targetInput(record(raw ?? {})), unitId = input.unitId ?? api.activeWorkbookId
+    if (api.activeWorkbookId !== unitId || api.editor.state.activeKind !== 'workbook' || !api.getWorkbookModel(unitId)) return false
+    workbookCommandGuard(raw)?.()
+    const target = context(api, input), owner = editors.get(api)?.get(unitId)
+    if (!owner || owner.disposed || !owner.editor.canInsert() || target.workbook.activeSheetId !== target.sheetId) return false
+    target.assertCurrent()
+    return owner.editor.openCatalog?.() ?? false
+  })
+  return { dispose() { command.dispose(); operation.dispose(); calculationOptions.dispose(); catalog.dispose(); disposeSheetFunctionEditors(api) } }
 }

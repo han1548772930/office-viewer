@@ -8,17 +8,20 @@ import { documentCodeFontFamily } from '../../features/document/code-blocks/docu
 import { documentStructuredBlockAtSelection } from '../../features/document/commands/document-structure-commands'
 import type { DocumentInputSession } from '../../features/document/model/document-input-session'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
-import { resolveDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
+import { resolveDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { lineForPoint } from '../../features/document/layout/document-layout'
 import type { DocumentLayout, LayoutContainerDecoration, LayoutRect } from '../../features/document/layout/document-layout-types'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import { documentCodeScrollRegions, type DocumentCodeScrollOffsets, type DocumentCodeScrollRegion } from '../../features/document/layout/document-code-scroll'
-import { documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
+import { documentTableBlockMenuPosition, documentTableFloatingAnchor, documentTableFragmentKey, documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
+import { documentTableCommandState } from '../../features/document/commands/table-commands'
 import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary,
   type DocumentStructuredCanvasTarget, type DocumentStructuredCanvasCommandRequest, type DocumentStructuredCanvasOperationRequest,
   type DocumentColumnResizeResult } from '../../features/document/controllers/document-structured-canvas'
-import type { DocumentStructureRibbonContext, DocumentStructuredParagraphMenuContext } from './document-structure-ribbon'
+import { documentTableBlockMenuItems, type DocumentStructureRibbonContext, type DocumentStructuredParagraphMenuContext } from './document-structure-ribbon'
+import { documentContextItems } from './document-context-menu-state'
+import type { WorkbenchMenuOverride } from '../../platform/ribbon/workbench-menu-registry'
 import { documentChartMenuState } from './document-chart-menu.ts'
 import DocumentStructuredPopMenus from './DocumentStructuredPopMenus.vue'
 import { selectedLatexFormula } from '../../features/document/latex/latex-formula'
@@ -29,13 +32,14 @@ import { createRibbonTranslator, type OfficeLocale } from '../../i18n/office-i18
 
 const props = defineProps<{ source: DocumentModel; model: DocumentModel; layout: DocumentLayout; sourceLayout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   host?: DocumentAuxiliaryBlockHost; permission?: DocumentPermissionContext; captureInputSession?: (source?: DocumentModel) => DocumentInputSession | undefined;
-  codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; contentControlLabel?: boolean; disabled?: boolean; inactive?: boolean; chartCommandDisabled?: boolean }>()
+  codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; contentControlLabel?: boolean; disabled?: boolean; inactive?: boolean; chartCommandDisabled?: boolean;
+  tableCommandLocked?: (id: string) => boolean; tableBlockMenuOverride?: (id: string, commandId?: string) => WorkbenchMenuOverride | undefined }>()
 const emit = defineEmits<{ command: [request: DocumentStructuredCanvasCommandRequest]; operation: [request: DocumentStructuredCanvasOperationRequest];
   'code-scroll': [request: { source: DocumentModel; key: string; value: number }]; focus: [target: DocumentStructuredCanvasTarget] }>()
 const { token } = theme.useToken()
 const { t, locale } = useI18n({ useScope: 'global' })
 const root = ref<HTMLDivElement>()
-const popMenus = ref<{ cancelInteraction: (refocus?: boolean) => void; hasInteraction: () => boolean }>()
+const popMenus = ref<{ cancelInteraction: (refocus?: boolean) => void; closeTableBlockMenu: () => void; hasInteraction: () => boolean }>()
 const offset = computed(() => sceneOffset(props.layout, props.viewport)), scale = computed(() => props.viewport.zoom / 100)
 const activeBlock = computed(() => props.inactive ? undefined : documentStructuredBlockAtSelection(props.model, props.selection))
 const activeTitle = computed(() => ({ quote: '引用块', callout: '标注块', code: '代码块', columns: '多栏组' } as Record<string, string>)[activeBlock.value?.type ?? ''] ?? '高级块')
@@ -144,6 +148,35 @@ const tableControls = computed(() => {
     }, style: { left: `${Math.max(4, Math.min(props.viewport.width - 30, offset.value.x + (rect.x + rect.width) * scale.value - 24))}px`,
       top: `${offset.value.y + (rect.y + rect.height) * scale.value + 4}px` } } })
 })
+const tableBlockControl = computed(() => {
+  const view = props.selection.tableSelection, zoom = scale.value
+  if (!view || inputBusy.value || !Number.isFinite(zoom) || zoom <= 0) return undefined
+  const tableId = view.tableId
+  if (!resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit', permissionTargetsForBlock(props.model, tableId)).allowed) return undefined
+  const override = props.tableBlockMenuOverride?.('doc.menu.table-block')
+  if (override?.hidden) return undefined
+  const origin = offset.value
+  const area = { x: -origin.x / zoom, y: -origin.y / zoom, width: props.viewport.width / zoom, height: props.viewport.height / zoom }
+  const pageAffinity = view.pageAffinity ?? props.selection.focus.pageAffinity
+  const fragment = (props.layout.tableFragments ?? []).find(candidate => candidate.tableId === tableId
+    && sameDocumentBlockHost(candidate.host, props.host)
+    && documentTableFloatingAnchor([candidate], { ...view, pageAffinity }, area))
+  if (!fragment) return undefined
+  const rect = documentTableVisibleRect(fragment)
+  const placement = documentTableBlockMenuPosition({ x: origin.x + rect.x * zoom, y: origin.y + rect.y * zoom }, props.viewport, true)
+  if (!placement) return undefined
+  const below = belowInColumns(tableId)
+  const menuContext = { paragraphId: focusId.value, afterBlockId: tableId, disabled: disabled.value || !!override?.disabled,
+    inColumns: below, belowInColumns: below }
+  const translate = createRibbonTranslator(locale.value as OfficeLocale, 'doc')
+  const canDelete = documentTableCommandState(props.model, props.selection, { id: 'doc.command.table-delete', tableId }, context.value).available
+  const items = documentContextItems(documentTableBlockMenuItems(menuContext, translate, props.tableCommandLocked, canDelete),
+    (id, commandId) => props.tableBlockMenuOverride?.(id, commandId), menuContext.disabled)
+  if (!items.length) return undefined
+  return { key: documentTableFragmentKey(fragment), page: fragment.page, context: menuContext, items,
+    title: override?.title ?? translate('doc.table-block.title', '表格操作'),
+    style: { left: `${placement.left}px`, top: `${placement.top}px` } }
+})
 
 const columnFrames = computed(() => containers.value.filter(container => container.blockId === columnBlock.value?.id && container.columnGroup && !container.columnGroup.stacked))
 function clipped(rect: LayoutContainerDecoration): LayoutRect {
@@ -229,6 +262,8 @@ function escape(event: KeyboardEvent) { if (event.key === 'Escape' && (gesture.v
 function cancelInteraction() { popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture() }
 watch([() => props.source, () => props.model, () => JSON.stringify(props.selection), () => JSON.stringify(props.host), () => props.disabled, () => props.inactive,
   () => props.viewport.zoom, () => props.viewport.width, () => props.viewport.height], cancelInteraction, { flush: 'sync' })
+watch([() => tableBlockControl.value?.key, () => tableBlockControl.value?.context.disabled, () => context.value.userId,
+  () => props.viewport.scrollLeft, () => props.viewport.scrollTop], () => popMenus.value?.closeTableBlockMenu(), { flush: 'sync' })
 onDeactivated(cancelInteraction)
 onUnmounted(() => { cancelInteraction(); window.removeEventListener('keydown', escape, true) })
 watch(root, value => { if (value) window.addEventListener('keydown', escape, true) }, { flush: 'post' })
@@ -237,7 +272,7 @@ defineExpose({ cancelInteraction })
 
 <template>
   <div ref="root" class="structured-overlay" :style="style" @pointerdown.stop @dblclick.stop @contextmenu.stop>
-    <DocumentStructuredPopMenus ref="popMenus" :active="activeMenu" :toolbar-style="toolbarStyle" :paragraph="paragraphControl" :content-insert="contentInsert" :tables="tableControls"
+    <DocumentStructuredPopMenus ref="popMenus" :active="activeMenu" :toolbar-style="toolbarStyle" :paragraph="paragraphControl" :content-insert="contentInsert" :tables="tableControls" :table-block="tableBlockControl"
       :latex-state="latexState" :float-latex="floatLatex" :mobile-latex="mobileLatex"
       :mobile="viewport.width <= 640" :disabled="disabled" :capture-target="capture" :target-current="current"
       @command="request => emit('command', request)" @operation="request => emit('operation', request)" @focus="target => emit('focus', target)" />

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pdfPageIndexAt, pdfPageSize, pdfThumbnailFitPercent, pdfThumbnailPanDrag, pdfThumbnailZoomDrag, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { PDF_READER_PAGE_VIEWPORT, pdfPageIndexAt, pdfPageSize, pdfThumbnailFitPercent, pdfThumbnailPanDrag, pdfThumbnailZoomDrag, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -28,6 +28,21 @@ describe('PDF-specific viewport input (pdfs-ui 1.6.3 zd / Ef / Ld)', () => {
 
 describe('PDF page viewport', () => {
   const source: PdfPage = { id: 'paper', sourceIndex: 0, width: 240, height: 320, rotation: 0 }
+
+  it('fits the configured reader at up to 100 percent with the release gutter and page gap', () => {
+    const viewport = { width: 960, height: 680 }
+    const pages = [source, { ...source, id: 'next', sourceIndex: 1 }]
+    const { frames, contentWidth } = positionPdfPages(pages, viewport, 'fit-width', PDF_READER_PAGE_VIEWPORT)
+    const [first, second] = frames
+    expect(first).toMatchObject({ top: 12, percentage: 100 })
+    expect(contentWidth).toBeCloseTo(344)
+    const bottom = first!.top + first!.height
+    expect(second!.top - bottom).toBeCloseTo(24)
+    expect(pdfPageIndexAt(frames, bottom + 11)).toBe(0)
+    expect(pdfPageIndexAt(frames, bottom + 13)).toBe(1)
+    expect(pdfPageSize(source, { ...viewport, width: 184 }, 'fit-width', PDF_READER_PAGE_VIEWPORT).percentage).toBe(50)
+    expect(pdfPageSize(source, viewport, 150, PDF_READER_PAGE_VIEWPORT).percentage).toBe(150)
+  })
 
   it('fits rotated mixed paper sizes with the same geometry used for page lookup', () => {
     const viewport = { width: 560, height: 520 }

@@ -47,7 +47,7 @@ import { officeConversionFor } from './office-conversion'
 import { activePdfUnitId, hasPdfUnitId, pdfUnitsFor } from './pdf-facade.ts'
 import { canOpenOfficeHistory, OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
 import { pdfServerUnitsFor, type PdfConfirmedExportOptions, type PdfServerOpenOptions, type PdfServerOptions } from './pdf-server-facade.ts'
-import type { FPdf, PdfCreateOptions, PdfExportOptions, PdfOpenOptions, PdfPermissionProvider, PdfSnapshot } from './pdf-facade.ts'
+import type { FPdf, PdfAppendOptions, PdfCreateOptions, PdfExportOptions, PdfOpenOptions, PdfPermissionProvider, PdfSnapshot } from './pdf-facade.ts'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { CHART_SHEET_COMMANDS } from '../features/charts/chart-sheet-plan.ts'
 import { INSERT_CHART_SHEET_COMMAND, type InsertChartSheetCommandInput } from './chart-sheet-commands.ts'
@@ -613,6 +613,9 @@ export class FOffice {
   }
   importPdfToUnitIdAsync(source: File | string, options?: PdfOpenOptions & Partial<PdfServerOptions>): Promise<string> {
     return pdfServerUnitsFor(this.studio).import(source, options)
+  }
+  appendPdfAsync(source: File | string, unitId?: string, options?: PdfAppendOptions): Promise<boolean> {
+    return pdfUnitsFor(this.studio).appendSource(source, unitId, options)
   }
   loadPdfAsync(unitId: string, options: PdfServerOpenOptions): Promise<FPdf> {
     return pdfServerUnitsFor(this.studio).load(unitId, options)

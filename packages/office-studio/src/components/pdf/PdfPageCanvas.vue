@@ -569,10 +569,13 @@ function paint(current: RenderSurface): void {
     commands.push({ kind: 'rect', x: rectangle.x * width, y: rectangle.y * height,
       width: rectangle.width * width, height: rectangle.height * height, fill, clip: { x: 0, y: 0, width, height } })
   }
-  const selectionFill = interactionTint(token.value.colorPrimary, 0.29)
+  const marker = props.markingText ? props.annotationStyle : undefined
+  const selectionFill = marker ? interactionTint(annotationHex(marker.color), Math.min(.35, marker.opacity))
+    : interactionTint(token.value.colorPrimary, .29)
   for (const rectangle of props.textSelection ?? []) {
     commands.push({ kind: 'rect', x: rectangle.x * width, y: rectangle.y * height,
-      width: rectangle.width * width, height: rectangle.height * height, fill: selectionFill, clip: { x: 0, y: 0, width, height } })
+      width: rectangle.width * width, height: rectangle.height * height, fill: selectionFill,
+      ...(marker ? { stroke: selectionFill, strokeWidth: width / props.width } : {}), clip: { x: 0, y: 0, width, height } })
   }
   const region = draggedRegion.value ?? props.selectionRegion
   const regionColor = props.drawingRegion === 'redact' ? token.value.colorError : token.value.colorPrimary

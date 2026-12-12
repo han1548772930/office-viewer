@@ -23,6 +23,7 @@ import { displayedPdfFormActions, preparePdfFormSubmission, type NativePdfFormSu
 import { createBrowserPdfFormSubmissionService } from '../features/pdf/pdf-browser-form-submission.ts'
 import { officePluginsFor } from './office-plugins.ts'
 import { OFFICE_PLATFORM_SERVICES } from './office-platform-services.ts'
+import { FPdfImage } from './pdf-image.ts'
 import type { NativePdfFormDesign, NativePdfFormField, PdfFormDesignChange, PdfFormField, PdfFormValue, PdfFormValueSpec } from '../features/pdf/pdf-form-model.ts'
 import { nativePdfOutlineEdits } from '../features/pdf/pdf-outline-model.ts'
 import { normalizePdfDestination } from '../features/pdf/pdf-destination.ts'
@@ -167,6 +168,8 @@ export interface PdfContentLayoutOptions extends NativePdfTaskOptions { body?: P
 export interface PdfImageInsertOptions extends NativePdfTaskOptions {
   /** Maximum fraction of either displayed page axis for the default centered frame; (0, 0.6]. */
   maxPageRatio?: number
+  /** Alpha from zero to one for the inserted image. */
+  opacity?: number
 }
 export interface PdfImageInsertCommandParams {
   unitId: string
@@ -261,7 +264,7 @@ type PdfImageCommand = {
 function pdfImageRequestValues(input: Readonly<Record<string, unknown>>): readonly unknown[] {
   const options = input.options as PdfImageInsertOptions | undefined
   return [input.pageId, input.file, 'id' in input, input.id, input.visualSignature, input.bounds, JSON.stringify(input.bounds),
-    input.options, options?.signal, options?.maxPageRatio, options?.budget, JSON.stringify(options?.budget)]
+    input.options, options?.signal, options?.maxPageRatio, options?.opacity, options?.budget, JSON.stringify(options?.budget)]
 }
 
 const MAX_HISTORY = 100
@@ -403,6 +406,20 @@ function pagePlan(pages: readonly PdfPage[], sourceLinks: PdfUnit['links'], sour
 }
 
 function cancelPdfTask(): DOMException { return new DOMException('PDF unit or revision changed.', 'AbortError') }
+
+async function readPdfRemoteSource(source: string, limit: number, signal: AbortSignal, current: () => void): Promise<{ target: URL; bytes: ArrayBuffer; type: string }> {
+  const target = new URL(source, globalThis.location?.href)
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new TypeError('Invalid PDF input URL.')
+  const { readRemoteSource } = await import('./office-conversion.ts')
+  return { target, ...await readRemoteSource(target.href, { signal, current }, limit) }
+}
+
+function pdfFileFromRemoteSource({ target, bytes }: { target: URL; bytes: ArrayBuffer }): File {
+  const part = target.pathname.split('/').at(-1) || 'import.pdf'
+  let name = part
+  try { name = decodeURIComponent(part) } catch { /* Retain literal filename. */ }
+  return new File([bytes], name.replace(/[\\/\x00-\x1f]/g, '_'), { type: 'application/pdf' })
+}
 
 function pdfOutputCapability(options: unknown): 'save' | 'export' {
   if (!options || typeof options !== 'object') return 'save'
@@ -631,8 +648,10 @@ export class FPdf {
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.moveContentObject, { unitId: this.unit.id, pageId, id, index })
   }
   /** Insert at its intrinsic size, centered within 60% of the page, unless bounds are supplied. */
-  async addImage(pageId: string, file: Blob, bounds?: PdfAnnotationBounds, options: PdfImageInsertOptions = {}): Promise<string | null> {
-    const result = await this.owner.imageThroughCommand(this.unit, { pageId, file, bounds, options })
+  async addImage(pageId: string, file: Blob | string, bounds?: PdfAnnotationBounds, options: PdfImageInsertOptions = {}): Promise<string | null> {
+    const result = typeof file === 'string'
+      ? await this.owner.insertRemoteImageThroughCommand(this.unit, pageId, file, bounds, options)
+      : await this.owner.imageThroughCommand(this.unit, { pageId, file, bounds, options })
     return typeof result === 'string' ? result : null
   }
   /** Insert the image of a visible signature onto the page. */
@@ -939,16 +958,9 @@ export class PdfUnits {
       check()
       let file: File
       if (typeof source === 'string') {
-        const target = new URL(source, globalThis.location?.href)
-        if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new TypeError('Invalid PDF input URL.')
         const { budget } = createWasmTaskControl('parse', 'pdf-url-import', id, 0, options.budget)
         const limit = Math.min(budget.maxInputBytes, Math.floor(budget.maxWorkingBytes / 6))
-        const { readRemoteSource } = await import('./office-conversion.ts')
-        const { bytes } = await readRemoteSource(target.href, { signal, current: check }, limit)
-        const part = target.pathname.split('/').at(-1) || 'import.pdf'
-        let fileName = part
-        try { fileName = decodeURIComponent(part) } catch { /* Retain literal filename. */ }
-        file = new File([bytes], fileName.replace(/[\\/\x00-\x1f]/g, '_'), { type: 'application/pdf' })
+        file = pdfFileFromRemoteSource(await readPdfRemoteSource(source, limit, signal, check))
       } else {
         if (!(source instanceof File)) throw new TypeError('Expected a PDF file or URL.')
         file = source
@@ -960,6 +972,69 @@ export class PdfUnits {
     } finally {
       clearTimeout(timeout)
       if (this.opening.get(id) === controller) this.opening.delete(id)
+    }
+  }
+
+  async appendSource(source: File | string, unitId?: string, options: PdfAppendOptions = {}): Promise<boolean> {
+    const unit = this.units.get(unitId ?? this.active.value ?? '')
+    if (!unit) return false
+    const request = { ...options, budget: options.budget && { ...options.budget } }
+    const index = request.index ?? unit.pages.length
+    if (!Number.isSafeInteger(index) || index < 0 || index > unit.pages.length) throw new RangeError('Invalid PDF page insertion position.')
+    try {
+      this.assert(unit, 'assemble')
+      this.assertCommandAvailable(PDF_COMMANDS.appendPages, unit.id)
+      let file: File
+      if (typeof source === 'string') {
+        const remote = await this.readRemoteMutationSource(unit, source, request, PDF_COMMANDS.appendPages)
+        remote.assertCurrent()
+        file = pdfFileFromRemoteSource(remote)
+      } else file = source
+      if (!(file instanceof File) || !file.size) return false
+      this.prepareOutput(unit, 'assemble', request.signal)
+      this.assertCommandAvailable(PDF_COMMANDS.appendPages, unit.id)
+      return (await this.appendThroughCommand(unit, file, request)).pageIds.length > 0
+    } catch (reason) {
+      if (reason instanceof DOMException && reason.name === 'AbortError') return false
+      throw reason
+    }
+  }
+
+  async insertRemoteImageThroughCommand(unit: PdfUnit, pageId: string, source: string, bounds: PdfAnnotationBounds | undefined,
+    options: PdfImageInsertOptions): Promise<string | boolean | null> {
+    this.assert(unit, 'edit')
+    if (!unit.pages.some(page => page.id === pageId)) throw new RangeError('PDF image page not found.')
+    const request = { ...options, budget: options.budget && { ...options.budget } }
+    const placement: PdfAnnotationBounds | undefined = bounds && [bounds[0], bounds[1], bounds[2], bounds[3]]
+    const data = await this.readRemoteMutationSource(unit, source, request, PDF_COMMANDS.addImage)
+    data.assertCurrent()
+    return this.imageThroughCommand(unit, { pageId, file: new Blob([data.bytes], { type: data.type }), bounds: placement, options: request })
+  }
+
+  private async readRemoteMutationSource(unit: PdfUnit, source: string, options: NativePdfTaskOptions,
+    command: typeof PDF_COMMANDS.appendPages | typeof PDF_COMMANDS.addImage) {
+    const append = command === PDF_COMMANDS.appendPages
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const current = () => {
+      signal.throwIfAborted()
+      this.assert(unit, append ? 'assemble' : 'edit')
+      this.assertCommandAvailable(command, unit.id)
+      if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+    }
+    const { budget } = createWasmTaskControl(append ? 'export' : 'parse', 'pdf-remote-source', unit.id, revision, options.budget)
+    const limit = Math.min(budget.maxInputBytes, Math.floor(budget.maxWorkingBytes / 6), append ? Infinity : MAX_PDF_IMAGE_BYTES)
+    const timeout = setTimeout(() => controller.abort(new DOMException('PDF source timed out.', 'TimeoutError')), 60_000)
+    unit.tasks.add(controller)
+    try {
+      current()
+      const data = await readPdfRemoteSource(source, limit, signal, current)
+      current()
+      return { ...data, assertCurrent: current }
+    } finally {
+      clearTimeout(timeout)
+      unit.tasks.delete(controller)
     }
   }
 
@@ -1290,7 +1365,7 @@ export class PdfUnits {
   getActiveId(): string | undefined { return this.active.value }
   deactivate(): void { this.active.value = undefined }
 
-  private prepareOutput(unit: PdfUnit, action: 'save' | 'export' | 'print', signal?: AbortSignal): void {
+  private prepareOutput(unit: PdfUnit, action: 'save' | 'export' | 'print' | 'assemble', signal?: AbortSignal): void {
     signal?.throwIfAborted()
     this.assert(unit, action)
     const user = this.commands.currentUserId
@@ -2303,6 +2378,9 @@ export class PdfUnits {
     const clipboardObject = 'id' in request ? undefined : request.clipboardObject
     const signatureMethod = 'id' in request ? undefined : request.visualSignature ?? clipboardObject?.image?.visualSignature
     if (!(file instanceof Blob) || !file.size || file.size > MAX_PDF_IMAGE_BYTES) throw new TypeError('Invalid PDF image source.')
+    if (options.opacity !== undefined && (!Number.isFinite(options.opacity) || options.opacity < 0 || options.opacity > 1)) {
+      throw new RangeError('Invalid PDF image opacity.')
+    }
     const page = unit.pages.find(candidate => candidate.id === pageId)
     if (!page) throw new RangeError('PDF image page not found.')
     const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
@@ -2338,7 +2416,9 @@ export class PdfUnits {
         objects.flatMap(object => object.image ? [object.image.assetId] : [])))
       do { assetId = pdfRecordId('office-image') } while (existingIds.has(assetId) || unit.imageAssets.has(assetId))
       const visualSignature = signatureMethod ?? (previous?.image?.visualSignature ? 'image' : undefined)
+      const opacity = 'id' in request ? previous?.image?.opacity : options.opacity ?? clipboardObject?.image?.opacity
       const image = { assetId, width, height, crop: previous?.image?.crop ?? clipboardObject?.image?.crop ?? [0, 0, 1, 1],
+        ...(opacity === undefined ? {} : { opacity }),
         ...(visualSignature ? { visualSignature } : {}) } as const
       const assets = new Map(unit.imageAssets)
       assets.set(assetId, Object.freeze({ id: assetId, format, blob: file }))
@@ -2436,6 +2516,8 @@ export class PdfUnits {
     const revision = unit.revision
     const providers = [...unit.permissions]
     studio.assertContentReadAllowed(unit.id)
+    const editing = action === 'edit' || action === 'assemble' || action === 'annotate' || action === 'fill'
+    if (editing && !studio.pdfEditorEnabled) throw new Error('PDF editing is disabled for this studio.')
     const filePermissions = unit.information?.permissions
     if (filePermissions && (
       (action === 'copy' || action === 'export') && !filePermissions.copy
@@ -2443,7 +2525,6 @@ export class PdfUnits {
       || action === 'edit' && !filePermissions.modify
       || (action === 'assemble' || action === 'annotate' || action === 'fill') && !filePermissions[action]
     )) throw new Error('PDF file permissions deny this operation.')
-    const editing = action === 'edit' || action === 'assemble' || action === 'annotate' || action === 'fill'
     if (editing && unit.information?.signed) throw new Error('Editing this PDF would invalidate a digital signature.')
     const shared: PdfSharedCapability = editing ? 'edit' : action === 'save' ? 'export' : action
     if (shared === 'export' || shared === 'print') studio.assertRegisteredOutputPermission(unit.id, shared)
@@ -2677,6 +2758,7 @@ export class PdfUnits {
     const check = () => {
       signal.throwIfAborted()
       this.assert(unit, 'assemble')
+      this.assertCommandAvailable(PDF_COMMANDS.appendPages, unit.id)
       if (unit.revision !== revision || unit.pages !== base.pages || this.commands.currentUserId !== userId) throw cancelPdfTask()
     }
     try {
@@ -2704,7 +2786,7 @@ export class PdfUnits {
         return { ...geometry, sourceIndex, id }
       })
       unit.tasks.delete(controller)
-      this.commitContent(unit, inspectedState(source, pages, inspection), 'assemble')
+      this.commitContent(unit, inspectedState(source, pages, inspection), 'assemble', check)
       return { pageIds: Object.freeze(pageIds), warnings: Object.freeze([...warnings]) }
     } finally { unit.tasks.delete(controller) }
   }
@@ -2986,7 +3068,8 @@ export class PdfUnits {
     this.assert(unit, action)
     this.assert(unit, 'copy')
     options.signal?.throwIfAborted()
-    const factory = this.commands.pdfOcrFactory
+    const services = officePluginsFor(this.commands), key = OFFICE_PLATFORM_SERVICES.pdfOcr
+    const factory = services.findService(key), serviceOwner = services.serviceOwner(key)
     if (!factory) throw new Error('PDF text recognition is unavailable in this host.')
     const { dpi = 200, languages = ['eng'], mode = 'searchable', pageIds, onProgress } = options
     if (!Number.isSafeInteger(dpi) || dpi < 72 || dpi > 400 || mode !== 'searchable'
@@ -2995,20 +3078,22 @@ export class PdfUnits {
       || onProgress !== undefined && typeof onProgress !== 'function') throw new TypeError('Invalid PDF recognition settings.')
     const base = capturePdfContent(unit)
     const revision = unit.revision, userId = this.commands.currentUserId
-    const plan = pagePlan(base.pages, base.links, base.annotations)
-    const images = contentImageAssets(base.pages, base.imageAssets)
     const pages = nativePdfDownload('png', base.pages, { pageIds, dpi, includeAnnotations: false }).pages
     const controller = new AbortController()
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const release = services.onServiceChanged(key, () => {
+      if (services.serviceOwner(key) !== serviceOwner) controller.abort(cancelPdfTask())
+    })
     const check = () => {
       signal.throwIfAborted()
       this.assert(unit, action)
       this.assert(unit, 'copy')
       this.assertCommandAvailable(action === 'export' ? PDF_COMMANDS.exportEditableOcr : PDF_COMMANDS.recognizeText, unit.id)
-      if (unit.revision !== revision || this.commands.currentUserId !== userId || this.commands.pdfOcrFactory !== factory) throw cancelPdfTask()
+      if (unit.revision !== revision || this.commands.currentUserId !== userId || services.serviceOwner(key) !== serviceOwner) throw cancelPdfTask()
     }
     try {
+      check()
       const service = factory({ unitId: unit.id, languages: Object.freeze([...languages]), dpi })
       const recognized: NativePdfOcrPage[] = []
       const usage = { spans: 0, bytes: 0 }
@@ -3016,14 +3101,19 @@ export class PdfUnits {
       try {
         for (const [index, page] of pages.entries()) {
           check()
+          const target = base.pages[page.sourceIndex]!
+          const usesSource = target.sourceIndex !== null || target.blankFrameSourceIndex !== undefined
+          const plan = pagePlan([target], base.links, base.annotations)
+          // The temporary native plan contains one page. OCR results still use the document index below.
           const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision,
-            { type: 'download', source: base.source, sourcePassword: this.credentials.get(unit), plan, images,
-              output: { format: 'png', pages: [page], dpi, includeAnnotations: false } }, { ...options, signal })
+            { type: 'download', source: usesSource ? base.source : null, sourcePassword: usesSource ? this.credentials.get(unit) : undefined,
+              plan, images: contentImageAssets([target], base.imageAssets),
+              output: { format: 'png', pages: [{ ...page, sourceIndex: 0, pageNumber: 1 }], dpi, includeAnnotations: false } }, { ...options, signal })
           check()
           const spans = await service.recognize(new Blob([bytes], { type: 'image/png' }), signal)
           check()
           const result = preparePdfOcrPage(spans, page.sourceIndex, page.rotation, usage)
-          if (result.spans.length || previous.has(base.pages[page.sourceIndex]!.sourceIndex ?? -1)) recognized.push(result)
+          if (result.spans.length || previous.has(target.sourceIndex ?? -1)) recognized.push(result)
           onProgress?.(index + 1, pages.length)
         }
       } finally { service.dispose() }
@@ -3032,7 +3122,10 @@ export class PdfUnits {
       const result = await finish({ base, recognized, selection: pages.map(page => page.sourceIndex), revision, signal, check })
       if (action === 'export') check()
       return result
-    } finally { unit.tasks.delete(controller) }
+    } finally {
+      unit.tasks.delete(controller)
+      release.dispose()
+    }
   }
 
   private async applyNativeDocumentEdit(unit: PdfUnit, base: PdfContentState,
@@ -3353,6 +3446,15 @@ export class FPdfPage {
   }
   removeContentObject(id: string): boolean { return this.pdf.removeContentObject(this.id, id) }
   moveContentObject(id: string, index: number): boolean { return this.pdf.moveContentObject(this.id, id, index) }
+  getImages(): readonly FPdfImage[] {
+    return this.getContentObjects().flatMap(object => object.kind === 'image' && object.image ? [new FPdfImage(this, object.id)] : [])
+  }
+  async insertImageAsync(source: Blob | string, options: PdfImageInsertOptions & { readonly bounds?: PdfAnnotationBounds } = {}): Promise<FPdfImage> {
+    const { bounds, ...settings } = options
+    const id = await this.pdf.addImage(this.id, source, bounds, settings)
+    if (!id) throw new Error('PDF image insertion was not accepted.')
+    return new FPdfImage(this, id)
+  }
   addImage(file: Blob, bounds?: PdfAnnotationBounds, options?: PdfImageInsertOptions): Promise<string | null> { return this.pdf.addImage(this.id, file, bounds, options) }
   addVisualSignature(file: Blob, bounds: PdfAnnotationBounds, method: PdfVisualSignatureMethod,
     options?: NativePdfTaskOptions): Promise<string | null> {

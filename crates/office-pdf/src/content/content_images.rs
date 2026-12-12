@@ -49,6 +49,9 @@ pub struct PdfContentImageSpec {
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
+    /// Nonstroking alpha for the placed image. An omitted value is opaque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_signature: Option<PdfVisualSignatureMethod>,
 }
@@ -96,6 +99,7 @@ pub(crate) fn validate_spec(spec: &PdfContentImageSpec) -> Result<(), PdfError> 
         || !spec.crop.iter().all(|value| (0.0..=1.0).contains(value))
         || right - left < 0.000_001
         || bottom - top < 0.000_001
+        || spec.opacity.is_some_and(|alpha| !(0.0..=1.0).contains(&alpha))
         || spec
             .width
             .is_some_and(|side| !(1..=MAX_SIDE).contains(&side))

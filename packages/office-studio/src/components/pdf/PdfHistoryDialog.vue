@@ -3,6 +3,7 @@ import { Alert, Button, Empty, Listy, Modal, Popconfirm, Space } from 'antdv-nex
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { SyncVersion, SyncVersionPage } from '../../features/collaboration/office-server-protocol.ts'
+import { pdfHistoryItems } from '../../features/collaboration/pdf-history-versions.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 
@@ -25,7 +26,13 @@ const picked = ref<number>()
 const page = ref(0)
 const version = shallowRef<{ pdf: FPdf; dispose(): void }>()
 const queue = createPdfRasterQueue()
-const date = computed(() => new Intl.DateTimeFormat(props.locale, { dateStyle: 'medium', timeStyle: 'short' }))
+const timeline = computed(() => pdfHistoryItems(rows.value).map(item => item.kind === 'day'
+  ? { ...item, title: dayTitle(item.timestamp) }
+  : { ...item, details: versionDetails(item.version) }))
+const time = computed(() => new Intl.DateTimeFormat(props.locale, { timeStyle: 'short' }))
+const monthDay = computed(() => new Intl.DateTimeFormat(props.locale, { month: 'numeric', day: 'numeric' }))
+const fullDay = computed(() => new Intl.DateTimeFormat(props.locale, { year: 'numeric', month: 'numeric', day: 'numeric' }))
+const relativeDay = computed(() => new Intl.RelativeTimeFormat(props.locale, { numeric: 'auto' }))
 const previewPages = computed(() => version.value?.pdf.can('view') ? version.value.pdf.getPages() : [])
 const frame = computed(() => previewPages.value[page.value])
 const geometry = computed(() => {
@@ -36,6 +43,19 @@ const geometry = computed(() => {
   return { width: width * scale, height: height * scale }
 })
 let task: AbortController | undefined
+
+function dayTitle(timestamp: number | null): string {
+  if (timestamp === null) return '未知日期'
+  const date = new Date(timestamp), today = new Date()
+  if (date.toDateString() === today.toDateString()) return relativeDay.value.format(0, 'day')
+  return (date.getFullYear() === today.getFullYear() ? monthDay.value : fullDay.value).format(date)
+}
+
+function versionDetails(version: SyncVersion): string {
+  const date = new Date(version.timestamp)
+  const timestamp = Number.isFinite(date.getTime()) ? time.value.format(date) : ''
+  return [timestamp, version.userId, version.label].filter(Boolean).join(' · ')
+}
 
 function clearPreview(): void {
   version.value?.dispose()
@@ -100,11 +120,15 @@ onBeforeUnmount(() => { task?.abort(); clearPreview() })
     <Alert v-if="error" type="error" :message="error" show-icon />
     <div class="pdf-history">
       <section aria-label="版本列表" class="pdf-history-rows">
-        <Listy v-if="rows.length" :items="rows" row-key="revision" :row-hoverable="false">
+        <Listy v-if="timeline.length" :items="timeline" row-key="key" :row-hoverable="false">
           <template #itemRender="item">
-            <Button block type="text" :aria-pressed="item.revision === picked" :disabled="busy"
-              @click="preview(item.revision)">
-              版本 {{ item.revision }} · {{ date.format(item.timestamp) }}
+            <h3 v-if="item.kind === 'day'" class="pdf-history-day">{{ item.title }}</h3>
+            <Button v-else block type="text" :aria-pressed="item.version.revision === picked" :disabled="busy"
+              @click="preview(item.version.revision)">
+              <span class="pdf-history-version">
+                <span>版本 {{ item.version.revision }}</span>
+                <small v-if="item.details">{{ item.details }}</small>
+              </span>
             </Button>
           </template>
         </Listy>
@@ -132,7 +156,10 @@ onBeforeUnmount(() => { task?.abort(); clearPreview() })
 <style scoped>
 .pdf-history { display: grid; grid-template-columns: minmax(11rem, 33%) minmax(0, 1fr); gap: 12px; margin-block: 12px; }
 .pdf-history-rows { max-height: 540px; overflow: auto; }
-.pdf-history-rows :deep(.ant-btn) { justify-content: flex-start; }
+.pdf-history-day { margin: 8px 12px 4px; font-size: inherit; font-weight: 600; }
+.pdf-history-rows :deep(.ant-btn) { justify-content: flex-start; height: auto; min-height: 32px; }
+.pdf-history-version { display: grid; min-width: 0; gap: 2px; text-align: start; }
+.pdf-history-version small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pdf-history-preview { min-height: 240px; overflow: auto; display: grid; justify-items: center; align-content: start; gap: 12px; }
 @media (max-width: 640px) { .pdf-history { grid-template-columns: minmax(0, 1fr); } .pdf-history-rows { max-height: 165px; } }
 </style>

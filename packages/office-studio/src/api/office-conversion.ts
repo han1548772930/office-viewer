@@ -46,7 +46,11 @@ export async function readRemoteSource(source: string, task: Pick<ConversionTask
   maximum: number): Promise<{ bytes: ArrayBuffer; type: string }> {
   task.current()
   const response = await fetch(source, { signal: task.signal })
-  task.current()
+  try { task.current() }
+  catch (error) {
+    await response.body?.cancel().catch(() => {})
+    throw error
+  }
   if (!response.ok) throw new OfficeConversionError('IMPORT_FETCH_FAILED', '无法读取 Office 文件（HTTP ' + response.status + '）。')
   const sizeLimit = () => new OfficeConversionError('WASM_MEMORY_LIMIT', '远程 Office 文件超过导入预算。')
   if (Number(response.headers.get('content-length') ?? 0) > maximum) {

@@ -4,14 +4,15 @@ import { Alert, Button, Form, FormItem, Input, Modal, Select, Space, Switch } fr
 import { SHEET_CELL_NOTE_TEXT_LIMIT, type SheetCellNote } from '../../domain/sheet-cell-notes'
 import type { SheetCellNoteChange } from '../../api/sheet-cell-note-commands'
 
-const props = defineProps<{ open: boolean; address?: string; note?: SheetCellNote; editable: boolean; anchors?: string[]; error?: string }>()
+const props = defineProps<{ open: boolean; address?: string; note?: SheetCellNote; editable: boolean; anchors?: string[]; error?: string;
+  saveLocked?: boolean; removeLocked?: boolean }>()
 const emit = defineEmits<{ close: []; closed: []; save: [change: SheetCellNoteChange]; remove: []; select: [key: string] }>()
 const draft = reactive({ text: '', visible: false })
 watch(() => [props.open, props.address, props.note] as const, ([open, , note]) => {
   draft.text = open ? note?.text ?? '' : ''; draft.visible = open && note?.visible === true
 }, { immediate: true, flush: 'sync' })
 function save(): void {
-  if (props.open && props.editable && (draft.text.length <= SHEET_CELL_NOTE_TEXT_LIMIT || draft.text === props.note?.text)) emit('save', { ...draft })
+  if (props.open && props.editable && !props.saveLocked && (draft.text.length <= SHEET_CELL_NOTE_TEXT_LIMIT || draft.text === props.note?.text)) emit('save', { ...draft })
 }
 </script>
 
@@ -33,9 +34,9 @@ function save(): void {
     </Form>
     <template #footer>
       <Space>
-        <Button v-if="note && editable" danger @click="emit('remove')">删除批注</Button>
+        <Button v-if="note && editable" :disabled="removeLocked" danger @click="emit('remove')">删除批注</Button>
         <Button @click="emit('close')">{{ editable ? '取消' : '关闭' }}</Button>
-        <Button v-if="editable" type="primary" :disabled="draft.text.length > SHEET_CELL_NOTE_TEXT_LIMIT && draft.text !== note?.text" @click="save">保存</Button>
+        <Button v-if="editable" type="primary" :disabled="saveLocked || draft.text.length > SHEET_CELL_NOTE_TEXT_LIMIT && draft.text !== note?.text" @click="save">保存</Button>
       </Space>
     </template>
   </Modal>

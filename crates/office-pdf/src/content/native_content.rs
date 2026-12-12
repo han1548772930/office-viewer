@@ -1053,6 +1053,7 @@ impl PageReader<'_, '_> {
                                     crop: [0.0, 0.0, 1.0, 1.0],
                                     width: Some(width),
                                     height: Some(height),
+                                    opacity: None,
                                     visual_signature: None,
                                 });
                                 self.add(NativeTarget {

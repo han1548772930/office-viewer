@@ -1,4 +1,5 @@
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
+import { pdfDefaultAnnotationAppearance } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 
@@ -14,10 +15,7 @@ export function isPdfMarker(kind: PdfAnnotationKind | null): kind is PdfMarkerKi
 }
 
 export function pdfAnnotationStyle(kind: PdfAnnotationKind): PdfAnnotationStyle {
-  // pdfs 1.6.3 PDF_EDITOR_DEFAULT_INK_COLOR; other annotation presets retain
-  // their existing authoring contract until their same-version audit is complete.
-  return { color: kind === 'ink' ? [37 / 255, 99 / 255, 235 / 255] : kind === 'highlight' || kind === 'text' ? [1, .8, 0] : [.85, .13, .13],
-    opacity: kind === 'highlight' ? .45 : 1, lineWidth: 1.5 }
+  return pdfDefaultAnnotationAppearance(kind)
 }
 
 export function annotationHex([r, g, b]: PdfAnnotationColor): string {

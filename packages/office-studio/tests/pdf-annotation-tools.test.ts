@@ -1,11 +1,22 @@
 import { describe, expect, test } from 'vitest'
 import type { PdfAnnotation, PdfPoint } from '../src/features/pdf/pdf-annotation-model.ts'
+import { normalizeAnnotation } from '../src/features/pdf/pdf-annotation-model.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
-import { hitPdfAnnotation, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds } from '../src/components/pdf/pdf-annotation-tools.ts'
+import { annotationHex, hitPdfAnnotation, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds } from '../src/components/pdf/pdf-annotation-tools.ts'
 
 const page = { id: 'page', width: 200, height: 400, rotation: 90 } as PdfPage
 
 describe('PDF annotation interaction geometry', () => {
+  test.each([['highlight', '#facc15', .35], ['underline', '#16a34a', 1], ['strikeout', '#dc2626', 1]] as const)(
+    'uses the same %s appearance in the authoring tool and the annotation model', (kind, color, opacity) => {
+      const style = pdfAnnotationStyle(kind)
+      const bounds = [.1, .2, .6, .4] as const
+      expect([annotationHex(style.color), style.opacity]).toEqual([color, opacity])
+      expect(normalizeAnnotation({ kind, bounds })).toMatchObject(style)
+      expect(normalizeAnnotation({ kind, bounds, opacity: .7, color: [0, 0, 0] })).toMatchObject({ opacity: .7, color: [0, 0, 0] })
+    },
+  )
+
   test('marker quad follows rotated text orientation while its page bounds remain screen-aligned', () => {
     const rectangle = { x: .4, y: .1, width: .1, height: .3 }
     const underline = pdfMarkerAnnotation('underline', [rectangle], 90)!

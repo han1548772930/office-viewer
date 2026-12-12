@@ -15,7 +15,7 @@ import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
 import { pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import { pdfWheelPercent, pdfWheelPage, PDF_MIN_VIEW_PERCENT, PDF_ZOOM_PRESETS } from '../../features/pdf/pdf-view-input.ts'
-import { PDF_PAGE_PADDING, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
+import { PDF_EDITOR_PAGE_VIEWPORT, PDF_READER_PAGE_VIEWPORT, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, PDF_LIST_PRESETS, PDF_TABLE_THEMES, type PdfListPreset, pdfStructuredKind, pdfStructuredRgb, pdfTableSize, type PdfStructuredContent, type PdfTableCellStyle, type PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
 import { formatPdfStructuredText, formatPdfTextList, pdfTextRecordListStyle, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
@@ -193,7 +193,7 @@ const historyEpoch = ref(0)
 const canUndo = computed(() => { void historyEpoch.value; return canView.value && props.pdf.canUndo() })
 const canRedo = computed(() => { void historyEpoch.value; return canView.value && props.pdf.canRedo() })
 const error = ref('')
-const tab = ref('home')
+const tab = ref(props.studio.pdfEditorEnabled ? 'home' : 'view')
 const auxiliaryTab = ref<'file' | 'forms' | 'redact'>()
 const organizerOpen = ref(false)
 const pageNumberDialog = shallowRef<PdfPageNumberTarget & { revision: number; pdf: FPdf; studio: OfficeStudio; userId: string }>()
@@ -201,11 +201,11 @@ const pageNumberError = ref('')
 const chartRequest = shallowRef<{ pdf: FPdf; studio: OfficeStudio; revision: number; userId: string; pageId: string; objectId?: string; chart?: PdfChartData }>()
 const chartError = ref('')
 const fullscreen = ref(false)
-const sidebar = ref<'thumbnails' | 'outline' | null>('thumbnails')
+const sidebar = ref<'thumbnails' | 'outline' | null>(props.studio.pdfEditorEnabled ? 'thumbnails' : null)
 const shortcutPanelOpen = ref(false)
-const zoom = ref<PdfZoom>('fit-page')
+const zoom = ref<PdfZoom>(props.studio.pdfEditorEnabled ? 'fit-page' : 'fit-width')
 const layout = ref<PdfPageLayout>('continuous')
-const editingMode = ref(true)
+const editingMode = ref(props.studio.pdfEditorEnabled)
 const readingTool = ref<'select' | 'hand'>('select')
 const annotationMode = ref<PdfAnnotationKind | null>(null)
 const textWritingMode = ref<'vertical-rl' | 'horizontal-tb'>('horizontal-tb')
@@ -536,27 +536,28 @@ function refresh(pdf: FPdf): void {
   }
 }
 
-watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], ([pdf], previous, cleanup) => {
+watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], ([pdf, studio], previous, cleanup) => {
   error.value = ''
   modalRestoreFocus.clear()
   chartRequest.value = undefined
   versionsOpen.value = false
   signatureReportOpen.value = false
-  if (!previous || pdf !== previous[0]) {
+  const changed = !previous || pdf !== previous[0] || studio !== previous[1]
+  if (changed) {
     currentId.value = ''
-    zoom.value = 'fit-page'
+    zoom.value = studio.pdfEditorEnabled ? 'fit-page' : 'fit-width'
     layout.value = 'continuous'
-    editingMode.value = true
+    editingMode.value = studio.pdfEditorEnabled
     readingTool.value = 'select'
-    sidebar.value = 'thumbnails'
-    tab.value = 'home'
+    sidebar.value = studio.pdfEditorEnabled ? 'thumbnails' : null
+    tab.value = studio.pdfEditorEnabled ? 'home' : 'view'
     auxiliaryTab.value = undefined
     organizerOpen.value = false
     pageNumberDialog.value = undefined
     annotationScope.value = 'all'
   }
   refresh(pdf)
-  if ((!previous || pdf !== previous[0]) && canEditContent.value) objectMode.value = 'select-object'
+  if (changed && canEditContent.value) objectMode.value = 'select-object'
   let release: ReturnType<FPdf['subscribe']> | undefined
   try { release = pdf.subscribe(() => refresh(pdf)) }
   catch (reason) { if (canView.value) report(reason) }
@@ -614,12 +615,13 @@ function toggleFullscreen(): boolean {
   } catch (reason) { fullscreenPending.value = false; report(reason); return false }
 }
 
-const continuous = computed(() => layout.value === 'continuous' ? positionPdfPages(pages.value, viewportSize.value, zoom.value) : undefined)
+const pageViewport = computed(() => props.studio.pdfEditorEnabled ? PDF_EDITOR_PAGE_VIEWPORT : PDF_READER_PAGE_VIEWPORT)
+const continuous = computed(() => layout.value === 'continuous' ? positionPdfPages(pages.value, viewportSize.value, zoom.value, pageViewport.value) : undefined)
 const pageSize = computed(() => continuous.value?.frames[selectedIndex.value]
-  ?? (selected.value ? pdfPageSize(selected.value, viewportSize.value, zoom.value) : { width: 1, height: 1, percentage: 100 }))
+  ?? (selected.value ? pdfPageSize(selected.value, viewportSize.value, zoom.value, pageViewport.value) : { width: 1, height: 1, percentage: 100 }))
 const pageLayout = computed(() => continuous.value ?? {
-  frames: selected.value ? [{ ...pageSize.value, id: selected.value.id, top: PDF_PAGE_PADDING, index: selectedIndex.value }] : [],
-  contentWidth: pageSize.value.width + 2 * PDF_PAGE_PADDING, contentHeight: pageSize.value.height + 2 * PDF_PAGE_PADDING,
+  frames: selected.value ? [{ ...pageSize.value, id: selected.value.id, top: pageViewport.value.padding, index: selectedIndex.value }] : [],
+  contentWidth: pageSize.value.width + 2 * pageViewport.value.padding, contentHeight: pageSize.value.height + 2 * pageViewport.value.padding,
 })
 const mountedPages = computed(() => continuous.value
   ? visiblePdfPages(continuous.value.frames, scrollTop.value, viewportSize.value.height)
@@ -759,7 +761,7 @@ watch([pageLayout, viewportSize, canvasInteractionOwner], ([next, size, owner], 
 
 watch([layout, scrollRequest], () => {
   const frame = continuous.value?.frames[selectedIndex.value]
-  setScrollTop(frame ? Math.max(0, frame.top - PDF_PAGE_PADDING) : 0, frame ? undefined : 0)
+  setScrollTop(frame ? Math.max(0, frame.top - pageViewport.value.padding) : 0, frame ? undefined : 0)
 }, { flush: 'post' })
 
 function updateScroll(): void {
@@ -781,7 +783,7 @@ function updateScroll(): void {
     const active = frames?.[selectedIndex.value]
     if (frames && active) {
       const previousPage = frames[pdfPageIndexAt(frames, pdfReadingPosition(previousTop, element.clientHeight))]
-      setScrollTop(previousPage?.id === active.id ? previousTop : Math.max(0, active.top - PDF_PAGE_PADDING))
+      setScrollTop(previousPage?.id === active.id ? previousTop : Math.max(0, active.top - pageViewport.value.padding))
     }
   }
 }
@@ -870,7 +872,7 @@ function navigateThumbnailRegion(id: string, x: number, y: number, scale: number
   return execute(actions.goToPage, { pageId: id, destination: { kind: 'xyz', left, top, zoom: scale } }, scale === null ? { kind: 'pan-thumbnail' } : undefined)
 }
 
-function navigateDestination(targetPage: PdfPage, destination: PdfDestination, inset = PDF_PAGE_PADDING): boolean {
+function navigateDestination(targetPage: PdfPage, destination: PdfDestination, inset = pageViewport.value.padding): boolean {
   const originalPdf = props.pdf, originalStudio = props.studio, originalUser = originalStudio.currentUserId
   const sourcePage = currentId.value, sourceRequest = scrollRequest.value, sourceLayout = layout.value
   if (!prepareCurrentInput()) return false
@@ -880,11 +882,12 @@ function navigateDestination(targetPage: PdfPage, destination: PdfDestination, i
   const element = viewport.value
   const page = pages.value.find(entry => entry.id === targetPage.id)
   if (!element || !page) return false
-  const view = pdfDestinationView(destination, page, viewportSize.value, PDF_PAGE_PADDING)
+  const padding = pageViewport.value.padding
+  const view = pdfDestinationView(destination, page, viewportSize.value, padding)
   const paper = activePaper()?.getBoundingClientRect(), viewportBox = element.getBoundingClientRect()
   const oldScale = selected.value ? pageSize.value.width / (selected.value.rotation % 180 ? selected.value.height : selected.value.width) : 1
-  const preservedX = paper ? (viewportBox.left + PDF_PAGE_PADDING - paper.left) / oldScale : 0
-  const preservedY = paper ? (viewportBox.top + PDF_PAGE_PADDING - paper.top) / oldScale : 0
+  const preservedX = paper ? (viewportBox.left + padding - paper.left) / oldScale : 0
+  const preservedY = paper ? (viewportBox.top + padding - paper.top) / oldScale : 0
   if (view.zoom !== undefined && !execute(actions.setZoom, { zoom: view.zoom })) return false
   if (props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== userId || revision.value !== before || !commandHost.current()
     || currentId.value !== sourcePage || scrollRequest.value !== sourceRequest || layout.value !== sourceLayout || modalOpen.value
@@ -900,7 +903,7 @@ function navigateDestination(targetPage: PdfPage, destination: PdfDestination, i
     const target = activePaper()?.getBoundingClientRect()
     if (!target) return
     const bounds = element.getBoundingClientRect(), scale = target.width / (page.rotation % 180 ? page.height : page.width)
-    const surplus = pdfFitSurplus(destination, page.rotation, target, { width: element.clientWidth, height: element.clientHeight }, PDF_PAGE_PADDING)
+    const surplus = pdfFitSurplus(destination, page.rotation, target, { width: element.clientWidth, height: element.clientHeight }, padding)
     const left = element.scrollLeft + target.left - bounds.left - inset
       + (view.x === null ? preservedX * scale : Math.max(0, Math.min(1, view.x)) * target.width)
     const top = element.scrollTop + target.top - bounds.top - inset
@@ -2206,7 +2209,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (params.destination !== undefined) {
         const page = params.pageId !== undefined ? pages.value.find(page => page.id === params.pageId)
           : pages.value[params.index ?? (typeof params.value === 'number' ? params.value - 1 : -1)]
-        accepted = !!page && navigateDestination(page, params.destination, hostInputs.get(params)?.kind === 'pan-thumbnail' ? 0 : PDF_PAGE_PADDING)
+        accepted = !!page && navigateDestination(page, params.destination, hostInputs.get(params)?.kind === 'pan-thumbnail' ? 0 : pageViewport.value.padding)
       } else if (params.pageId !== undefined) accepted = pick(params.pageId, true, !params.preserveScroll)
       else if (params.index !== undefined) accepted = navigate(params.index)
       else accepted = typeof params.value === 'number' && navigate(params.value - 1)
@@ -2836,7 +2839,7 @@ const tabs = computed<RibbonTab[]>(() => {
       ] },
       { id: 'pdf-ocr', hidden: !ocrEnabled.value, items: [item(actions.recognizeText, '识别文字', ScanText, recognizing.value, true)] },
     ] },
-    { id: 'insert', title: '插入', order: 2, groups: [
+    { id: 'insert', title: '插入', order: 2, hidden: !props.studio.pdfEditorEnabled, groups: [
       { id: 'pdf-insert-objects', items: [
         placed(textBox, 1, 1, 2), placed(image, 1, 2, 2),
         placed({ ...item(actions.insertParagraph, '段落', AlignCenter, !editing, true), activated: objectMode.value === 'paragraph' }, 1, 3),
@@ -2860,7 +2863,7 @@ const tabs = computed<RibbonTab[]>(() => {
         { ...item(actions.formTools, '表单工具', ListChecks, !formToolsAvailable, true), hidden: !formToolsAvailable },
       ] },
     ] },
-    { id: 'comment', title: '批注', order: 3, groups: [
+    { id: 'comment', title: '批注', order: 3, hidden: !props.studio.pdfEditorEnabled, groups: [
       { id: 'pdf-markers', items: [
         placed(annotationItem(actions.annotationHighlight, '高亮', Highlighter, 'highlight', !annotating || !canCopy.value), 1, 1, 2),
         placed(annotationItem(actions.annotationUnderline, '下划线', Underline, 'underline', !annotating || !canCopy.value), 1, 2),
@@ -3295,7 +3298,7 @@ defineExpose({ save, saveCopy, focus })
         @close="execute(actions.closeOrganizer)" @closed="pageOrganizerClosed" @open-page="id => execute(actions.goToPage, { pageId: id })"
         @action="execute" />
       <PdfHistoryDialog v-if="remotePdf?.session" :open="versionsOpen && canView" :owner="historyOwner" :locale="studio.regionalSettings.locale.value"
-        :current-revision="remotePdf.state?.serverRevision ?? 0" :can-restore="remotePdf.policy.capabilities.restore"
+        :current-revision="remotePdf.state?.serverRevision ?? 0" :can-restore="studio.pdfEditorEnabled && remotePdf.policy.capabilities.restore"
         :load="(before, signal) => pdfServerUnitsFor(studio).history(unitId, before, signal)"
         :preview="(revision, signal) => pdfServerUnitsFor(studio).previewVersion(unitId, revision, signal)"
         :restore="(revision, signal) => pdfServerUnitsFor(studio).restore(unitId, revision, signal)"
@@ -3357,10 +3360,10 @@ defineExpose({ save, saveCopy, focus })
 .pdf-viewport.is-hand-mode { cursor: grab; touch-action: none; user-select: none; }
 .pdf-viewport.is-hand-mode.is-grabbing { cursor: grabbing; }
 .pdf-viewport.is-hand-mode.is-grabbing :deep(.pdf-page-canvas) { cursor: grabbing; }
-.pdf-page-layout { display: flex; justify-content: center; width: max-content; min-width: 100%; box-sizing: border-box; padding: 20px; }
+.pdf-page-layout { display: flex; justify-content: center; width: max-content; min-width: 100%; box-sizing: border-box; padding: v-bind('`${pageViewport.padding}px`'); }
 .pdf-page-strip { overflow-anchor: none; }
 .pdf-page-strip.is-continuous { position: relative; min-width: 100%; }
-.pdf-page-strip.is-continuous > .pdf-page-layout { position: absolute; width: 100%; padding: 0 20px; }
+.pdf-page-strip.is-continuous > .pdf-page-layout { position: absolute; width: 100%; padding: 0 v-bind('`${pageViewport.padding}px`'); }
 .pdf-page-layout :deep(.pdf-page-canvas) { box-shadow: v-bind('token.boxShadowSecondary'); }
 .pdf-viewport.is-format-painter :deep(.pdf-page-canvas) { cursor: copy; }
 .pdf-form-submit-widget { position: absolute; z-index: 2; min-width: 0; padding: 0; border-radius: 0; }

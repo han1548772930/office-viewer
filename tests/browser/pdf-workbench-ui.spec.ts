@@ -917,6 +917,58 @@ test('PDF print rechecks cancellation after preparation and releases the frame a
   await expect.poll(async () => (await printCaptures(page)).length).toBe(1)
 })
 
+test('PDF exchange appends a File or URL to the requested unit through one reversible page change', async ({ page }) => {
+  await openSource(page)
+  const outcome = await evaluateWorkbench(page, async ({ officeAPI }, bytes) => {
+    const pdf = officeAPI.getActivePdf()!
+    const initial = pdf.getPages().map(item => item.id)
+    const body = Uint8Array.from(bytes)
+    const url = new URL('/pdf-exchange-append.pdf', location.href).href
+    const fetch = globalThis.fetch
+    let requests = 0
+    globalThis.fetch = (input, init) => {
+      if (String(input) !== url) return fetch(input, init)
+      requests++
+      return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'application/pdf' } }))
+    }
+    try {
+      const missing = await officeAPI.appendPdfAsync(url, 'missing-pdf')
+      const added = await officeAPI.appendPdfAsync(url, pdf.getId(), { index: 1 })
+      const afterUrl = pdf.getPages().map(item => item.id)
+      const undone = pdf.undo(), afterUndo = pdf.getPages().map(item => item.id)
+      const addedFile = await officeAPI.appendPdfAsync(new File([body], 'attachment.pdf', { type: 'application/pdf' }))
+      return { missing, added, requests, retained: [afterUrl[0], afterUrl[3]], initial, afterUndo, undone, addedFile,
+        afterFile: pdf.getPages().length }
+    } finally { globalThis.fetch = fetch }
+  }, [...nativePdfFixture()])
+  expect(outcome).toMatchObject({ missing: false, added: true, requests: 1, undone: true, addedFile: true, afterFile: 4 })
+  expect(outcome.retained).toEqual(outcome.initial)
+  expect(outcome.afterUndo).toEqual(outcome.initial)
+})
+
+test('PDF URL append drops the fetched source if its target revision changes', async ({ page }) => {
+  await openSource(page)
+  const outcome = await evaluateWorkbench(page, async ({ officeAPI }, bytes) => {
+    const pdf = officeAPI.getActivePdf()!, before = pdf.getRevision()
+    const url = new URL('/pdf-exchange-late.pdf', location.href).href
+    const fetch = globalThis.fetch
+    let received!: () => void, complete!: (response: Response) => void
+    const started = new Promise<void>(resolve => { received = resolve })
+    globalThis.fetch = (input, init) => {
+      if (String(input) !== url) return fetch(input, init)
+      return new Promise<Response>(resolve => { complete = resolve; received() })
+    }
+    try {
+      const append = officeAPI.appendPdfAsync(url)
+      await Promise.race([started, append.then(() => { throw new Error('PDF fetch was not started') })])
+      const rotated = pdf.getPageByIndex(0)!.rotate(90)
+      complete(new Response(Uint8Array.from(bytes), { headers: { 'Content-Type': 'application/pdf' } }))
+      return { rotated, appended: await append, pages: pdf.getPages().length, revision: pdf.getRevision() - before }
+    } finally { globalThis.fetch = fetch }
+  }, [...nativePdfFixture()])
+  expect(outcome).toEqual({ rotated: true, appended: false, pages: 2, revision: 1 })
+})
+
 test('PDF print dialog validates open-ended ranges and prints the same planned page order and copies', async ({ page }) => {
   await openSource(page)
   await interceptPrint(page)
@@ -3540,6 +3592,81 @@ test('PDF OCR recognizes one image-only page locally and keeps the searchable re
   await expect.poll(() => pdfPagesText(page)).toEqual(['', expect.stringMatching(/ORANGE\s+HARBOR/i)])
   await saveAndReopenPdf(page, viewport)
   expect(await pdfPagesText(page)).toEqual(['', expect.stringMatching(/ORANGE\s+HARBOR/i)])
+})
+
+test('PDF OCR isolates each selected raster and applies results in document coordinates', async ({ page }) => {
+  await openSource(page)
+  const outcome = await evaluateWorkbench(page, async ({ studio, officeAPI }) => {
+    const entry = performance.getEntriesByType('resource').find(({ name }) => /\/api\/office-platform-services\.ts(?:\?|$)/.test(name))!
+    const { OFFICE_PLATFORM_SERVICES } = await import(entry.name) as typeof import('../../packages/office-studio/src/api/office-platform-services')
+    const pdf = officeAPI.getActivePdf()!
+    const rotated = pdf.getPageByIndex(1)!.rotate(90)
+    const [first, second] = pdf.getPages()
+    const before = pdf.getRevision()
+    const renderRequests: unknown[] = []
+    const progress: number[][] = []
+    const rasterSizes: number[][] = []
+    const registration = studio.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, () => ({
+      async recognize(png) {
+        const image = await createImageBitmap(png)
+        rasterSizes.push([image.width, image.height])
+        image.close()
+        return [{ text: rasterSizes.length === 1 ? 'SECOND SCAN' : 'FIRST SCAN',
+          x: .15, y: .2, width: .3, height: .1, line: 0, order: 0 }]
+      },
+      dispose() {},
+    }))
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (this: Worker, message: unknown, options?: StructuredSerializeOptions | Transferable[]) {
+      const input = message as { type?: string; plan: { sourceIndex: number; rotation: number }[]; output: { format: string; pages: { sourceIndex: number; pageNumber: number }[] } }
+      if (input?.type === 'download' && input.output.format === 'png') {
+        renderRequests.push({ plan: input.plan.map(({ sourceIndex, rotation }) => [sourceIndex, rotation]),
+          output: input.output.pages.map(({ sourceIndex, pageNumber }) => [sourceIndex, pageNumber]) })
+      }
+      Reflect.apply(send, this, options === undefined ? [message] : [message, options])
+    }
+    try {
+      const recognized = await pdf.recognizeText({ pageIds: [second!.id, first!.id], dpi: 72,
+        onProgress: (done, total) => progress.push([done, total]) })
+      return { rotated, recognized, revisionDelta: pdf.getRevision() - before, renderRequests, rasterSizes, progress }
+    } finally {
+      Worker.prototype.postMessage = send
+      registration.dispose()
+    }
+  })
+  expect(outcome).toEqual({ rotated: true, recognized: true, revisionDelta: 1,
+    renderRequests: [{ plan: [[1, 90]], output: [[0, 1]] }, { plan: [[0, 0]], output: [[0, 1]] }],
+    rasterSizes: [[300, 360], [240, 320]], progress: [[1, 2], [2, 2]] })
+  expect(await pdfPagesText(page)).toEqual([expect.stringMatching(/FIRST\s+SCAN/u), expect.stringMatching(/SECOND\s+SCAN/u)])
+})
+
+test('replacing the OCR provider aborts its pending raster recognition without publishing text', async ({ page }) => {
+  await openSource(page)
+  const outcome = await evaluateWorkbench(page, async ({ studio, officeAPI }) => {
+    const entry = performance.getEntriesByType('resource').find(({ name }) => /\/api\/office-platform-services\.ts(?:\?|$)/.test(name))!
+    const { OFFICE_PLATFORM_SERVICES } = await import(entry.name) as typeof import('../../packages/office-studio/src/api/office-platform-services')
+    const pdf = officeAPI.getActivePdf()!, before = pdf.getRevision()
+    let began!: () => void
+    const started = new Promise<void>(resolve => { began = resolve })
+    let disposed = 0
+    const registration = studio.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, () => ({
+      recognize(_png, signal) {
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          began()
+        })
+      },
+      dispose() { disposed++ },
+    }))
+    try {
+      const result = pdf.recognizeText({ pageIds: [pdf.getPages()[0]!.id], dpi: 72 }).catch(error => (error as Error).name)
+      await Promise.race([started, result.then(() => { throw new Error('OCR finished before the provider received a raster') })])
+      const replacement = studio.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, () => ({ recognize: async () => [], dispose() {} }))
+      try { return { result: await result, disposed, revision: pdf.getRevision() - before, available: pdf.canRecognizeText() } }
+      finally { replacement.dispose() }
+    } finally { registration.dispose() }
+  })
+  expect(outcome).toEqual({ result: 'AbortError', disposed: 1, revision: 0, available: true })
 })
 
 test('PDF OCR passes the selected languages to a registered recognizer and cancels without publishing a partial change', async ({ page }) => {

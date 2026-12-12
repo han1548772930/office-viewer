@@ -1,34 +1,43 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
-import { Button, Checkbox, ConfigProvider, Divider, Select, Tooltip, theme } from 'antdv-next'
-import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, GripHorizontal, GripVertical, Italic, Merge, Move, PaintBucket, Palette, Plus, RotateCcw, Split, Strikethrough, Table2, Trash2, Underline } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { Button, Checkbox, ConfigProvider, Popover, Select, Tooltip, theme } from 'antdv-next'
+import { ChevronDown, Grid2X2, GripHorizontal, GripVertical, Merge, Move, PaintBucket, Palette, Plus, Split, Table2, Trash2, Type } from 'lucide-vue-next'
 import { createDocumentDefaultStyle, type DocumentModel } from '../../domain/model'
 import { blockAtPoint, collapsedSelection, documentBlockAncestry, findDocumentBlock, marksAtPoint, runText, tableForBlock, type DocumentSelection } from '../../features/document/model/document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
-import { documentTableCellBorder, documentTableCellFill, documentTableCellMargin, documentTableRowProperties } from '../../features/document/model/document-table-style'
+import { DOCUMENT_TABLE_DEFAULT_BORDER, documentTableCellBorder, documentTableCellFill, documentTableCellMargin, documentTableRowProperties } from '../../features/document/model/document-table-style'
 import { documentTableSelectedTextTargets } from '../../features/document/model/document-table-selection'
 import { documentTableCommandState, documentTableSelection } from '../../features/document/commands/table-commands'
 import type { DocumentTableCommand } from '../../features/document/commands/table-command-types'
-import { documentNamedParagraphStyleState, type DocumentCommand } from '../../features/document/commands/document-commands'
-import { documentTextFormattingState } from '../../features/document/services/document-text-formatting'
+import { canFormatDocumentParagraphs, documentNamedParagraphStyleState, orderedNumberingParagraph, type DocumentCommand } from '../../features/document/commands/document-commands'
+import { blockHasNumbering } from '../../features/document/model/document-numbering'
+import { documentFontSizeFormattingState, documentTextFormattingState } from '../../features/document/services/document-text-formatting'
 import { documentClearFormattingState } from '../../features/document/services/document-clear-formatting'
 import { resolveDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { hitTestDocument, lineForPoint } from '../../features/document/layout/document-layout'
 import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
 import type { DocumentLayout, LayoutRect, LayoutTableFragment } from '../../features/document/layout/document-layout-types'
-import { documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableLogicalHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
+import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableLogicalHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
-import { DOCUMENT_TABLE_BORDER_LABELS } from './document-table-ribbon'
+import { DOCUMENT_MAX_FONT_SIZE } from '../../features/document/model/document-font-size'
+import { ribbonFontOptions, type OfficeFontList } from '../../platform/ribbon/ribbon-fonts'
+import type { RibbonItem } from '../../platform/ribbon/ribbon-schema'
+import type { OfficeTranslator } from '../../i18n/office-i18n'
+import RibbonEditableSelect from '../../platform/ribbon/RibbonEditableSelect.vue'
+import { documentRibbonFontOptions } from './document-ribbon'
 import DocumentColorControl from './DocumentColorControl.vue'
 import DocumentTableColorControl from './DocumentTableColorControl.vue'
+import DocumentTableFloatingBorderPanel from './DocumentTableFloatingBorderPanel.vue'
+import DocumentTableFloatingTextPanel from './DocumentTableFloatingTextPanel.vue'
+import DocumentTableMobileToolbar from './DocumentTableMobileToolbar.vue'
 import type { DocumentColorParams } from '../../features/document/services/document-colors'
 import { documentTableCellBlocks } from '../../features/document/model/document-table-continuations'
 
 const props = defineProps<{ model: DocumentModel; layout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   permission?: DocumentPermissionContext; hover?: DocumentTableHit; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
-  commandLocked?: (id: string) => boolean }>()
-const emit = defineEmits<{ selection: [selection: DocumentSelection]; command: [command: DocumentCommand]; operation: [id: string, params?: unknown];
+  commandLocked?: (id: string) => boolean; fontList?: OfficeFontList; locale?: string; translate?: OfficeTranslator }>()
+const emit = defineEmits<{ selection: [selection: DocumentSelection]; command: [command: DocumentCommand, restoreFocus?: boolean]; operation: [id: string, params?: unknown];
   preview: [preview?: DocumentTableGesturePreview]; 'drag-pointer': [pointer?: DocumentTableDragPointer];
   'context-menu': [selection: DocumentSelection, event: MouseEvent]; 'delete-preview': [headers?: readonly LayoutRect[]]; focus: []; notify: [message: string] }>()
 const { token } = theme.useToken()
@@ -41,7 +50,9 @@ const floatingDismissed = ref(false)
 const deleteHovered = ref(false)
 const overlayId = useId()
 const popup = ref<string>()
-const floatingPopupKeys = new Set(['text-color', 'highlight', 'background', 'border-color', 'named-style', 'vertical', 'border-preset', 'border-width', 'border-style'])
+type FloatingPanel = 'border' | 'text-format'
+const floatingPanel = ref<FloatingPanel>()
+const floatingPopupKeys = new Set(['text-color', 'highlight', 'background', 'named-style', 'font-family', 'font-size'])
 const context = computed(() => props.permission ?? { documentId: props.model.id ?? '', userId: 'local-user' })
 const defaultTextColor = computed(() => props.model.defaultStyle?.text.color ?? createDocumentDefaultStyle().text.color)
 const selected = computed(() => props.storyActive ? undefined : documentTableSelection(props.model, props.selection))
@@ -63,9 +74,10 @@ const fragments = computed(() => (props.layout.tableFragments ?? []).filter(frag
 const selectedRange = computed<DocumentTableCellRange | undefined>(() => selected.value ? { startRow: selected.value.startRow, endRow: selected.value.endRow,
   startColumn: selected.value.startColumn, endColumn: selected.value.endColumn } : undefined)
 const target = computed(() => tableId.value && selectedRange.value ? { tableId: tableId.value, range: selectedRange.value } : undefined)
+const mobile = computed(() => props.viewport.width > 0 && props.viewport.width <= 640)
 const floatingAllowed = computed(() => {
   const view = props.selection.tableSelection
-  if (!props.floatingToolbar || props.disabled || props.storyActive || !view) return false
+  if ((!mobile.value && !props.floatingToolbar) || props.disabled || props.storyActive || !view) return false
   const rules = props.model.permissionRules ?? [], targets = permissionTargetsForBlock(props.model, view.tableId)
   return resolveDocumentPermission(rules, context.value, 'view', targets).allowed
     && resolveDocumentPermission(rules, context.value, 'edit', targets).allowed
@@ -98,6 +110,7 @@ watch(floatingElement, (element, _old, cleanup) => {
   const observer = Observer && new Observer(measure)
   observer?.observe(element)
   const dismissOnOutside = (event: PointerEvent) => {
+    if (mobile.value) return
     const path = event.composedPath()
     if (path.includes(element) || floatingPortal.value && path.includes(floatingPortal.value)) return
     if (root.value && floatingAnchor.value) {
@@ -114,12 +127,26 @@ function floatingPopupContainer(trigger?: HTMLElement): HTMLElement {
   return floatingPortal.value ?? trigger?.ownerDocument.body ?? floatingPortalTarget.value ?? document.body
 }
 function setPopup(key: string, open: boolean) {
-  if (open) popup.value = key
+  if (open) { floatingPanel.value = undefined; popup.value = key }
   else if (popup.value === key) popup.value = undefined
+}
+function panelId(panel: FloatingPanel) { return `${overlayId}-table-${panel}` }
+function setFloatingPanel(panel: FloatingPanel, open: boolean) {
+  if (open) {
+    if (!floatingAnchor.value || !(panel === 'border' ? borderPanelAvailable.value : textPanelAvailable.value)) return
+    popup.value = undefined
+    floatingPanel.value = panel
+    const doc = root.value?.ownerDocument
+    void nextTick(() => {
+      if (floatingPanel.value === panel && floatingAnchor.value)
+        doc?.getElementById(panelId(panel))?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)')?.focus({ preventScroll: true })
+    })
+  } else if (floatingPanel.value === panel) floatingPanel.value = undefined
 }
 function dismissFloating() {
   floatingDismissed.value = true
   deleteHovered.value = false
+  floatingPanel.value = undefined
   if (floatingPopupKeys.has(popup.value ?? '')) popup.value = undefined
 }
 function at(x: number, y: number, centered = true) {
@@ -137,15 +164,16 @@ function state(command: DocumentTableCommand) {
   if (props.commandLocked?.(command.id)) return { available: false, reason: '此表格命令已禁用' }
   return documentTableCommandState(props.model, props.selection, command, context.value)
 }
-function commit(command: DocumentCommand) {
+function commit(command: DocumentCommand, restoreFocus = true) {
   if (props.disabled || props.storyActive || props.commandLocked?.(command.id)) return
   if (command.id.startsWith('doc.command.table-') && command.id !== 'doc.command.table-tab') {
     const availability = state(command as DocumentTableCommand)
     if (!availability.available) { if (availability.reason) emit('notify', availability.reason); return }
   }
   popup.value = undefined
-  emit('command', command)
-  emit('focus')
+  if (restoreFocus) floatingPanel.value = undefined
+  emit('command', command, restoreFocus)
+  if (restoreFocus) emit('focus')
 }
 function canSelectAxis(selection: DocumentSelection): boolean {
   const rules = props.model.permissionRules
@@ -376,27 +404,40 @@ function lostPointerCapture(event: PointerEvent) {
 function cancelInteraction() {
   cancelGesture()
   popup.value = undefined
+  floatingPanel.value = undefined
   deleteHovered.value = false
 }
 function escape(event: KeyboardEvent) {
   if (event.defaultPrevented || event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
   const path = event.composedPath()
   const floatingFocus = floatingElement.value && path.includes(floatingElement.value) || floatingPortal.value && path.includes(floatingPortal.value)
+  if (mobile.value && floatingFocus && !gesture.value) return
+  const panel = floatingPanel.value
+  if (panel && floatingFocus && !gesture.value) {
+    event.preventDefault(); event.stopPropagation()
+    setFloatingPanel(panel, false)
+    root.value?.ownerDocument.getElementById(`${panelId(panel)}-trigger`)?.focus({ preventScroll: true })
+    return
+  }
   if (gesture.value || popup.value || floatingFocus) {
     event.preventDefault(); event.stopPropagation()
     if (!popup.value && floatingFocus) dismissFloating()
     cancelInteraction(); emit('focus')
   }
 }
-watch([() => props.model, () => JSON.stringify(props.permission), () => props.disabled, () => props.storyActive, () => props.viewport.zoom], cancelInteraction)
-watch([() => props.model.id, () => context.value.userId, () => tableId.value, () => JSON.stringify(selectedRange.value), () => props.selection.tableSelection?.kind,
+watch(() => props.model, () => { cancelGesture(); popup.value = undefined; deleteHovered.value = false })
+watch([() => JSON.stringify(props.permission), () => props.disabled, () => props.storyActive, () => props.viewport.zoom], cancelInteraction)
+watch([mobile, () => props.model.id, () => context.value.userId, () => tableId.value, () => JSON.stringify(selectedRange.value), () => props.selection.tableSelection?.kind,
   () => props.selection.tableSelection?.pageAffinity, () => props.floatingToolbar], () => {
   floatingDismissed.value = false
   deleteHovered.value = false
   popup.value = undefined
+  floatingPanel.value = undefined
 })
 watch(() => !!floatingAnchor.value, visible => {
-  if (!visible && floatingPopupKeys.has(popup.value ?? '')) popup.value = undefined
+  if (visible) return
+  floatingPanel.value = undefined
+  if (floatingPopupKeys.has(popup.value ?? '')) popup.value = undefined
 })
 onBeforeUnmount(cancelInteraction)
 defineExpose({ cancelGesture, cancelInteraction, continueGesture })
@@ -462,8 +503,24 @@ const marks = computed(() => firstTextPoint.value ? marksAtPoint(props.model, { 
 const firstParagraph = computed(() => firstTextPoint.value ? blockAtPoint(props.model, firstTextPoint.value) : undefined)
 const namedStyleAvailable = computed(() => !props.disabled && !!firstParagraph.value && !props.commandLocked?.('doc.command.set-paragraph-named-style')
   && documentNamedParagraphStyleState(props.model, props.selection, context.value, 'top-left').available)
+const listStyleAvailable = computed(() => !props.disabled && !!firstParagraph.value && !props.commandLocked?.('doc.command.set-block-type')
+  && canFormatDocumentParagraphs(props.model, props.selection, context.value, 'top-left'))
 const textState = computed(() => !props.disabled && selected.value && !props.commandLocked?.('doc.command.format-text')
   ? documentTextFormattingState(props.model, props.selection, context.value) : { available: false })
+const fontSizeAvailable = computed(() => textState.value.available && documentFontSizeFormattingState(props.model, props.selection, context.value).available)
+const fontFamilyItem = computed<RibbonItem>(() => ({ id: 'table-font-family', type: 'select', edit: { kind: 'font' },
+  title: props.translate?.('doc.items.doc-font-family', '字体') ?? '字体', value: marks.value.fontFamily, disabled: !textState.value.available,
+  options: ribbonFontOptions(marks.value.fontFamily, props.fontList) }))
+const fontSizeItem = computed<RibbonItem>(() => ({ id: 'table-font-size', type: 'select', edit: { kind: 'number', min: 1, max: DOCUMENT_MAX_FONT_SIZE },
+  title: props.translate?.('doc.items.doc-font-size', '字号') ?? '字号', value: marks.value.fontSize, disabled: !fontSizeAvailable.value,
+  options: documentRibbonFontOptions(props.locale) }))
+function setTableFontFamily(value: string | number, restoreFocus = true) {
+  if (textState.value.available && typeof value === 'string' && value.trim()) commit({ id: 'doc.command.format-text', patch: { fontFamily: value } }, restoreFocus)
+}
+function setTableFontSize(value: string | number, restoreFocus = true) {
+  if (fontSizeAvailable.value && typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= DOCUMENT_MAX_FONT_SIZE)
+    commit({ id: 'doc.command.format-text', patch: { fontSize: Math.floor((value + 0.4) * 2) / 2 } }, restoreFocus)
+}
 const resetState = computed(() => !props.disabled && selected.value && !props.commandLocked?.('doc.command.clear-formatting')
   ? documentClearFormattingState(props.model, props.selection, context.value) : { available: false })
 const quickMerge = computed(() => {
@@ -511,37 +568,57 @@ const border = computed(() => {
 })
 const background = computed(() => source.value && selectedOwner.value ? documentTableCellFill(source.value, selectedOwner.value.cell) : undefined)
 const vertical = computed(() => source.value && selectedRange.value ? documentTableGrid(source.value).cellAt(selectedRange.value.startRow, selectedRange.value.startColumn)?.cell.style.verticalAlign ?? 'top' : 'top')
-const textButtons = [{ field: 'bold', label: '粗体', icon: Bold }, { field: 'italic', label: '斜体', icon: Italic }, { field: 'underline', label: '下划线', icon: Underline }, { field: 'strike', label: '删除线', icon: Strikethrough }] as const
-const alignButtons = [{ value: 'left', label: '左对齐', icon: AlignLeft }, { value: 'center', label: '居中', icon: AlignCenter },
-  { value: 'right', label: '右对齐', icon: AlignRight }, { value: 'justify', label: '两端对齐', icon: AlignJustify }] as const
+const borderPanelAvailable = computed(() => {
+  if (mobile.value || !floatingAllowed.value || !target.value) return false
+  const style = border.value ?? DOCUMENT_TABLE_DEFAULT_BORDER
+  const commands: DocumentTableCommand[] = [
+    { id: 'doc.command.table-set-border', ...target.value, preset: 'all', replacePreset: true },
+    { id: 'doc.command.table-set-border-color', ...target.value, color: style.color },
+    { id: 'doc.command.table-set-border-width', ...target.value, width: style.width },
+    { id: 'doc.command.table-set-border-style', ...target.value, style: style.style },
+  ]
+  return commands.some(command => state(command).available)
+})
+const textPanelAvailable = computed(() => !mobile.value && floatingAllowed.value && !!target.value && (textState.value.available || resetState.value.available
+  || state({ id: 'doc.command.table-set-text-align', ...target.value, value: 'left' }).available
+  || state({ id: 'doc.command.table-set-vertical-align', ...target.value, value: 'top' }).available))
+watch([borderPanelAvailable, textPanelAvailable], ([borderAvailable, textAvailable]) => {
+  if (!borderAvailable && floatingPanel.value === 'border' || !textAvailable && floatingPanel.value === 'text-format') floatingPanel.value = undefined
+})
 const namedStyles = [{ value: 'normal', label: '正文' }, { value: 'title', label: '标题' }, { value: 'subtitle', label: '副标题' },
-  { value: 'heading1', label: '标题 1' }, { value: 'heading2', label: '标题 2' }, { value: 'heading3', label: '标题 3' }, { value: 'heading4', label: '标题 4' }, { value: 'heading5', label: '标题 5' }]
-const activeNamedStyle = computed(() => {
+  { value: 'heading1', label: '标题 1' }, { value: 'heading2', label: '标题 2' }, { value: 'heading3', label: '标题 3' }, { value: 'heading4', label: '标题 4' }, { value: 'heading5', label: '标题 5' }] as const
+const listStyles = [{ value: 'numbered', label: '编号列表' }, { value: 'bullet', label: '项目符号列表' }, { value: 'checklist', label: '清单' }] as const
+const paragraphStyleOptions = computed(() => [
+  ...namedStyles.map(style => ({ ...style, disabled: !namedStyleAvailable.value })),
+  ...listStyles.map(style => ({ ...style, disabled: !listStyleAvailable.value })),
+])
+const activeParagraphStyle = computed(() => {
   const paragraph = firstParagraph.value
   if (!paragraph) return undefined
+  if (paragraph.type === 'checklist') return 'checklist'
+  if (blockHasNumbering(paragraph)) return orderedNumberingParagraph(paragraph) ? 'numbered' : 'bullet'
   const inferred = paragraph.type === 'heading' ? `heading${paragraph.level}` : 'normal'
   return namedStyles.find(style => style.value === paragraph.metadata.namedStyleType)?.value
     ?? namedStyles.find(style => style.value === inferred)?.value ?? 'normal'
 })
 function textColor(params: DocumentColorParams) { if (textState.value.available) commit({ id: 'doc.command.format-text', ...params }) }
-function tableColor(id: 'doc.command.table-set-background' | 'doc.command.table-set-border-color', params: { tableId: string; range: DocumentTableCellRange; color: string | null }) { commit({ id, ...params }) }
-function setTableValue(kind: 'vertical' | 'preset' | 'width' | 'style', value: unknown) {
-  if (!target.value) return
-  const targetValue = target.value
-  if (kind === 'vertical' && (value === 'top' || value === 'center' || value === 'bottom')) commit({ id: 'doc.command.table-set-vertical-align', ...targetValue, value })
-  if (kind === 'preset' && typeof value === 'string' && Object.hasOwn(DOCUMENT_TABLE_BORDER_LABELS, value)) commit({ id: 'doc.command.table-set-border', ...targetValue, preset: value as keyof typeof DOCUMENT_TABLE_BORDER_LABELS })
-  if (kind === 'width' && typeof value === 'number') commit({ id: 'doc.command.table-set-border-width', ...targetValue, width: value * 4 / 3 })
-  if (kind === 'style' && (value === 'solid' || value === 'dot' || value === 'dash')) commit({ id: 'doc.command.table-set-border-style', ...targetValue, style: value })
-}
-function namedStyle(value: unknown) {
-  if (namedStyleAvailable.value && typeof value === 'string' && namedStyles.some(style => style.value === value)) commit({ id: 'doc.command.set-paragraph-named-style', tableScope: 'top-left', namedStyle: value as 'normal' | 'title' | 'subtitle' | 'heading1' | 'heading2' | 'heading3' | 'heading4' | 'heading5' })
+function setParagraphType(value: unknown) {
+  const namedStyle = namedStyles.find(style => style.value === value)
+  if (namedStyle) {
+    if (namedStyleAvailable.value) commit({ id: 'doc.command.set-paragraph-named-style', tableScope: 'top-left', namedStyle: namedStyle.value })
+    return
+  }
+  const listStyle = listStyles.find(style => style.value === value)
+  if (listStyle && listStyleAvailable.value) commit({ id: 'doc.command.set-block-type', tableScope: 'top-left', type: listStyle.value })
 }
 </script>
 
 <template>
   <div ref="root" class="document-table-overlay" :style="overlayStyle" @keydown="escape" @pointermove="moveGesture" @pointerup="endGesture" @pointercancel="endGesture" @lostpointercapture="lostPointerCapture">
     <template v-for="control in rowControls" :key="control.key">
-      <Tooltip title="选择整个表格"><Button class="table-overlay-handle table-select" size="small" :style="at(control.rect.x - 14 / scale, control.rect.y - 14 / scale)" :disabled="disabled" aria-label="选择整个表格" @pointerdown.stop @click="axisSelection(control.fragment, 'table', undefined, $event)"><Table2 :size="13" /></Button></Tooltip>
+      <Tooltip title="选择整个表格"><Button class="table-overlay-handle table-select" size="small"
+        :style="{ ...at(control.rect.x - DOCUMENT_TABLE_CORNER_OFFSET / scale, control.rect.y - DOCUMENT_TABLE_CORNER_OFFSET / scale), width: `${DOCUMENT_TABLE_CORNER_SIZE}px`, height: `${DOCUMENT_TABLE_CORNER_SIZE}px` }"
+        :disabled="disabled" aria-label="选择整个表格" @pointerdown.stop @click="axisSelection(control.fragment, 'table', undefined, $event)"><Table2 :size="13" /></Button></Tooltip>
       <Tooltip title="拖动移动表格；Ctrl 拖动调整偏移"><Button class="table-overlay-handle table-move" size="small" :style="at(control.rect.x + 14 / scale, control.rect.y - 14 / scale)" :disabled="!canGesture('table-move', control.fragment)" aria-label="移动表格" @pointerdown="startGesture('table-move', control.fragment, undefined, $event)"><Move :size="13" /></Button></Tooltip>
       <template v-for="row in control.rows" :key="row.id">
         <Tooltip :title="`选择第 ${row.row + 1} 行`"><Button class="table-overlay-handle table-row-select" :class="{ 'table-header-delete-preview': deleteHeaderActive('row', row.row) }" size="small" :style="at(control.rect.x - 14 / scale, (row.visibleTop + row.visibleBottom) / 2)" :disabled="disabled" :aria-label="`选择第 ${row.row + 1} 行`" @pointerdown.stop="startHeaderGesture(control.fragment, 'row', row.row, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'row', row.row, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'row', row.row, $event)">{{ row.row + 1 }}</Button></Tooltip>
@@ -577,31 +654,55 @@ function namedStyle(value: unknown) {
     </Teleport>
     <ConfigProvider v-if="floatingAnchor && target" :get-popup-container="floatingPopupContainer">
     <div ref="floatingElement" class="document-table-floating-toolbar" :style="toolbarStyle" role="toolbar" aria-label="表格浮动工具栏" @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop>
-      <div class="table-floating-row">
-        <Tooltip v-for="button in textButtons" :key="button.field" :title="button.label"><Button type="text" size="small" :disabled="!textState.available" :aria-label="button.label" :aria-pressed="marks[button.field] === true" @pointerdown.prevent @click="commit({ id: 'doc.command.format-text', patch: { [button.field]: marks[button.field] !== true } })"><component :is="button.icon" :size="14" /></Button></Tooltip>
-        <Select size="small" class="table-floating-style" placeholder="文字样式" :value="activeNamedStyle" :options="namedStyles" :open="popup === 'named-style'"
-          :disabled="!namedStyleAvailable" aria-label="文字样式" @open-change="value => setPopup('named-style', value)" @change="namedStyle" />
+      <DocumentTableMobileToolbar v-if="mobile" :model="model" :selection="selection" :permission="context" :table-id="target.tableId" :range="target.range"
+        :marks="marks" :align="firstParagraph?.style.align" :vertical="vertical" :border="border" :background="background" :default-text-color="defaultTextColor"
+        :text-available="textState.available" :font-family="fontFamilyItem" :font-size="fontSizeItem" :command-locked="commandLocked" :command-state="state"
+        :popup-container="floatingPopupContainer" @command="commit" @font-family="value => setTableFontFamily(value, false)" @font-size="value => setTableFontSize(value, false)" @focus="emit('focus')" />
+      <template v-else>
+      <div class="table-floating-group">
+        <Select size="small" class="table-floating-style" placeholder="文字样式" :value="activeParagraphStyle" :options="paragraphStyleOptions" :open="popup === 'named-style'"
+          :disabled="!namedStyleAvailable && !listStyleAvailable" aria-label="文字样式" @open-change="value => setPopup('named-style', value)" @select="setParagraphType" />
         <Tooltip v-if="quickMerge" :title="quickMerge.title"><Button type="text" size="small" :disabled="!state(quickMerge.command).available"
           :aria-label="quickMerge.title" @pointerdown.prevent @click="commit(quickMerge.command)"><component :is="quickMerge.icon" :size="14" /></Button></Tooltip>
+      </div>
+      <div class="table-floating-group">
+        <DocumentTableColorControl title="背景色" field="background" :icon="PaintBucket" default-color="#ffffff" :selected-color="background" :table-id="target.tableId" :range="target.range" :disabled="!state({ id: 'doc.command.table-set-background', ...target, color: background ?? '#ffffff' }).available" :open="popup === 'background'" @update:open="value => setPopup('background', value)" @insert="params => commit({ id: 'doc.command.table-set-background', ...params })" />
+        <Popover :open="floatingPanel === 'border'" trigger="click" placement="bottomLeft" :arrow="false" destroy-on-hidden @open-change="value => setFloatingPanel('border', value)">
+          <template #content>
+            <DocumentTableFloatingBorderPanel v-if="floatingPanel === 'border'" :id="panelId('border')" :table-id="target.tableId" :range="target.range"
+              :border="border" :command-state="state" @command="commit" />
+          </template>
+          <Button :id="`${panelId('border')}-trigger`" type="text" size="small" aria-label="表格边框" :aria-expanded="floatingPanel === 'border'"
+            :aria-controls="panelId('border')" :disabled="!borderPanelAvailable" @pointerdown.prevent><Grid2X2 :size="16" /><ChevronDown :size="12" /></Button>
+        </Popover>
+      </div>
+      <div class="table-floating-group">
+        <RibbonEditableSelect class="table-floating-font-family" :item="fontFamilyItem" :input-id="`${overlayId}-font-family`" :open="popup === 'font-family'" :measurement="false"
+          @update:open="value => setPopup('font-family', value)" @execute="setTableFontFamily" />
+        <RibbonEditableSelect class="table-floating-font-size" :item="fontSizeItem" :input-id="`${overlayId}-font-size`" :open="popup === 'font-size'" :measurement="false"
+          @update:open="value => setPopup('font-size', value)" @execute="setTableFontSize" />
+      </div>
+      <div class="table-floating-group">
+        <Popover :open="floatingPanel === 'text-format'" trigger="click" placement="bottomLeft" :arrow="false" destroy-on-hidden @open-change="value => setFloatingPanel('text-format', value)">
+          <template #content>
+            <DocumentTableFloatingTextPanel v-if="floatingPanel === 'text-format'" :id="panelId('text-format')" :table-id="target.tableId" :range="target.range"
+              :marks="marks" :align="firstParagraph?.style.align" :vertical="vertical" :text-available="textState.available" :clear-available="resetState.available"
+              :command-state="state" @command="commit" />
+          </template>
+          <Button :id="`${panelId('text-format')}-trigger`" type="text" size="small" aria-label="文字格式" :aria-expanded="floatingPanel === 'text-format'"
+            :aria-controls="panelId('text-format')" :disabled="!textPanelAvailable" @pointerdown.prevent><Type :size="16" /><ChevronDown :size="12" /></Button>
+        </Popover>
+      </div>
+      <div class="table-floating-group">
         <DocumentColorControl title="文字颜色" field="color" :icon="Palette" :default-color="defaultTextColor" :selected-color="marks.color" :disabled="!textState.available" :open="popup === 'text-color'" @update:open="value => setPopup('text-color', value)" @insert="textColor" />
         <DocumentColorControl title="文本高亮颜色" field="highlight" :icon="PaintBucket" default-color="#ffff00" :selected-color="marks.highlight" :disabled="!textState.available" :open="popup === 'highlight'" @update:open="value => setPopup('highlight', value)" @insert="textColor" />
-        <Tooltip title="清除格式"><Button type="text" size="small" :disabled="!resetState.available" aria-label="清除格式" @pointerdown.prevent @click="commit({ id: 'doc.command.clear-formatting' })"><RotateCcw :size="14" /></Button></Tooltip>
       </div>
-      <Divider class="table-floating-divider" />
-      <div class="table-floating-row">
-        <Tooltip v-for="button in alignButtons" :key="button.value" :title="button.label"><Button type="text" size="small" :disabled="!state({ id: 'doc.command.table-set-text-align', ...target, value: button.value }).available" :aria-label="button.label" :aria-pressed="(firstParagraph?.style.align ?? 'left') === button.value" @pointerdown.prevent @click="commit({ id: 'doc.command.table-set-text-align', ...target, value: button.value })"><component :is="button.icon" :size="14" /></Button></Tooltip>
-        <Select size="small" :value="vertical" class="table-floating-vertical" :open="popup === 'vertical'" :disabled="!state({ id: 'doc.command.table-set-vertical-align', ...target, value: vertical }).available" :options="[{ value: 'top', label: '顶端对齐' }, { value: 'center', label: '垂直居中' }, { value: 'bottom', label: '底端对齐' }]" aria-label="单元格垂直对齐" @open-change="value => setPopup('vertical', value)" @change="value => setTableValue('vertical', value)" />
-        <DocumentTableColorControl title="背景色" field="background" :icon="PaintBucket" default-color="#ffffff" :selected-color="background" :table-id="target.tableId" :range="target.range" :disabled="!state({ id: 'doc.command.table-set-background', ...target, color: background ?? '#ffffff' }).available" :open="popup === 'background'" @update:open="value => setPopup('background', value)" @insert="params => tableColor('doc.command.table-set-background', params)" />
-        <DocumentTableColorControl title="边框颜色" field="border" :icon="Palette" default-color="#aab3bf" :selected-color="border?.color" :table-id="target.tableId" :range="target.range" :disabled="!state({ id: 'doc.command.table-set-border-color', ...target, color: border?.color ?? '#aab3bf' }).available" :open="popup === 'border-color'" @update:open="value => setPopup('border-color', value)" @insert="params => tableColor('doc.command.table-set-border-color', params)" />
-      </div>
-      <div class="table-floating-row">
-        <Select size="small" class="table-floating-border" placeholder="边框" :open="popup === 'border-preset'" :options="Object.entries(DOCUMENT_TABLE_BORDER_LABELS).map(([value, label]) => ({ value, label, disabled: !state({ id: 'doc.command.table-set-border', ...target, preset: value as keyof typeof DOCUMENT_TABLE_BORDER_LABELS }).available }))" :disabled="disabled" aria-label="表格边框" @open-change="value => setPopup('border-preset', value)" @change="value => setTableValue('preset', value)" />
-        <Select size="small" class="table-floating-width" :open="popup === 'border-width'" :value="(border?.width ?? 1) * 0.75" :options="[0, 0.5, 0.75, 1, 1.5, 2.25, 3, 4.5, 6].map(value => ({ value, label: `${value} pt`, disabled: !state({ id: 'doc.command.table-set-border-width', ...target, width: value * 4 / 3 }).available }))" :disabled="disabled" aria-label="边框宽度" @open-change="value => setPopup('border-width', value)" @change="value => setTableValue('width', value)" />
-        <Select size="small" class="table-floating-border-style" :open="popup === 'border-style'" :value="border?.style ?? 'solid'" :options="[{ value: 'solid', label: '实线' }, { value: 'dot', label: '点线' }, { value: 'dash', label: '虚线' }]" :disabled="!state({ id: 'doc.command.table-set-border-style', ...target, style: border?.style ?? 'solid' }).available" aria-label="边框样式" @open-change="value => setPopup('border-style', value)" @change="value => setTableValue('style', value)" />
-        <Tooltip v-if="quickDelete" :title="quickDelete.title"><Button type="text" size="small" danger :disabled="!quickDeleteEnabled"
+      <div v-if="quickDelete" class="table-floating-group">
+        <Tooltip :title="quickDelete.title"><Button type="text" size="small" danger :disabled="!quickDeleteEnabled"
           :aria-label="quickDelete.title" @pointerenter="deleteHovered = quickDeleteEnabled" @pointerleave="deleteHovered = false" @pointercancel="deleteHovered = false"
           @pointerdown.prevent @click="commit(quickDelete.command)"><Trash2 :size="14" /></Button></Tooltip>
       </div>
+      </template>
     </div>
     </ConfigProvider>
   </div>
@@ -625,14 +726,12 @@ function namedStyle(value: unknown) {
 .document-typed-cell-control :deep(.ant-select) { width: 100%; }
 .table-cell-choice-action :deep(.ant-select-selection-item), .table-cell-choice-action :deep(.ant-select-selection-placeholder) { opacity: 0; }
 .table-cell-choice-label { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.document-table-floating-toolbar { position: absolute; z-index: 6; box-sizing: border-box; width: max-content; max-height: calc(100% - 16px); overflow: auto; pointer-events: auto; padding: 5px; border: 1px solid var(--table-overlay-border); border-radius: 7px; background: var(--table-overlay-background); box-shadow: var(--table-overlay-shadow); }
+.document-table-floating-toolbar { position: absolute; z-index: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; box-sizing: border-box; width: max-content; max-height: calc(100% - 16px); overflow: auto; pointer-events: auto; padding: 5px; border: 1px solid var(--table-overlay-border); border-radius: 7px; background: var(--table-overlay-background); box-shadow: var(--table-overlay-shadow); --ribbon-selector-height: 24px; }
 .document-table-floating-popup-host { position: absolute; inset: 0; pointer-events: none; }
-.document-table-floating-popup-host > :deep(*) { pointer-events: auto; }
-.table-floating-row { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
-.table-floating-row + .table-floating-row { margin-top: 4px; }
-.table-floating-divider { margin: 4px 0; }
-.table-floating-style, .table-floating-vertical { width: 106px; }
-.table-floating-border { width: 120px; }
-.table-floating-width { width: 76px; }
-.table-floating-border-style { width: 70px; }
+.document-table-floating-popup-host :deep(:is(.ant-popover, .ant-tooltip, .ant-select-dropdown, .ant-drawer-content-wrapper)) { pointer-events: auto; }
+.table-floating-group { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }
+.table-floating-group + .table-floating-group { border-inline-start: 1px solid var(--table-overlay-border); padding-inline-start: 4px; }
+.table-floating-style { width: 106px; }
+.table-floating-font-family { width: 100px; }
+.table-floating-font-size { width: 58px; }
 </style>

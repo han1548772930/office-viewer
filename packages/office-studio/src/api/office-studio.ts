@@ -412,6 +412,8 @@ export interface OfficeStudioOptions {
   parserFactory?: OfficeParserFactory
   writerFactory?: OfficeWriterFactory
   signatureFactory?: OfficeSignatureFactory
+  /** Configure a PDF viewer for this instance. PDF editing is enabled by default. */
+  pdfEditor?: { readonly enabled?: boolean }
   pdfOcrFactory?: PdfOcrServiceFactory
   auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
@@ -506,6 +508,10 @@ export class OfficeStudio {
   readonly signatureTrustedCertificates: readonly Uint8Array[]
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
   private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
+  private readonly instancePdfEditorEnabled: boolean
+  get pdfEditorEnabled(): boolean {
+    return this.authority === this ? this.instancePdfEditorEnabled : this.authority.pdfEditorEnabled
+  }
   get workbookExternalLinkSourceResolver(): WorkbookExternalLinkSourceResolver | undefined {
     return this.isDisposed ? undefined : officePluginsFor(this).findService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks)
   }
@@ -604,6 +610,9 @@ export class OfficeStudio {
     const refreshInterval = options.workbookExternalLinkRefreshIntervalMs ?? WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL
     if (!Number.isSafeInteger(refreshInterval) || refreshInterval < 0 || refreshInterval > 2_147_483_647) throw new TypeError('外部链接刷新间隔无效。')
     this.workbookExternalLinkRefreshIntervalMs = refreshInterval
+    const pdfEditorEnabled = options.pdfEditor?.enabled
+    if (pdfEditorEnabled !== undefined && typeof pdfEditorEnabled !== 'boolean') throw new TypeError('Invalid PDF editor configuration.')
+    this.instancePdfEditorEnabled = pdfEditorEnabled ?? true
     this.oleOptions = { ...options.ole }
     this.signatureTrustedCertificates = (options.signatureTrustedCertificates ?? []).map(certificate => certificate.slice())
     if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)

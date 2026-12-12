@@ -7,6 +7,7 @@ import { FOffice } from '../src/api/facade.ts'
 import { SHEET_PIVOT_CHART_UI_COMMANDS as UI } from '../src/api/sheet-pivot-chart-ui-commands.ts'
 import { useSheetPivotChartUi } from '../src/components/spreadsheet/use-sheet-pivot-chart-ui.ts'
 import { PIVOT_CHART_COMMANDS } from '../src/features/pivot/services/pivot-chart-api-types.ts'
+import { createSheetPivotTableInsertDraft } from '../src/features/pivot/services/sheet-pivot-chart-ui.ts'
 import { pivotChartUIIds as ids, pivotChartUIWorkbook } from './fixtures/pivot-chart-ui-fixture.js'
 
 function fixture(t, options = {}) {
@@ -62,6 +63,31 @@ test('the canonical pivot-table entry creates one real report while all chart in
   assert.deepEqual(result, { unitId: ids.unit, subUnitId: model.pivotTables[0].anchor.subUnitId, pivotTableId: model.pivotTables[0].id })
   assert.equal(history.undo.length, 1); assert.equal(f.panels.length, 0)
   f.ui.closed(request.id); assert.equal(f.focused(), 1)
+})
+
+test('an explicit context source keeps the previous workbook selection and expands only the single clicked cell', async t => {
+  const f = fixture(t)
+  f.book.getActiveSheet().getRange('J10').activate()
+  const selection = copy(f.studio.getSelectionState(ids.unit, ids.source)), model = copy(f.book.save())
+  const pending = f.ui.execute(UI.selectPivotTableRange, { sheetId: ids.source,
+    sourceRange: { startRow: 2, endRow: 2, startCol: 3, endCol: 3 } })
+  const request = await session(f)
+  assert.equal(request.draft.sourceReference, "'Data'!D3:H7")
+  assert.deepEqual(copy(f.studio.getSelectionState(ids.unit, ids.source)), selection)
+  f.ui.cancel(request.id, request.draft); assert.equal(await pending, false); f.ui.closed(request.id)
+  assert.deepEqual(copy(f.book.save()), model)
+})
+
+test('a merged primary is one source cell and expands using the existing range engine', () => {
+  const source = pivotChartUIWorkbook({ existing: false }), sheet = source.sheets.find(item => item.id === ids.source)
+  sheet.mergedRanges = [{ startRow: 2, endRow: 2, startCol: 3, endCol: 4 }]
+  const sourceRangeInfo = { unitId: ids.unit, subUnitId: ids.source, sheetName: 'Data',
+    range: { startRow: 2, endRow: 2, startColumn: 3, endColumn: 4 } }
+  assert.equal(createSheetPivotTableInsertDraft({ source, sourceRangeInfo }).sourceReference, "'Data'!D3:H7")
+  sheet.rangeProtectionRules = [{ id: 'private', permissionId: 'private', unitType: 'range', ranges: [
+    { startRow: 3, endRow: 6, startCol: 6, endCol: 7 },
+  ], ownerUserId: 'author', allowedUserIds: [], editState: 'onlyMe', viewState: 'noOneElseCanView' }]
+  assert.equal(createSheetPivotTableInsertDraft({ source, sourceRangeInfo, userId: 'reader' }).sourceReference, "'Data'!D3:E3")
 })
 
 test('a canonical range-selector lock disables table creation and paired creation while chart-only remains available', t => {

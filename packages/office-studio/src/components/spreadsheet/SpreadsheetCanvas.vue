@@ -100,7 +100,7 @@ import SlicerControlOverlay from './SlicerControlOverlay.vue'
 import { resolveSlicerRenderProfile, type SlicerRenderProfile } from '../../features/slicer/slicer-style-rendering.ts'
 import SheetContextMenu from './SheetContextMenu.vue'
 import SheetFillOptions from './SheetFillOptions.vue'
-import { sheetContextMenuFeatureSearchContext, sheetContextMenuSelectionHit, sheetContextStructureTarget, type SheetContextMenuContext } from './sheet-context-menu.ts'
+import { sheetContextMenuFeatureSearchContext, sheetContextMenuSelectionHit, sheetContextStructureTarget, type SheetCellNoteMenuLocks, type SheetContextMenuContext } from './sheet-context-menu.ts'
 import type { RibbonGroup } from '../../platform/ribbon/ribbon-schema.ts'
 import type { SheetOutlineCommandInput } from '../../features/sheet-outline/sheet-outline-command.ts'
 import { sparklineContextCapability } from '../../features/sparkline/sparkline-context-menu.ts'
@@ -164,13 +164,14 @@ interface ChartCanvasProps {
   chartScreenshotCommands?: (chartIds: readonly string[]) => readonly DrawCommand[]
 }
 interface PivotCanvasProps {
+  pivotTableSelectorAvailable?: boolean
   pivotUnitId?: string
   pivotTables?: readonly PivotTableModel[]
   pivotControlsBlocked?: boolean
   pivotControlCanUse?: (pivotTableId: string, row: number, col: number) => boolean
   pivotControlDisabled?: (pivotTableId: string, kind: SheetPivotTableCanvasControl['kind']) => boolean
 }
-const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; cellNoteLocks?: SheetCellNoteMenuLocks; activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'viewport-headers', headers: { width: number; height: number }): void
   (event: 'chart-page-fit', fit: { zoomRatio: number; accepted(): void }): void
@@ -1270,11 +1271,11 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   const imagePosition = hit.kind === 'cell' ? { row: merge?.startRow ?? hit.row, column: merge?.startColumn ?? hit.column } : undefined
   const noteKey = imagePosition && cellAddress(imagePosition.row, imagePosition.column)
   const notes = noteKey ? cellNotesByAddress.value.get(noteKey) : undefined, threads = noteKey ? cellThreadsByAddress.value.get(noteKey) : undefined
-  const note = notes?.[0], thread = threads?.[0]
-  const anchorHasNote = notes?.some(item => item.row === imagePosition?.row && item.col === imagePosition?.column)
+  const anchorNote = notes?.find(item => item.row === imagePosition?.row && item.col === imagePosition?.column)
+  const note = anchorNote ?? notes?.[0], thread = threads?.[0]
   const anchorHasThread = threads?.some(item => item.row === imagePosition?.row && item.col === imagePosition?.column)
   const commentsVisible = !!imagePosition && canViewCellNote(imagePosition.row, imagePosition.column)
-  const noteEditable = commentsVisible && imagePosition && !props.readOnly && !composing.value && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'objects')
+  const noteEditable = commentsVisible && imagePosition && !props.readOnly && !props.editingKey && !composing.value && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'objects')
     && canEditWorksheetProtection(props.sheet, userId) && canEditProtectedRanges(props.sheet, [{
       startRow: imagePosition.row, endRow: merge?.endRow ?? imagePosition.row, startCol: imagePosition.column, endCol: merge?.endColumn ?? imagePosition.column,
     }], userId)
@@ -1289,6 +1290,15 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   const rowRanges = sheetContextStructureTarget(hit, structure, 'row').params.ranges
   const columnRanges = sheetContextStructureTarget(hit, structure, 'column').params.ranges
   const canEditSheet = !props.readOnly && canEditWorksheetProtection(props.sheet, userId)
+  const pivotSource = inside ? ranges.at(-1)! : merge ? { startRow: merge.startRow, endRow: merge.endRow,
+    startCol: merge.startColumn, endCol: merge.endColumn } : ranges[0]!
+  const pivotTableInsert = props.pivotTableSelectorAvailable === undefined || !props.workbookId || hit.kind !== 'cell' && hit.kind !== 'column' ? undefined : {
+    disabled: !props.pivotTableSelectorAvailable || !canEditSheet || !!props.editingKey || composing.value
+      || !canViewWorksheetProtection(props.sheet, userId) || !canViewProtectedRanges(props.sheet, [pivotSource], userId),
+    input: { unitId: props.workbookId, sheetId: props.sheet.id, expectedRevision: props.workbookRevision,
+      expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId,
+      ...(inside ? {} : { sourceRange: pivotSource }) },
+  }
   const tableRange = ranges.length === 1 ? ranges[0] : undefined
   const table = hit.kind === 'cell' && tableRange && props.workbookId ? props.filterTables?.find(table => table.sheetId === props.sheet.id
     && tableRange.startRow >= table.range.startRow && tableRange.endRow <= table.range.endRow
@@ -1312,7 +1322,7 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
       { region: region.value, date1904: props.sheet.date1904 }))
   })
   return { ...structure, readOnly: props.readOnly, canEditView: canEditWorksheetProtection(props.sheet, userId), clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
-    sort: props.sort,
+    sort: props.sort, pivotTableInsert,
     canClearFormat: !props.readOnly && !props.sheet.chartSheet && !props.editingKey && !composing.value
       && !props.selectedDrawingRefs?.length && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'formatCells')
       && canEditWorksheetProtection(props.sheet, userId) && canEditProtectedRanges(props.sheet, ranges, userId),
@@ -1327,10 +1337,11 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     hasHiddenColumns: sheetAxisVisibilityTargetHasHidden(props.sheet, 'column', columnRanges),
     hasHyperlink: hit.kind === 'cell' && canReadCellLink(hit) && cellHasUnambiguousLink(hit.key),
     cellNote: commentsVisible && noteKey && (note || noteEditable && !anchorHasThread) ? {
-      present: !!note, editable: !!noteEditable, params: { key: noteKey, sheetId: props.sheet.id, expectedRevision: props.workbookRevision,
+      present: !!note, visible: note?.visible, editable: !!noteEditable && !threads?.some(item => item.row === note?.row && item.col === note?.col),
+      locked: props.cellNoteLocks, params: { key: noteKey, unitId: props.workbookId, sheetId: props.sheet.id, expectedRevision: props.workbookRevision,
         expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId },
     } : undefined,
-    cellThread: commentsVisible && noteKey && (thread || noteEditable && !anchorHasNote) ? {
+    cellThread: commentsVisible && noteKey && (thread || noteEditable && !anchorNote) ? {
       present: !!thread, params: { key: noteKey, sheetId: props.sheet.id, expectedRevision: props.workbookRevision,
         expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId },
     } : undefined,

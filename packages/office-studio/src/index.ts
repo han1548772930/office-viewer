@@ -50,6 +50,7 @@ export { FPdfTextBox, PdfTextAnchor, type PdfTextBoxInsertOptions, type PdfTextB
   type PdfParagraphInsertOptions, type PdfListInsertOptions, type PdfTableInsertOptions } from './api/pdf-structured-content.ts'
 export { FPdfWordArt, type PdfWordArtInsertOptions } from './api/pdf-word-art.ts'
 export { FPdfChart } from './api/pdf-chart.ts'
+export { FPdfImage, type PdfImageContentObject } from './api/pdf-image.ts'
 export type { PdfChartData, PdfChartSeries, PdfChartKind } from './features/pdf/pdf-chart.ts'
 export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type PdfWordArtGradient,
   type PdfWordArtOutline, type PdfWordArtShadow, type PdfWordArtGlow } from './features/pdf/pdf-word-art.ts'
@@ -891,7 +892,7 @@ export type { SheetOutlineCommandInput, SheetOutlineCommandContext, SheetOutline
 
 export { SHEET_FILTER_PANEL_COMMANDS, registerSheetFilterPanelEditor, disposeSheetFilterPanelEditors,
   type SheetFilterPanelRequest, type SheetFilterPanelTarget, type SheetFilterPanelEditor } from './api/sheet-filter-panel-commands.ts'
-export { SHEET_INSERT_FUNCTION_OPERATION, INSERT_SHEET_FUNCTION_COMMAND, registerSheetFunctionEditor, disposeSheetFunctionEditors,
+export { SHEET_INSERT_FUNCTION_OPERATION, SHEET_MORE_FUNCTIONS_OPERATION, INSERT_SHEET_FUNCTION_COMMAND, registerSheetFunctionEditor, disposeSheetFunctionEditors,
   type SheetFunctionTargetInput, type SheetFunctionOperationInput, type SheetFunctionInsertCommandInput, type SheetFunctionCommandInsertion,
   type SheetFunctionEditTarget, type SheetFunctionEditor } from './api/sheet-function-commands.ts'
 export { planSheetFunctionInsertion, expandSheetFunctionInsertions, sheetFunctionNumberCell, sheetFunctionRangeReference,

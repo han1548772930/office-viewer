@@ -36,7 +36,8 @@ import { bindSheetExternalFormulaPicks, sheetExternalFormulaSources } from '../a
 import { useSheetExternalLinks } from './spreadsheet/use-sheet-external-links.ts'
 import SheetCellNoteDialog from './spreadsheet/SheetCellNoteDialog.vue'
 import SheetCellThreadDialog from './spreadsheet/SheetCellThreadDialog.vue'
-import { bindSheetCellNoteEditor, changeSheetCellNote, SHEET_CELL_NOTE_COMMANDS, sheetCellNoteRange, type SheetCellNoteChange, type SheetCellNoteTarget } from '../api/sheet-cell-note-commands'
+import { bindSheetCellNoteEditor, changeSheetCellNote, SHEET_CELL_NOTE_COMMANDS, sheetCellNoteRange, toggleSheetCellNoteVisibility,
+  type SheetCellNoteChange, type SheetCellNoteTarget } from '../api/sheet-cell-note-commands'
 import { bindSheetCellThreadEditor, SHEET_CELL_THREAD_COMMANDS } from '../api/sheet-cell-thread-commands'
 import type { SheetCellNote } from '../domain/sheet-cell-notes'
 import { sheetCellCommentAt, sheetCellCommentsInRange, sheetThreadMessages, type SheetCellThread, type SheetCellThreadPerson } from '../domain/sheet-cell-threads'
@@ -307,7 +308,7 @@ import { SLICER_PUBLIC_COMMANDS } from '../features/slicer/slicer-public-info.ts
 import type { SlicerPanelCommand } from '../features/slicer/slicer-panel-commands.ts'
 import type { SheetFillCommitContext } from '../features/sheet-workbench/sheet-fill-gesture.ts'
 import { registerSheetFilterPanelEditor, SHEET_FILTER_PANEL_COMMANDS } from '../api/sheet-filter-panel-commands.ts'
-import { registerSheetFunctionEditor, SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../api/sheet-function-commands.ts'
+import { registerSheetFunctionEditor, SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION, SHEET_MORE_FUNCTIONS_OPERATION } from '../api/sheet-function-commands.ts'
 import { isSheetQuickSumShortcut } from './spreadsheet/sheet-function-shortcuts.ts'
 import { canSetSheetHyperlink, isSheetHyperlinkShortcut, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
@@ -335,6 +336,7 @@ const SheetRangeProtectionPanel = defineAsyncComponent(() => import('./spreadshe
 const SheetProtectionPanel = defineAsyncComponent(() => import('./spreadsheet/SheetProtectionPanel.vue'))
 const CustomNumberFormatPanel = defineAsyncComponent(() => import('./spreadsheet/CustomNumberFormatPanel.vue'))
 const ConditionalFormattingPanel = defineAsyncComponent(() => import('./spreadsheet/ConditionalFormattingPanel.vue'))
+const SheetFunctionCatalogSidebar = defineAsyncComponent(() => import('./spreadsheet/SheetFunctionCatalogSidebar.vue'))
 
 export type ExcelCell = ExcelCellView
 export type ExcelSheet = SpreadsheetRenderSheet
@@ -536,6 +538,8 @@ const findSelectionRanges = ref<GridRange[]>([])
 const activeTab = ref('home')
 const nameError = ref('')
 const searchOpen = ref(false)
+const findReplaceOpen = ref(false)
+const findComposing = ref(false)
 const showFindResults = ref(false)
 const findWorkbookRevision = ref(0)
 const readStandaloneModel = createSheetViewModelReader(() => workbook.value, () => findWorkbookRevision.value, () => officeRegion.value)
@@ -548,7 +552,6 @@ const replacePending = ref(false), replaceExamined = ref(0)
 let replacementController: AbortController | undefined
 function cancelReplacement(): void { replacementController?.abort(); replacementController = undefined; replacePending.value = false }
 const searchInput = ref<{ focus: () => void } | null>(null)
-const replaceInput = ref<{ focus: () => void } | null>(null)
 const renameSheetId = ref<string | null>(null)
 const renameValue = ref('')
 const renameError = ref('')
@@ -599,6 +602,7 @@ const dataPanelPrimary = ref<{ row: number; column: number }>()
 const dataPanelColumn = ref<number>()
 const dataPanelTableId = ref<string>()
 const functionPanelOpen = ref(false)
+const functionCatalogOpen = ref(false)
 const functionCategory = ref<string | null>(null)
 const functionName = ref('SUM')
 const functionArguments = ref('')
@@ -654,6 +658,7 @@ const numberFormatPreview = ref<SheetNumberFormatPreview>()
 const sheetSidebarWidth = ref(384)
 const conditionalFormattingSidebarWidth = ref(384)
 const validationSidebarWidth = ref(312)
+const functionCatalogSidebarWidth = ref(384)
 const workbenchActive = ref(true)
 const sheetInputLocks = bindSheetInputCommandLocks(() => ({ studio: props.studio, unitId: workbook.value.id,
   input: workbenchActive.value && editingKey.value ? editValue.value.startsWith('=') ? 'formula' : editValue.value ? 'text' : 'empty' : undefined,
@@ -713,12 +718,24 @@ const chartWorkbook = computed(() => workbook.value as ExcelWorkbookChartView)
 const sheetCharts = computed(() => (workbook.value.charts ?? []).filter(chart => chart.sheetId === activeSheetId.value))
 const focusedChart = computed(() => sheetCharts.value.find(chart => chart.id === focusedChartId.value) ?? null)
 const activeSheet = computed(() => availableSheets.value.find((sheet) => sheet.id === activeSheetId.value && sheet.visible !== false) ?? availableSheets.value.find(sheet => sheet.visible !== false))
+const canOpenFindPanel = computed(() => workbenchActive.value && !!activeSheet.value && !activeSheet.value.chartSheet
+  && !embeddedTab.value && !editingKey.value && !editComposing.value && !conditionalRangePickerActive.value)
 // Selection/comment expansion uses only merges and axes. Building the text
 // overflow index here would subscribe this second geometry to every cell.
 const selectionMergeGeometry = computed(() => activeSheet.value ? new SpreadsheetGeometry({ ...activeSheet.value, cells: {} }) : undefined)
 const cellNoteSession = shallowRef<{ studio?: OfficeStudio; target: SheetCellNoteTarget; note?: SheetCellNote; key: string; anchors: string[] }>()
 const cellNoteError = ref('')
 const cellNoteAccess = computed(() => selectedNoteAccess(selectedKey.value))
+const cellNoteLocks = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id
+  if (!studio || studio.isDisposed || !unitId) return undefined
+  return {
+    open: !!studio.getCommandDisabledReasons(SHEET_CELL_NOTE_COMMANDS.open, unitId).length,
+    set: !!studio.getCommandDisabledReasons(SHEET_CELL_NOTE_COMMANDS.set, unitId).length,
+    remove: !!studio.getCommandDisabledReasons(SHEET_CELL_NOTE_COMMANDS.remove, unitId).length,
+    toggleVisibility: !!studio.getCommandDisabledReasons(SHEET_CELL_NOTE_COMMANDS.toggleVisibility, unitId).length,
+  }
+})
 const cellThreadSession = shallowRef<{ studio?: OfficeStudio; target: SheetCellNoteTarget; thread?: SheetCellThread; key: string; anchors: string[] }>()
 const cellThreadError = ref('')
 const cellThreadAccess = computed(() => selectedThreadAccess(selectedKey.value))
@@ -1354,15 +1371,19 @@ const numberFormatSource = computed(() => {
 })
 const numberFormatSelectionKey = computed(() => JSON.stringify([workbook.value.id, activeSheet.value?.id,
   selectedRanges.value.map(range => [range.startRow, range.endRow, range.startColumn, range.endColumn, range.rangeType ?? 0])]))
-const sheetSidebarOpen = computed(() => Boolean(activeSheet.value && (customNumberFormatOpen.value
+const existingSheetSidebarOpen = computed(() => Boolean(activeSheet.value && (customNumberFormatOpen.value
   || validationPanelOpen.value && props.studio && workbook.value.id || conditionalFormattingOpen.value
   || pivotChartContext.value?.sidebar && pivotChartPanelOpen.value || pivotTableSidebarOpen.value)))
+const sheetSidebarOpen = computed(() => existingSheetSidebarOpen.value || !!activeSheet.value && functionCatalogOpen.value)
 const currentSheetSidebarWidth = computed(() => {
   if (!sheetSidebarOpen.value) return 0
   if (conditionalFormattingOpen.value) return conditionalFormattingSidebarWidth.value
   if (validationPanelOpen.value) return validationSidebarWidth.value
+  if (functionCatalogOpen.value) return functionCatalogSidebarWidth.value
   return sheetSidebarWidth.value
 })
+watch(existingSheetSidebarOpen, open => { if (open) functionCatalogOpen.value = false }, { flush: 'sync' })
+watch([() => props.studio, () => workbook.value.id, workbenchActive, userId], () => { functionCatalogOpen.value = false }, { flush: 'sync' })
 watch(() => customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || pivotChartPanelOpen.value && !!pivotChartContext.value?.sidebar,
   open => { if (open) pivotTableUi.close(false, true) }, { flush: 'sync' })
 const selectedAddress = computed(() => {
@@ -2081,6 +2102,9 @@ const canStyleSelection = computed(() => canFormatSelection.value
   && !nativeSheetRestriction(activeSheet.value?.nativeProtection ?? undefined, 'formatCells'))
 const canInsertFormula = computed(() => workbenchActive.value && canFormatSelection.value
   && !activeSheet.value?.chartSheet && !editComposing.value && selectedDrawingRefs.value.length === 0)
+const canUseFunctionCatalog = computed(() => canInsertFormula.value && !contextReadOnly.value && !embeddedTab.value && !editingKey.value
+  && !existingSheetSidebarOpen.value && !functionPanelOpen.value && !validationCellOpen.value
+  && !dataToolDialogs.blocked() && !dataPanelHostBlocked.value && !dataPanelOpen.value && !sortBusy.value)
 const canQuickFormatSelection = computed(() => workbenchActive.value && canFormatSelection.value
   && !editingKey.value && !editComposing.value && !selectedDrawingRefs.value.length)
 const workbookProtectionPermissions = computed(() => {
@@ -2573,7 +2597,7 @@ function openTableColumnFilter(tableId: string, column: number, row: number): vo
 }
 const calculationOptions = useSheetCalculationOptions({
   studio: () => props.studio, workbook: () => workbook.value, viewGeneration: () => standaloneInputGeneration,
-  active: () => workbenchActive.value, userId: () => userId.value,
+  active: () => workbenchActive.value && !embeddedTab.value, userId: () => userId.value,
   finishEdit: () => !editComposing.value && !printPending.value && finishEdit(),
   changed: (view, published) => {
     if (published) applyExternalWorkbook(view)
@@ -2611,8 +2635,10 @@ watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previou
       insertedSessionId = editSession.value.sessionId
       return true
     },
+    openCatalog: openFunctionCatalog,
     openCalculationOptions: calculationOptions.open,
     release: () => {
+      functionCatalogOpen.value = false
       calculationOptions.close(false)
       if (insertedSessionId && editSession.value?.sessionId === insertedSessionId) cancelEdit()
     },
@@ -2843,6 +2869,9 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   slicerAvailable: slicerInsertionAvailable.value, timelineAvailable: timelineInsertionAvailable.value,
   tableAvailable: Boolean(props.studio && workbook.value.id), tableEditable: canCreateTable.value,
   dataValidationAvailable: Boolean(props.studio && workbook.value.id),
+  findPanelAvailable: canOpenFindPanel.value,
+  functionCatalogAvailable: canUseFunctionCatalog.value,
+  calculationOptionsAvailable: calculationOptions.ribbonAvailable.value,
   validationPanelOpen: validationPanelOpen.value,
   quickValidationEditable: canEditValidationSelection.value && !quickDataValidationBusy.value,
   quickConditional: quickConditionalSelection.value,
@@ -4438,7 +4467,7 @@ function resizeSheetSidebar(sizes: number[]): void {
   const size = sizes[1]
   if (!sheetSidebarOpen.value || size === undefined || !Number.isFinite(size)) return
   const width = conditionalFormattingOpen.value ? conditionalFormattingSidebarWidth
-    : validationPanelOpen.value ? validationSidebarWidth : sheetSidebarWidth
+    : validationPanelOpen.value ? validationSidebarWidth : functionCatalogOpen.value ? functionCatalogSidebarWidth : sheetSidebarWidth
   width.value = Math.max(280, Math.min(800, size))
 }
 async function runBorderFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
@@ -5097,13 +5126,18 @@ function freeze(mode: SheetFreezeMode, anchor?: unknown) {
   commitHistory()
 }
 
-function openSearch(focusReplacement = false) {
+function openSearch(revealReplacement = false) {
+  if (!canOpenFindPanel.value || findComposing.value) return
   if (!searchOpen.value) {
     findSelectionRanges.value = selectedRanges.value.map(range => ({ ...range }))
     findSelectionOnly.value = selectedRanges.value.some(range => range.startRow !== range.endRow || range.startColumn !== range.endColumn)
   }
+  if (revealReplacement) findReplaceOpen.value = true
   searchOpen.value = true
-  void nextTick(() => (focusReplacement ? replaceInput.value : searchInput.value)?.focus())
+  const studio = props.studio, unitId = workbook.value.id
+  void nextTick(() => {
+    if (searchOpen.value && canOpenFindPanel.value && studio === props.studio && unitId === workbook.value.id) searchInput.value?.focus()
+  })
 }
 function focusFindMatch(index: number) {
   const match = searchMatches.value[index], request = findRequest.value
@@ -5129,10 +5163,23 @@ function browseFindResults(): void {
 function locateFindResult(index: number, match: SheetFindMatch): void {
   if (searchMatches.value[index] === match) focusFindMatch(index)
 }
-function onSearchEscape(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229) return
+function findInputComposing(event: KeyboardEvent): boolean {
+  return findComposing.value || event.isComposing || event.keyCode === 229
+}
+function onFindPanelKeydown(event: KeyboardEvent): void {
+  if (findInputComposing(event) || event.defaultPrevented) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    if (canOpenFindPanel.value) spreadsheetCanvas.value?.focus()
+  } else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'h') {
+    event.preventDefault()
+    openSearch(true)
+  }
+}
+function onFindInputEnter(event: KeyboardEvent, replacement = false): void {
+  if (findInputComposing(event)) return
   event.preventDefault()
-  closeSearch()
+  void executeRibbon(replacement ? 'sheet.operation.replace' : event.shiftKey ? 'sheet.operation.find-previous' : 'sheet.operation.find-next')
 }
 function moveFindMatch(direction: 1 | -1) {
   const sheetId = activeSheetId.value
@@ -5231,7 +5278,7 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
     if (replacementController === controller) { replacementController = undefined; replacePending.value = false }
   }
 }
-function closeSearch() { cancelReplacement(); searchOpen.value = false; showFindResults.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
+function closeSearch() { cancelReplacement(); searchOpen.value = false; findReplaceOpen.value = false; findComposing.value = false; showFindResults.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
 function syncFullscreen() { isFullscreen.value = document.fullscreenElement === workbenchRef.value }
 async function toggleFullscreen() {
   const workbench = workbenchRef.value
@@ -5450,6 +5497,24 @@ function openFunctionPanel(category?: string): void {
   functionReferenceExternalPicks = undefined
   functionPanelOpen.value = true
 }
+function openFunctionCatalog(): boolean {
+  if (!canUseFunctionCatalog.value) return false
+  functionCatalogOpen.value = true
+  return true
+}
+function closeFunctionCatalog(): void {
+  functionCatalogOpen.value = false
+  const studio = props.studio, unitId = workbook.value.id, sheetId = activeSheetId.value
+  void nextTick(() => {
+    if (studio === props.studio && unitId === workbook.value.id && sheetId === activeSheetId.value && workbenchActive.value
+      && !functionCatalogOpen.value && !editingKey.value && !existingSheetSidebarOpen.value) spreadsheetCanvas.value?.focus()
+  })
+}
+function insertCatalogFunction(name: string): void {
+  const sheet = activeSheet.value
+  if (!sheet || !functionCatalogOpen.value || !canUseFunctionCatalog.value || !SHEET_FUNCTION_CATALOG.some(entry => entry.name === name)) return
+  beginEdit(sheetCellContentKey(sheet, selectedKey.value), `=${name}(`, 'formula')
+}
 function functionPanelOwnerCurrent(target: SheetFunctionPanelTarget): boolean {
   const studio = props.studio
   if (functionPanelTarget.value !== target || target.studio !== studio || target.unitId !== workbook.value.id
@@ -5620,41 +5685,75 @@ function showCellComment(commandId: typeof SHEET_CELL_NOTE_COMMANDS.open | typeo
   const info = thread ? selectedThreadAccess(requested) : selectedNoteAccess(requested)
   if (!info?.open || commandId === SHEET_CELL_THREAD_COMMANDS.add && !info.editable) return
   const target = noteTarget(info.row, info.col), api = props.studio
-  if (params && typeof params === 'object' && (
-    'sheetId' in params && params.sheetId !== target.sheetId || 'expectedRevision' in params && params.expectedRevision !== undefined && params.expectedRevision !== target.expectedRevision
-    || 'expectedHistoryGeneration' in params && params.expectedHistoryGeneration !== undefined && params.expectedHistoryGeneration !== target.expectedHistoryGeneration
-    || 'expectedUserId' in params && params.expectedUserId !== undefined && params.expectedUserId !== target.expectedUserId)) return
+  if (!cellCommentRequestMatches(target, params)) return
   try {
     if (api?.getWorkbookModel(target.unitId)) api.executeCommandSync(commandId, target)
     else if (thread) openCellThreadTarget(target)
     else openCellNoteTarget(target)
   } catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '评论或批注无法打开。' }) }
 }
+function cellCommentRequestMatches(target: SheetCellNoteTarget, params?: unknown): boolean {
+  if (!params || typeof params !== 'object') return true
+  return (!('unitId' in params) || params.unitId === undefined || params.unitId === target.unitId)
+    && (!('sheetId' in params) || params.sheetId === target.sheetId)
+    && (!('expectedRevision' in params) || params.expectedRevision === undefined || params.expectedRevision === target.expectedRevision)
+    && (!('expectedHistoryGeneration' in params) || params.expectedHistoryGeneration === undefined || params.expectedHistoryGeneration === target.expectedHistoryGeneration)
+    && (!('expectedUserId' in params) || params.expectedUserId === undefined || params.expectedUserId === target.expectedUserId)
+}
 function closeCellNote(): void { cellNoteSession.value = undefined; cellNoteError.value = '' }
 function closeCellThread(): void { cellThreadSession.value = undefined; cellThreadError.value = '' }
+type SheetCellNoteContextCommand = typeof SHEET_CELL_NOTE_COMMANDS['remove' | 'toggleVisibility']
+function publishCellNote(target: SheetCellNoteTarget, commandId: SheetCellNoteContextCommand | typeof SHEET_CELL_NOTE_COMMANDS.set,
+  change?: SheetCellNoteChange): boolean {
+  const api = props.studio
+  if (!cellNoteCurrent(target) || api?.getCommandDisabledReasons(commandId, target.unitId).length) return false
+  if (api?.getWorkbookModel(target.unitId)) {
+    if (!api.executeCommandSync(commandId, change ? { ...target, change } : target)) return false
+    const result = api.getWorkbookModel(target.unitId)
+    if (result && workbenchActive.value && workbook.value.id === target.unitId && props.studio === api && userId.value === target.expectedUserId) {
+      applyExternalWorkbook(readStudioWorkbookView(result, api)); commitHistory({ prepared: true, syncSelection: false })
+    }
+  } else {
+    const candidate = applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
+    const sheet = candidate.sheets.find(item => item.id === target.sheetId)
+    if (!sheet) return false
+    const range = sheetCellNoteRange(sheet, target.row, target.col)
+    const changed = commandId === SHEET_CELL_NOTE_COMMANDS.toggleVisibility
+      ? toggleSheetCellNoteVisibility(sheet, range, target)
+      : changeSheetCellNote(sheet, range, userId.value, change, target)
+    if (!changed) return false
+    applyCommandWorkbook({ ...workbook.value, sheets: workbook.value.sheets.map(item => item.id === target.sheetId
+      ? { ...item, cellNotes: sheet.cellNotes, rowCount: sheet.rowCount ?? item.rowCount, columnCount: sheet.columnCount ?? item.columnCount } : item) })
+    commitHistory({ prepared: true, syncSelection: false })
+  }
+  return true
+}
+function applyContextCellNote(commandId: SheetCellNoteContextCommand, params: unknown): boolean {
+  if (!params || typeof params !== 'object' || !('key' in params) || typeof params.key !== 'string') return false
+  const access = selectedNoteAccess(params.key)
+  if (!access?.editable || !access.present) return false
+  const target = noteTarget(access.row, access.col), api = props.studio
+  if (!cellCommentRequestMatches(target, params)) return false
+  try {
+    const changed = publishCellNote(target, commandId)
+    if (changed && props.studio === api && workbenchActive.value && activeSheetId.value === target.sheetId && userId.value === target.expectedUserId
+      && (workbook.value.id ?? detachedFormulaDocumentId) === target.unitId && !editingKey.value && !cellNoteSession.value && !cellThreadSession.value) spreadsheetCanvas.value?.focus()
+    return changed
+  } catch (error) {
+    emit('notify', { type: 'error', message: error instanceof Error ? error.message : '批注未能保存。' })
+    return false
+  }
+}
 function applyCellNote(change?: SheetCellNoteChange): void {
   const session = cellNoteSession.value
   if (!session || !cellNoteCurrent(session.target) || session.studio !== props.studio || !selectedNoteAccess(session.key)?.editable) { closeCellNote(); return }
-  const api = session.studio, { target } = session
+  const commandId = change ? SHEET_CELL_NOTE_COMMANDS.set : SHEET_CELL_NOTE_COMMANDS.remove
+  const unchanged = change && session.note && change.text === session.note.text && (change.visible ?? session.note.visible) === session.note.visible
   try {
-    if (api?.getWorkbookModel(target.unitId)) {
-      const changed = change ? api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.set, { ...target, change }) : api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.remove, target)
-      const result = changed ? api.getWorkbookModel(target.unitId) : undefined
-      if (result && workbenchActive.value && workbook.value.id === target.unitId && props.studio === api) {
-        applyExternalWorkbook(readStudioWorkbookView(result, api)); commitHistory({ prepared: true, syncSelection: false })
-      }
-    } else {
-      const candidate = applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
-      const sheet = candidate.sheets.find(sheet => sheet.id === target.sheetId)!
-      const range = sheetCellNoteRange(sheet, target.row, target.col)
-      if (changeSheetCellNote(sheet, range, userId.value, change, target)) {
-        applyCommandWorkbook({ ...workbook.value, sheets: workbook.value.sheets.map(item => item.id === target.sheetId
-          ? { ...item, cellNotes: sheet.cellNotes, rowCount: sheet.rowCount ?? item.rowCount, columnCount: sheet.columnCount ?? item.columnCount } : item) })
-        commitHistory({ prepared: true, syncSelection: false })
-      }
-    }
-    closeCellNote()
-  } catch (error) { cellNoteError.value = error instanceof Error ? error.message : '批注未能保存。' }
+    if ((unchanged || publishCellNote(session.target, commandId, change)) && cellNoteSession.value === session) closeCellNote()
+  } catch (error) {
+    if (cellNoteSession.value === session) cellNoteError.value = error instanceof Error ? error.message : '批注未能保存。'
+  }
 }
 function applyCellThread(change: SheetCellThreadChange): void {
   if (publishingCellThread) return
@@ -5713,6 +5812,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
     catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法打开编辑历史。' }); return false }
   }
   if (commandId === SHEET_CELL_NOTE_COMMANDS.open || commandId === SHEET_CELL_THREAD_COMMANDS.open) { showCellComment(commandId, params); return }
+  if (commandId === SHEET_CELL_NOTE_COMMANDS.remove || commandId === SHEET_CELL_NOTE_COMMANDS.toggleVisibility) return applyContextCellNote(commandId, params)
   if (commandId === SHEET_CELL_THREAD_COMMANDS.togglePanel) {
     const api = props.studio, unitId = workbook.value.id
     if (!canOpenThreadPanel.value) return
@@ -5803,6 +5903,19 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (textToColumnsUi.request.value) return
   if ((watermarkUi.pending.value || printPending.value || shapeUiOpen.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
   if (commandId === SHEET_CALCULATION_OPTIONS_OPERATION) { calculationOptions.executeOpen(); return }
+  if (commandId === SHEET_MORE_FUNCTIONS_OPERATION) {
+    if (!canUseFunctionCatalog.value) return false
+    const studio = props.studio, unitId = workbook.value.id
+    if (!studio || !unitId) return openFunctionCatalog()
+    try {
+      return studio.executeCommandSync(SHEET_MORE_FUNCTIONS_OPERATION, { unitId, sheetId: activeSheetId.value,
+        expectedRevision: studio.getWorkbookRevision(unitId), expectedHistoryGeneration: studio.editor.history.captureSavepoint(unitId).generation,
+        expectedUserId: studio.currentUserId })
+    } catch (reason) {
+      emit('notify', { type: 'error', message: reason instanceof Error ? reason.message : '无法打开函数目录。' })
+      return false
+    }
+  }
   const crosshairOperation = (Object.values(SHEET_CROSSHAIR_OPERATIONS) as readonly string[]).includes(commandId)
   const zoomOperation = ['sheet.operation.zoom-in', 'sheet.operation.zoom-out', 'sheet.operation.reset-zoom', 'sheet.operation.set-zoom', SHEET_ZOOM_COMMANDS.fromToolbar].includes(commandId)
   if (zoomOperation && editingKey.value) { if (editSession.value) restoreCellInputFocus(editSession.value); return }
@@ -6069,7 +6182,8 @@ function onWindowKeydown(event: KeyboardEvent) {
     event.preventDefault()
     void saveWorkbook()
   }
-  if ((event.ctrlKey || event.metaKey) && ['f', 'h'].includes(event.key.toLowerCase()) && document.activeElement?.closest('.excel-workbench')) {
+  if (canOpenFindPanel.value && (event.ctrlKey || event.metaKey) && !event.altKey && ['f', 'h'].includes(event.key.toLowerCase())
+    && document.activeElement?.closest('.excel-workbench') === workbenchRef.value) {
     event.preventDefault()
     void executeRibbon(event.key.toLowerCase() === 'h' ? 'sheet.operation.find-replace' : 'sheet.operation.find')
   }
@@ -6234,25 +6348,29 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       <Progress :percent="sheetRangeTaskState.percent" :show-info="false" size="small" style="width: 180px" />
       <Button size="small" aria-label="取消区域操作" @click="cancelSheetRangeTask">取消</Button>
     </div>
-    <Form v-if="searchOpen && !embeddedTab" layout="inline" class="sheet-find-panel" role="search" @submit.prevent @keydown.stop @keydown.esc="onSearchEscape">
+    <Form v-if="searchOpen && !embeddedTab" layout="inline" class="sheet-find-panel" role="search" @submit.prevent @keydown.stop="onFindPanelKeydown"
+      @compositionstart.capture="findComposing = true" @compositionend.capture="findComposing = false">
       <div class="find-input-row">
         <Search :size="15" />
         <FormItem no-style>
-          <Input ref="searchInput" v-model:value="searchText" size="small" :placeholder="t('find.find-placeholder', 'Find')" :aria-label="t('find.find', 'Find')" @press-enter="executeRibbon('sheet.operation.find-next')" />
+          <Input ref="searchInput" v-model:value="searchText" size="small" :placeholder="t('find.find-placeholder', 'Find')" :aria-label="t('find.find', 'Find')" @press-enter="onFindInputEnter" />
         </FormItem>
         <span class="search-count" role="status">{{ replacePending ? `正在准备替换 · 已检查 ${replaceExamined} 个单元格` : findCount }}</span>
         <Button size="small" :disabled="!searchMatches.length" :title="t('find.previous-match', 'Previous match')" :aria-label="t('find.previous-match', 'Previous match')" @click="executeRibbon('sheet.operation.find-previous')"><ArrowUp :size="14" /></Button>
         <Button size="small" :disabled="!searchMatches.length" :title="t('find.next-match', 'Next match')" :aria-label="t('find.next-match', 'Next match')" @click="executeRibbon('sheet.operation.find-next')"><ArrowDown :size="14" /></Button>
         <Button v-if="searchStatus === 'searching' || replacePending" size="small" @click="executeRibbon('sheet.operation.find-cancel')">{{ t('find.cancel-search', 'Cancel find') }}</Button>
         <Button v-else size="small" :disabled="!searchText" @click="executeRibbon('sheet.operation.find-all')">{{ t('find.all', 'Find All') }}</Button>
-        <Button type="text" size="small" :aria-label="t('find.close', 'Close find and replace')" @click="closeSearch"><X :size="15" /></Button>
+        <Button type="text" size="small" :disabled="findComposing" :aria-label="t('find.close', 'Close find and replace')" @click="closeSearch"><X :size="15" /></Button>
       </div>
       <div class="find-options-row">
-        <FormItem no-style>
-          <Input ref="replaceInput" v-model:value="replaceText" size="small" :placeholder="t('find.replace-placeholder', 'Replace with')" :aria-label="t('find.replace', 'Replace')" @press-enter="executeRibbon('sheet.operation.replace')" />
-        </FormItem>
-        <Button size="small" :disabled="replacePending || !hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace')"><Replace :size="14" />{{ t('find.replace', 'Replace') }}</Button>
-        <Button size="small" :disabled="replacePending || !hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace-all')"><ListRestart :size="14" />{{ t('find.replace-all', 'Replace All') }}</Button>
+        <template v-if="findReplaceOpen">
+          <FormItem no-style>
+            <Input v-model:value="replaceText" size="small" :placeholder="t('find.replace-placeholder', 'Replace with')" :aria-label="t('find.replace', 'Replace')" @press-enter="event => onFindInputEnter(event, true)" />
+          </FormItem>
+          <Button size="small" :disabled="findComposing || replacePending || !hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace')"><Replace :size="14" />{{ t('find.replace', 'Replace') }}</Button>
+          <Button size="small" :disabled="findComposing || replacePending || !hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace-all')"><ListRestart :size="14" />{{ t('find.replace-all', 'Replace All') }}</Button>
+        </template>
+        <Button v-else type="link" size="small" :disabled="findComposing" @click="executeRibbon('sheet.operation.find-replace')">{{ t('find.advanced-finding', 'Advanced find') }}</Button>
         <FormItem :label="t('find.scope', 'Find range')" :colon="false" :html-for="ribbonEditorOwner + '-find-scope'">
           <Select :id="ribbonEditorOwner + '-find-scope'" v-model:value="findScope" size="small" :aria-label="t('find.scope', 'Find range')" :options="[{ value: 'sheet', label: t('find.current-sheet', 'Current Sheet') }, { value: 'workbook', label: t('find.workbook', 'Workbook') }]" />
         </FormItem>
@@ -6286,6 +6404,8 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="pivotRangePreviewActive || sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" :sort="sheetContextSort" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
+      :pivot-table-selector-available="studio && workbook.id ? pivotChartUi.canOpenPivotTableSelector.value : undefined"
+      :cell-note-locks="cellNoteLocks"
       :pivot-controls-blocked="sheetPivotChartUiBlocked() || pivotFilterBusy || pivotCollapseBusy || Boolean(pivotFilterSession) || pivotRangePreviewActive"
       @pivot-command="executeCanvasPivotCommand"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
@@ -6354,6 +6474,8 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
           :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"
           :can-create="canCreateConditionalFormat" :can-edit-rule="conditionalFormattingContext.canEditRule" :can-apply-rules="conditionalFormattingContext.canApplyRules"
           @preview="conditionalFormattingContext.preview" @update:open="conditionalFormattingContext.setOpen" @closed="conditionalFormattingContext.closed" />
+        <SheetFunctionCatalogSidebar v-else-if="functionCatalogOpen && activeSheet" :owner="ribbonEditorOwner" :disabled="!canUseFunctionCatalog"
+          @close="closeFunctionCatalog" @insert="insertCatalogFunction" />
         <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"
           :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId"
           :create-mode="pivotChartContext.createMode" :pivot-table-sheet-id="pivotChartContext.pivotTableSheetId" :pivot-table-address="pivotChartContext.pivotTableAddress" :sidebar="pivotChartContext.sidebar" :active="workbenchActive" :standalone="pivotChartContext.standalone"
@@ -6475,6 +6597,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       @closed="workbenchActive && spreadsheetCanvas?.focus()" @run="externalLinksUi.run" />
     <SheetCellNoteDialog :open="!!cellNoteSession" :address="cellNoteSession?.key" :note="cellNoteSession?.note" :anchors="cellNoteSession?.anchors ?? []"
       :editable="!!cellNoteSession && selectedNoteAccess(cellNoteSession.key)?.editable === true" :error="cellNoteError"
+      :save-locked="cellNoteLocks?.set" :remove-locked="cellNoteLocks?.remove"
       @select="key => showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" @close="closeCellNote"
       @closed="workbenchActive && !cellThreadSession && spreadsheetCanvas?.focus()" @save="applyCellNote" @remove="applyCellNote()" />
     <Drawer :title="translate('sheet.comments.panel-title', '评论管理')" :open="threadPanelOpen && canOpenThreadPanel" :size="360" :mask="false" @close="threadPanelOpen = false">

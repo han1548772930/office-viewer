@@ -341,6 +341,11 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 }
                 if key == "contentObjects" && object["kind"] == "image" {
                     let asset = identity(&object["image"]["assetId"])?;
+                    if object["image"].get("opacity").is_some_and(|value| {
+                        !value.as_f64().is_some_and(|alpha| (0.0..=1.0).contains(&alpha))
+                    }) {
+                        return Err(ApiError::invalid("Invalid PDF image opacity."));
+                    }
                     if asset_ids.contains(asset) {
                         used_assets.insert(asset);
                     } else if !source_objects.contains(id)

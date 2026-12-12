@@ -67,6 +67,7 @@ interface Draft {
   horizontalScale: number | null; charSpacing: number | null
   alignment: PdfContentObject['alignment']; direction: PdfContentObject['direction']; wrap: boolean; flipX: boolean
   crop: [number | null, number | null, number | null, number | null]
+  imageOpacity: number | null
   body?: PdfStructuredContent
   wordArt?: PdfWordArtStyle
   dividerStyle?: PdfDividerStrokeStyle
@@ -123,6 +124,7 @@ function resetDraft(value = context()): void {
     horizontalScale: object.horizontalScale ?? 100, charSpacing: object.charSpacing ?? 0,
     textColor: annotationHex(object.textColor), alignment: object.alignment, direction: object.direction, wrap: object.wrap, flipX: object.flipX,
     crop: [rounded(crop[0] * 100), rounded(crop[1] * 100), rounded((1 - crop[2]) * 100), rounded((1 - crop[3]) * 100)],
+    imageOpacity: (object.image?.opacity ?? 1) * 100,
     body: object.body,
     wordArt: object.wordArt,
     dividerStyle: object.dividerStyle,
@@ -278,6 +280,14 @@ function commitDraft(): boolean {
       || left + right >= 100 || top + bottom >= 100) { error.value = '裁剪后必须保留有效的图片区域。'; return false }
     patch.image = { ...object.image, crop: [left / 100, top / 100, 1 - right / 100, 1 - bottom / 100] }
   }
+  if (object.image && value.imageOpacity !== before.imageOpacity) {
+    const opacity = value.imageOpacity
+    if (opacity === null || !Number.isFinite(opacity) || opacity < 0 || opacity > 100) {
+      error.value = '图片不透明度必须在 0% 至 100% 之间。'
+      return false
+    }
+    patch.image = { ...(patch.image ?? object.image), opacity: opacity / 100 }
+  }
   error.value = ''
   const selectedCell = tableEditor.value?.selectedId()
   const hasPatch = Object.keys(patch).length > 0
@@ -389,6 +399,9 @@ onBeforeUnmount(() => { disposed = true; focusGeneration++ })
           <span>{{ object.image.width }} × {{ object.image.height }} px</span>
           <Tooltip title="替换图片"><Button type="text" size="small" aria-label="替换图片" :disabled="composing || blocked(actions.replaceImage)" @click="emit('replaceImage')"><template #icon><ImageUp :size="16" /></template></Button></Tooltip>
         </div>
+        <FormItem label="不透明度">
+          <InputNumber v-model:value="draft.imageOpacity" :min="0" :max="100" suffix="%" aria-label="图片不透明度" size="small" />
+        </FormItem>
         <div class="pdf-object-number-grid">
           <FormItem v-for="(label, index) in cropLabels" :key="label" :label="label">
             <InputNumber v-model:value="draft.crop[index]" :min="0" :max="99.999" :step="1" suffix="%" :aria-label="label" size="small" />

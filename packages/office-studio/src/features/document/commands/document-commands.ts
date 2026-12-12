@@ -116,7 +116,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.change-paragraph-indent'; direction: -1 | 1 }
   | { id: 'doc.command.toggle-paragraph-spacing'; position: DocumentParagraphSpacingPosition }
   | { id: 'doc.command.set-paragraph-named-style'; namedStyle: DocumentNamedParagraphStyle; tableScope?: 'top-left' }
-  | { id: 'doc.command.set-block-type'; type: DocumentBlock['type']; level?: number }
+  | { id: 'doc.command.set-block-type'; type: DocumentBlock['type']; level?: number; tableScope?: 'top-left' }
   | { id: 'doc.command.change-list-type'; listType: ListPreset }
   | { id: 'doc.command.change-list-nesting-level'; direction: -1 | 1 }
   | { id: 'doc.command.set-list-nesting-level'; level: number }
@@ -286,7 +286,7 @@ function legacyNumberingTargets(model: DocumentModel, block: DocumentBlock): Tex
   return textTargets(model).filter(candidate => ids.has(candidate.cellBlockId ?? candidate.blockId))
 }
 
-function orderedNumberingParagraph(block: DocumentBlock | undefined): block is DocumentBlock {
+export function orderedNumberingParagraph(block: DocumentBlock | undefined): block is DocumentBlock {
   if (!block || block.type === 'checklist' || !blockHasNumbering(block)) return false
   const { level } = blockListLevel(block)
   if (level) return level.format !== 'bullet' && !level.pictureBullet && level.pictureBulletId === undefined
@@ -409,10 +409,10 @@ function assertParagraphFormatTarget(model: DocumentModel, target: TextTarget, c
   if (model.contentControls?.length) assertDocumentTextSelectionEditable(model, range)
 }
 
-export function canFormatDocumentParagraphs(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext): boolean {
+export function canFormatDocumentParagraphs(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext, tableScope?: 'top-left'): boolean {
   try {
-    const targets = selectedTargets(model, selection)
-    assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, selection))
+    const targets = paragraphCommandTargets(model, selection, tableScope)
+    if (!tableScope) assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, selection))
     for (const target of targets) assertParagraphFormatTarget(model, target, context)
     return targets.length > 0
   } catch { return false }
@@ -455,11 +455,14 @@ export function canChangeDocumentParagraphIndent(model: DocumentModel, selection
   } catch { return false }
 }
 
+function paragraphCommandTargets(model: DocumentModel, selection: DocumentSelection, tableScope?: 'top-left'): TextTarget[] {
+  if (tableScope === undefined) return selectedTargets(model, selection)
+  if (tableScope !== 'top-left' || !selection.tableSelection) throw new RangeError('请选择表格范围。')
+  return documentTableSelectedTextTargets(model, selection.tableSelection, tableScope)
+}
+
 function namedParagraphStyleTargets(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext, tableScope?: 'top-left') {
-  if (tableScope !== undefined && (tableScope !== 'top-left' || !selection.tableSelection)) throw new RangeError('请选择表格范围。')
-  const targets = tableScope && selection.tableSelection
-    ? documentTableSelectedTextTargets(model, selection.tableSelection, tableScope) : selectedTargets(model, selection)
-  return targets.flatMap((target) => {
+  return paragraphCommandTargets(model, selection, tableScope).flatMap((target) => {
     const block = blockAtPoint(model, target)
     if (!block || !['paragraph', 'heading', 'quote', 'bullet', 'numbered', 'checklist'].includes(block.type)) return []
     const range = { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } }
@@ -623,7 +626,8 @@ function executeDocumentCommandMutation(
   } else if (command.id !== 'doc.command.set-paragraph-named-style' && command.id !== 'doc.command.change-paragraph-indent' && command.id !== 'doc.command.refresh-header-footer-fields' && command.id !== 'doc.command.update-selected-fields'
     && command.id !== 'doc.command.delete-public-range' && command.id !== 'doc.command.replace-public-range' && command.id !== 'doc.command.insert-paragraph' && command.id !== 'doc.command.remove-paragraph' && command.id !== 'doc.command.insert-public-rule'
     && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !isDocumentHyperlinkCommand(command)
-    && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && command.story)) {
+    && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !(command.id === 'doc.command.set-block-type' && command.tableScope === 'top-left')
+    && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && command.story)) {
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', 'sectionId' in command ? [
       { scope: 'section', id: command.sectionId }, { scope: 'section', id: getDocumentSectionPermissionObjectId('', documentPublicSectionId(model, command.sectionId)) },
     ] : permissionTargetsForSelection(model, selection))
@@ -849,13 +853,15 @@ function executeDocumentCommandMutation(
     }
     case 'doc.command.change-list-type':
     case 'doc.command.set-block-type': {
-      const targets = selectedTargets(model, selection)
       if (command.id === 'doc.command.change-list-type' && !isListPreset(command.listType)) throw new RangeError('Unknown list preset')
       const explicit = command.id === 'doc.command.change-list-type' ? command.listType : undefined
       const type = command.id === 'doc.command.set-block-type' ? command.type : listKind(command.listType)
       if (type === 'code' || type === 'callout' || type === 'columns') throw new RangeError('结构容器需要使用高级块命令创建。')
       const level = command.id === 'doc.command.set-block-type' ? command.level : undefined
       const isList = type === 'bullet' || type === 'numbered' || type === 'checklist'
+      const tableScope = command.id === 'doc.command.set-block-type' ? command.tableScope : undefined
+      if (tableScope !== undefined && !isList) throw new RangeError('表格单元格范围仅用于列表类型。')
+      const targets = paragraphCommandTargets(model, selection, tableScope)
       if (isList) for (const target of targets) assertParagraphFormatTarget(model, target, context)
       const toggleOff = !explicit && isList && targets.length > 0 && targets.every((target) => {
         const block = blockAtPoint(model, target)

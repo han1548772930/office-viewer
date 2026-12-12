@@ -1,4 +1,6 @@
+// Advanced search labels follow the Apache-2.0 Univer 1.6.3 find-replace locales.
 const common = {
+  'sheet.find.advanced-finding': 'Advanced Searching & Replace',
   'sheet.find.find': 'Find', 'sheet.find.find-placeholder': 'Find', 'sheet.find.match-count': '{count} matches',
   'sheet.find.enter-query': 'Enter search text', 'sheet.find.previous-match': 'Previous match', 'sheet.find.next-match': 'Next match',
   'sheet.find.close': 'Close find and replace', 'sheet.find.replace-placeholder': 'Replace with', 'sheet.find.replace': 'Replace',
@@ -15,6 +17,7 @@ const common = {
 
 export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
   'ar-SA': {
+    'sheet.find.advanced-finding': 'بحث واستبدال متقدم',
     'sheet.find.find': 'بحث', 'sheet.find.find-placeholder': 'بحث', 'sheet.find.match-count': '{count} من التطابقات', 'sheet.find.enter-query': 'أدخل نص البحث',
     'sheet.find.previous-match': 'التطابق السابق', 'sheet.find.next-match': 'التطابق التالي', 'sheet.find.close': 'إغلاق البحث والاستبدال', 'sheet.find.replace-placeholder': 'استبدال بـ',
     'sheet.find.replace': 'استبدال', 'sheet.find.replace-all': 'استبدال الكل', 'sheet.find.scope': 'نطاق البحث', 'sheet.find.current-sheet': 'الورقة الحالية', 'sheet.find.workbook': 'المصنف',
@@ -22,6 +25,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'مطابقة حالة الأحرف', 'sheet.find.whole-cell': 'مطابقة الخلية بالكامل', 'sheet.find.replace-error': 'فشل الاستبدال', 'sheet.find.replaced-all': 'تم استبدال {count} تطابقات', 'sheet.find.replaced-one': 'تم استبدال تطابق واحد',
   },
   'ca-ES': {
+    'sheet.find.advanced-finding': 'Cerca i reemplaçament avançats',
     'sheet.find.find': 'Cerca', 'sheet.find.find-placeholder': 'Cerca', 'sheet.find.match-count': '{count} coincidències', 'sheet.find.enter-query': 'Introduïu el text de cerca',
     'sheet.find.previous-match': 'Coincidència anterior', 'sheet.find.next-match': 'Coincidència següent', 'sheet.find.close': 'Tanca la cerca i substitució', 'sheet.find.replace-placeholder': 'Substitueix per',
     'sheet.find.replace': 'Substitueix', 'sheet.find.replace-all': 'Substitueix-ho tot', 'sheet.find.scope': 'Àmbit de cerca', 'sheet.find.current-sheet': 'Full actual', 'sheet.find.workbook': 'Llibre',
@@ -29,6 +33,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Distingeix majúscules', 'sheet.find.whole-cell': 'Coincidència de tota la cel·la', 'sheet.find.replace-error': 'No s’ha pogut substituir', 'sheet.find.replaced-all': 'S’han substituït {count} coincidències', 'sheet.find.replaced-one': 'S’ha substituït una coincidència',
   },
   'de-DE': {
+    'sheet.find.advanced-finding': 'Erweitertes Suchen & Ersetzen',
     'sheet.find.find': 'Suchen', 'sheet.find.find-placeholder': 'Suchen', 'sheet.find.match-count': '{count} Treffer', 'sheet.find.enter-query': 'Suchtext eingeben',
     'sheet.find.previous-match': 'Vorheriger Treffer', 'sheet.find.next-match': 'Nächster Treffer', 'sheet.find.close': 'Suchen und Ersetzen schließen', 'sheet.find.replace-placeholder': 'Ersetzen durch',
     'sheet.find.replace': 'Ersetzen', 'sheet.find.replace-all': 'Alle ersetzen', 'sheet.find.scope': 'Suchbereich', 'sheet.find.current-sheet': 'Aktuelles Blatt', 'sheet.find.workbook': 'Arbeitsmappe',
@@ -37,6 +42,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
   },
   'en-US': common,
   'es-ES': {
+    'sheet.find.advanced-finding': 'Búsqueda y reemplazo avanzados',
     'sheet.find.find': 'Buscar', 'sheet.find.find-placeholder': 'Buscar', 'sheet.find.match-count': '{count} coincidencias', 'sheet.find.enter-query': 'Escriba el texto que desea buscar',
     'sheet.find.previous-match': 'Coincidencia anterior', 'sheet.find.next-match': 'Siguiente coincidencia', 'sheet.find.close': 'Cerrar buscar y reemplazar', 'sheet.find.replace-placeholder': 'Reemplazar por',
     'sheet.find.replace': 'Reemplazar', 'sheet.find.replace-all': 'Reemplazar todo', 'sheet.find.scope': 'Intervalo de búsqueda', 'sheet.find.current-sheet': 'Hoja actual', 'sheet.find.workbook': 'Libro',
@@ -44,6 +50,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Distinguir mayúsculas y minúsculas', 'sheet.find.whole-cell': 'Coincidir con toda la celda', 'sheet.find.replace-error': 'No se pudo reemplazar', 'sheet.find.replaced-all': 'Se reemplazaron {count} coincidencias', 'sheet.find.replaced-one': 'Se reemplazó 1 coincidencia',
   },
   'fa-IR': {
+    'sheet.find.advanced-finding': 'جستجو و جایگزینی پیشرفته',
     'sheet.find.find': 'جستجو', 'sheet.find.find-placeholder': 'جستجو', 'sheet.find.match-count': '{count} مورد', 'sheet.find.enter-query': 'متن مورد جستجو را وارد کنید',
     'sheet.find.previous-match': 'مورد قبلی', 'sheet.find.next-match': 'مورد بعدی', 'sheet.find.close': 'بستن جستجو و جایگزینی', 'sheet.find.replace-placeholder': 'جایگزینی با',
     'sheet.find.replace': 'جایگزینی', 'sheet.find.replace-all': 'جایگزینی همه', 'sheet.find.scope': 'محدوده جستجو', 'sheet.find.current-sheet': 'برگه فعلی', 'sheet.find.workbook': 'دفترکار',
@@ -51,6 +58,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'تطبیق بزرگی و کوچکی حروف', 'sheet.find.whole-cell': 'تطبیق کل سلول', 'sheet.find.replace-error': 'جایگزینی ناموفق بود', 'sheet.find.replaced-all': '{count} مورد جایگزین شد', 'sheet.find.replaced-one': 'یک مورد جایگزین شد',
   },
   'fr-FR': {
+    'sheet.find.advanced-finding': 'Recherche et remplacement avancés',
     'sheet.find.find': 'Rechercher', 'sheet.find.find-placeholder': 'Rechercher', 'sheet.find.match-count': '{count} correspondances', 'sheet.find.enter-query': 'Saisir le texte à rechercher',
     'sheet.find.previous-match': 'Occurrence précédente', 'sheet.find.next-match': 'Occurrence suivante', 'sheet.find.close': 'Fermer rechercher et remplacer', 'sheet.find.replace-placeholder': 'Remplacer par',
     'sheet.find.replace': 'Remplacer', 'sheet.find.replace-all': 'Tout remplacer', 'sheet.find.scope': 'Étendue de recherche', 'sheet.find.current-sheet': 'Feuille actuelle', 'sheet.find.workbook': 'Classeur',
@@ -58,6 +66,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Respecter la casse', 'sheet.find.whole-cell': 'Correspondance de la cellule entière', 'sheet.find.replace-error': 'Échec du remplacement', 'sheet.find.replaced-all': '{count} correspondances remplacées', 'sheet.find.replaced-one': '1 correspondance remplacée',
   },
   'id-ID': {
+    'sheet.find.advanced-finding': 'Pencarian & Penggantian Lanjutan',
     'sheet.find.find': 'Cari', 'sheet.find.find-placeholder': 'Cari', 'sheet.find.match-count': '{count} kecocokan', 'sheet.find.enter-query': 'Masukkan teks pencarian',
     'sheet.find.previous-match': 'Kecocokan sebelumnya', 'sheet.find.next-match': 'Kecocokan berikutnya', 'sheet.find.close': 'Tutup cari dan ganti', 'sheet.find.replace-placeholder': 'Ganti dengan',
     'sheet.find.replace': 'Ganti', 'sheet.find.replace-all': 'Ganti Semua', 'sheet.find.scope': 'Cakupan pencarian', 'sheet.find.current-sheet': 'Lembar saat ini', 'sheet.find.workbook': 'Buku kerja',
@@ -65,6 +74,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Cocokkan huruf besar-kecil', 'sheet.find.whole-cell': 'Cocokkan seluruh sel', 'sheet.find.replace-error': 'Penggantian gagal', 'sheet.find.replaced-all': '{count} kecocokan diganti', 'sheet.find.replaced-one': '1 kecocokan diganti',
   },
   'it-IT': {
+    'sheet.find.advanced-finding': 'Ricerca e sostituzione avanzate',
     'sheet.find.find': 'Trova', 'sheet.find.find-placeholder': 'Trova', 'sheet.find.match-count': '{count} corrispondenze', 'sheet.find.enter-query': 'Inserisci il testo da cercare',
     'sheet.find.previous-match': 'Corrispondenza precedente', 'sheet.find.next-match': 'Corrispondenza successiva', 'sheet.find.close': 'Chiudi trova e sostituisci', 'sheet.find.replace-placeholder': 'Sostituisci con',
     'sheet.find.replace': 'Sostituisci', 'sheet.find.replace-all': 'Sostituisci tutto', 'sheet.find.scope': 'Intervallo di ricerca', 'sheet.find.current-sheet': 'Foglio corrente', 'sheet.find.workbook': 'Cartella di lavoro',
@@ -72,6 +82,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Maiuscole/minuscole', 'sheet.find.whole-cell': 'Corrispondenza dell’intera cella', 'sheet.find.replace-error': 'Sostituzione non riuscita', 'sheet.find.replaced-all': '{count} corrispondenze sostituite', 'sheet.find.replaced-one': '1 corrispondenza sostituita',
   },
   'ja-JP': {
+    'sheet.find.advanced-finding': '詳細検索と置換',
     'sheet.find.find': '検索', 'sheet.find.find-placeholder': '検索', 'sheet.find.match-count': '{count} 件一致', 'sheet.find.enter-query': '検索文字列を入力',
     'sheet.find.previous-match': '前を検索', 'sheet.find.next-match': '次を検索', 'sheet.find.close': '検索と置換を閉じる', 'sheet.find.replace-placeholder': '置換後の文字列',
     'sheet.find.replace': '置換', 'sheet.find.replace-all': 'すべて置換', 'sheet.find.scope': '検索範囲', 'sheet.find.current-sheet': '現在のシート', 'sheet.find.workbook': 'ブック',
@@ -79,6 +90,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': '大文字と小文字を区別', 'sheet.find.whole-cell': 'セル全体に一致', 'sheet.find.replace-error': '置換に失敗しました', 'sheet.find.replaced-all': '{count} 件を置換しました', 'sheet.find.replaced-one': '1 件を置換しました',
   },
   'ko-KR': {
+    'sheet.find.advanced-finding': '고급 검색 및 바꾸기',
     'sheet.find.find': '찾기', 'sheet.find.find-placeholder': '찾기', 'sheet.find.match-count': '{count}개 일치', 'sheet.find.enter-query': '검색어 입력',
     'sheet.find.previous-match': '이전 항목', 'sheet.find.next-match': '다음 항목', 'sheet.find.close': '찾기 및 바꾸기 닫기', 'sheet.find.replace-placeholder': '바꿀 내용',
     'sheet.find.replace': '바꾸기', 'sheet.find.replace-all': '모두 바꾸기', 'sheet.find.scope': '검색 범위', 'sheet.find.current-sheet': '현재 시트', 'sheet.find.workbook': '통합 문서',
@@ -86,6 +98,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': '대소문자 구분', 'sheet.find.whole-cell': '셀 전체 일치', 'sheet.find.replace-error': '바꾸기에 실패했습니다', 'sheet.find.replaced-all': '{count}개 항목을 바꿨습니다', 'sheet.find.replaced-one': '1개 항목을 바꿨습니다',
   },
   'pl-PL': {
+    'sheet.find.advanced-finding': 'Zaawansowane wyszukiwanie i zastępowanie',
     'sheet.find.find': 'Znajdź', 'sheet.find.find-placeholder': 'Znajdź', 'sheet.find.match-count': '{count} dopasowań', 'sheet.find.enter-query': 'Wpisz tekst do wyszukania',
     'sheet.find.previous-match': 'Poprzednie dopasowanie', 'sheet.find.next-match': 'Następne dopasowanie', 'sheet.find.close': 'Zamknij znajdowanie i zamienianie', 'sheet.find.replace-placeholder': 'Zamień na',
     'sheet.find.replace': 'Zamień', 'sheet.find.replace-all': 'Zamień wszystko', 'sheet.find.scope': 'Zakres wyszukiwania', 'sheet.find.current-sheet': 'Bieżący arkusz', 'sheet.find.workbook': 'Skoroszyt',
@@ -93,6 +106,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Uwzględnij wielkość liter', 'sheet.find.whole-cell': 'Dopasuj całą komórkę', 'sheet.find.replace-error': 'Nie można zamienić', 'sheet.find.replaced-all': 'Zamieniono {count} dopasowań', 'sheet.find.replaced-one': 'Zamieniono 1 dopasowanie',
   },
   'pt-BR': {
+    'sheet.find.advanced-finding': 'Pesquisa e Substituição Avançadas',
     'sheet.find.find': 'Localizar', 'sheet.find.find-placeholder': 'Localizar', 'sheet.find.match-count': '{count} correspondências', 'sheet.find.enter-query': 'Insira o texto a localizar',
     'sheet.find.previous-match': 'Correspondência anterior', 'sheet.find.next-match': 'Próxima correspondência', 'sheet.find.close': 'Fechar localizar e substituir', 'sheet.find.replace-placeholder': 'Substituir por',
     'sheet.find.replace': 'Substituir', 'sheet.find.replace-all': 'Substituir tudo', 'sheet.find.scope': 'Intervalo de pesquisa', 'sheet.find.current-sheet': 'Planilha atual', 'sheet.find.workbook': 'Pasta de trabalho',
@@ -100,6 +114,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Diferenciar maiúsculas e minúsculas', 'sheet.find.whole-cell': 'Corresponder à célula inteira', 'sheet.find.replace-error': 'Falha ao substituir', 'sheet.find.replaced-all': '{count} correspondências substituídas', 'sheet.find.replaced-one': '1 correspondência substituída',
   },
   'ru-RU': {
+    'sheet.find.advanced-finding': 'Расширенный поиск и замена',
     'sheet.find.find': 'Найти', 'sheet.find.find-placeholder': 'Найти', 'sheet.find.match-count': 'Совпадений: {count}', 'sheet.find.enter-query': 'Введите текст для поиска',
     'sheet.find.previous-match': 'Предыдущее совпадение', 'sheet.find.next-match': 'Следующее совпадение', 'sheet.find.close': 'Закрыть поиск и замену', 'sheet.find.replace-placeholder': 'Заменить на',
     'sheet.find.replace': 'Заменить', 'sheet.find.replace-all': 'Заменить все', 'sheet.find.scope': 'Область поиска', 'sheet.find.current-sheet': 'Текущий лист', 'sheet.find.workbook': 'Книга',
@@ -107,6 +122,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Учитывать регистр', 'sheet.find.whole-cell': 'Совпадение всей ячейки', 'sheet.find.replace-error': 'Не удалось заменить', 'sheet.find.replaced-all': 'Заменено совпадений: {count}', 'sheet.find.replaced-one': 'Заменено 1 совпадение',
   },
   'sk-SK': {
+    'sheet.find.advanced-finding': 'Pokročilé hľadanie a nahradenie',
     'sheet.find.find': 'Hľadať', 'sheet.find.find-placeholder': 'Hľadať', 'sheet.find.match-count': '{count} zhôd', 'sheet.find.enter-query': 'Zadajte hľadaný text',
     'sheet.find.previous-match': 'Predchádzajúca zhoda', 'sheet.find.next-match': 'Ďalšia zhoda', 'sheet.find.close': 'Zavrieť hľadanie a nahradenie', 'sheet.find.replace-placeholder': 'Nahradiť za',
     'sheet.find.replace': 'Nahradiť', 'sheet.find.replace-all': 'Nahradiť všetko', 'sheet.find.scope': 'Rozsah hľadania', 'sheet.find.current-sheet': 'Aktuálny hárok', 'sheet.find.workbook': 'Zošit',
@@ -114,6 +130,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Rozlišovať veľkosť písmen', 'sheet.find.whole-cell': 'Zhoda celej bunky', 'sheet.find.replace-error': 'Nahradenie zlyhalo', 'sheet.find.replaced-all': 'Nahradených zhôd: {count}', 'sheet.find.replaced-one': 'Nahradená 1 zhoda',
   },
   'vi-VN': {
+    'sheet.find.advanced-finding': 'Tìm kiếm & Thay thế Nâng cao',
     'sheet.find.find': 'Tìm', 'sheet.find.find-placeholder': 'Tìm', 'sheet.find.match-count': '{count} kết quả phù hợp', 'sheet.find.enter-query': 'Nhập nội dung cần tìm',
     'sheet.find.previous-match': 'Kết quả trước', 'sheet.find.next-match': 'Kết quả tiếp theo', 'sheet.find.close': 'Đóng tìm và thay thế', 'sheet.find.replace-placeholder': 'Thay bằng',
     'sheet.find.replace': 'Thay thế', 'sheet.find.replace-all': 'Thay thế tất cả', 'sheet.find.scope': 'Phạm vi tìm kiếm', 'sheet.find.current-sheet': 'Trang tính hiện tại', 'sheet.find.workbook': 'Sổ làm việc',
@@ -121,6 +138,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Phân biệt chữ hoa chữ thường', 'sheet.find.whole-cell': 'Khớp toàn bộ ô', 'sheet.find.replace-error': 'Không thể thay thế', 'sheet.find.replaced-all': 'Đã thay thế {count} kết quả', 'sheet.find.replaced-one': 'Đã thay thế 1 kết quả',
   },
   'zh-CN': {
+    'sheet.find.advanced-finding': '替换 / 高级查找',
     'sheet.find.all': '查找全部', 'sheet.find.results': '查找结果', 'sheet.find.scanning': '已扫描 {count} 个单元格',
     'sheet.find.ordering': '正在排列结果', 'sheet.find.cancel-search': '取消查找', 'sheet.find.cancelled': '查找已取消',
     'sheet.find.memory-limit': '查找超出当前内存限制', 'sheet.find.failed': '查找未能完成',
@@ -131,6 +149,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': '区分大小写', 'sheet.find.whole-cell': '匹配整个单元格', 'sheet.find.replace-error': '替换失败', 'sheet.find.replaced-all': '已替换 {count} 个匹配项', 'sheet.find.replaced-one': '已替换 1 个匹配项',
   },
   'zh-HK': {
+    'sheet.find.advanced-finding': '進階搜尋與取代',
     'sheet.find.all': '尋找全部', 'sheet.find.results': '尋找結果', 'sheet.find.scanning': '已掃描 {count} 個儲存格',
     'sheet.find.ordering': '正在排列結果', 'sheet.find.cancel-search': '取消尋找', 'sheet.find.cancelled': '尋找已取消',
     'sheet.find.memory-limit': '尋找超出目前的記憶體限制', 'sheet.find.failed': '未能完成尋找',
@@ -141,6 +160,7 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': '區分大小寫', 'sheet.find.whole-cell': '符合整個儲存格', 'sheet.find.replace-error': '取代失敗', 'sheet.find.replaced-all': '已取代 {count} 個相符項目', 'sheet.find.replaced-one': '已取代 1 個相符項目',
   },
   'zh-TW': {
+    'sheet.find.advanced-finding': '進階搜尋與取代',
     'sheet.find.all': '尋找全部', 'sheet.find.results': '尋找結果', 'sheet.find.scanning': '已掃描 {count} 個儲存格',
     'sheet.find.ordering': '正在排列結果', 'sheet.find.cancel-search': '取消尋找', 'sheet.find.cancelled': '尋找已取消',
     'sheet.find.memory-limit': '尋找超出目前的記憶體限制', 'sheet.find.failed': '未能完成尋找',

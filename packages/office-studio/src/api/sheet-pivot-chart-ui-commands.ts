@@ -1,6 +1,6 @@
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
-import type { WorkbookModel } from '../domain/model.ts'
+import type { CellRange, WorkbookModel } from '../domain/model.ts'
 import type { PivotChartTableReference } from '../features/pivot/services/pivot-chart-api-types.ts'
 import type { PivotTableSourceInput } from '../features/pivot/services/pivot-engine.ts'
 import type { PivotChartCreationMode } from '../features/pivot/services/pivot-chart-panel-state.ts'
@@ -31,6 +31,8 @@ export interface SheetPivotChartUiInput {
   expectedUserId?: string
   pivotChartId?: string
   fieldId?: string
+  /** An explicit source for the pivot-table selector, such as a right-click outside the current selection. */
+  sourceRange?: CellRange
 }
 export interface SheetPivotChartUiRequest {
   commandId: SheetPivotChartUiCommandId
@@ -95,6 +97,11 @@ export function sheetPivotChartUiInput(raw: unknown): SheetPivotChartUiInput {
   for (const key of ['expectedRevision', 'expectedHistoryGeneration'] as const) {
     if (input[key] !== undefined && (!Number.isSafeInteger(input[key]) || input[key]! < 0)) throw new RangeError(`透视图界面 ${key} 参数无效。`)
   }
+  if (input.sourceRange !== undefined) {
+    const range = input.sourceRange
+    if (!range || ![range.startRow, range.endRow, range.startCol, range.endCol].every(value => Number.isSafeInteger(value) && value >= 0)
+      || range.startRow > range.endRow || range.startCol > range.endCol) throw new RangeError('透视表来源范围无效。')
+  }
   if (input.subUnitId !== undefined && input.sheetId !== undefined && input.subUnitId !== input.sheetId) throw new TypeError('透视图界面的工作表目标不一致。')
   return input
 }
@@ -112,8 +119,12 @@ function captureTarget(api: OfficeStudio, commandId: string, raw: unknown) {
   const sheetId = input.subUnitId ?? input.sheetId ?? source.activeSheetId, sheet = source.sheets.find(item => item.id === sheetId),
     selection = api.getSelectionState(unitId, sheetId)
   if (!sheet || !selection) return
-  const menuSource = readPivotChartMenuSource(source, sheetId, { primary: selection.primary,
-    ranges: selection.ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn })) })
+  const explicit = input.sourceRange
+  if (explicit && (commandId !== SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange
+    || explicit.endRow >= sheet.rowCount || explicit.endCol >= sheet.columnCount)) throw new RangeError('透视表来源范围与工作表目标不一致。')
+  const menuSelection = explicit ? { ranges: [explicit] } : { primary: selection.primary,
+    ranges: selection.ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn })) }
+  const menuSource = readPivotChartMenuSource(source, sheetId, menuSelection)
   const chart = commandId === SHEET_PIVOT_CHART_UI_COMMANDS.openPanel ? source.charts?.find(item => item.id === input.pivotChartId
     && item.sheetId === sheetId && (item.pivotTableId || item.ownedPivot)) : undefined
   if (commandId === SHEET_PIVOT_CHART_UI_COMMANDS.openPanel && !chart || !menuSource && !chart) return

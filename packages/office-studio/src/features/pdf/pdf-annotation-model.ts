@@ -84,6 +84,19 @@ function quad(value: unknown): PdfAnnotationQuad {
   return Object.freeze([point(value[0]), point(value[1]), point(value[2]), point(value[3])])
 }
 
+/** Authoring defaults from Univer 1.6.3 pdfs-ui Rb and PDF_EDITOR_DEFAULT_INK_COLOR. */
+export function pdfDefaultAnnotationAppearance(kind: PdfAnnotationKind): { color: PdfAnnotationColor; opacity: number; lineWidth: number } {
+  const lineWidth = 1.5
+  switch (kind) {
+    case 'highlight': return { color: [250 / 255, 204 / 255, 21 / 255], opacity: .35, lineWidth }
+    case 'underline': return { color: [22 / 255, 163 / 255, 74 / 255], opacity: 1, lineWidth }
+    case 'strikeout': return { color: [220 / 255, 38 / 255, 38 / 255], opacity: 1, lineWidth }
+    case 'ink': return { color: [37 / 255, 99 / 255, 235 / 255], opacity: 1, lineWidth }
+    case 'text': return { color: [1, .8, 0], opacity: 1, lineWidth }
+    default: return { color: [.85, .13, .13], opacity: 1, lineWidth }
+  }
+}
+
 export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotation, 'id'> {
   if (!input || !kinds.includes(input.kind) || !tuple(input.bounds, 4)
     || input.bounds[0] >= input.bounds[2] || input.bounds[1] >= input.bounds[3]) {
@@ -98,9 +111,10 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     throw new TypeError('Invalid PDF stamp name or date.')
   }
   const stamp = kind === 'stamp' ? PDF_BUILTIN_STAMPS.find(entry => entry.name === stampName) : undefined
-  const color = input.color ?? stamp?.color ?? (kind === 'highlight' || kind === 'text' ? [1, 0.8, 0] : [0.85, 0.13, 0.13])
-  const opacity = input.opacity ?? (kind === 'highlight' ? 0.45 : 1)
-  const lineWidth = input.lineWidth ?? 1.5
+  const appearance = pdfDefaultAnnotationAppearance(kind)
+  const color = input.color ?? stamp?.color ?? appearance.color
+  const opacity = input.opacity ?? appearance.opacity
+  const lineWidth = input.lineWidth ?? appearance.lineWidth
   const content = input.content ?? '', author = input.author ?? ''
   const reviewState = input.reviewState
   if (!tuple(color, 3) || !unit(opacity) || typeof lineWidth !== 'number' || !Number.isFinite(lineWidth)

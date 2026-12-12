@@ -53,11 +53,7 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
     id, title, icon, type: 'menu', order, gridLayout: { row, column, showLabel: label }, showLabel: label, children,
     disabled: children.every(child => child.disabled), disabledReason: children.find(child => child.disabledReason)?.disabledReason,
   })
-  const operation = (id: string, title: string, icon: Component, commandId: string, params: Record<string, unknown>, probe: DocumentTableCommand,
-    row: number, column: number, order: number): RibbonItem => {
-    const item = button(id, title, icon, probe, row, column, order, true)
-    return { ...item, commandId, params, disabled: item.disabled || context.disabledUiCommands?.includes(commandId) }
-  }
+  const alignmentUnavailable = context.mode === 'modern'
   const colors = (field: 'background' | 'border', row: number, column: number, order: number): RibbonItem => {
     const id = field === 'background' ? 'doc-table-background' : 'doc-table-border-color', title = field === 'background' ? '单元格背景' : '边框颜色'
     const command: DocumentTableCommand = field === 'background' ? { id: 'doc.command.table-set-background', ...target, color: background ?? '#ffffff' }
@@ -90,8 +86,11 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
         button('doc-table-column-after', '在右侧插入列', Columns3, { id: 'doc.command.table-insert-column', ...target, position: 'after' }, 1, 1, 3),
       ]),
       menu('doc-table-align', '整表对齐', source.style?.align === 'center' ? AlignCenter : source.style?.align === 'right' ? AlignRight : AlignLeft, 2, 1, 1,
-        ([['left', '靠左', AlignLeft], ['center', '居中', AlignCenter], ['right', '靠右', AlignRight]] as const).map(([value, title, icon], index) => ({
-          ...button(`doc-table-align-${value}`, title, icon, { id: 'doc.command.table-set-align', ...target, value }, 1, 1, index), activated: (source.style?.align ?? 'left') === value }))),
+        ([['left', '靠左', AlignLeft], ['center', '居中', AlignCenter], ['right', '靠右', AlignRight]] as const).map(([value, title, icon], index) => {
+          const item = button(`doc-table-align-${value}`, title, icon, { id: 'doc.command.table-set-align', ...target, value }, 1, 1, index)
+          return { ...item, activated: (source.style?.align ?? 'left') === value, disabled: item.disabled || alignmentUnavailable,
+            disabledReason: alignmentUnavailable ? '整表对齐适用于传统文档' : item.disabledReason }
+        })),
       button('doc-table-merge', '合并单元格', Merge, { id: 'doc.command.table-merge-cells', ...target }, 1, 2, 2),
       button('doc-table-unmerge', '拆分单元格', Split, { id: 'doc.command.table-unmerge-cells', ...target }, 2, 2, 3),
       button('doc-table-distribute-rows', '平均分布行', Rows3, { id: 'doc.command.table-distribute-rows', ...target,
@@ -113,8 +112,8 @@ export function createDocumentTableRibbon(context: DocumentTableRibbonContext): 
     ] },
     { id: 'doc-table-options', title: '选项', order: 3, items: [
       { ...button('doc-table-title', '插入标题行', PanelTop, { id: 'doc.command.table-insert-title-row', ...target }, 1, 1, 0, true), hidden: context.mode === 'modern' },
-      { ...operation('doc-table-header', '固定表头', Pin, 'doc.operation.open-table-properties', { ...target, kind: 'header' },
-        { id: 'doc.command.table-set-header-row-count', ...target, count: source.headerRowCount ?? 0 }, 2, 1, 1), hidden: context.mode === 'modern', activated: (source.headerRowCount ?? 0) > 0 },
+      { ...button('doc-table-header', '固定表头', Pin, { id: 'doc.command.table-set-header-row-count', ...target, count: range.endRow + 1 }, 2, 1, 1, true),
+        hidden: context.mode === 'modern', activated: (source.headerRowCount ?? 0) === range.endRow + 1 },
       menu('doc-table-delete', '删除', Trash2, 1, 2, 2, [
         button('doc-table-delete-rows', '删除行', Rows3, { id: 'doc.command.table-delete-rows', ...target }, 1, 1, 0),
         button('doc-table-delete-columns', '删除列', Columns3, { id: 'doc.command.table-delete-columns', ...target }, 1, 1, 1),
@@ -133,7 +132,8 @@ export function documentTableExtraContextItems(context: DocumentTableRibbonConte
   const selected = documentTableSelection(context.model, context.selection)
   if (!selected) return []
   const target = { tableId: selected.blockId, range: { startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn } }
-  return ([['table', '表格属性'], ['row', '行高与跨页'], ['column', '列宽'], ['cell', '单元格边距'], ['type', '列类型选项'], ['move', '移动表格或行列']] as const).map(([kind, title]) => ({
+  return ([['table', '表格属性'], ['row', '行高与跨页'], ['column', '列宽'], ['cell', '单元格边距'], ['type', '列类型选项'], ['move', '移动表格或行列'],
+    ['header', '表头行数']] as const).filter(([kind]) => kind !== 'header' || context.mode === 'traditional').map(([kind, title]) => ({
     id: `doc-table-properties-${kind}`, type: 'button', title, icon: SlidersHorizontal, commandId: 'doc.operation.open-table-properties', params: { ...target, kind },
     disabled: context.composing || context.disabledUiCommands?.includes(DOCUMENT_TABLE_UI_COMMANDS.properties),
     disabledReason: context.composing ? '请先完成当前输入法输入' : undefined,

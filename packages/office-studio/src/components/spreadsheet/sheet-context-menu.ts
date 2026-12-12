@@ -17,6 +17,7 @@ import { OPEN_SHEET_TABLE_SETTINGS_OPERATION } from '../../features/sheet-tables
 import { sheetCanvasReadOnlyCommandAllowed } from './sheet-canvas-read-only.ts'
 import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
 import { SHEET_CELL_THREAD_COMMANDS } from '../../api/sheet-cell-thread-commands'
+import { SHEET_PIVOT_CHART_UI_COMMANDS, type SheetPivotChartUiInput } from '../../api/sheet-pivot-chart-ui-commands.ts'
 
 export interface SheetContextMenuItem {
   id: string
@@ -28,6 +29,7 @@ export interface SheetContextMenuItem {
   params?: unknown
   disabled?: boolean
   hidden?: boolean
+  active?: boolean
   disabledReason?: string
   separatorBefore?: boolean
   quick?: boolean
@@ -48,9 +50,11 @@ export interface SheetContextMenuContext {
   canClearFormat?: boolean
   canFormat?: boolean
   sort?: { disabled: boolean; currentDisabled: boolean; ascendingLocked: boolean; descendingLocked: boolean; customLocked: boolean }
+  pivotTableInsert?: { disabled: boolean; input: SheetPivotChartUiInput }
   canConvertText?: boolean
   hasHyperlink?: boolean
-  cellNote?: { present: boolean; editable: boolean; params: { key: string; sheetId: string; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string } }
+  cellNote?: { present: boolean; editable: boolean; visible?: boolean; locked?: SheetCellNoteMenuLocks;
+    params: { key: string; unitId?: string; sheetId: string; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string } }
   cellThread?: { present: boolean; params: NonNullable<SheetContextMenuContext['cellNote']>['params'] }
   hasCellImages?: boolean
   canSaveCellImages?: boolean
@@ -69,6 +73,8 @@ export interface SheetContextMenuContext {
   table?: { target: SheetTableFilterTarget; startRow: number; endRow: number; startCol: number; endCol: number;
     firstDataRow: number; lastDataRow: number; canEditRows: boolean; canEditColumns: boolean; canEdit: boolean }
 }
+
+export type SheetCellNoteMenuLocks = Readonly<Partial<Record<'open' | 'remove' | 'toggleVisibility', boolean>>>
 
 export function sheetContextMenuSelectionHit(primary: Extract<GridHit, { kind: 'cell' }>, selection: GridRange | undefined,
   dimensions: { rowCount: number; columnCount: number }): GridHit {
@@ -180,14 +186,25 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   const linkActions: SheetContextMenuItem[] = hit.kind === 'cell' && options.hasHyperlink
     ? [{ id: 'open-hyperlink', label: '打开超链接', commandId: 'sheet.operation.open-cell-hyperlink', params: { key: hit.key }, icon: 'LinkIcon', separatorBefore: true }]
     : []
-  const noteActions: SheetContextMenuItem[] = []
-  if (hit.kind === 'cell' && options.cellThread) noteActions.push({ id: 'open-cell-thread',
+  const threadActions: SheetContextMenuItem[] = []
+  if (hit.kind === 'cell' && options.cellThread) threadActions.push({ id: 'open-cell-thread',
     label: options.cellThread.present ? '查看评论' : '新建评论', commandId: SHEET_CELL_THREAD_COMMANDS.open,
     params: options.cellThread.params, separatorBefore: true })
-  if (hit.kind === 'cell' && options.cellNote) noteActions.push({ id: 'open-cell-note',
-    label: options.cellNote.present ? options.cellNote.editable ? '编辑批注' : '查看批注' : '添加批注',
-    commandId: SHEET_CELL_NOTE_COMMANDS.open, params: options.cellNote.params, separatorBefore: !noteActions.length })
-  if (options.readOnly) return [...clipboard, ...linkActions, ...noteActions].flatMap(item => {
+  const noteActions: SheetContextMenuItem[] = []
+  const note = options.cellNote
+  if (hit.kind === 'cell' && note) {
+    noteActions.push({ id: 'open-cell-note', icon: 'AddNoteIcon',
+      label: note.present ? note.editable ? '编辑批注' : '查看批注' : '添加批注',
+      translationKey: note.present ? undefined : 'sheet.items.sheet.operation.open-cell-note',
+      commandId: SHEET_CELL_NOTE_COMMANDS.open, disabled: note.locked?.open, params: note.params, separatorBefore: true })
+    if (note.present) noteActions.push(
+      { id: 'delete-cell-note', label: '删除批注', icon: 'DeleteNoteIcon', commandId: SHEET_CELL_NOTE_COMMANDS.remove,
+        disabled: !note.editable || note.locked?.remove, params: note.params },
+      { id: 'toggle-cell-note', label: '显示/隐藏批注', icon: 'HideNoteIcon', commandId: SHEET_CELL_NOTE_COMMANDS.toggleVisibility,
+        active: note.visible === true, disabled: !note.editable || note.locked?.toggleVisibility, params: note.params },
+    )
+  }
+  if (options.readOnly) return [...clipboard, ...linkActions, ...threadActions, ...noteActions].flatMap(item => {
     const children = item.children?.filter(child => sheetCanvasReadOnlyCommandAllowed(child.commandId))
     return sheetCanvasReadOnlyCommandAllowed(item.commandId) || children?.length ? [{ ...item, children }] : []
   })
@@ -216,6 +233,11 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   const rowTarget = targetParams(hit, options.sheetId, 'row')
   const columnTarget = targetParams(hit, options.sheetId, 'column')
   const rowStructure = sheetContextStructureTarget(hit, options, 'row'), columnStructure = sheetContextStructureTarget(hit, options, 'column')
+  const pivotTable = options.pivotTableInsert
+  const pivotTableActions: SheetContextMenuItem[] = pivotTable ? [{ id: SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange,
+    label: '数据透视表', translationKey: 'sheet.items.sheet.operation.open-pivot', icon: 'PivotTableIcon',
+    commandId: SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange, disabled: pivotTable.disabled, params: pivotTable.input,
+    separatorBefore: hit.kind === 'column' || !options.sort }] : []
   const outlineActions = (axis: 'row' | 'column'): SheetContextMenuItem[] => {
     const entry = createSheetOutlineContextMenuItem(options.outline?.context, axis)
     if (entry.hidden) return []
@@ -288,6 +310,7 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     ...outlineActions('column'),
     ...freeze,
     protect,
+    ...pivotTableActions,
     ...sparklineActions,
     ...imageActions,
   ]
@@ -301,7 +324,7 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   return [
     ...clipboard,
     ...linkActions,
-    ...noteActions,
+    ...threadActions,
     ...sparklineActions,
     {
       id: 'insert-cells', label: '插入', commandId: '', icon: 'InsertDoubleIcon', separatorBefore: true, children: [
@@ -340,9 +363,11 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
           disabled: sort.disabled || sort.customLocked },
       ],
     }] : []),
+    ...pivotTableActions,
     ...freeze,
     protect,
     ...imageActions,
+    ...noteActions,
     { id: 'screenshot', label: '复制为截图', commandId: 'sheet.operation.screenshot', icon: 'CopyDoubleIcon', separatorBefore: true,
       disabled: options.clipboardCapabilities?.copy.disabled, disabledReason: options.clipboardCapabilities?.copy.reason },
   ]

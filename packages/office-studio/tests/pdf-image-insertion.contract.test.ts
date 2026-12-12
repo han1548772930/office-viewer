@@ -104,6 +104,31 @@ test('page Facade defaults, explicit bounds and replacement share native inspect
   expect(f.workers.every(worker => worker.terminated === 1 && worker.onmessage === null)).toBe(true)
 })
 
+test('the typed image Facade reads a URL once and retains opacity during replacement', async context => {
+  const f = fixture(context.onTestFinished), page = f.pdf.getPageById(f.pageId)!
+  const expected = png(), fetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () =>
+    new Response(await expected.arrayBuffer(), { headers: { 'Content-Type': 'application/octet-stream' } }))
+  try {
+    const adding = page.insertImageAsync('https://example.test/figure.png', { opacity: .375 })
+    const inspected = await f.next()
+    expect(inspected.request).toMatchObject({ type: 'inspectImage', format: 'png' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    f.reply(inspected)
+    const image = await adding
+    expect(page.getImages().map(item => item.getId())).toEqual([image.getId()])
+    expect(image.getOpacity()).toBe(.375)
+    expect(image.getCrop()).toBeNull()
+    const revision = f.pdf.getRevision()
+    image.setOpacity(0)
+    expect(f.pdf.getRevision()).toBe(revision + 1)
+    const replacing = image.replaceSource(png()), replacement = await f.next()
+    f.reply(replacement, 8, 12)
+    await replacing
+    expect(image.getData().image).toMatchObject({ width: 8, height: 12, opacity: 0 })
+    expect(() => image.setOpacity(1.01)).toThrow(RangeError)
+  } finally { fetch.mockRestore() }
+})
+
 test('the stable image command supports the configured default frame', async context => {
   const f = fixture(context.onTestFinished), operation = f.studio.executeCommand(PDF_COMMANDS.addImage,
     { unitId: f.pdf.getId(), pageId: f.pageId, file: png(), options: { maxPageRatio: .3 } }), request = await f.next()

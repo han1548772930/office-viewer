@@ -38,9 +38,15 @@ export function useSheetCalculationOptions(workbench: CalculationOptionsWorkbenc
   const active = ({ studio, unitId, userId }: CalculationOptionsOwner): boolean => workbench.active() && studio === workbench.studio()
     && unitId === workbench.workbook().id && userId === workbench.userId()
     && (!studio || !studio.isDisposed && studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook')
+  const canEditWorkbook = (target: CalculationOptionsOwner): boolean => active(target) && !target.studio?.isReadOnly
+    && workbench.workbook().sheets.every(sheet => canEditWorksheetProtection(sheet, target.userId))
+  const ribbonAvailable = computed(() => {
+    const target = context(), { studio, unitId } = target
+    return canEditWorkbook(target) && (!studio || !studio.getCommandDisabledReasons(SHEET_CALCULATION_OPTIONS_OPERATION, unitId).length)
+  })
   const editable = computed(() => {
     const target = request.value
-    return !!target && active(target) && workbench.workbook().sheets.every(sheet => canEditWorksheetProtection(sheet, target.userId))
+    return !!target && canEditWorkbook(target)
   })
   const settings = computed(() => request.value?.settings)
 
@@ -73,6 +79,7 @@ export function useSheetCalculationOptions(workbench: CalculationOptionsWorkbenc
   }
 
   function executeOpen(): boolean {
+    if (!ribbonAvailable.value) return false
     const { studio, unitId } = context()
     return studio && unitId ? studio.executeCommandSync(SHEET_CALCULATION_OPTIONS_OPERATION, { unitId }) : open()
   }
@@ -109,5 +116,5 @@ export function useSheetCalculationOptions(workbench: CalculationOptionsWorkbenc
   }
 
   watch([workbench.studio, () => workbench.workbook().id, workbench.active, workbench.userId], () => close(false), { flush: 'sync' })
-  return { settings, error, editable, open, executeOpen, confirm, close, afterClose }
+  return { settings, error, editable, ribbonAvailable, open, executeOpen, confirm, close, afterClose }
 }
