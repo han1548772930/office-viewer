@@ -1,4 +1,4 @@
-import { pdfElementSlots, pdfElementStack, projectPdfElementStack, validPdfElementStack, type PdfElementLayer, type PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
+import { pdfElementSlots, pdfElementStack, projectPdfElementStack, pdfStackProjectionOwner, validPdfElementStack, type PdfElementLayer, type PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
 export type { PdfElementLayer, PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
 import { pdfLinkAppearancePlan, pdfLinkTranslation, type PdfLinkTransformPreview } from '../features/pdf/pdf-link-appearance.ts'
 import { previewAnnotationTransform, withAnnotationReplacement, type PdfAnnotationTransformPreview } from '../features/pdf/pdf-annotation-transform.ts'
@@ -165,6 +165,8 @@ export interface PdfSanitizeOptions extends NativePdfTaskOptions {
   forms?: boolean
   /** Remove native page marks beyond a reduced CropBox in the downloaded copy. */
   croppedContent?: boolean
+  /** Clear fully clipped samples of editable images in this copy, including alpha. */
+  croppedImagePixels?: boolean
   /** Remove default-off optional content from the downloaded copy. */
   hiddenLayers?: boolean
   fileName?: string
@@ -1376,7 +1378,6 @@ export class PdfUnits {
     ) || pages.some(page =>
       !permissions.modify && (page.links?.length || page.removedLinks?.length || page.textEdits?.length || page.contentObjects !== undefined)
       || !permissions.annotate && (page.annotations?.length || page.removedAnnotations?.length || page.annotationOrder?.length)
-      || (!permissions.modify || !permissions.annotate) && page.elementStack !== (page.sourceIndex === null ? undefined : original[page.sourceIndex]?.elementStack)
       || !permissions.fill && page.formValues?.length
     ))) throw new Error('PDF file permissions deny changes in this snapshot.')
     const retained = new Set<number>()
@@ -1420,8 +1421,16 @@ export class PdfUnits {
         return original && (original.kind !== annotation.kind || !page.removedAnnotations?.includes(annotation.id))
       })) throw new TypeError('Invalid replaced PDF annotation.')
       const visible = visibleAnnotations(page, native)
-      if (page.elementStack && !validPdfElementStack(page.elementStack,
-        storedContentObjects(page, page.sourceIndex === null ? [] : nativeObjects.get(page.sourceIndex) ?? []).length, visible.length)) {
+      const sourceObjects = page.sourceIndex === null ? [] : nativeObjects.get(page.sourceIndex) ?? []
+      const sourceStack = page.sourceIndex === null ? undefined : original[page.sourceIndex]?.elementStack
+      if (permissions && (!permissions.modify || !permissions.annotate) && sourceStack !== page.elementStack) {
+        const owner = pdfStackProjectionOwner({ elementStack: sourceStack, content: sourceObjects, annotation: native },
+          { elementStack: page.elementStack, content: storedContentObjects(page, sourceObjects), annotation: visible })
+        if (!permissions.modify && owner !== 'annotation' || !permissions.annotate && owner !== 'content') {
+          throw new Error('PDF file permissions deny changes in this snapshot.')
+        }
+      }
+      if (page.elementStack && !validPdfElementStack(page.elementStack, storedContentObjects(page, sourceObjects).length, visible.length)) {
         throw new TypeError('Invalid PDF element layer order.')
       }
       const visibleIds = new Set(visible.map(annotation => annotation.id))
@@ -3092,7 +3101,16 @@ export class PdfUnits {
     const revision = unit.revision, user = this.commands.currentUserId
     const guards = [...unit.writeGuards], permissions = [...unit.permissions]
     const prior = unit.source === content.source ? new Map(unit.pages.map(page => [page.id, page])) : undefined
-    const interleaved = prior && content.pages.some(page => prior.has(page.id) && prior.get(page.id)?.elementStack !== page.elementStack)
+    const interleaved = prior && content.pages.some(page => {
+      const old = prior.get(page.id)
+      if (!old || old.elementStack === page.elementStack) return false
+      if (old.sourceIndex !== page.sourceIndex) return true
+      const objects = this.nativeContentObjects(unit, page), annotations = this.nativeAnnotations(unit, page)
+      const layers = (state: PdfPage) => ({ elementStack: state.elementStack,
+        content: storedContentObjects(state, objects), annotation: visibleAnnotations(state, annotations) })
+      const owner = pdfStackProjectionOwner(layers(old), layers(page))
+      return !(owner === 'content' && action === 'edit' || owner === 'annotation' && action === 'annotate')
+    })
     if (guards.length) {
       const previous = snapshotOfPdfUnit(unit), next = snapshotOfPdfUnit(unit, content)
       for (const guard of guards) guard(previous, next)
@@ -3267,8 +3285,8 @@ export class PdfUnits {
   private async sanitizeUnit(unit: PdfUnit, options: PdfSanitizeOptions): Promise<File> {
     this.assert(unit, 'export')
     options.signal?.throwIfAborted()
-    const { metadata = false, annotations = false, attachments = false, forms = false, croppedContent = false, hiddenLayers = false } = options
-    if (![metadata, annotations, attachments, forms, croppedContent, hiddenLayers].every(value => typeof value === 'boolean')) {
+    const { metadata = false, annotations = false, attachments = false, forms = false, croppedContent = false, croppedImagePixels = false, hiddenLayers = false } = options
+    if (![metadata, annotations, attachments, forms, croppedContent, croppedImagePixels, hiddenLayers].every(value => typeof value === 'boolean')) {
       throw new TypeError('Invalid PDF cleanup options.')
     }
     const base = capturePdfContent(unit)
@@ -3280,7 +3298,7 @@ export class PdfUnits {
     try {
       const bytes = await runNativePdf(this.nativeWorker(unit.id), unit.id, revision, {
         type: 'sanitize', source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
-        images: contentImageAssets(base.pages, base.imageAssets), flags: { metadata, annotations, attachments, forms, ...(croppedContent && { croppedContent }), ...(hiddenLayers && { hiddenLayers }) },
+        images: contentImageAssets(base.pages, base.imageAssets), flags: { metadata, annotations, attachments, forms, ...(croppedContent && { croppedContent }), ...(croppedImagePixels && { croppedImagePixels }), ...(hiddenLayers && { hiddenLayers }) },
       }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'export')

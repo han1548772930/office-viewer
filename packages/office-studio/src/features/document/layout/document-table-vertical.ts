@@ -1,4 +1,4 @@
-import type { LayoutLine, LayoutRect } from './document-layout-types'
+import type { LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
 
 /** Store physical rectangles so paging, clipping, scrolling and repeated
  * headers need only their usual translations. The baseline stays relative. */
@@ -12,7 +12,9 @@ export function verticalTableLine(source: LayoutLine, right: number, top: number
 
 /** Reconstruct horizontal metrics at the translated top-left corner. The
  * physical clip is retained for the Canvas driver in scene coordinates. */
-export function logicalTableLine(line: LayoutLine): LayoutLine {
+export function logicalTableLine(line: LayoutLine): LayoutLine
+export function logicalTableLine(line: LayoutStoryLine): LayoutStoryLine
+export function logicalTableLine(line: LayoutStoryLine): LayoutStoryLine {
   if (line.verticalBaseline == null) return line
   const { verticalBaseline, ...source } = line
   return { ...source, width: line.height, height: line.width, baseline: line.y + verticalBaseline,
@@ -20,7 +22,7 @@ export function logicalTableLine(line: LayoutLine): LayoutLine {
       y: line.y + (line.x + line.width - glyph.x - glyph.width), width: glyph.height, height: glyph.width })) }
 }
 
-export function verticalTableCaret(line: LayoutLine, advance: number): LayoutRect {
+export function verticalTableCaret(line: LayoutStoryLine, advance: number): LayoutRect {
   const clip = line.clip ?? line, thickness = Math.min(1.3, Math.max(0, clip.height))
   const inset = Math.min(2, Math.max(0, line.width - 1) / 2)
   return { x: line.x + inset, y: Math.max(clip.y, Math.min(line.y + advance, clip.y + clip.height - thickness)),

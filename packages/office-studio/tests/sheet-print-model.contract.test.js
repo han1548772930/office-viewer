@@ -94,3 +94,20 @@ test('area drafts keep pending input separate from applied page settings and rej
   for (const rangeText of ['A$$1:B2', 'A1$:B2', 'A1:Sheet!B2']) assert.throws(() => applySheetPrintAreaDraft(before, { ...pending, rangeText }))
   for (const rowBreaks of ['1e2', '0xA', '2.5']) assert.throws(() => applySheetPrintAreaDraft(before, { ...pending, rowBreaks }))
 })
+
+
+test('native note placement preserves absent and explicit none separately from error rendering', () => {
+  const value = createSheetPrintSettings()
+  value.sheets = { first: { printErrors: 'NA' }, second: { cellComments: 'none' } }
+  for (const mode of ['asDisplayed', 'atEnd', 'none']) {
+    value.sheets.second.cellComments = mode
+    const normalized = normalizeSheetPrintSettings(value)
+    assert.equal(Object.hasOwn(normalized.sheets.first, 'cellComments'), false)
+    assert.equal(normalized.sheets.first.printErrors, 'NA')
+    assert.equal(normalized.sheets.second.cellComments, mode)
+  }
+  for (const invalid of [null, true, 'inline', 'SheetEnd']) {
+    value.sheets.second.cellComments = invalid
+    assert.throws(() => normalizeSheetPrintSettings(value))
+  }
+})

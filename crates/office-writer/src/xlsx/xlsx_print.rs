@@ -136,6 +136,15 @@ fn project(source: &mut contract::NativePrint, layout: &Value, render: &Value, s
             }
         }
     }
+    let comments = settings.and_then(|value| value.get("cellComments"));
+    let previous_comments = baseline.and_then(|value| value.get("cellComments"));
+    if comments != previous_comments {
+        if let Some(mode) = comments.and_then(Value::as_str) {
+            setup.set_attr("cellComments", mode);
+        } else {
+            setup.remove_attr("cellComments");
+        }
+    }
     let errors = settings.and_then(|value| value.get("printErrors"));
     let previous_errors = baseline.and_then(|value| value.get("printErrors"));
     if errors != previous_errors {

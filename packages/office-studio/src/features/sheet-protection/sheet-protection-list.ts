@@ -1,5 +1,5 @@
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
-import { canViewProtectedRanges, canViewWorksheetProtection, formatProtectionRange } from './range-protection.ts'
+import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, formatProtectionRange } from './range-protection.ts'
 
 export interface SheetProtectionListItem {
   sheetId: string
@@ -38,4 +38,15 @@ export function isWholeSheetProtection(ranges: readonly CellRange[], sheet: Pick
   const range = ranges[0]
   return ranges.length === 1 && !!range && range.startRow === 0 && range.startCol === 0
     && range.endRow === (sheet.rowCount ?? 1048576) - 1 && range.endCol === (sheet.columnCount ?? 16384) - 1
+}
+
+/** A rule's content editor is not necessarily its manager. */
+export function protectionEntryAccess(sheet: SpreadsheetSheet | undefined, item: SheetProtectionListItem, userId: string, manage: boolean) {
+  if (!sheet || sheet.id !== item.sheetId || sheet.visible === false || !canViewWorksheetProtection(sheet, userId)) return undefined
+  const rule = item.kind === 'worksheet' ? sheet.worksheetProtection : sheet.rangeProtectionRules?.find(rule => rule.id === item.ruleId)
+  if (!rule || rule.id !== item.ruleId || rule.permissionId !== item.permissionId || rule.ownerUserId !== item.owner) return undefined
+  const ranges = 'ranges' in rule ? rule.ranges : item.ranges
+  if (!canViewProtectedRanges(sheet, ranges, userId)) return undefined
+  return { editable: canEditWorksheetProtection(sheet, userId) && canEditProtectedRanges(sheet, ranges, userId),
+    manageable: manage && rule.ownerUserId === userId }
 }

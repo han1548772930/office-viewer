@@ -10,7 +10,8 @@ import { CHART_SHEET_METADATA_KEY, readChartSheet } from '../../features/charts/
 import { workbookWindows } from '../../features/sheet-protection/workbook-window-settings'
 import { readWindowSheetView } from '../../parser/workbook-window-source'
 import { equivalentModelData } from '../../platform/commands/model-equivalence'
-import { cellAddress, parseAddress } from '../../rendering/spreadsheet/layout'
+import { changedWindowSheetView, windowSelection } from '../../features/sheet-protection/workbook-window-view.ts'
+import { cellAddress } from '../../rendering/spreadsheet/layout'
 import { toExcelWorkbookView } from '../../services/excelViewAdapter'
 
 const props = defineProps<{ studio: OfficeStudio; unitId: string; index: number }>()
@@ -68,13 +69,14 @@ function restoreSheetView(sheetId: string): void {
   const xml = sheet.metadata?.nativeSheetViews ?? (chart && typeof chart === 'object' && 'nativeViews' in chart ? chart.nativeViews : undefined)
   const native = readWindowSheetView(source.value, sheetId, xml)
   if (native?.zoomPercent !== undefined) studio.setWorksheetZoomRatio(unitId, sheetId, native.zoomPercent / 100, native.zoomToFit)
-  if (native?.activeCell) {
-    const primary = parseAddress(native.activeCell)
-    const ranges = (native.ranges ?? [native.activeCell]).flatMap(range => {
-      const [start, end = start] = range.split(':'), first = parseAddress(start!), last = parseAddress(end!)
-      return first && last ? [{ startRow: first.row, endRow: last.row, startColumn: first.column, endColumn: last.column }] : []
-    })
-    try { if (ranges.length) studio.setSelections(unitId, sheetId, ranges, { primary }) } catch { /* Keep the currently allowed selection. */ }
+  const selection = native && !readChartSheet(sheet) && windowSelection(native)
+  if (selection) {
+    try {
+      for (const range of selection.ranges) studio.assertCanViewRange(unitId, sheetId, {
+        startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
+      })
+      studio.setSelections(unitId, sheetId, selection.ranges, selection.options)
+    } catch { /* Keep the currently allowed selection. */ }
   }
   visited.set(sheetId, captureSheetView(sheetId))
 }
@@ -110,7 +112,7 @@ function saveView(): void {
     for (const [sheetId, initial] of visited) {
       if (!tabs.value.some(tab => tab.key === sheetId)) continue
       const view = captureSheetView(sheetId)
-      if (!equivalentModelData(initial, view)) views.set(sheetId, view)
+      if (!equivalentModelData(initial, view)) views.set(sheetId, changedWindowSheetView(views.get(sheetId), initial, view))
     }
     if (windows[index].activeSheetId === current.activeSheetId && equivalentModelData(windows[index].sheetViews ?? [], [...views.values()])) return
     windows[index] = { ...windows[index], activeSheetId: current.activeSheetId, ...(views.size && { sheetViews: [...views.values()] }) }
@@ -120,7 +122,10 @@ function saveView(): void {
     if (!committed) throw new Error('次窗口设置尚未保存。')
     const saved = owner.getWorkbookModel(unitId)
     if (saved) source.value = workbookWindows(saved)[index]
-    for (const sheetId of visited.keys()) visited.set(sheetId, captureSheetView(sheetId))
+    for (const sheetId of visited.keys()) {
+      if (tabs.value.some(tab => tab.key === sheetId)) visited.set(sheetId, captureSheetView(sheetId))
+      else visited.delete(sheetId)
+    }
   } catch (reason) { error.value = reason instanceof Error ? reason.message : '次窗口设置保存失败。' }
 }
 </script>

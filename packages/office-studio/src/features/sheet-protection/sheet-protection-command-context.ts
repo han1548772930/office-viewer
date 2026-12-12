@@ -8,14 +8,17 @@ export interface SheetProtectionCommandTarget {
   sheetId: string
   expectedRevision?: number
   expectedHistoryGeneration?: number
+  expectedPermissionGeneration?: number
   expectedUserId?: string
 }
 
 /** Runtime host guards stay outside serializable protection command DTOs. */
 export function sheetProtectionCommandContext(api: OfficeStudio, input: SheetProtectionCommandTarget): WorkbookCommitOptions {
   const user = input.expectedUserId ?? api.currentUserId, guard = workbookCommandGuard(input)
+  const generation = input.expectedPermissionGeneration ?? api.getWorkbookProtectionPermissionGeneration(input.unitId)
   const assertCurrent = (): void => {
     guard?.()
+    if (api.getWorkbookProtectionPermissionGeneration(input.unitId) !== generation) throw new Error('保护权限已变化，请重新打开面板。')
     if (api.currentUserId !== user) throw new Error('保护规则编辑用户已改变，请重新打开面板。')
   }
   assertCurrent()

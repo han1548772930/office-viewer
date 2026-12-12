@@ -411,3 +411,24 @@ test('stack hit order counts hidden peers and distinguishes equal IDs in differe
   expect(pdfAnnotationAboveContent('CACA', objects, notes, objects[1]!, notes[1]!)).toBe(true)
   expect(pdfAnnotationAboveContent('AACC', objects, notes, objects[0]!, notes[1]!)).toBe(false)
 })
+
+for (const layer of ['content', 'annotation'] as const) {
+  test(`removing ${layer} and restoring its interleaved slot only needs that layer's permission`, context => {
+    const { page, units, pdf } = fixture(context.onTestFinished)
+    const body = page.insertTextBox({ id: 'body', text: 'A', width: 90, height: 30 })
+    const note = page.insertAnnotation({ id: 'memo', annotationType: 'highlight' })
+    note.sendToBack()
+    const original = page.getElementOrder()
+    const deny = units.providePermission(pdf.getId(), ({ operation }) => operation !== (layer === 'content' ? 'annotate' : 'edit'))
+    const target = layer === 'content' ? body : note
+    target.remove()
+    expect(page.getData().elementStack).toBeUndefined()
+    expect(pdf.undo()).toBe(true)
+    expect(page.getElementOrder()).toEqual(original)
+    expect(() => pdf.undo()).toThrow()
+    expect(page.getElementOrder()).toEqual(original)
+    expect(pdf.redo()).toBe(true)
+    expect(page.getElementOrder()).toEqual(original.filter(item => item.layer !== layer))
+    deny.dispose()
+  })
+}

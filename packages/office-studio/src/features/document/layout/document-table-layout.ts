@@ -6,7 +6,7 @@ import { assertDocumentTablePositioning } from '../model/document-table-position
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { documentTableActiveKeep, documentTableSoftKeep, documentTablePaginationContent, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
+import { documentTableEndMarkAnchor, documentTableActiveKeep, documentTableSoftKeep, documentTablePaginationContent, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
   type DocumentTableContinuation } from './document-table-reflow'
@@ -24,12 +24,14 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
   // Carry source ownership across worker serialization and page presentation.
   // A floating table can overlap unrelated body content at identical points.
   const location = { ...flow.location, page: flow.page.index, tableRootId: measurement.tables[0]?.tableId }
+  const splitCells = new Set<string>()
   const continuationRows = new Map<string, DocumentTableMeasurement['tables'][number]['rows']>()
   for (const cell of measurement.cells) {
     const from = Math.max(start, cell.y), to = Math.min(end, cell.y + cell.height)
     if (to <= from + EPSILON) continue
     const rectangle = { ...cell, x: left + cell.x, y: top + from - start, height: to - from, ...location,
       continuedBefore: cell.continuedBefore || from > cell.y + EPSILON, continuedAfter: to < cell.y + cell.height - EPSILON, repeatedHeader }
+    if (rectangle.cellId && (rectangle.continuedBefore || rectangle.continuedAfter)) splitCells.add(rectangle.cellId)
     const atFrameTop = flow.paginationEnabled && !followsRepeatedHeader && !repeatedHeader && Math.abs(from - start) <= EPSILON
     if (cell.pageFrameBorders) {
       const atFrameBottom = flow.paginationEnabled && !repeatedHeader && Math.abs(to - end) <= EPSILON
@@ -75,8 +77,19 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
   }
   for (const source of measurement.lines) {
     const visible = documentTablePaginationContent(source)
-    if (visible.width <= 0 || visible.height <= 0 || visible.y < start - EPSILON || visible.y + visible.height > end + EPSILON) continue
-    const line = translateTableLine(source, dx, dy)
+    if (source.hiddenCellEndMark) {
+      // The mark has no ink or pagination interval. Attach it once to the
+      // slice containing its source baseline, including a final cell edge.
+      const anchor = documentTableEndMarkAnchor(source)
+      if (anchor < start - EPSILON || anchor >= end - EPSILON) continue
+    } else if (visible.width <= 0 || visible.height <= 0 || visible.y < start - EPSILON || visible.y + visible.height > end + EPSILON) continue
+    const shift = source.tableCellId && splitCells.has(source.tableCellId) ? source.verticalCellAlignmentShift ?? 0 : 0
+    const line = translateTableLine(source, dx + shift, dy)
+    if (shift) {
+      if (line.clip) line.clip.x -= shift
+      if (line.tableInnerClip) line.tableInnerClip = { ...line.tableInnerClip, left: line.tableInnerClip.left - shift }
+    }
+    delete line.verticalCellAlignmentShift
     if (repeatedHeader) line.glyphs = line.glyphs.filter(glyph => glyph.note?.role !== 'bodyLabel')
     Object.assign(line, location)
     line.repeatedHeader = repeatedHeader

@@ -49,16 +49,24 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
         let id = projection.map(|p| p.author_sheet_id.clone()).unwrap_or_else(|| format!("office-sheet-{}",part.office_sheet_id));
         let (inferred,mut unresolved) = infer(&native,&part.name)?;
         let baseline = if let Some(projection) = projection {
-            // Older projections stored errors and comments in one diagnostic. Migrate
-            // only when the original pageSetup resolves without losing any comments.
+            // Migrate both attributes from the original pageSetup without overriding
+            // an explicit author choice. Unknown values retain the diagnostic.
             let unsupported = "SHEET_PRINT_NATIVE_COMMENTS_ERRORS";
             let pending = unresolved.iter().any(|code| code == unsupported);
             unresolved = projection.unresolved.clone();
             if pending && !unresolved.iter().any(|code| code == unsupported) {
                 unresolved.push(unsupported.into());
             } else if !pending && unresolved.iter().any(|code| code == unsupported) {
-                if let Some(mode) = inferred.get("printErrors") {
-                    settings["sheets"][&id]["printErrors"] = mode.clone();
+                let mut restored = false;
+                for key in ["printErrors", "cellComments"] {
+                    if let Some(mode) = inferred.get(key) {
+                        if settings["sheets"][&id].get(key).is_none() {
+                            settings["sheets"][&id][key] = mode.clone();
+                        }
+                        restored = true;
+                    }
+                }
+                if restored {
                     unresolved.retain(|code| code != unsupported);
                 }
             }
@@ -210,8 +218,15 @@ pub(super) fn infer(source: &contract::NativePrint,owner: &str) -> Result<(Value
             Some(_) => true,
             None => false,
         };
-        let comments = setup.attribute_ns("", "cellComments").unwrap_or("none");
-        if unsupported_error || comments != "none" {
+        let unsupported_comments = match setup.attribute_ns("", "cellComments") {
+            Some(mode @ ("none" | "asDisplayed" | "atEnd")) => {
+                settings["cellComments"] = json!(mode);
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if unsupported_error || unsupported_comments {
             unresolved.push("SHEET_PRINT_NATIVE_COMMENTS_ERRORS".into());
         }
     }

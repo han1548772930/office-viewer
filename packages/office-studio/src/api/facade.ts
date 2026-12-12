@@ -316,6 +316,7 @@ import { getSheetDimensionOutlines, sheetOutlinePublicAddRange, sheetOutlineScop
 import { DimensionOutlineAxis, isIgnoredOutlineAddError, type IDimensionOutline } from '../features/sheet-outline/sheet-outline-types.ts'
 import { sheetHyperlinkTargetIncludesSelection, parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
+import { SHEET_SET_PROTECTION_COMMAND, type SheetProtectionRule } from '../features/sheet-protection/sheet-protection-replacement.ts'
 import { formatProtectionRange } from '../features/sheet-protection/range-protection.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { SHEET_NUMBER_FORMAT_COMMANDS, type SheetNumberFormatCellInput } from '../features/sheet-workbench/sheet-number-format-command.ts'
@@ -1839,6 +1840,12 @@ export class FWorksheet {
       expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation,
       expectedUserId: this.api.currentUserId })
     return cloneModel(rule)
+  }
+  setProtection(rule: SheetProtectionRule, oldRule?: SheetProtectionRule): boolean {
+    return this.api.executeCommandSync(SHEET_SET_PROTECTION_COMMAND, { unitId: this.unitId, sheetId: this.id,
+      rule: cloneModel(rule), ...(oldRule && { oldRule: cloneModel(oldRule) }),
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation,
+      expectedPermissionGeneration: this.api.getWorkbookProtectionPermissionGeneration(this.unitId), expectedUserId: this.api.currentUserId })
   }
   removeRangeProtection(ruleId: string): boolean {
     return this.api.executeCommandSync('sheet.command.remove-range-protection', { unitId: this.unitId, sheetId: this.id, ruleId })

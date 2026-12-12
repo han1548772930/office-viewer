@@ -41,7 +41,7 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
   let requestNumber = 0
   const fillOptions = computed<SheetFillOptionsView | undefined>(() => {
     const studio = context.studio(), unitId = context.workbook().id
-    if (!studio || !unitId || !context.active() || context.editing()) return undefined
+    if (!studio || studio.isDisposed || !unitId || !context.active() || context.editing()) return undefined
     const session = studio.sheetFill.getView(unitId)
     const selection = context.range()
     // Read the reactive workbook/history as well as the transient session.
@@ -56,11 +56,13 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
 
   // Leaving the fill context ends its refill session. Moving the selection alone only hides the button.
   watch(() => ({ studio: context.studio(), unitId: context.workbook().id, sheetId: context.sheetId(),
-    userId: context.userId(), editing: context.editing(), zoom: context.zoom?.() }), (next, previous) => {
+    active: context.active(), userId: context.userId(), editing: context.editing(), zoom: context.zoom?.() }), (next, previous) => {
     const { studio, unitId } = previous
-    if (!studio || !unitId || studio.isDisposed || !context.active()) return
-    if (next.studio === studio && next.unitId === unitId && next.sheetId === previous.sheetId && next.userId === previous.userId
+    if (!previous.active) return
+    if (next.active && next.studio === studio && next.unitId === unitId && next.sheetId === previous.sheetId && next.userId === previous.userId
       && next.zoom === previous.zoom && (!next.editing || previous.editing)) return
+    requestNumber++
+    if (!studio || !unitId || studio.isDisposed) return
     const session = studio.sheetFill.getView(unitId)
     if (session?.sheetId === previous.sheetId && session.userId === previous.userId) studio.sheetFill.clearSession(unitId)
   }, { flush: 'sync' })
@@ -99,6 +101,7 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
         const accepted = sheetRangeArea(projected) > SHEET_RANGE_WORKER_THRESHOLD
           ? await rangeTask.run('自动填充', options => studio.executeCommand<SheetFillCommandInput, boolean>(`${commandId}-async`, { ...request, ...options }))
           : studio.executeCommandSync<SheetFillCommandInput, boolean>(commandId, request)
+        if (task !== requestNumber || !host.sameTarget()) return accepted
         const result = studio.sheetFill.getResult(host.unitId)
         if (result) report(result)
         if (!accepted || !result) return false
@@ -183,10 +186,13 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
       targetRange: sheetFillPointerTarget(sourceRange, pointer.row, pointer.column), applyType })
   }
   function refill(option: { sessionId: string; applyType: SheetFillApplyType }): Promise<boolean> {
+    // A detached popup must not finish a new editor or replay a hidden refill session.
+    const current = fillOptions.value
+    if (!current || current.id !== option.sessionId || (option.applyType === 'SERIES' && !current.supportsSeries)) return Promise.resolve(false)
     return runFillCommand(SHEET_REFILL_COMMAND, option)
   }
   function handleFillKeydown(event: KeyboardEvent): boolean {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey
+    if (!context.active() || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey
       || !(event.ctrlKey || event.metaKey) || context.editing()) return false
     const key = event.key.toLowerCase()
     if (key !== 'd' && key !== 'r') return false

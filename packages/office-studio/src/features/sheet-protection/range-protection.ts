@@ -39,6 +39,17 @@ export function normalizeProtectionRanges(ranges: readonly CellRange[]): CellRan
 }
 
 export function parseProtectionRanges(value: string, sheetName?: string): CellRange[] {
+  return parseAreas(value, sheetName)
+}
+
+/** Expand axis references against this worksheet only. Keep general import normalization unchanged. */
+export function protectionDraftRanges(value: string, sheet: SpreadsheetSheet, ruleId?: string): CellRange[] {
+  const ranges = parseAreas(value, sheet.name, sheet)
+  assertProtectionRangesAvailable(sheet, ranges, ruleId)
+  return ranges
+}
+
+function parseAreas(value: string, sheetName?: string, sheet?: SpreadsheetSheet): CellRange[] {
   if (typeof value !== 'string' || !value.trim() || value.length > 262_144) throw new TypeError('请输入有效的保护区域。')
   const parts: string[] = [], ranges: CellRange[] = []
   let start = 0, quoted = false
@@ -55,16 +66,26 @@ export function parseProtectionRanges(value: string, sheetName?: string): CellRa
   if (quoted) throw new TypeError('保护区域中的工作表名称引号不完整。')
   const last = value.slice(start).trim()
   if (last) parts.push(last)
+  const append = (text: string) => {
+    const range = parseProtectionRange(text)
+    if (sheet) {
+      if (/^\$?[A-Z]{1,3}:/i.test(text)) range.endRow = (sheet.rowCount ?? MAX_ROW_INDEX + 1) - 1
+      if (/^\$?[1-9]\d*:/.test(text)) range.endCol = (sheet.columnCount ?? MAX_COLUMN_INDEX + 1) - 1
+    }
+    ranges.push(range)
+  }
   for (const part of parts) {
     const separator = part.lastIndexOf('!')
-    if (separator < 0) { ranges.push(parseProtectionRange(part)); continue }
+    if (separator < 0) { append(part); continue }
     const referenceName = part.slice(0, separator).trim()
     const name = referenceName.startsWith("'") && referenceName.endsWith("'")
       ? referenceName.slice(1, -1).replace(/''/g, "'") : referenceName
     if (!sheetName || name !== sheetName) throw new RangeError('保护区域必须位于当前工作表。')
-    ranges.push(parseProtectionRange(part.slice(separator + 1)))
+    append(part.slice(separator + 1).trim())
   }
-  return normalizeProtectionRanges(ranges)
+  const normalized = normalizeProtectionRanges(ranges)
+  if (sheet && normalized.length !== ranges.length) throw new Error('范围不能重叠')
+  return normalized
 }
 
 export function formatProtectionRange(range: CellRange): string {

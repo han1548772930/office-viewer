@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost } from './document-block-host'
-import { documentId, findDocumentBlock, tableForBlock, type DocumentTableCellStyle, type DocumentTableRow, type DocumentTableStyle } from './document-model'
+import { isDocumentCellTextDirection, documentId, findDocumentBlock, tableForBlock, type DocumentTableCellStyle, type DocumentTableRow, type DocumentTableStyle } from './document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from './document-table-grid'
 import { documentTableRowProperties } from './document-table-style'
 import type { DocumentRevisionActor } from './document-revisions'
@@ -41,7 +41,7 @@ function tableOwner(model: DocumentModel, tableId: string) {
 export const documentTableRevisionStyleFields = ['preferredWidth', 'align', 'indent', 'layout', 'cellMargin', 'cellSpacing', 'borders', 'fill', 'background',
   'positioning', 'offsetY', 'nativeProperties'] as const
 const rowFields = ['height', 'heightRule', 'allowSplit', 'cellSpacing', 'nativeProperties'] as const
-const cellFields = ['preferredWidth', 'fill', 'background', 'verticalAlign', 'margin', 'marginSides', 'borders', 'nativeProperties'] as const
+const cellFields = ['preferredWidth', 'textDirection', 'tcHideMark', 'tcFitText', 'noWrap', 'fill', 'background', 'verticalAlign', 'margin', 'marginSides', 'borders', 'nativeProperties'] as const
 const gridFields = ['columnWidths', 'width', 'preferredWidth', 'nativeGridTwips'] as const
 
 export function documentTableFormatKey(target: DocumentTableFormatTarget): string {
@@ -76,6 +76,10 @@ export function validateDocumentTableFormatRevision(change: DocumentTableFormatR
     }
     case 'cell':
       if (typeof change.rowId !== 'string' || !change.rowId || typeof change.cellId !== 'string' || !change.cellId) throw new TypeError('表格单元格属性修订无效。')
+      if (change.before.textDirection !== undefined && !isDocumentCellTextDirection(change.before.textDirection)) throw new TypeError('表格单元格文字方向修订无效。')
+      for (const field of ['tcHideMark', 'tcFitText', 'noWrap'] as const) {
+        if (change.before[field] !== undefined && typeof change.before[field] !== 'boolean') throw new TypeError('表格单元格开关修订无效。')
+      }
       fields = cellFields
       break
     default: throw new TypeError('表格属性修订范围无效。')

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { type PrintSheetOption } from '../../features/sheet-print/sheet-print-workbook-choice.ts'
 import { computed, ref, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Modal, Pagination, Progress, Spin, theme } from 'antdv-next'
 import type { SheetPrintSettings as Settings } from '../../domain/sheet-print.ts'
@@ -6,7 +7,7 @@ import type { PreparedSheetPrint } from '../../features/sheet-print/sheet-print-
 import SheetPrintSettings from './SheetPrintSettings.vue'
 import SheetPrintPagePreview from './SheetPrintPagePreview.vue'
 const props = defineProps<{ open: boolean; settings: Settings; prepared?: PreparedSheetPrint; pageIndex: number; busy: boolean; printing: boolean; error: string;
-  progress?: { stage: string; completed: number; total: number }; sheets: readonly { id: string; name: string; visible?: boolean }[]; activeSheetId: string; canSave: boolean; ignorePrintArea?: boolean }>()
+  progress?: { stage: string; completed: number; total: number }; sheets: readonly PrintSheetOption[]; activeSheetId: string; canSave: boolean; ignorePrintArea?: boolean }>()
 const emit = defineEmits<{ pending: [value: boolean]; change: [settings: Settings]; cancel: []; confirm: []; save: []; closed: []; 'update:pageIndex': [value: number]; 'update:ignorePrintArea': [value: boolean]; retry: [] }>()
 const { token } = theme.useToken()
 const zoom = ref(.65), current = computed(() => props.prepared?.plan.pages[props.pageIndex]), pages = computed(() => props.prepared?.plan.pages.length ?? 0),

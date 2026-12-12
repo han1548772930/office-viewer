@@ -1,4 +1,4 @@
-import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
+import type { CellRange, SpreadsheetCell, SpreadsheetSheet } from '../../domain/model.ts'
 import { sheetRangeContainsCell, sheetRangesIntersect, subtractSheetCommandRange } from '../sheet-workbench/sheet-range-command.ts'
 
 export interface WorkbookRevisionMove {
@@ -23,6 +23,13 @@ export function workbookReviewMoveRange(range: CellRange): boolean {
     && range.startCol >= 0 && range.startCol <= range.endCol && range.endCol < 16_384
 }
 
+/** A visually empty cell can carry a direct style, a sparkline or a spill reservation. */
+export function revisionCellHasContent(cell: SpreadsheetCell): boolean {
+  return !!(cell.value !== null && cell.value !== undefined || cell.formula || cell.image || cell.sparkline || cell.richText?.length
+    || cell.hyperlink || cell.authoredStyleReference || cell.clearedStyleProperties?.length || Object.keys(cell.authoredStyle ?? {}).length
+    || cell.metadata?.nativeFormula || cell.metadata?.formulaSpillOwner)
+}
+
 /** Only the original move's target may contain cells that travel back. */
 export function workbookRevisionMoveCanReturn(sourceSheet: SpreadsheetSheet, move: WorkbookRevisionMoveTargets): boolean {
   const { source, destination } = move
@@ -33,8 +40,7 @@ export function workbookRevisionMoveCanReturn(sourceSheet: SpreadsheetSheet, mov
   if (!cleared.length) return false
   const contains = (row: number, column: number) => cleared.some(range => sheetRangeContainsCell(range, row, column))
   return !Object.values(sourceSheet.cells).some(cell => contains(cell.row, cell.col)
-    && (cell.value !== null && cell.value !== undefined || cell.formula || cell.image || cell.richText?.length
-      || Object.keys(cell.authoredStyle ?? {}).length || cell.hyperlink))
+    && revisionCellHasContent(cell))
     && !sourceSheet.cellNotes?.some(note => contains(note.row, note.col))
     && !sourceSheet.cellThreads?.some(thread => contains(thread.row, thread.col))
     && !sourceSheet.mergedRanges.some(merge => cleared.some(range => sheetRangesIntersect(range, merge)))

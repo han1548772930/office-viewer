@@ -134,7 +134,7 @@ pub fn normalize(mut value: Value) -> Result<Value, String> {
         let sheets = sheets.as_object().filter(|v| v.len() <= 2048).ok_or_else(|| invalid("invalid sheet settings"))?;
         for (id, settings) in sheets {
             if id.trim().is_empty() || id.encode_utf16().count() > 1024 || ["__proto__","prototype","constructor"].contains(&id.as_str()) { return Err(invalid("invalid sheet ID")); }
-            object(settings, &["layout","render","printAreas","repeatRows","repeatColumns","rowBreaks","columnBreaks","firstPageNumber","printErrors","blackAndWhite","draft"])?;
+            object(settings, &["layout","render","printAreas","repeatRows","repeatColumns","rowBreaks","columnBreaks","firstPageNumber","printErrors","cellComments","blackAndWhite","draft"])?;
             if let Some(layout) = settings.get("layout") {
                 if layout.get("area").is_some() || layout.get("subUnitIds").is_some() { return Err(invalid("sheet layout cannot change output scope")); }
                 normalize_layout(&merge(&value["layout"], Some(layout)))?;
@@ -155,6 +155,9 @@ pub fn normalize(mut value: Value) -> Result<Value, String> {
                 if settings.get(key).is_some_and(|flag| !flag.is_boolean()) {
                     return Err(invalid("invalid sheet printer flag"));
                 }
+            }
+            if let Some(comments) = settings.get("cellComments") {
+                member(comments, &["none", "asDisplayed", "atEnd"])?;
             }
             if let Some(errors) = settings.get("printErrors") {
                 member(errors, &["displayed", "blank", "dash", "NA"])?;

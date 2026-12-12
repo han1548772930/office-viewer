@@ -75,3 +75,25 @@ test('changing PDF layer order requires both page rights even with unchanged ann
   const withoutPage = { ...before, pages: [before.pages[1]!] }
   assert.throws(() => assertOfficePdfPolicyChange(policy([], true), userId, withoutPage, after), denied)
 })
+
+test('stack projection checks surviving identities on delete and undo, even when layer counts match', () => {
+  const memo = { id: 'memo', rotation: 0 as const, ...normalizeAnnotation({ kind: 'text', bounds: [.1, .15, .25, .3], content: 'Review' }) }
+  const other = { ...memo, id: 'other' }
+  const before = withPage({ sourceIndex: null, annotations: [memo, other], elementStack: 'ACA' })
+  const fewerNotes = withPage({ sourceIndex: null, annotations: [other] })
+  const fewerObjects = withPage({ sourceIndex: null, annotations: [memo, other], contentObjects: [] })
+  const comment = policy([{ ...pageGrant, grantId: 'comment', actions: ['comment'] }])
+  const edit = policy([pageGrant])
+  for (const [candidate, allow, disallow] of [[fewerNotes, comment, edit], [fewerObjects, edit, comment]] as const) {
+    assert.doesNotThrow(() => assertOfficePdfPolicyChange(allow, userId, before, candidate))
+    assert.doesNotThrow(() => assertOfficePdfPolicyChange(allow, userId, candidate, before))
+    assert.throws(() => assertOfficePdfPolicyChange(disallow, userId, before, candidate), denied)
+  }
+  for (const changed of [withPage({ sourceIndex: null, annotations: [memo] }),
+    withPage({ sourceIndex: null, annotations: [other], elementStack: 'AC' }),
+    withPage({ sourceIndex: null, annotations: [{ ...memo, id: 'new' }] })]) {
+    assert.throws(() => assertOfficePdfPolicyChange(comment, userId, before, changed), denied)
+  }
+  assert.throws(() => assertOfficePdfPolicyChange(comment, userId,
+    withPage({ annotations: [memo, other], elementStack: 'ACA' }), withPage({ annotations: [other] })), denied)
+})

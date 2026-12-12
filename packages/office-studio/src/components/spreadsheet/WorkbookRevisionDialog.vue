@@ -19,6 +19,13 @@ const descriptions: Readonly<Record<string, string>> = {
   rcc: '单元格', rrc: '行列变更', rm: '移动单元格', rcv: '视图', rsnm: '工作表更名', ris: '插入工作表',
   rfmt: '格式', raf: '自动格式', rdn: '定义名称', rcmt: '批注', rqt: '查询字段',
 }
+const styleNames: Record<string, string> = {
+  'font.family': '字体', 'font.size': '字号', 'font.bold': '加粗', 'font.italic': '倾斜', 'font.underline': '下划线',
+  'font.strike': '删除线', 'font.color': '字体颜色', 'font.script': '上下标', fill: '填充颜色', patternFill: '图案填充',
+  numberFormat: '数字格式', horizontal: '水平对齐', vertical: '垂直对齐', wrap: '自动换行', wrapStrategy: '换行策略',
+  border: '边框', rotation: '旋转角度', rotationVertical: '竖排', indent: '缩进', shrinkToFit: '缩小字体填充',
+  'protection.locked': '锁定', 'protection.hidden': '隐藏公式',
+}
 const axisDescriptions = { insertRow: '插入行', deleteRow: '删除行', insertCol: '插入列', deleteCol: '删除列' } as const
 function cellText(cell?: WorkbookRevisionCell): string {
   if (!cell) return '无法显示'
@@ -46,6 +53,14 @@ function revisionDescription(row: WorkbookRevisionRow): string {
           <span>{{ row.cellMove ? [row.sourceSheetName, row.cellMove.sourceAddress].filter(Boolean).join(' · ') : row.sheetRename?.previousName ?? cellText(row.before) }}</span>
           <ArrowRight :size="14" aria-hidden="true" /><span>{{ row.cellMove ? [row.sheetName, row.address].filter(Boolean).join(' · ') : row.sheetRename?.currentName ?? cellText(row.after) }}</span>
         </Flex>
+        <template v-if="row.cellStyles">
+          <span v-if="!row.styleChanges" class="revision-details">缺少原始样式，无法比较格式</span>
+          <span v-else-if="!row.styleChanges.length" class="revision-details">已识别的格式相同</span>
+          <Flex v-for="change in row.styleChanges" :key="change.property" class="revision-values revision-style" align="center" gap="small">
+            <span class="revision-details">{{ styleNames[change.property] ?? change.property }}</span>
+            <span>{{ change.before }}</span><ArrowRight :size="14" aria-hidden="true" /><span>{{ change.after }}</span>
+          </Flex>
+        </template>
         <Flex wrap="wrap" gap="small" align="center">
           <Button v-if="row.canLocateSource" size="small" @click="emit('locate', row, 'source')">
             <template #icon><LocateFixed :size="14" /></template>定位来源

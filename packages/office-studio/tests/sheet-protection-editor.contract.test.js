@@ -3,10 +3,10 @@ import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { assertProtectionRangesAvailable, assertRangeProtectionChanges, canEditProtectedRanges,
-  createSheetRangeProtectionRule, createWorksheetProtectionRule, normalizeProtectionRanges, parseProtectionRanges,
+  createSheetRangeProtectionRule, createWorksheetProtectionRule, normalizeProtectionRanges, parseProtectionRanges, protectionDraftRanges,
   setSheetRangeProtectionRule, validateSheetRangeProtectionRule } from '../src/features/sheet-protection/range-protection.ts'
 import { protectionRangesConflict } from '../src/features/sheet-protection/sheet-protection-range-conflicts.ts'
-import { isWholeSheetProtection, sheetProtectionList } from '../src/features/sheet-protection/sheet-protection-list.ts'
+import { isWholeSheetProtection, protectionEntryAccess, sheetProtectionList } from '../src/features/sheet-protection/sheet-protection-list.ts'
 import { captureSheetProtectionUiHost } from '../src/components/spreadsheet/sheet-protection-ui-host.ts'
 
 // Deferred contract drafts: these do not claim browser/IME/server or native Office acceptance.
@@ -163,4 +163,33 @@ test('whole-sheet protection is a single exact rectangle, including the last vis
   assert.equal(isWholeSheetProtection([range(0, 0, 18, 4)], sheet), false)
   assert.equal(isWholeSheetProtection([range(0, 0, 9, 4), range(10, 0, 19, 4)], sheet), false)
   assert.deepEqual(sheetProtectionList([sheet], sheet.id, true, 'owner', () => false), [])
+})
+
+test('permission list keeps the right to edit cells separate from ownership and checks peer identity', () => {
+  const sheet = createBlankWorkbook().sheets[0]
+  sheet.rangeProtectionRules = [{ ...rule('same', [range(0)]), editState: 'designedUserCanEdit', allowedUserIds: ['member'] }]
+  const [entry] = sheetProtectionList([sheet], sheet.id, true, 'owner', () => true)
+  const access = (user, manage = true, item = entry) => protectionEntryAccess(sheet, item, user, manage)
+  assert.deepEqual(access('owner'), { editable: true, manageable: true })
+  assert.deepEqual(access('member'), { editable: true, manageable: false })
+  assert.deepEqual(access('reader'), { editable: false, manageable: false })
+  assert.equal(access('owner', false).manageable, false)
+  for (const change of [{ sheetId: 'peer' }, { ruleId: 'new' }, { owner: 'peer' }, { permissionId: 'replaced' }, { kind: 'worksheet' }]) {
+    assert.equal(access('owner', true, { ...entry, ...change }), undefined)
+  }
+})
+
+test('range field expands row and column references to the current dimensions and rejects duplicate draft areas', () => {
+  const sheet = { ...createBlankWorkbook().sheets[0], name: "O'Brien, West", rowCount: 20, columnCount: 5 }
+  const parse = value => protectionDraftRanges(value, sheet)
+  assert.deepEqual(parse("'O''Brien, West'!$A:$B"), [range(0, 0, 19, 1)])
+  assert.deepEqual(parse('2:$5'), [range(1, 0, 4, 4)])
+  assert.equal(isWholeSheetProtection(parse('A:E'), sheet), true)
+  assert.deepEqual(parseProtectionRanges('A:A, A:A'), [range(0, 0, 1048575, 0)])
+  assert.throws(() => parse('A:A,A1:A20'), /重叠/)
+  assert.throws(() => parse('A:A,5:6'), /相交/)
+  assert.throws(() => parse('Other!A1'), /当前工作表/)
+  sheet.rangeProtectionRules = [rule('editing', [range(0)])]
+  assert.throws(() => parse('A:A'), /相交/)
+  assert.deepEqual(protectionDraftRanges('A:A', sheet, 'editing'), [range(0, 0, 19, 0)])
 })

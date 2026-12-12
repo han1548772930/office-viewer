@@ -1,5 +1,7 @@
+import { documentCellInsertionBand } from './document-table-text-hit'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentVisualCaretForPoint } from './document-visual-caret'
+import { verticalTableCaret } from './document-table-vertical'
 import { caretRect, lineForPoint } from './document-layout'
 import type { DocumentPoint } from '../model/document-model'
 import type { DocumentLayout, LayoutFlowLocation, LayoutRect, LayoutTableFragment, LayoutAuxiliaryContent } from './document-layout-types'
@@ -286,9 +288,13 @@ export function documentTableCaretOffsets(layout: DocumentLayout, regions: Reado
   const inner = line.tableInnerClip
   const caret = inner ? undefined : caretRect(layout, point)
   if (!inner && !caret) return changes
-  const width = inner ? Math.min(1.3, inner.width) : caret!.width
+  // Reveal against the unscrolled cell, even if its current viewport is empty.
+  const band = inner && line.hiddenCellEndMark && line.verticalBaseline != null
+    ? documentCellInsertionBand({ ...line, clip: { x: line.x + inner.left, y: line.y, width: inner.width, height: line.height } }) : line
+  const vertical = inner && line.verticalBaseline != null ? verticalTableCaret(band, 0) : undefined
+  const width = inner ? Math.min(vertical?.width ?? 1.3, inner.width) : caret!.width
   let x = inner ? Math.max(line.x + inner.left, Math.min(line.x + inner.left + inner.width - width,
-    documentVisualCaretForPoint(line, point).x)) : caret!.x
+    vertical?.x ?? documentVisualCaretForPoint(line, point).x)) : caret!.x
   for (const region of chain) x -= region.scrollLeft
   for (let index = chain.length - 1; index >= 0; index--) {
     const region = chain[index]!

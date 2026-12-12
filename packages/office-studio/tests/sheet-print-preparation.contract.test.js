@@ -198,3 +198,28 @@ test('a browser print cannot silently drop an authored device request without so
   settings.sheets = { s: { draft: true } }
   await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_DRAFT/)
 })
+
+
+test('explicitly disabling legacy notes preserves the native error substitution while unknown values remain blocked', async () => {
+  for (const position of ['asDisplayed', 'atEnd']) {
+    const { workbook, sheet, settings } = sample()
+    addErrorSource(sheet, setupXml(`cellComments="${position}" errors="dash"`))
+    const migrated = restoreLegacySheetPrintFit(settings, workbook.sheets)
+    assert.equal(migrated.sheets.s.cellComments, position)
+    assert.equal(migrated.sheets.s.printErrors, 'dash')
+    await assert.rejects(prepareSheetPrint(workbook, migrated), /SHEET_PRINT_NATIVE_CELL_COMMENTS/)
+    migrated.sheets.s.cellComments = 'none'
+    const recovered = restoreLegacySheetPrintFit(migrated, workbook.sheets)
+    assert.equal(recovered.sheets.s.cellComments, 'none')
+    const prepared = await prepareSheetPrint(workbook, recovered)
+    try { assert.equal(prepared.nativeErrorText.get('s'), '--') } finally { prepared.dispose() }
+    addErrorSource(sheet, setupXml(`cellComments="${position}" errors="unknown"`))
+    await assert.rejects(prepareSheetPrint(workbook, recovered), /SHEET_PRINT_NATIVE_COMMENTS_ERRORS/)
+  }
+})
+
+test('author-enabled note output is guarded even without any imported pageSetup', async () => {
+  const { workbook, settings } = sample()
+  settings.sheets = { s: { cellComments: 'atEnd' } }
+  await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_CELL_COMMENTS/)
+})

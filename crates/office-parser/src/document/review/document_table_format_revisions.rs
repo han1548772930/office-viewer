@@ -122,7 +122,8 @@ pub(super) fn read(
             "w:tblOverlap",
         ],
         "trPr" => &["w:trHeight", "w:cantSplit", "w:tblCellSpacing"],
-        "tcPr" => &["w:tcW", "w:tcBorders", "w:shd", "w:tcMar", "w:vAlign"],
+        "tcPr" => &["w:tcW", "w:tcBorders", "w:shd", "w:noWrap", "w:tcMar",
+            "w:textDirection", "w:textFlow", "w:tcFitText", "w:vAlign", "w:hideMark"],
         "tblGrid" => &["w:gridCol"],
         _ => return Ok(None),
     };
@@ -223,6 +224,7 @@ fn previous_properties(
     if matches!(tag, "tblPr" | "trPr") {
         super::table_spacing::read_spacing(&mut result, Some(prior));
     } else if tag == "tcPr" {
+        super::read_cell_text_properties(&mut result, Some(prior));
         super::table_spacing::read_margins(&mut result, Some(prior));
     }
     result

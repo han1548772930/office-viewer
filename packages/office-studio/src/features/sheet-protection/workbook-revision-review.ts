@@ -6,9 +6,10 @@ import { canNativeRangeSelect, nativeFormulaHidden, nativeRangeHasLocked } from 
 import { validateSheetName } from '../sheet-workbench/sheet-workbench.ts'
 import { sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { sheetAxisStructureAffectedRange } from '../sheet-workbench/sheet-axis-structure-command.ts'
-import { composeSheetCellStyles, resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritance.ts'
+import { revisionStyleChanges, revisionStyleMatches, type RevisionStyleChange } from './workbook-revision-style.ts'
+import { resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritance.ts'
 import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
-import { workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
+import { revisionCellHasContent, workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
 
 export type WorkbookRevisionAction = 'accept' | 'reject'
 export interface WorkbookRevisionCell {
@@ -59,17 +60,22 @@ interface WorkbookRevisionSource {
 export interface WorkbookRevisionRow extends WorkbookRevisionEntry {
   sheetId?: string
   sheetName?: string
+  styleChanges?: RevisionStyleChange[]
   canAccept: boolean
   canLocate: boolean
   canLocateSource?: boolean
   liveRange?: CellRange
   sourceSheetName?: string
+  sourceLocation?: { sheetId: string; range: CellRange }
   moveTargets?: WorkbookRevisionMoveTargets
 }
 /** A source that has disappeared or split must never fall back to the destination. */
 export function workbookRevisionLocation(row: WorkbookRevisionRow, side: 'destination' | 'source' = 'destination') {
-  if (side === 'source') return row.canLocateSource && row.moveTargets
-    ? { sheetId: row.moveTargets.sourceSheetId, range: { ...row.moveTargets.source } } : undefined
+  if (side === 'source') {
+    if (!row.canLocateSource) return undefined
+    if (row.sourceLocation) return { sheetId: row.sourceLocation.sheetId, range: { ...row.sourceLocation.range } }
+    return row.moveTargets ? { sheetId: row.moveTargets.sourceSheetId, range: { ...row.moveTargets.source } } : undefined
+  }
   return row.canLocate && row.sheetId && row.liveRange ? { sheetId: row.sheetId, range: { ...row.liveRange } } : undefined
 }
 
@@ -152,26 +158,20 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, s
     return index >= edit.start && index < edit.start + edit.count
   }
   return !Object.values(sheet.cells).some(cell => inside(cell.row, cell.col)
-    && (cell.value !== null && cell.value !== undefined || cell.formula || cell.image || cell.richText?.length
-      || cell.hyperlink || Object.keys(cell.authoredStyle ?? {}).length))
+    && revisionCellHasContent(cell))
     && !sheet.cellNotes?.some(note => inside(note.row, note.col)) && !sheet.cellThreads?.some(thread => inside(thread.row, thread.col))
-}
-
-function comparableRevisionStyle(value: CellStyle): string {
-  const { metadata: _metadata, patternFill, protection, ...style } = value
-  return JSON.stringify([style, patternFill ?? null, protection ?? { locked: true, hidden: false }])
 }
 
 function canRestoreCell(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, target: ReturnType<typeof workbookRevisionTarget>): boolean {
   if (!entry.canReject || !entry.before || !entry.after || !target || sheet.metadata?.officeAxisIdentity) return false
   const cell = sheet.cells[`${target.row}:${target.col}`]
-  if (cell?.richText?.length || cell?.image || cell?.metadata?.nativeFormula || cell?.metadata?.formulaSpillOwner) return false
+  if (cell?.richText?.length || cell?.image || cell?.sparkline || cell?.metadata?.nativeFormula || cell?.metadata?.formulaSpillOwner) return false
   if (entry.cellStyles) {
     const beforeStyle = restoredWorkbookRevisionStyle(workbook, entry.cellStyles.before)
     const afterStyle = restoredWorkbookRevisionStyle(workbook, entry.cellStyles.after)
     if (!beforeStyle || !afterStyle || nativeSheetRestriction(sheet.nativeProtection, 'formatCells')) return false
     const actual = resolveSheetCellStyle(sheet, target.row, target.col, cell, workbook)
-    if (comparableRevisionStyle(actual) !== comparableRevisionStyle(composeSheetCellStyles(afterStyle))) return false
+    if (!revisionStyleMatches(actual, afterStyle)) return false
   }
   if ((cell?.formula ?? undefined) !== entry.after.formula) return false
   if (entry.after.formula) return true
@@ -188,12 +188,23 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
   const locked = workbook.nativeProtection?.flags.revisions === true
   const rows: WorkbookRevisionRow[] = []
+  const styles = new Map<string, RevisionStyleChange[]>()
+  const changesFor = (ids: NonNullable<WorkbookRevisionEntry['cellStyles']>) => {
+    const key = `${ids.before}:${ids.after}`
+    const previous = restoredWorkbookRevisionStyle(workbook, ids.before), next = restoredWorkbookRevisionStyle(workbook, ids.after)
+    if (!previous || !next) return undefined
+    if (!styles.has(key)) styles.set(key, revisionStyleChanges(previous, next))
+    return styles.get(key)?.map(change => ({ ...change }))
+  }
   for (const entry of source.entries) {
     const sheet = entry.nativeSheetId === undefined ? undefined : sheets.get(bindings.get(entry.nativeSheetId) ?? '')
     const moved = entry.kind === 'rm' ? entry.cellMove : undefined
     const movedSource = moved && sheets.get(bindings.get(moved.sourceNativeSheetId) ?? '')
     const moveSourceRange = moved?.locationsCurrent && movedSource && workbookReviewMoveRange(moved.source) ? currentCellRange(movedSource, moved.source) : undefined
     const moveDestinationRange = moved?.locationsCurrent && sheet && workbookReviewMoveRange(moved.destination) ? currentCellRange(sheet, moved.destination) : undefined
+    const sourceLocation = moveSourceRange && movedSource && movedSource.visible !== false
+      && canNativeRangeSelect(workbook, movedSource, moveSourceRange)
+      ? { sheetId: movedSource.id, range: { ...moveSourceRange } } : undefined
     const moveTargets = moveSourceRange && moveDestinationRange && movedSource && sheet ? {
       sourceSheetId: movedSource.id, source: moveSourceRange, destinationSheetId: sheet.id, destination: moveDestinationRange,
     } : undefined
@@ -220,6 +231,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       && workbookRevisionMoveCanReturn(movedSource, moveTargets)
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
       cellStyles: entry.cellStyles && { ...entry.cellStyles },
+      ...(entry.cellStyles ? { styleChanges: changesFor(entry.cellStyles) } : {}),
       sheetRename: rename && { ...rename },
       rowColumn: entry.rowColumn && { ...entry.rowColumn,
         currentInterval: entry.rowColumn.currentInterval && { ...entry.rowColumn.currentInterval },
@@ -227,8 +239,7 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       cellMove: moved && { ...moved, source: { ...moved.source }, destination: { ...moved.destination } },
       sheetId: sheet?.id, sheetName: sheet?.name, sourceSheetName: movedSource?.name, moveTargets, reviewed, canAccept, liveRange,
       canLocate: !!sheet && sheet.visible !== false && !!liveRange && canNativeRangeSelect(workbook, sheet, liveRange),
-      ...(moved ? { canLocateSource: !!moveTargets && !!movedSource && movedSource.visible !== false
-        && canNativeRangeSelect(workbook, movedSource, moveTargets.source) } : {}),
+      ...(moved ? { canLocateSource: !!sourceLocation, sourceLocation } : {}),
       canReject: canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis ? canRestoreAxis(entry, workbook, sheet, axis, access) : !hideFormula && canRestoreCell(entry, workbook, sheet, target))) })
   }
   return rows.reverse()

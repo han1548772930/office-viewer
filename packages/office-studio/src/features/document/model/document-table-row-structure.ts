@@ -1,3 +1,4 @@
+import { restoreNativeDocumentTableCell } from './document-table-native-cell'
 import { createParagraph, type DocumentCell, type DocumentTable } from './document-model'
 import { documentTableGrid, type DocumentTableGrid } from './document-table-grid'
 import { documentTableTrimMerge } from './document-table-merge-origin'
@@ -36,10 +37,8 @@ export function deleteDocumentTableRows(table: DocumentTable, grid: DocumentTabl
       const native = (cell.style.nativeContinuations as Record<number, Record<string, unknown>> | undefined)?.[offset]
       promoted.push(cell)
       cell.blocks = []
-      if (native) {
-        const { ownerCellId: _owner, rowId: _row, colSpan: _span, ...properties } = native
-        cell.style.nativeProperties = properties
-      } else delete cell.style.nativeProperties
+      if (native) restoreNativeDocumentTableCell(table, cell, native, true)
+      else delete cell.style.nativeProperties
     }
     return [{ cell: owner.cell, row: owner.row < start ? owner.row : owner.row > end ? owner.row - amount : start,
       column: owner.column, rowSpan: owner.rowSpan - overlap, colSpan: owner.colSpan }]

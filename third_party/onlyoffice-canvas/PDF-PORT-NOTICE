@@ -33,9 +33,18 @@ key ranges. It shares the adapted region mapping. The upstream drawMaskedImage
 body is empty at the pinned commit. No new dependency is used.
 For an 8-bit soft mask with Matte, the replacement uses the original matte
 components at zero alpha on matching grids (ISO 32000-1, tables 145-146).
-Indexed/ICC spaces, reused placements and
+ICC spaces, conflicting placements and
 unverified alternate content remain explicit unsupported cases. No C++ runtime,
 external SDK or UI behavior is imported. Copyright and license above apply.
+
+Native indexed image colour tables
+Reference: core/PdfFile/lib/xpdf/GfxState.cc, GfxIndexedColorSpace::parse,
+mapColorToBase and getDefaultRanges, Copyright 1996-2016 Glyph & Cog, LLC.
+The Xpdf GPL v3 option described below applies. The Rust indexed.rs writer
+uses ISO 32000-1 sections 8.6.6.3 and 8.9.5 to handle integer Decode endpoints,
+packed indices, row padding and clamped lookup on device colour tables.
+It discards unused colours and retires indirect lookup objects before export.
+No C++ code or additional runtime library is linked.
 
 Native Form XObject redaction data adaptation
 Path: core/PdfFile/SrcWriter/RedactOutputDev.cpp, drawForm (line 1272 onward).
@@ -46,6 +55,11 @@ resource/font scope. Page overlays are applied only by the page writer. Decode,
 operation, glyph and Form-visit budgets are shared across the target page;
 cycles, excess depth and surviving source aliases reject the atomic rewrite.
 Legacy inherited resources are copied with only verified used XObject bindings.
+Reused placements share a replacement only when their rewritten streams and
+resources agree. Conflicting projections or reachable originals reject export.
+Transparency Group attributes are rebuilt per ISO 32000-1 table 147. The
+verified subset retains isolation and knockout, with inherited blending space
+or an explicit device space on isolated forms. No compositing code is imported.
 Transparency groups, private author metadata, optional content and unverified
 extra Form properties remain unsupported pending their own semantic adapters.
 Copyright and license above apply; this is a data adaptation, not a UI reference.

@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Drawer, Form, FormItem, Input, Select } from 'antdv-next'
+import { Alert, Button, Drawer, Form, FormItem, Input } from 'antdv-next'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { SheetWorksheetProtectionRule } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
-import { createWorksheetProtectionRule, formatProtectionUserIds } from '../../features/sheet-protection/range-protection'
+import { SHEET_SET_PROTECTION_COMMAND } from '../../features/sheet-protection/sheet-protection-replacement.ts'
+import { isWholeSheetProtection } from '../../features/sheet-protection/sheet-protection-list.ts'
+import { createSheetRangeProtectionRule, formatProtectionRange, protectionDraftRanges, createWorksheetProtectionRule } from '../../features/sheet-protection/range-protection'
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
+
+import SheetProtectionMemberFields from './SheetProtectionMemberFields.vue'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -20,9 +24,11 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; 'restore-focus': [] }>()
 
 const description = ref('')
+const rangeText = ref('')
 const editState = ref<'onlyMe' | 'designedUserCanEdit'>('onlyMe')
 const viewState = ref<'othersCanView' | 'noOneElseCanView'>('othersCanView')
-const allowedUsers = ref('')
+const allowedUsers = ref<string[]>([])
+const picking = ref(false)
 const error = ref('')
 const busy = ref(false)
 const composing = ref(false)
@@ -33,29 +39,38 @@ const editingExisting = computed(() => Boolean(original.value))
 const canManage = computed(() => {
   hostRevision.value
   const target = host.value
-  if (!target?.current() || original.value && original.value.ownerUserId !== target.userId) return false
+  if (!target?.current() || target.studio?.isReadOnly || original.value && original.value.ownerUserId !== target.userId) return false
   const permissions = target.permissions()
   return original.value ? permissions.manageProtect : permissions.createProtect
 })
-const canApply = computed(() => !busy.value && !composing.value && canManage.value)
-const editOptions = [
-  { label: '仅所有者可以编辑', value: 'onlyMe' },
-  { label: '指定用户可以编辑', value: 'designedUserCanEdit' },
-]
-const viewOptions = [
-  { label: '其他用户可以查看', value: 'othersCanView' },
-  { label: '仅所有者可以查看', value: 'noOneElseCanView' },
-]
+const canApply = computed(() => !busy.value && !picking.value && !composing.value && canManage.value)
+function conversionRanges(target: SheetProtectionUiHost) {
+  if (!original.value) return
+  const { worksheetProtection: _current, ...unprotected } = target.sheet
+  const ranges = protectionDraftRanges(rangeText.value, unprotected)
+  if (isWholeSheetProtection(ranges, target.sheet)) return
+  if (!target.permissions().createProtect) throw new Error('当前用户没有创建保护规则的权限。')
+  return ranges
+}
+const rangeError = computed(() => {
+  if (!host.value || !canApply.value) return
+  try { conversionRanges(host.value) } catch (reason) {
+    return reason instanceof Error ? reason.message : '请输入有效的保护区域。'
+  }
+})
+const canSave = computed(() => canApply.value && !rangeError.value && (editState.value === 'onlyMe' || !!allowedUsers.value.length))
 
 function close(restoreFocus = true) {
-  if (restoreFocus && composing.value) return
+  if (restoreFocus && (composing.value || picking.value)) return
+  composing.value = false
+  picking.value = false
   const focusAllowed = restoreFocus && !!host.value?.sameTarget()
   host.value?.revoke(); host.value = undefined; emit('update:open', false)
   if (focusAllowed) emit('restore-focus')
 }
 watch(() => [props.open, props.studio, props.workbookId, props.sheetId, props.active, props.standalone?.workbook(),
   props.standalone?.workbook().activeSheetId, props.standalone?.userId()] as const, ([open]) => {
-  if (!open) { host.value?.revoke(); host.value = undefined; return }
+  if (!open) { composing.value = false; picking.value = false; host.value?.revoke(); host.value = undefined; return }
   if (host.value) {
     hostRevision.value++
     if (!host.value.sameTarget()) close(false)
@@ -67,10 +82,12 @@ watch(() => [props.open, props.studio, props.workbookId, props.sheetId, props.ac
   if (!host.value) { close(false); return }
   original.value = host.value.sheet.worksheetProtection ? cloneModel(host.value.sheet.worksheetProtection) : undefined
   const rule = original.value
+  const { rowCount, columnCount } = host.value.sheet
+  rangeText.value = formatProtectionRange({ startRow: 0, startCol: 0, endRow: (rowCount ?? 1048576) - 1, endCol: (columnCount ?? 16384) - 1 })
   description.value = rule?.description ?? ''
   editState.value = rule?.editState ?? 'onlyMe'
   viewState.value = rule?.viewState ?? 'othersCanView'
-  allowedUsers.value = rule?.allowedUserIds.join(', ') ?? ''
+  allowedUsers.value = [...(rule?.allowedUserIds ?? [])]
   error.value = ''
 }, { immediate: true, flush: 'sync' })
 watch(() => props.studio, (studio, _previous, onCleanup) => {
@@ -93,17 +110,20 @@ onUnmounted(() => host.value?.revoke())
 function apply() {
   error.value = ''
   const target = host.value
-  if (!target || !canApply.value) return
+  if (!target || !canSave.value) return
   busy.value = true
   try {
     target.assertCurrent()
-    const allowedUserIds = editState.value === 'onlyMe' ? [] : formatProtectionUserIds(allowedUsers.value)
+    const allowedUserIds = editState.value === 'onlyMe' ? [] : [...allowedUsers.value]
     const input = { description: description.value, editState: editState.value, viewState: viewState.value, allowedUserIds }
-    const created = createWorksheetProtectionRule(input, target.userId)
-    const rule = original.value ? { ...created, id: original.value.id, permissionId: original.value.permissionId } : created
+    const ranges = conversionRanges(target)
+    const rule = ranges ? createSheetRangeProtectionRule({ ...input, ranges }, ranges, target.userId)
+      : original.value ? { ...original.value, ...input, description: input.description.trim() } : createWorksheetProtectionRule(input, target.userId)
     if (original.value && original.value.ownerUserId !== target.userId) throw new Error('只有工作表保护创建者可以修改该保护。')
-    const changed = target.execute('sheet.command.add-worksheet-protection', { rule })
-    const updated = target.getModel()?.sheets.find(sheet => sheet.id === target.sheetId)?.worksheetProtection
+    const changed = ranges ? target.execute(SHEET_SET_PROTECTION_COMMAND, { rule, oldRule: original.value })
+      : target.execute('sheet.command.add-worksheet-protection', { rule })
+    const updatedSheet = target.getModel()?.sheets.find(sheet => sheet.id === target.sheetId)
+    const updated = ranges ? updatedSheet?.rangeProtectionRules?.find(item => item.id === rule.id) : updatedSheet?.worksheetProtection
     if (!changed && !equivalentModelData(updated, rule)) throw new Error('保护设置没有应用，草稿已保留。')
     emit('applied')
     close()
@@ -135,28 +155,24 @@ function remove() {
 
 <template>
   <Drawer :open="open" :title="editingExisting ? '工作表保护设置' : '保护工作表'" placement="right" :size="330" :mask="false"
-    :keyboard="!busy && !composing" :closable="{ disabled: busy || composing }" :focusable="{ focusTriggerAfterClose: false }" @close="close()">
-    <Form :model="{ description, editState, viewState, allowedUsers }" layout="vertical" class="worksheet-protection-form" @finish="apply" @compositionstart="composing = true" @compositionend="composing = false">
+    :keyboard="!busy && !picking && !composing" :closable="{ disabled: busy || picking || composing }" :focusable="{ focusTriggerAfterClose: false }" @close="close()">
+    <Form :model="{ description, rangeText, editState, viewState, allowedUsers }" layout="vertical" class="worksheet-protection-form" @finish="apply" @compositionstart="composing = true" @compositionend="composing = false">
+      <FormItem v-if="editingExisting" label="范围" :help="rangeError" :validate-status="rangeError ? 'error' : undefined">
+        <Input v-model:value="rangeText" :disabled="busy || !canManage || picking" aria-label="工作表保护范围" />
+      </FormItem>
       <FormItem label="说明">
         <Input v-model:value="description" :maxlength="255" :disabled="busy || !canManage" aria-label="工作表保护说明" />
       </FormItem>
-      <FormItem label="允许编辑" name="worksheet-edit-state">
-        <Select v-model:value="editState" :options="editOptions" :disabled="busy || !canManage" aria-label="工作表编辑权限" />
-      </FormItem>
-      <FormItem v-if="editState === 'designedUserCanEdit'" label="允许编辑的用户 ID">
-        <Input v-model:value="allowedUsers" placeholder="以逗号或空格分隔" :disabled="busy || !canManage" aria-label="允许编辑的用户 ID" />
-      </FormItem>
-      <FormItem label="查看权限" name="worksheet-view-state">
-        <Select v-model:value="viewState" :options="viewOptions" :disabled="busy || !canManage" aria-label="工作表查看权限" />
-      </FormItem>
+      <SheetProtectionMemberFields v-if="open && host" v-model:edit-state="editState" v-model:view-state="viewState" v-model:users="allowedUsers"
+        sheet :user-id="host.userId" :disabled="busy || !canManage" @picking="picking = $event" />
       <Alert v-if="original && !canManage" type="info" :message="`该工作表由 ${original.ownerUserId} 保护，当前权限不能修改设置。`" />
       <Alert v-if="error" type="error" :message="error" role="alert" />
-      <Button v-if="editingExisting" type="text" danger :disabled="busy || !canManage" @click="remove">移除工作表保护</Button>
+      <Button v-if="editingExisting" type="text" danger :disabled="!canApply" @click="remove">移除工作表保护</Button>
     </Form>
     <template #footer>
       <div class="worksheet-protection-actions">
-        <Button :disabled="busy || composing" @click="close()">取消</Button>
-        <Button type="primary" :disabled="!canApply" :loading="busy" @click="apply">{{ editingExisting ? '保存设置' : '启用保护' }}</Button>
+        <Button :disabled="busy || picking || composing" @click="close()">取消</Button>
+        <Button type="primary"  :disabled="!canSave" :loading="busy" @click="apply">{{ editingExisting ? '保存设置' : '启用保护' }}</Button>
       </div>
     </template>
   </Drawer>

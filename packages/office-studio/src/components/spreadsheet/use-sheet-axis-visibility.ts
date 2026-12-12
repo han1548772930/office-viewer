@@ -1,3 +1,4 @@
+import { getCurrentScope, onScopeDispose, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { createBlankWorkbook, type CellRange } from '../../domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
@@ -17,12 +18,24 @@ interface SheetAxisVisibilityUiContext {
   changed(options?: SheetAxisHostChangeOptions): void
 }
 export function useSheetAxisVisibility(context: SheetAxisVisibilityUiContext) {
+  let generation = 0, disposed = false
+  if (getCurrentScope()) {
+    watch([context.studio, () => context.workbook().id, context.sheetId, context.active, context.userId, context.region],
+      () => { generation++ }, { flush: 'sync' })
+    onScopeDispose(() => { generation++; disposed = true })
+  }
   async function runAxisVisibilityCommand(id: string, params?: unknown): Promise<boolean> {
     const action = sheetAxisVisibilityActionForCommand(id)
-    if (!action || !context.active()) return false
+    if (disposed || !action || !context.active()) return false
     const input = sheetAxisVisibilityCommandInput(params)
-    if (!context.finishEdit() || !context.active()) return false
-    const host = captureSheetAxisCommandHost(context), { view, studio } = host
+    const session = generation, userId = context.userId(), region = context.region(), original = captureSheetAxisCommandHost(context)
+    const sameTarget = () => !disposed && session === generation && original.sameTarget() && context.userId() === userId && context.region() === region
+    if (!context.finishEdit() || !sameTarget()) return false
+    const target = captureSheetAxisCommandHost(context), { view, studio } = target
+    const host = { sameTarget, sourceCurrent: () => sameTarget() && target.sourceCurrent(), publishedCurrent(revision?: number) {
+      const current = target.publishedCurrent(revision)
+      return () => sameTarget() && current()
+    } }
     if (!host.sameTarget()) return false
     const sheetId = input.sheetId ?? input.subUnitId ?? context.sheetId(), ranges = sheetRangeCommandInputRanges(input) ?? context.ranges()
     const request: SheetAxisVisibilityCommandInput = { ...input, unitId: input.unitId ?? view.id, sheetId, ranges }
@@ -44,7 +57,7 @@ export function useSheetAxisVisibility(context: SheetAxisVisibilityUiContext) {
       return true
     }
     if (input.unitId !== undefined && input.unitId !== view.id) throw new Error('找不到目标工作簿。')
-    const sourceSignature = JSON.stringify(view)
+    const sourceSignature = JSON.stringify(view), selectionSignature = JSON.stringify(context.ranges())
     const model = applyExcelWorkbookView(createBlankWorkbook(), view, context.region()), sheet = model.sheets.find(item => item.id === sheetId)
     if (!sheet || !canViewWorksheetProtection(sheet, context.userId())) throw new Error('找不到可访问的目标工作表。')
     const filtered = (model.tables ?? []).filter(table => table.sheetId === sheetId).flatMap(table => table.autoFilter?.filteredRows ?? [])
@@ -52,7 +65,7 @@ export function useSheetAxisVisibility(context: SheetAxisVisibilityUiContext) {
     if (!plan.changed) return false
     Object.assign(sheet, plan.changes)
     const next = await context.prepareView(toExcelWorkbookView(model), cloneModel(view))
-    if (!host.sourceCurrent() || JSON.stringify(context.workbook()) !== sourceSignature) return false
+    if (!host.sourceCurrent() || JSON.stringify(context.workbook()) !== sourceSignature || JSON.stringify(context.ranges()) !== selectionSignature) return false
     if (!action.visible) {
       const target = next.sheets.find(item => item.id === sheetId)
       if (!target) throw new Error('隐藏的目标工作表已移除。')

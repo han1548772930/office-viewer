@@ -51,7 +51,12 @@ function focusMenu(): void {
     focusFrame = requestAnimationFrame(() => attempt(2))
   })
 }
-function setOpen(value: boolean): void { open.value = value; if (value) focusMenu() }
+function setOpen(value: boolean): void {
+  if (!active || value === open.value) return
+  if (!value) { closeAndRestore(); return }
+  open.value = true
+  focusMenu()
+}
 function closeAndRestore(): void {
   const id = props.options.id, revision = props.revision, selection = props.selectionKey
   open.value = false
@@ -63,7 +68,7 @@ function closeAndRestore(): void {
   })
 }
 function onKeydown(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229) return
+  if (!active || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeAndRestore() }
   else if (event.key === 'ArrowDown' && !open.value) { event.preventDefault(); setOpen(true) }
 }
@@ -71,9 +76,10 @@ const popup = (node: VNode) => h('div', { onKeydownCapture: onKeydown }, [node])
 function onFocusIn(event: FocusEvent): void {
   if (open.value && event.target instanceof Element && !owns(event.target)) { open.value = false; focusRequest++ }
 }
-watch(() => [props.options.id, props.revision, props.selectionKey, props.position.left, props.position.top], () => {
-  open.value = false; focusRequest++
-})
+watch([() => props.options.id, () => props.options.unitId, () => props.options.sheetId, () => props.options.userId,
+  () => props.revision, () => props.selectionKey, () => props.position.left, () => props.position.top], () => {
+  open.value = false; focusRequest++; cancelAnimationFrame(focusFrame)
+}, { flush: 'sync' })
 function onWheel(): void { if (active && open.value) closeAndRestore() }
 onMounted(() => {
   document.addEventListener('focusin', onFocusIn, true)

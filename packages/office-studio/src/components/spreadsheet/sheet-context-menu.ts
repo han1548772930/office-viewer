@@ -69,6 +69,7 @@ export interface SheetContextMenuContext {
   columnCount?: number
   canStructureRows?: boolean
   canStructureColumns?: boolean
+  axisDimension?: { size: number; disabled: boolean; params: import('../../features/sheet-workbench/sheet-axis-dimensions.ts').SheetAxisDimensionCommandInput }
   canVisibilityRows?: boolean
   canVisibilityColumns?: boolean
   sparkline?: { ranges: ApiRange[]; primary: string; canEdit: boolean; canDelete: boolean; canDeleteGroup: boolean; expectedRevision?: number }
@@ -238,8 +239,8 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
       { id: 'protect-range-view', label: '查看所有保护范围', commandId: 'sheet.operation.open-range-protection', icon: 'EyeIcon', params: { sheetId: options.sheetId, ...(range ? { range } : {}) } },
     ],
   }
-  const rowTarget = targetParams(hit, options.sheetId, 'row')
-  const columnTarget = targetParams(hit, options.sheetId, 'column')
+  const rowTarget = { ...targetParams(hit, options.sheetId, 'row'), ...options.axisDimension?.params }
+  const columnTarget = { ...targetParams(hit, options.sheetId, 'column'), ...options.axisDimension?.params }
   const rowStructure = sheetContextStructureTarget(hit, options, 'row'), columnStructure = sheetContextStructureTarget(hit, options, 'column')
   const pivotTable = options.pivotTableInsert
   const pivotTableActions: SheetContextMenuItem[] = pivotTable ? [{ id: SHEET_PIVOT_CHART_UI_COMMANDS.selectPivotTableRange,
@@ -301,8 +302,8 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     { id: 'delete-row', label: '删除选中行', commandId: 'sheet.command.delete-row', icon: 'DeleteRowDoubleIcon', params: rowStructure.params, disabled: !options.canDeleteRow || options.canStructureRows === false },
     { id: 'hide-row', label: '隐藏选中行', commandId: 'sheet.command.hide-row-confirm', icon: 'HideDoubleIcon', params: rowStructure.params, disabled: options.canVisibilityRows === false },
     { id: 'show-hidden-rows', label: '显示隐藏行', commandId: 'sheet.command.set-specific-rows-visible', icon: 'EyeIcon', params: rowStructure.params, disabled: !options.hasHiddenRows || options.canVisibilityRows === false },
-    { id: 'row-height', label: '行高', commandId: 'sheet.command.set-row-height', icon: 'AdjustHeightDoubleIcon', params: rowTarget },
-    { id: 'auto-fit-row', label: '适合数据', commandId: 'sheet.command.auto-fit-row', icon: 'AutoHeightDoubleIcon', params: rowTarget },
+    { id: 'row-height', label: '行高', commandId: 'sheet.command.set-row-height', icon: 'AdjustHeightDoubleIcon', params: rowTarget, disabled: options.axisDimension?.disabled },
+    { id: 'auto-fit-row', label: '适合数据', commandId: 'sheet.command.auto-fit-row', icon: 'AutoHeightDoubleIcon', params: rowTarget, disabled: options.axisDimension?.disabled },
     ...outlineActions('row'),
     ...freeze,
     protect,
@@ -316,8 +317,8 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     { id: 'hide-column', label: '隐藏选中列', commandId: 'sheet.command.hide-col-confirm', icon: 'HideDoubleIcon', params: columnStructure.params, disabled: options.canVisibilityColumns === false },
     { id: 'show-hidden-columns', label: '显示隐藏列', commandId: 'sheet.command.set-col-visible-on-cols', icon: 'EyeIcon', params: columnStructure.params, disabled: !options.hasHiddenColumns || options.canVisibilityColumns === false },
     { id: 'delete-column', label: '删除选中列', commandId: 'sheet.command.delete-column', icon: 'DeleteColumnDoubleIcon', params: columnStructure.params, disabled: !options.canDeleteColumn || options.canStructureColumns === false },
-    { id: 'column-width', label: '列宽', commandId: 'sheet.command.set-worksheet-col-width', icon: 'AdjustWidthDoubleIcon', params: columnTarget },
-    { id: 'auto-fit-column', label: '适合数据', commandId: 'sheet.command.auto-fit-column', icon: 'AutoWidthDoubleIcon', params: columnTarget },
+    { id: 'column-width', label: '列宽', commandId: 'sheet.command.set-worksheet-col-width', icon: 'AdjustWidthDoubleIcon', params: columnTarget, disabled: options.axisDimension?.disabled },
+    { id: 'auto-fit-column', label: '适合数据', commandId: 'sheet.command.auto-fit-column', icon: 'AutoWidthDoubleIcon', params: columnTarget, disabled: options.axisDimension?.disabled },
     ...outlineActions('column'),
     ...freeze,
     protect,

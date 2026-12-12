@@ -150,6 +150,91 @@ pub(crate) fn element_stack_path(path: &[Segment]) -> bool {
         if pages == "pages" && key == "elementStack")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ProjectionOwner {
+    Content,
+    Annotation,
+}
+
+fn layer_slots(page: &Value) -> Option<Vec<(u8, &str)>> {
+    let blank = page.get("sourceIndex")?.is_null();
+    if !blank && (!page["sourceContentObjectIds"].is_array() || !page["contentObjects"].is_array()
+        || !page["annotationOrder"].is_array()) {
+        return None;
+    }
+    let ids = |key: &str| -> Option<Vec<&str>> {
+        let Some(values) = page.get(key) else { return Some(Vec::new()) };
+        let mut seen = BTreeSet::new();
+        values.as_array()?.iter()
+            .filter(|item| key != "annotations" || item.get("reviewState").is_none())
+            .map(|item| {
+                let id = item.get("id")?.as_str()?;
+                (!id.is_empty() && seen.insert(id)).then_some(id)
+            }).collect()
+    };
+    let objects = ids("contentObjects")?;
+    let authors = ids("annotations")?;
+    let notes = if page.get("annotationOrder").is_some() {
+        let ordered = ids("annotationOrder")?;
+        let known: BTreeSet<_> = ordered.iter().copied().collect();
+        if blank && ordered.len() != authors.len() || authors.iter().any(|id| !known.contains(id)) {
+            return None;
+        }
+        ordered
+    } else {
+        authors
+    };
+    let Some(stack) = page.get("elementStack") else {
+        return Some(objects.into_iter().map(|id| (b'C', id))
+            .chain(notes.into_iter().map(|id| (b'A', id))).collect());
+    };
+    let stack = stack.as_str()?;
+    if stack.len() != objects.len() + notes.len() {
+        return None;
+    }
+    let mut objects = objects.into_iter();
+    let mut notes = notes.into_iter();
+    stack.bytes().map(|slot| match slot {
+        b'C' => Some((slot, objects.next()?)),
+        b'A' => Some((slot, notes.next()?)),
+        _ => None,
+    }).collect()
+}
+
+/// Only the changed layer owns a pure insertion/deletion. Reordering even one
+/// pair of surviving elements needs both grants. Missing source data fails closed.
+pub(crate) fn stack_projection_owner(before: &Value, after: &Value, path: &[Segment]) -> Option<ProjectionOwner> {
+    if path.len() != 3 || !element_stack_path(path) || before["source"] != after["source"] {
+        return None;
+    }
+    let old = crate::mutations::read(before, &path[..2]).ok()?;
+    let new = crate::mutations::read(after, &path[..2]).ok()?;
+    if old["id"] != new["id"] || old["sourceIndex"] != new["sourceIndex"] {
+        return None;
+    }
+    let mut short = layer_slots(old)?;
+    let mut long = layer_slots(new)?;
+    if short.len() > long.len() {
+        std::mem::swap(&mut short, &mut long);
+    }
+    let retained: BTreeSet<_> = short.iter().copied().collect();
+    let mut removed = None;
+    let mut order = short.into_iter();
+    for item in long {
+        if retained.contains(&item) {
+            if order.next()? != item {
+                return None;
+            }
+        } else if removed.replace(item.0).is_some_and(|previous| previous != item.0) {
+            return None;
+        }
+    }
+    if order.next().is_some() {
+        return None;
+    }
+    Some(if removed? == b'C' { ProjectionOwner::Content } else { ProjectionOwner::Annotation })
+}
+
 pub(crate) fn changes_page_owner(path: &[Segment]) -> bool {
     matches!(path.first(), Some(Segment::Key(pages)) if pages == "pages") && path.len() < 3
 }
@@ -370,7 +455,8 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
             let blank = page.get("sourceIndex").is_some_and(Value::is_null);
             let objects = stack.bytes().filter(|byte| *byte == b'C').count();
             let notes = stack.len() - objects;
-            let authored = identified(&page["annotations"]);
+            let mut authored = identified(&page["annotations"]);
+            authored.retain(|_, annotation| annotation.get("reviewState").is_none());
             let ordered = identified(&page["annotationOrder"]);
             if !stack.contains("AC") || objects > MAX_PAGE_CONTENT_OBJECTS || notes > 1024
                 || authored.len() > notes
@@ -378,7 +464,7 @@ pub(crate) fn validate(model: &Value, unit: &str) -> Result<()> {
                 || !stack.bytes().all(|byte| matches!(byte, b'C' | b'A'))
                 || !matches_count("contentObjects", objects) || !matches_count("annotationOrder", notes)
                 || blank && (page.get("contentObjects").is_none() || page.get("annotations").is_none()
-                    || !matches_count("annotations", notes)) {
+                    || authored.len() != notes) {
                 return Err(ApiError::invalid("Invalid PDF layer stack."));
             }
         }
@@ -606,6 +692,28 @@ mod tests {
     use super::validate;
 
     #[test]
+    fn only_pure_single_layer_projection_has_one_owner() {
+        use super::{ProjectionOwner, Segment, stack_projection_owner};
+        let before = json!({"pages":[{"id":"p", "sourceIndex":null,
+            "contentObjects":[{"id":"body"}], "annotations":[{"id":"a"},{"id":"b"}], "elementStack":"ACA"}]});
+        let notes = json!({"pages":[{"id":"p", "sourceIndex":null, "annotations":[{"id":"a"},{"id":"b"}]}]});
+        let fewer = json!({"pages":[{"id":"p", "sourceIndex":null, "contentObjects":[{"id":"body"}], "annotations":[{"id":"b"}]}]});
+        for key in [Segment::Id("p".into()), Segment::Index(0)] {
+            let path = [Segment::Key("pages".into()), key, Segment::Key("elementStack".into())];
+            for (next, owner) in [(&notes, ProjectionOwner::Content), (&fewer, ProjectionOwner::Annotation)] {
+                assert_eq!(stack_projection_owner(&before, next, &path), Some(owner));
+                assert_eq!(stack_projection_owner(next, &before, &path), Some(owner));
+            }
+            let mut moved = fewer.clone();
+            moved["pages"][0]["elementStack"] = json!("AC");
+            assert_eq!(stack_projection_owner(&before, &moved, &path), None);
+            let mut missing = fewer.clone();
+            missing["pages"][0]["annotations"][0]["id"] = json!("replacement");
+            assert_eq!(stack_projection_owner(&before, &missing, &path), None);
+        }
+    }
+
+    #[test]
     fn interleaving_requires_complete_blank_page_layers_and_valid_owners() {
         let model = json!({
             "id":"stack", "kind":"pdf", "version":1, "name":"Layers", "source":null, "imageAssets":[],
@@ -615,6 +723,11 @@ mod tests {
                 "elementStack":"AC"}]
         });
         validate(&model, "stack").unwrap();
+        let mut reviewed = model.clone();
+        reviewed["pages"][0]["annotations"].as_array_mut().unwrap().push(json!({
+            "id":"reply", "parentId":"note", "kind":"text", "reviewState":"completed"
+        }));
+        validate(&reviewed, "stack").unwrap();
         for invalid in ["ACC", "AAC", "CA", "A?C", ""] {
             let mut changed = model.clone();
             changed["pages"][0]["elementStack"] = json!(invalid);

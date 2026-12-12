@@ -49,6 +49,8 @@ export interface SheetPrintSheetSettings {
   rowBreaks?: number[]; columnBreaks?: number[]; firstPageNumber?: number
   /** SpreadsheetML pageSetup.errors. Omitted when no local instruction exists. */
   printErrors?: 'displayed' | 'blank' | 'dash' | 'NA'
+  /** XLSX pageSetup.cellComments. Absence preserves the source default. */
+  cellComments?: 'none' | 'asDisplayed' | 'atEnd'
   /** Native printer requests. Explicit false clears the corresponding Office flag. */
   blackAndWhite?: boolean
   draft?: boolean

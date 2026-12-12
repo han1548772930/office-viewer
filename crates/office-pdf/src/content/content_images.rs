@@ -364,6 +364,21 @@ fn image_dictionary(width: u32, height: u32, components: usize, bits: u8) -> Dic
 }
 
 fn jpeg(bytes: &[u8], max: usize) -> Result<DecodedImage, PdfError> {
+    decode_jpeg(bytes, max, false)
+}
+
+pub(super) fn jpeg_samples(bytes: &[u8], width: u32, height: u32, channels: usize, orientation: u8) -> Result<Vec<u8>, PdfError> {
+    let pixels = pixel_count(width, height, MAX_PIXELS)?;
+    let decoded = decode_jpeg(bytes, pixels, true)?;
+    if !decoded.dct || decoded.width != width || decoded.height != height || decoded.components != channels
+        || decoded.orientation != orientation
+    {
+        return Err(PdfError::Invalid("Inconsistent PDF crop image dimensions or orientation"));
+    }
+    Ok(decoded.pixels)
+}
+
+fn decode_jpeg(bytes: &[u8], max: usize, keep_samples: bool) -> Result<DecodedImage, PdfError> {
     let invalid = || PdfError::Invalid("Invalid or unsupported JPEG image");
     let mut reader = JpegDecoder::new(Cursor::new(bytes));
     reader.set_max_decoding_buffer_size(max.saturating_mul(4));
@@ -387,7 +402,7 @@ fn jpeg(bytes: &[u8], max: usize) -> Result<DecodedImage, PdfError> {
             sample.swap(0, 1);
         }
     }
-    if dct {
+    if dct && !keep_samples {
         decoded = Vec::new();
     }
     let orientation = reader.exif_data().map_or(1, tiff_orientation);

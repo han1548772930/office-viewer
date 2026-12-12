@@ -52,7 +52,15 @@ export interface DocumentTableContinuationContent {
 }
 /** Native preferred widths use twips for dxa and percentage points for pct. */
 type TablePreferredWidth = { type: 'dxa' | 'pct'; value: number } | { type: 'auto' | 'nil' }
+const cellTextDirections = ['lrTb', 'tbRl', 'btLr', 'lrTbV', 'tbRlV', 'tbLrV'] as const
+export function isDocumentCellTextDirection(value: unknown): value is typeof cellTextDirections[number] {
+  return typeof value === 'string' && cellTextDirections.some(direction => direction === value)
+}
 export interface DocumentTableCellStyle extends Record<string, unknown> {
+  textDirection?: typeof cellTextDirections[number]
+  tcHideMark?: boolean
+  tcFitText?: boolean
+  noWrap?: boolean
   preferredWidth?: TablePreferredWidth
   fill?: string
   background?: string
@@ -101,8 +109,10 @@ export interface DocumentCell {
   /** Table-command provenance only. The live blocks remain the sole content authority. */
   mergeOrigin?: { version: 1; columns: number; rows: string[]; cells: Array<{
     id: string; blockIds: string[]; inserted?: true
+    /** Absent in legacy origins. A null preferred width explicitly clears the owner width. */
+    width?: { preferred: TablePreferredWidth | null; gridTwips: number | null }
     selectedDropdownOptionId?: string
-    appearance?: Pick<DocumentTableCellStyle, 'fill' | 'background' | 'verticalAlign' | 'margin' | 'marginSides' | 'borders'>
+    appearance?: Pick<DocumentTableCellStyle, 'textDirection' | 'tcHideMark' | 'tcFitText' | 'noWrap' | 'fill' | 'background' | 'verticalAlign' | 'margin' | 'marginSides' | 'borders'>
   }> }
   id: string
   blocks: DocumentBlock[]

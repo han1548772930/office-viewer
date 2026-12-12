@@ -79,7 +79,7 @@ function nativeSource(raw: unknown): WorkbookNativePrintSource {
   return cloneModel(raw) as unknown as WorkbookNativePrintSource
 }
 function sourceBaseline(raw: unknown): Record<string, unknown> {
-  plain(raw, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber', 'printErrors', 'blackAndWhite', 'draft'])
+  plain(raw, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber', 'printErrors', 'cellComments', 'blackAndWhite', 'draft'])
   const { layout, render, ...sheet } = raw
   const checked = normalizeSheetPrintSettings({ version: 1, layout, render, sheets: { source: sheet } })
   return { ...checked.sheets?.source, layout: checked.layout, render: checked.render }
@@ -94,15 +94,24 @@ function retainedPrintNode(source: unknown, name: string) {
   return undefined
 }
 
-/** Only resolve a combined comments/errors diagnostic when the retained XML
- * actually requests an error substitution and does not also request notes. */
-export function readLegacyPrintErrors(source: unknown): 'blank' | 'dash' | 'NA' | undefined {
+/** Older snapshots reported both attributes as one issue. Resolve it only if
+ * the retained pageSetup identifies the request and both values are understood. */
+export function readLegacyPrintFields(source: unknown): {
+  cellComments?: 'asDisplayed' | 'atEnd'; printErrors?: 'blank' | 'dash' | 'NA'
+} | undefined {
   if (!object(source) || !object(source.native) || !object(source.native.nodes)
     || !Array.isArray(source.unresolved) || !source.unresolved.includes('SHEET_PRINT_NATIVE_COMMENTS_ERRORS')) return
   const setup = retainedPrintNode(source.native.nodes.pageSetup, 'pageSetup')
-  if (!setup || (setup.getAttribute('cellComments') ?? 'none') !== 'none') return
-  const mode = setup.getAttribute('errors')
-  return mode === 'blank' || mode === 'dash' || mode === 'NA' ? mode : undefined
+  if (!setup) return
+  const comments = setup.getAttribute('cellComments') ?? 'none', errors = setup.getAttribute('errors') ?? 'displayed'
+  if (comments !== 'none' && comments !== 'asDisplayed' && comments !== 'atEnd') return
+  if (errors !== 'displayed' && errors !== 'blank' && errors !== 'dash' && errors !== 'NA') return
+  if (comments === 'none' && errors === 'displayed') return
+  return { ...(comments === 'none' ? {} : { cellComments: comments }), ...(errors === 'displayed' ? {} : { printErrors: errors }) }
+}
+export function readLegacyPrintErrors(source: unknown): 'blank' | 'dash' | 'NA' | undefined {
+  const fields = readLegacyPrintFields(source)
+  return fields?.cellComments ? undefined : fields?.printErrors
 }
 
 /** Recover only the flags diagnosed by the older importer. A metadata-only
@@ -131,10 +140,10 @@ export function restoreLegacySheetPrintFit(settings: SheetPrintSettings, sheets:
       settings.sheets[sheet.id] = { ...flags, ...settings.sheets[sheet.id] }
       migrated = true
     }
-    const printErrors = settings.sheets?.[sheet.id]?.printErrors === undefined ? readLegacyPrintErrors(source) : undefined
-    if (printErrors) {
+    const fields = readLegacyPrintFields(source)
+    if (fields) {
       settings.sheets ??= Object.create(null) as NonNullable<SheetPrintSettings['sheets']>
-      settings.sheets[sheet.id] = { ...settings.sheets[sheet.id], printErrors }
+      settings.sheets[sheet.id] = { ...fields, ...settings.sheets[sheet.id] }
       migrated = true
     }
     if (!object(source) || !Array.isArray(source.unresolved) || !source.unresolved.includes('SHEET_PRINT_NATIVE_MULTI_PAGE_FIT')

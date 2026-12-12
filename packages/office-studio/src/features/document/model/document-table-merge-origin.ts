@@ -1,13 +1,26 @@
-import { createParagraph, documentId, type DocumentCell } from './document-model'
+import { createParagraph, documentId, isDocumentCellTextDirection, type DocumentCell } from './document-model'
 import type { DocumentTableCellRange, DocumentTableGrid, DocumentTableGridCell } from './document-table-grid'
 
 type Slot = NonNullable<DocumentCell['mergeOrigin']>['cells'][number]
 type Appearance = NonNullable<Slot['appearance']>
 
+/** Replace the entire direct text property set. A missing property on the
+ * destination must clear a source override, including an explicit false. */
+export function copyDocumentCellTextProperties(target: Appearance, source: Appearance): void {
+  if (isDocumentCellTextDirection(source.textDirection)) target.textDirection = source.textDirection
+  else delete target.textDirection
+  for (const key of ['tcHideMark', 'tcFitText', 'noWrap'] as const) {
+    const flag = source[key]
+    if (typeof flag === 'boolean') target[key] = flag
+    else delete target[key]
+  }
+}
+
 /** Keep only editable visual properties. Native continuations and typed values
  * have their own identities and must never be replayed from a style snapshot. */
 export function documentTableSlotAppearance(style: Appearance): Appearance {
   const result: Appearance = {}
+  copyDocumentCellTextProperties(result, style)
   if (style.fill !== undefined) result.fill = style.fill
   if (style.background !== undefined) result.background = style.background
   if (style.verticalAlign !== undefined) result.verticalAlign = style.verticalAlign
@@ -24,7 +37,7 @@ export function documentTableSlotAppearance(style: Appearance): Appearance {
 }
 
 export function restoreDocumentTableAppearance(cell: DocumentCell, appearance: Appearance): void {
-  for (const key of ['fill', 'background', 'verticalAlign', 'margin', 'marginSides', 'borders'] as const) delete cell.style[key]
+  for (const key of ['textDirection', 'tcHideMark', 'tcFitText', 'noWrap', 'fill', 'background', 'verticalAlign', 'margin', 'marginSides', 'borders'] as const) delete cell.style[key]
   Object.assign(cell.style, documentTableSlotAppearance(appearance))
 }
 
@@ -86,12 +99,37 @@ export function documentTableFormatSlots(grid: DocumentTableGrid, owners: readon
   return { cells, cellAt, publish }
 }
 
+export function documentTableSlotWidth(grid: DocumentTableGrid, column: number, cell: DocumentCell): NonNullable<Slot['width']> {
+  const px = grid.table.columnWidths?.[column]
+  return { preferred: cell.style.preferredWidth ? { ...cell.style.preferredWidth } : null,
+    gridTwips: px === undefined ? null : Math.round(px * 15) }
+}
+
+export function copyDocumentTableSlotWidth(saved: NonNullable<Slot['width']>): NonNullable<Slot['width']> {
+  const { preferred, gridTwips } = saved
+  if (gridTwips !== null && (!Number.isSafeInteger(gridTwips) || gridTwips < 0)) throw new RangeError('表格原格网格宽度无效')
+  if (preferred === null) return { preferred, gridTwips }
+  if (preferred?.type === 'auto' || preferred?.type === 'nil') return { preferred: { type: preferred.type }, gridTwips }
+  if ((preferred?.type === 'pct' || preferred?.type === 'dxa') && Number.isFinite(preferred.value) && preferred.value >= 0) {
+    return { preferred: { type: preferred.type, value: preferred.value }, gridTwips }
+  }
+  throw new RangeError('表格原格首选宽度无效')
+}
+
+/** Preserve the original unit unless this column was actually resized. */
+export function restoreDocumentTableSlotWidth(cell: DocumentCell, saved: NonNullable<Slot['width']>, px: number | undefined): void {
+  const { preferred, gridTwips } = copyDocumentTableSlotWidth(saved)
+  if (!preferred) delete cell.style.preferredWidth
+  else if (px !== undefined && Math.round(px * 15) !== gridTwips) cell.style.preferredWidth = { type: 'dxa', value: Math.round(px * 15) }
+  else cell.style.preferredWidth = preferred
+}
+
 /** The compact grid removes covered cells. Keep identities in row-major order. */
 export function documentTableMergeOrigin(grid: DocumentTableGrid, range: DocumentTableCellRange,
   owners: readonly DocumentTableGridCell[]): NonNullable<DocumentCell['mergeOrigin']> {
   return { version: 1, columns: range.endColumn - range.startColumn + 1,
     rows: grid.table.rows.slice(range.startRow, range.endRow + 1).map(row => row.id),
-    cells: owners.map(({ cell }) => ({ id: cell.id, blockIds: cell.blocks.map(block => block.id),
+    cells: owners.map(({ cell, column }) => ({ id: cell.id, width: documentTableSlotWidth(grid, column, cell), blockIds: cell.blocks.map(block => block.id),
       ...(cell.style.selectedDropdownOptionId !== undefined ? { selectedDropdownOptionId: cell.style.selectedDropdownOptionId } : {}),
       appearance: documentTableSlotAppearance(cell.style) })) }
 }
@@ -160,6 +198,7 @@ export function documentTableTrimMerge(grid: DocumentTableGrid, owner: DocumentT
   cell.blocks = contents.flatMap((part, index) => keep(index) ? part.blocks : [])
   if (cells.length === 1) {
     if (first.appearance) restoreDocumentTableAppearance(cell, first.appearance)
+    if (first.width) restoreDocumentTableSlotWidth(cell, first.width, grid.table.columnWidths?.[owner.column + sourceIndex % colSpan])
     if (first.inserted && !cell.blocks.length) cell.blocks = [createParagraph()]
     delete cell.mergeOrigin
   } else {
@@ -189,8 +228,10 @@ export function documentTableExtendMerge(cell: DocumentCell, axis: 'row' | 'colu
     const slot = axis === 'row' ? row : column
     if (slot < offset || slot >= offset + amount) cells.push(origin.cells[cursor++]!)
     else {
-      const template = cells[axis === 'row' ? (offset - 1) * columns + column : row * columns + offset - 1]?.appearance
+      const source = cells[axis === 'row' ? (offset - 1) * columns + column : row * columns + offset - 1]
+      const template = source?.appearance
       cells.push({ id: documentId('cell'), blockIds: [], inserted: true,
+        ...(source?.width ? { width: copyDocumentTableSlotWidth(source.width) } : {}),
         ...(template ? { appearance: documentTableSlotAppearance(template) } : {}) })
     }
   }

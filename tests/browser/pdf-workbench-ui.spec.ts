@@ -3487,6 +3487,30 @@ test('PDF redaction panel selection and removal share cancellation and UI locks 
   await expect(panel.getByRole('button', { name: '移除标记' })).toHaveCount(1)
 })
 
+test('PDF author redaction removes hidden and visible records together and retains editable neighbours', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 400, height: 500 }), target = pdf.getPageByIndex(0)!
+    target.addContentObject({ kind: 'text', text: 'PRIVATE', bounds: [.12, .16, .38, .25] })
+    target.addContentObject({ kind: 'text', text: 'PUBLIC', bounds: [.6, .7, .9, .82] })
+    target.addContentObject({ kind: 'text', text: 'HIDDEN', bounds: [.14, .26, .36, .31], visible: false })
+    const texts = () => pdf.getPageByIndex(0)!.getContentObjects().map(item => item.text).filter(Boolean)
+    const apply = (width: number) => pdf.applyRedactions([{ pageId: target.getId(), regions: [{ x: .05, y: .08, width, height: .32 }] }])
+    const before = pdf.getRevision(), partial = await apply(.18).catch(() => false)
+    const stable = before === pdf.getRevision(), full = await apply(.43), kept = texts()
+    const undone = pdf.undo(), restored = texts(), redone = pdf.redo(), after = texts()
+    return { partial, stable, full, kept, undone, restored, redone, after }
+  })
+  expect(result).toEqual({ partial: false, stable: true, full: true, kept: ['PUBLIC'], undone: true,
+    restored: ['PRIVATE', 'PUBLIC', 'HIDDEN'], redone: true, after: ['PUBLIC'] })
+  await saveAndReopenPdf(page, page.locator('.pdf-workbench .pdf-viewport'))
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const target = officeAPI.getActivePdf()!.getPageByIndex(0)!
+    const objects = target.getContentObjects().filter(item => item.text)
+    return { texts: objects.map(item => item.text), changed: target.updateContentObject(objects[0]!.id, { text: 'Editable' }) }
+  })).toEqual({ texts: ['PUBLIC'], changed: true })
+})
+
 test('PDF redaction keeps marks in draft, removes text next to an unrelated image and reopens through history', async ({ page }) => {
   await openSource(page, singlePagePdfFixture('Public Secret Confidential', true))
   const workbench = page.locator('.pdf-workbench')
@@ -3556,24 +3580,28 @@ test('PDF redaction retains page range marks and the original document when nati
   await expect(marks.getByRole('button', { name: '移除标记' })).toHaveCount(0)
 })
 
-for (const inForm of [false, true]) for (const masking of ['opaque', 'soft', 'explicit', 'colour-key', 'matte'] as const) {
+for (const inForm of [false, true]) for (const masking of ['opaque', 'soft', 'explicit', 'colour-key', 'matte', 'indexed'] as const) {
 test(`PDF partial ${masking} image redaction ${inForm ? 'inside a transformed Form' : 'on the page'} preserves surrounding samples, history and native reopening`, async ({ page }) => {
-  const image = 'FF0000'.repeat(100) + '>'
-  const content = inForm ? '/Frame Do' : 'q 160 0 0 160 20 20 cm /Photo Do Q'
+  const indexed = masking === 'indexed'
+  const colourSpace = indexed ? '[/Indexed /DeviceRGB 1 <000000FF0000>] /BitsPerComponent 1' : '/DeviceRGB /BitsPerComponent 8'
+  const image = (indexed ? 'FFC0'.repeat(10) : 'FF0000'.repeat(100)) + '>'
+  const placement = inForm ? '/Frame Do' : 'q 160 0 0 160 20 20 cm /Photo Do Q'
+  const content = indexed ? `${placement} ${placement}` : placement
   const soft = masking === 'soft' || masking === 'matte', explicit = masking === 'explicit'
   const side = masking === 'matte' ? 10 : 5
   const maskData = (explicit ? '00'.repeat(side) : 'FF'.repeat(side * side)) + '>'
   const maskDictionary = explicit ? '/ImageMask true' : `/ColorSpace /DeviceGray /BitsPerComponent 8${masking === 'matte' ? ' /Matte [1 1 1]' : ''}`
   const maskEntry = soft ? '/SMask 6 0 R ' : explicit ? '/Mask 6 0 R ' : masking === 'colour-key' ? '/Mask [0 0 255 255 0 0] ' : ''
   const binding = inForm ? `/Frame ${soft || explicit ? 7 : 6} 0 R` : '/Photo 5 0 R'
+  const group = indexed ? '/Group << /S /Transparency /I true /CS /DeviceRGB /K false >> ' : ''
   await openSource(page, encodedPdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>',
     `<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << ${binding} >> >> >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    `<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 ${maskEntry}/Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
+    `<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace ${colourSpace} ${maskEntry}/Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
     ...(soft || explicit ? [`<< /Type /XObject /Subtype /Image /Width ${side} /Height ${side} ${maskDictionary} /Filter /ASCIIHexDecode /Length ${maskData.length} >>\nstream\n${maskData}\nendstream`] : []),
-    ...(inForm ? ['<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 1 1] /Matrix [160 0 0 160 20 20] /Resources << /XObject << /Photo 5 0 R >> >> /Length 9 >>\nstream\n/Photo Do\nendstream'] : []),
+    ...(inForm ? [`<< /Type /XObject /Subtype /Form /FormType 1 ${group}/BBox [0 0 1 1] /Matrix [160 0 0 160 20 20] /Resources << /XObject << /Photo 5 0 R >> >> /Length 9 >>\nstream\n/Photo Do\nendstream`] : []),
   ]))
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
   const paper = viewport.locator(activePaperSelector)
@@ -3994,6 +4022,37 @@ test('a hidden locked PDF note can be recovered from the panel after native save
   await showPanel()
   await expect(action('隐藏批注')).toBeEnabled()
   await expect(action('锁定批注')).toBeEnabled()
+})
+
+test('cleaning editable crop pixels is opt-in and preserves the original document and crop', async ({ page }) => {
+  await openSource(page)
+  expect(await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const canvas = document.createElement('canvas')
+    canvas.width = 4; canvas.height = 1
+    const paint = canvas.getContext('2d')!
+    paint.fillStyle = '#ff0000'; paint.fillRect(0, 0, 4, 1)
+    paint.fillStyle = '#008000'; paint.fillRect(1, 0, 2, 1)
+    const input = target.newImage('cropped-copy').setSource(canvas.toDataURL('image/png')).setSize(120, 30)
+      .setCrop({ left: 30, top: 0, right: 90, bottom: 30 }).build()
+    await target.insertImage(input)
+    const revision = pdf.getRevision()
+    const copy = await officeAPI.openPdf(await pdf.sanitizePdf({ croppedImagePixels: true }), { makeCurrent: false })
+    const ordinary = await officeAPI.openPdf(await pdf.sanitizePdf({ metadata: true }), { makeCurrent: false })
+    const read = async (doc: typeof pdf) => {
+      const image = doc.getPageByIndex(0)!.getImages().find(item => item.getId() === 'cropped-copy')!
+      const bitmap = await createImageBitmap(await image.getSource())
+      try {
+        paint.clearRect(0, 0, 4, 1); paint.drawImage(bitmap, 0, 0)
+        return Array.from(paint.getImageData(0, 0, 4, 1).data)
+      } finally { bitmap.close() }
+    }
+    const original = await read(pdf)
+    return { kept: original.join() === (await read(ordinary)).join(), pixels: await read(copy),
+      originalLeft: original[0], stable: pdf.getRevision() === revision,
+      crop: copy.getPageByIndex(0)!.getImages().find(item => item.getId() === 'cropped-copy')!.getCrop() }
+  })).toEqual({ kept: true, stable: true, originalLeft: 255, crop: [.25, 0, .75, 1],
+    pixels: [0, 0, 0, 255, 0, 128, 0, 255, 0, 128, 0, 255, 0, 0, 0, 255] })
 })
 
 test('a raw base64 image retains its type, pixels and crop after a native PDF round trip', async ({ page }) => {

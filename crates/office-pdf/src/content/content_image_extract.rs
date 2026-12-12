@@ -1,5 +1,8 @@
 //! Recover an authored image from the native XObject and its optional soft mask.
 
+mod clean_crop;
+pub(super) use clean_crop::clean_crop;
+
 use std::borrow::Cow;
 use std::io::{Read, Write};
 

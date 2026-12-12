@@ -5,6 +5,7 @@ import { ExternalLink, PanelsTopLeft, Plus, Trash2 } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { NATIVE_WORKBOOK_WINDOW_LIMIT, type NativeWorkbookWindow } from '../../domain/workbook-views.ts'
 import { canEditWorksheetProtection, canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { workbookWindows } from '../../features/sheet-protection/workbook-window-settings.ts'
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
 
@@ -13,17 +14,21 @@ const props = defineProps<{ open: boolean; studio?: OfficeStudio; unitId: string
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; closed: []; view: [index: number] }>()
 const host = shallowRef<SheetProtectionUiHost>(), windows = ref<NativeWorkbookWindow[]>([])
 const selected = ref(0), error = ref('')
+const generation = ref(0)
+const original = shallowRef<NativeWorkbookWindow[]>([])
+const dirty = computed(() => !equivalentModelData(original.value, windows.value))
+const currentHost = computed(() => { generation.value; return !!host.value?.current() })
 const current = computed(() => windows.value[selected.value])
 const locked = computed(() => host.value?.model.nativeProtection?.flags.windows === true)
-const editable = computed(() => !!host.value?.current() && !locked.value && !props.studio?.isReadOnly
+const editable = computed(() => currentHost.value && !!host.value && !locked.value && !props.studio?.isReadOnly
   && canEditWorksheetProtection(host.value.sheet, host.value.userId))
 const sheetOptions = computed(() => host.value?.model.sheets.filter(sheet => sheet.visible !== false
   && ![1, 2, 'hidden', 'veryHidden'].includes(sheet.metadata?.hiddenState as string | number))
   .map(sheet => ({ value: sheet.id, label: sheet.name })) ?? [])
 const windowOptions = computed(() => windows.value.map((_, index) => ({ value: index, label: index === 0 ? '主窗口' : '窗口 ' + (index + 1) })))
 const canViewWindow = computed(() => {
-  if (!props.studio || !props.canOpenWindow || selected.value <= 0 || !host.value?.current()) return false
-  const saved = workbookWindows(host.value.model)[selected.value]
+  if (!props.studio || !props.canOpenWindow || selected.value <= 0 || dirty.value || !currentHost.value) return false
+  const saved = original.value[selected.value]
   return !!saved && (saved.visibility ?? 'visible') === 'visible'
 })
 const visibilityOptions = [{ value: 'visible', label: '可见' }, { value: 'hidden', label: '隐藏' }, { value: 'veryHidden', label: '深度隐藏' }]
@@ -37,7 +42,7 @@ const numberFields = [
 
 watch(() => [props.open, props.studio, props.unitId, props.sheetId, props.active] as const, () => {
   host.value?.revoke(); host.value = undefined
-  windows.value = []; selected.value = 0; error.value = ''
+  original.value = []; windows.value = []; selected.value = 0; error.value = ''
   if (!props.open || !props.active) return
   try {
     const target = captureSheetProtectionUiHost({ studio: () => props.studio, workbookId: () => props.unitId,
@@ -46,11 +51,37 @@ watch(() => [props.open, props.studio, props.unitId, props.sheetId, props.active
       throw new Error('当前用户没有查看工作簿窗口的权限。')
     }
     for (const sheet of target.model.sheets) target.studio?.assertCanViewWorksheet(target.unitId, sheet.id)
+    original.value = workbookWindows(target.model)
     windows.value = workbookWindows(target.model)
     host.value = target
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }, { immediate: true })
+function dismiss() {
+  host.value?.revoke()
+  host.value = undefined
+  windows.value = []; original.value = []
+  emit('update:open', false)
+}
+watch(() => props.studio, (studio, _previous, onCleanup) => {
+  if (!studio) return
+  const changed = studio.events.addEvent('CommandExecuted', () => {
+    const target = host.value
+    if (!target) return
+    generation.value++
+    if (!target.sameTarget()) dismiss()
+    else if (!target.current()) error.value = '工作簿已变化，请关闭并重新打开窗口设置。'
+  })
+  const disposed = studio.events.addEvent('WorkbookDisposed', event => { if (event.workbookId === host.value?.unitId) dismiss() })
+  const permission = studio.events.addEvent('ContentReadPermissionChanged', event => { if (event.unitId === host.value?.unitId) dismiss() })
+  onCleanup(() => { changed.dispose(); disposed.dispose(); permission.dispose() })
+}, { immediate: true })
 onUnmounted(() => host.value?.revoke())
+
+function viewSelected() {
+  if (!canViewWindow.value || !host.value?.current()) return
+  const saved = workbookWindows(host.value.model)
+  if (equivalentModelData(saved, windows.value)) emit('view', selected.value)
+}
 
 function set<K extends keyof NativeWorkbookWindow>(key: K, value: NativeWorkbookWindow[K]): void {
   if (!editable.value || !current.value) return
@@ -74,8 +105,19 @@ function removeWindow(): void {
 function save(): void {
   if (!editable.value || !host.value) return
   try {
-    if (host.value.executeWindows(windows.value)) emit('applied')
-    emit('update:open', false)
+    const target = host.value
+    target.assertCurrent()
+    if (!dirty.value) { dismiss(); return }
+    const changed = target.executeWindows(windows.value)
+    if (host.value !== target) return
+    if (!changed) {
+      const current = target.getModel()
+      if (!current || !equivalentModelData(workbookWindows(current), windows.value)) {
+        error.value = '窗口设置没有应用，草稿已保留。'
+        return
+      }
+    } else emit('applied')
+    dismiss()
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
 </script>
@@ -94,7 +136,7 @@ function save(): void {
           <Button title="删除窗口" aria-label="删除窗口" :disabled="!editable || selected === 0" @click="removeWindow">
             <template #icon><Trash2 :size="16" /></template>
           </Button>
-          <Button v-if="canViewWindow" title="打开次窗口" aria-label="打开次窗口" @click="emit('view', selected)">
+          <Button v-if="canViewWindow" title="打开次窗口" aria-label="打开次窗口" @click="viewSelected">
             <template #icon><ExternalLink :size="16" /></template>
           </Button>
         </SpaceCompact>
@@ -121,6 +163,7 @@ function save(): void {
         </div>
       </FormItem>
     </Form>
+    <Alert v-if="dirty && canOpenWindow && selected > 0 && !error" type="info" show-icon message="请先应用窗口设置，再打开次窗口。" />
     <Alert v-if="locked" type="info" show-icon message="工作簿窗口已保护">
       <template #icon><PanelsTopLeft :size="16" /></template>
     </Alert>

@@ -52,6 +52,13 @@ const EPSILON = 1e-6
 
 /** Empty paragraphs have no ink. Keep their existing insertion line atomic
  * during pagination without changing the measured line or its text width. */
+/** The zero-ink mark belongs to the following strip at an internal cut and
+ * to the last strip at the cell's trailing clip edge. */
+export function documentTableEndMarkAnchor(line: LayoutLine): number {
+  if (!line.clip) return line.y
+  return Math.max(line.clip.y, Math.min(line.y, line.clip.y + line.clip.height - EPSILON * 2))
+}
+
 export function documentTableVisibleContent(item: LayoutLine | LayoutImage): LayoutRect {
   if ('glyphs' in item && item.start === item.end && !item.glyphs.length && item.width === 0 && item.clip
     && item.x >= item.clip.x && item.x <= item.clip.x + item.clip.width) {
@@ -63,6 +70,7 @@ export function documentTableVisibleContent(item: LayoutLine | LayoutImage): Lay
 /** Pagination must keep the vertical band of horizontal overflow content.
  * The original clip remains in place for unscrolled output and printing. */
 export function documentTablePaginationContent(item: LayoutLine | LayoutImage): LayoutRect {
+  if ('glyphs' in item && item.hiddenCellEndMark) return { x: item.x, y: documentTableEndMarkAnchor(item), width: 0, height: 0 }
   const inner = item.tableInnerClip
   if (!inner || !item.clip) return documentTableVisibleContent(item)
   return documentTableVisibleContent({ ...item, clip: { ...item.clip, x: item.x + inner.left, width: inner.width } })
@@ -115,14 +123,16 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const top = resumed ? 0 : margin.top
     const contentWidth = Math.max(1, width - margin.left - margin.right)
     const containers = documentTableCellContentContainers(owner.cell)
-    const vertical = owner.cell.style.textDirection === 'tbRlV' && !code && !resumed
+    const vertical = owner.cell.style.textDirection === 'tbRlV' && !code
       && containers.every(group => group.every(child => child.type === 'paragraph' && !markers.has(child.id)))
     const rowExtent = vertical ? properties.slice(owner.row, owner.row + owner.rowSpan)
       .reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0) : 0
-    const inlineExtent = rowExtent || (Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : width)
+    const inlineExtent = rowExtent > 0 ? Math.max(1, rowExtent - (resumed ? consumed : 0))
+      : Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : width
     const measure = (limit: number) => measureDocumentBlockCollectionSteps(containers, { width: limit, markers, measurer,
       measureTable: measureDocumentTable, measureTableSteps: measureDocumentTableSteps,
       target: paragraphId => documentTableCellTarget(block.id, owner, paragraphId), tableCellId: owner.cell.id,
+      hideCellEndMark: traditional && owner.cell.style.tcHideMark === true,
       tableDepth: depth + 1, nextTableDepth: depth + 1, maximumObjectHeight,
       maximumImageHeight: maximumObjectHeight - top - margin.bottom, display, code,
       ...(resumed ? { continuation: continuation?.content } : {}) })
@@ -136,7 +146,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       } else {
         verticalExtent = content.height
         let height = 0
-        for (const line of content.lines) height = Math.max(height, line.x + line.width)
+        for (const line of content.lines) if (line.height > 0) height = Math.max(height, line.x + line.width)
         content = { ...content, height }
       }
     }
@@ -188,7 +198,9 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const resumed = !!continuation?.content && (consumed > EPSILON || owner.row < firstRow) && owner.row <= firstRow && owner.row + owner.rowSpan > firstRow
     const top = resumed ? 0 : margin.top, y = starts[resumed ? firstRow : owner.row]!, height = starts[owner.row + owner.rowSpan]! - y
     const extra = Math.max(0, height - content.height), align = owner.cell.style.verticalAlign ?? 'top'
-    const dy = y + top + (resumed ? 0 : align === 'center' ? extra / 2 : align === 'bottom' ? extra : 0), dx = content.x + margin.left
+    const split = resumed || height > maximumObjectHeight + EPSILON
+    const center = Math.max(0, (height - (content.height - top - margin.bottom)) / 2 - top)
+    const dy = y + top + (split ? 0 : align === 'center' ? center : align === 'bottom' ? extra : 0), dx = content.x + margin.left
     const clip = { x: dx, y: y + top, width: Math.max(0, content.width - margin.left - margin.right), height: Math.max(0, height - top - margin.bottom) }
     const slots = owner.rowSpan > 1 ? documentTableAppearanceSlots(grid, owner) : undefined
     const pageFrameBorders = documentTablePageFrameBorders(grid, owner)
@@ -211,8 +223,14 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
       row: owner.row, columnIndex: owner.column, rowSpan: owner.rowSpan, colSpan: owner.colSpan, depth, continuedBefore: resumed })
     if (content.verticalExtent != null) {
       const space = Math.max(0, clip.width - content.verticalExtent)
-      const right = clip.x + clip.width - (align === 'center' ? space / 2 : align === 'bottom' ? space : 0)
-      for (const source of content.lines) result.lines.push(verticalTableLine(source, right, clip.y, clip))
+      const center = Math.max(0, (content.width - content.verticalExtent) / 2 - margin.right)
+      const shift = split ? 0 : align === 'center' ? center : align === 'bottom' ? space : 0
+      const right = clip.x + clip.width - shift
+      for (const source of content.lines) {
+        const line = verticalTableLine(source, right, clip.y, clip)
+        if (shift > 0) line.verticalCellAlignmentShift = shift
+        result.lines.push(line)
+      }
       if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
       continue
     }
@@ -276,7 +294,8 @@ export function insertDocumentTablePageGap(measurement: DocumentTableMeasurement
     : rect.y + rect.height > at + EPSILON ? { ...rect, height: rect.height + height } : { ...rect }
   const shiftedClip = <T extends LayoutRect & { clip?: LayoutRect }>(item: T): T => ({ ...shiftedRect(item), ...(item.clip ? { clip: shiftedRect(item.clip) } : {}) })
   measurement.lines = measurement.lines.map(line => {
-    const shifted = line.y >= at - EPSILON ? translateTableLine(line, 0, height) : { ...line }
+    const anchor = line.hiddenCellEndMark ? documentTableEndMarkAnchor(line) : line.y
+    const shifted = anchor >= at - EPSILON ? translateTableLine(line, 0, height) : { ...line }
     if (line.clip) shifted.clip = shiftedRect(line.clip)
     return shifted
   })

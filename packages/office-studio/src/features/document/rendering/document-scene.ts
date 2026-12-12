@@ -2,10 +2,11 @@ import { logicalTableLine } from '../layout/document-table-vertical'
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect, RenderScene } from '../../../rendering/contracts'
 import { intersectRect, parseColor } from '../../../rendering/geometry'
-import { editorCaretCommand, editorOutlineCommands } from '../../../rendering/editor-outline.ts'
+import { documentCaretCommand } from './document-caret'
+import { editorOutlineCommands } from '../../../rendering/editor-outline.ts'
 import type { DocumentSelection } from '../model/document-model'
 import { documentTextColor, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets, type TextTarget } from '../model/document-model'
-import { caretRect, documentStoryCaretRect, type DocumentLayout, type LayoutStoryLine } from '../layout/document-layout'
+import { caretRect, lineForPoint, documentStoryCaret, type DocumentLayout, type LayoutStoryLine } from '../layout/document-layout'
 import { codeBlockData, tokenizeCode, type CodeToken, type CodeTokenKind, type DocumentCodeBlockData } from '../code-blocks/code-blocks.ts'
 import { documentTocHighlightLayout } from '../toc/document-toc-layout'
 import { appendDocumentTableFrame, documentTableSpacedFrames } from './document-table-scene'
@@ -234,8 +235,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
           painter.flush(); commands.push(...textCommands, ...decorationCommands)
         }
         if (storySelection && editor?.focused && editor.caretVisible && selectedStart === selectedEnd) {
-          const caret = documentStoryCaretRect(lines, selectedStart)
-          if (caret && visible(caret)) (editor.caretCommands ?? commands).push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor, rect(page)))
+          const caret = documentStoryCaret(lines, selectedStart)
+          if (caret && visible(caret.rect)) (editor.caretCommands ?? commands).push(documentCaretCommand(rect(caret.rect), Math.max(1, scale), caretColor, caret.vertical, rect(page)))
         }
       }
       if (!headerFooter.headerBlockLayout) append(headerFooter.headerLayoutLines ?? [], 'header')
@@ -529,7 +530,11 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   if (editor?.focused && editor.caretVisible && !story && !tableView && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
     const caret = caretRect(selectionLayout, editor.selection.focus)
-    if (caret && visible(caret)) (editor.caretCommands ?? commands).push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor))
+    if (caret && visible(caret)) {
+      const vertical = lineForPoint(selectionLayout, editor.selection.focus)?.verticalBaseline != null
+      const target = editor.caretCommands ?? commands
+      target.push(documentCaretCommand(rect(caret), Math.max(1, scale), caretColor, vertical))
+    }
   }
   const gesture = editor?.tableGesture, guideColor = gesture?.available ? `rgba(${primary}, 0.9)` : errorColor
   if (gesture?.rectangle) commands.push({ kind: 'rect', ...rect(gesture.rectangle), fill: `rgba(${primary}, 0.08)`, stroke: guideColor,

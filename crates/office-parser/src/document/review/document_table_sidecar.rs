@@ -22,6 +22,28 @@ use crate::document_paragraph_source::ParagraphFormatSources;
 
 #[path = "document_table_spacing.rs"]
 mod table_spacing;
+
+// The legacy alias must participate in the same live and previous-property
+// mapping. Keep unrecognized directions only in the original property XML.
+fn read_cell_text_properties(target: &mut Value, properties: Option<&chart_xml::Node>) {
+    let Some(properties) = properties else { return };
+    for (tag, field) in [("hideMark", "tcHideMark"), ("tcFitText", "tcFitText"), ("noWrap", "noWrap")] {
+        let Some(node) = word_child(properties, tag) else { continue };
+        let value = match word_attribute(node, "val") {
+            None | Some("1" | "true" | "on") => true,
+            Some("0" | "false" | "off") => false,
+            _ => continue,
+        };
+        target["directCellFlags"][field] = json!(value);
+    }
+    let direction = word_child(properties, "textDirection")
+        .or_else(|| word_child(properties, "textFlow"))
+        .and_then(|node| word_attribute(node, "val"));
+    if let Some(value @ ("lrTb" | "tbRl" | "btLr" | "lrTbV" | "tbRlV" | "tbLrV")) = direction {
+        target["directTextDirection"] = json!(value);
+    }
+}
+
 #[path = "document_table_deleted_rows.rs"]
 mod deleted_rows;
 #[path = "document_table_format_revisions.rs"]
@@ -238,6 +260,7 @@ fn native_properties(
             {
                 item["formatRevision"] = format;
             }
+            read_cell_text_properties(&mut item, word_child(native_cell, "tcPr"));
             table_spacing::read_margins(&mut item, word_child(native_cell, "tcPr"));
             item["nativeProperties"] = properties;
             cells.push(item);

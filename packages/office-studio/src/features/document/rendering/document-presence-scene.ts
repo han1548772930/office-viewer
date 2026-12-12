@@ -1,10 +1,10 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect } from '../../../rendering/contracts'
 import { intersectRect } from '../../../rendering/geometry'
-import { editorCaretCommand } from '../../../rendering/editor-outline.ts'
+import { documentCaretCommand } from './document-caret'
 import { appendOfficePresenceLabel, officePresenceColor } from '../../collaboration/office-presence-style'
 import type { OfficePresenceMember } from '../../collaboration/office-presence-value'
-import { caretRect, documentStoryCaretRect } from '../layout/document-layout'
+import { caretRect, lineForPoint, documentStoryCaret } from '../layout/document-layout'
 import type { DocumentLayout, LayoutLine, LayoutStoryLine } from '../layout/document-layout-types'
 import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { runsForTarget, targetKey, textTargets } from '../model/document-model'
@@ -30,10 +30,10 @@ export function appendDocumentPresence(commands: DrawCommand[], model: DocumentM
     const location = position.location
     const color = officePresenceColor(member.userId)
     const fill = color + '33'
-    const paintCaret = (caret: RenderRect | undefined, clip: RenderRect) => {
+    const paintCaret = (caret: RenderRect | undefined, clip: RenderRect, vertical = false) => {
       if (!caret || !context.visible(caret)) return
       const projected = context.rect(caret)
-      commands.push(editorCaretCommand(projected, 2, color, clip))
+      commands.push(documentCaretCommand(projected, 2, color, vertical, clip))
       appendOfficePresenceLabel(commands, member.displayName, color, projected, clip)
     }
     const paintRange = (line: LayoutStoryLine, start: number, end: number, clip: RenderRect) => {
@@ -62,8 +62,10 @@ export function appendDocumentPresence(commands: DrawCommand[], model: DocumentM
         const end = Math.max(range.start, range.end)
         if (!lines.length || end > lines.at(-1)!.end) continue
         const clip = context.rect(page)
-        for (const line of lines) paintRange(line, Math.min(range.start, range.end), end, clip)
-        paintCaret(documentStoryCaretRect(lines, range.end), clip)
+        for (const line of lines) paintRange(line, Math.min(range.start, range.end), end,
+          line.clip ? context.rect(intersectRect(page, line.clip)) : clip)
+        const caret = documentStoryCaret(lines, range.end)
+        if (caret) paintCaret(caret.rect, caret.clip ? context.rect(intersectRect(page, caret.clip)) : clip, caret.vertical)
       }
       continue
     }
@@ -99,8 +101,9 @@ export function appendDocumentPresence(commands: DrawCommand[], model: DocumentM
       paintRange(line, index === first ? start : 0, index === last ? end : Infinity, clip)
       if (index === focusIndex && focus.offset >= line.start && focus.offset <= line.end) focusLines.push(line)
     }
-    const caret = caretRect({ ...layout, lines: focusLines }, focus)
-    const line = caret && focusLines.find(item => caret.y >= item.y && caret.y < item.y + item.height)
-    if (line) paintCaret(caret, context.rect(line.clip ? intersectRect(layout.pages[line.page]!, line.clip) : layout.pages[line.page]!))
+    const focusLayout = { ...layout, lines: focusLines }
+    const caret = caretRect(focusLayout, focus)
+    const line = caret && lineForPoint(focusLayout, focus)
+    if (line) paintCaret(caret, context.rect(line.clip ? intersectRect(layout.pages[line.page]!, line.clip) : layout.pages[line.page]!), line.verticalBaseline != null)
   }
 }

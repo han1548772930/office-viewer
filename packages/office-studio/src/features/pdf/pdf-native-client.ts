@@ -224,7 +224,7 @@ export type NativePdfRequest = (
   | { type: 'readObjectImage'; source: Blob; sourceIndex: number; objectId: string }
   | { type: 'write'; source: Blob | null; plan: readonly NativePdfWritePage[]; extraction?: boolean }
   | { type: 'sanitize'; source: Blob | null; plan: readonly NativePdfWritePage[];
-    flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean; croppedContent?: boolean; hiddenLayers?: boolean } }
+    flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean; croppedContent?: boolean; croppedImagePixels?: boolean; hiddenLayers?: boolean } }
   | { type: 'frame'; source: Blob | null; plan: readonly NativePdfWritePage[]; edit: NativePdfPageFrameEdit }
   | { type: 'metadata'; source: Blob | null; plan: readonly NativePdfWritePage[]; patch: PdfMetadataPatch }
   | { type: 'formDesign'; source: Blob | null; plan: readonly NativePdfWritePage[]; design: NativePdfFormDesign }

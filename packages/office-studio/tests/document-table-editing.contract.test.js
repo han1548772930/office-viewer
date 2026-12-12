@@ -1,3 +1,4 @@
+import { normalizeDocumentTable } from '../src/parser/documentTables.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { createPinia } from 'pinia'
@@ -423,3 +424,132 @@ test('Facade handles follow current snapshots through one content transaction, u
   const detached = table.getSource(); detached.rows[1].cells[0].blocks[0].runs[0].text = 'Outside'
   assert.equal(cell.getText().includes('Outside'), false)
 })
+
+function nativeContinuationDocument() {
+  const document = fixture(3, 1)
+  const styles = [
+    { preferredWidth: { type: 'dxa', value: 1500 }, verticalAlign: 'top', fill: '112233' },
+    { preferredWidth: { type: 'pct', value: 37.5 }, verticalAlign: 'bottom', fill: '445566',
+      borders: { right: { type: 'dotted', sizeEighthPt: 12, color: '123456' } } },
+    { preferredWidth: { type: 'auto' }, verticalAlign: 'center' },
+  ]
+  const cells = [
+    { directTextDirection: 'lrTb', directCellFlags: { tcHideMark: true, noWrap: true } },
+    { directTextDirection: 'tbRlV', directCellFlags: { tcHideMark: false, tcFitText: true }, directMarginTwips: { leftTwips: 0, bottomTwips: 45 } },
+    { directCellFlags: { tcFitText: false } },
+  ]
+  const input = { details: { rowCount: 3, columnCount: 1, columnWidths: [100],
+    nativeTableProperties: { version: 1, rows: cells.map(cell => ({ cells: [{ ...cell, columnIndex: 0,
+      nativeProperties: { version: 1, namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' }, propertiesXml: '<w:tcPr/>' } }] })) } },
+    children: styles.map((style, rowIndex) => ({ type: 'table_cell', content: `body${rowIndex}`,
+      details: { rowIndex, columnIndex: 0, rowSpan: rowIndex ? 1 : 3, style: { ...style, vMergeContinuation: rowIndex > 0 } } })) }
+  model.findDocumentBlock(document, 'table').metadata.table = normalizeDocumentTable(input, 'table', (raw, id) => paragraph(id, raw.content))
+  return document
+}
+
+test('native vertical split restores independent tcPr including absent properties, direct zero and explicit false', () => {
+  const document = nativeContinuationDocument()
+  const mapping = ownerAt(document, 0, 0).cell.style.nativeContinuations
+  assert.equal(mapping[1].baseline.textDirection, 'lrTb')
+  assert.equal(mapping[1].physicalBaseline.textDirection, 'tbRlV')
+  execute(document, view(document, rect(0, 0, 2, 0)), { id: 'doc.command.table-unmerge-cells' })
+  const second = ownerAt(document, 1, 0).cell.style, last = ownerAt(document, 2, 0).cell.style
+  assert.deepEqual([second.textDirection, second.tcHideMark, second.noWrap, second.tcFitText], ['tbRlV', false, undefined, true])
+  assert.deepEqual(second.marginSides, ['bottom', 'left'])
+  assert.deepEqual(style.documentTableCellMargin(sourceOf(document), ownerAt(document, 1, 0).cell), { top: 8, right: 8, bottom: 3, left: 0 })
+  assert.deepEqual(second.borders.right, { style: 'dot', color: '#123456', width: 2 })
+  assert.deepEqual([second.verticalAlign, second.fill], ['bottom', '#445566'])
+  assert.deepEqual(second.preferredWidth, { type: 'pct', value: 37.5 })
+  assert.equal(second.nativeProperties.baseline.hideMark, false)
+  assert.equal(second.nativeProperties.ownerCellId, undefined)
+  assert.deepEqual([last.textDirection, last.tcHideMark, last.tcFitText, last.fill], [undefined, undefined, false, undefined])
+  assert.deepEqual(last.preferredWidth, { type: 'auto' })
+})
+
+test('promoting a native row rebinds the remaining writer baseline without dropping a pending merged edit', () => {
+  const document = nativeContinuationDocument()
+  ownerAt(document, 0, 0).cell.style.fill = '#abcdef'
+  execute(document, view(document, rect(0, 0), 'row'), { id: 'doc.command.table-delete-rows', range: rect(0, 0) })
+  const promoted = ownerAt(document, 0, 0).cell
+  assert.equal(promoted.style.textDirection, 'tbRlV')
+  assert.equal(promoted.style.nativeContinuations[1].baseline.textDirection, 'tbRlV')
+  assert.equal(promoted.style.nativeContinuations[1].baseline.shd, '#112233')
+  assert.equal(promoted.style.nativeProperties.baseline.shd, '#445566')
+  execute(document, view(document, rect(0, 0, 1, 0)), { id: 'doc.command.table-unmerge-cells' })
+  const last = ownerAt(document, 1, 0).cell
+  assert.equal(last.style.fill, '#abcdef')
+  assert.equal(last.style.textDirection, undefined)
+  assert.equal(last.style.tcFitText, false)
+  assert.equal(model.runText(last.blocks[0].runs), 'body2')
+})
+
+for (const resize of [false, true]) test(`local split preserves per-slot width units and missing preferences (resize=${resize})`, () => {
+  const document = fixture(2, 3), range = rect(0, 0, 1, 2)
+  const widths = [[{ type: 'pct', value: 40 }, { type: 'auto' }, undefined],
+    [{ type: 'nil' }, { type: 'dxa', value: 1200 }, { type: 'pct', value: 23.5 }]]
+  for (const [r, row] of sourceOf(document).rows.entries()) row.cells.forEach((cell, c) => {
+    if (widths[r][c]) cell.style.preferredWidth = copy(widths[r][c])
+  })
+  execute(document, view(document, range), { id: 'doc.command.table-merge-cells' })
+  if (resize) {
+    execute(document, view(document, range), { id: 'doc.command.table-resize-column', column: 1, width: 120, widths: [100, 100, 100] })
+    for (const row of widths) row[1] = { type: 'dxa', value: 1800 }
+  }
+  execute(document, view(document, range), { id: 'doc.command.table-unmerge-cells' })
+  assert.deepEqual(sourceOf(document).rows.map(row => row.cells.map(cell => cell.style.preferredWidth)), widths)
+})
+
+test('trimming a two-column merge keeps the surviving original percentage, including a new owner', () => {
+  const document = fixture(2, 2)
+  sourceOf(document).rows[0].cells[1].style.preferredWidth = { type: 'pct', value: 52 }
+  execute(document, view(document, rect(0, 0, 0, 1)), { id: 'doc.command.table-merge-cells' })
+  execute(document, view(document, rect(1, 0), 'cell'), { id: 'doc.command.table-delete-columns', range: rect(0, 0, 1, 0) })
+  assert.deepEqual(ownerAt(document, 0, 0).cell.style.preferredWidth, { type: 'pct', value: 52 })
+})
+
+function reopenedMerge({ nativeMatches = true, extra = '', syntheticTail = true, changedId = false } = {}) {
+  const document = fixture(2, 1), table = sourceOf(document)
+  table.rows[0].cells[0].style.textDirection = 'lrTb'
+  table.rows[1].cells[0].style = { textDirection: 'tbRlV', preferredWidth: { type: 'pct', value: 75 } }
+  execute(document, view(document, rect(0, 0, 1, 0)), { id: 'doc.command.table-merge-cells' })
+  const data = copy(sourceOf(document)), owner = data.rows[0].cells[0]
+  const bodies = owner.blocks.map((block, index) => ({ type: 'text', id: changedId && index ? 'new-id' : block.id, content: `live${index}` }))
+  delete owner.blocks
+  const input = { details: { rowCount: 2, columnCount: 1, columnWidths: [100],
+    officeTable: { version: 1, nativeMatches, topologyMatches: true, tableId: 'table', data },
+    nativeTableProperties: { version: 1, rows: [0, 1].map(row => ({ cells: [{ columnIndex: 0, syntheticTail: !!row && syntheticTail,
+      directTextDirection: row ? 'btLr' : 'lrTb', nativeProperties: { version: 1, namespaces: {}, propertiesXml: '<w:tcPr/>' } }] })) } },
+    children: [{ type: 'table_cell', details: { rowIndex: 0, columnIndex: 0, rowSpan: 2 }, children: bodies },
+      { type: 'table_cell', details: { rowIndex: 1, columnIndex: 0, style: { vMergeContinuation: true } },
+        children: [{ type: 'text', id: 'foreign-row', content: extra }] }] }
+  model.findDocumentBlock(document, 'table').metadata.table = normalizeDocumentTable(input, 'table', raw => paragraph(raw.id, raw.content))
+  return document
+}
+
+test('synthetic native tails preserve a local vertical partition after reopen, using live paragraph text', () => {
+  const document = reopenedMerge()
+  execute(document, view(document, rect(0, 0, 1, 0)), { id: 'doc.command.table-unmerge-cells' })
+  const restored = ownerAt(document, 1, 0).cell
+  assert.equal(restored.id, 'table-cell-1-0')
+  assert.equal(model.runText(restored.blocks[0].runs), 'live1')
+  assert.equal(restored.style.textDirection, 'tbRlV')
+  assert.deepEqual(restored.style.preferredWidth, { type: 'pct', value: 75 })
+})
+
+test('a replaced paragraph never replays saved content from a matching table signature', () => {
+  const document = reopenedMerge({ changedId: true })
+  execute(document, view(document, rect(0, 0, 1, 0)), { id: 'doc.command.table-unmerge-cells' })
+  assert.deepEqual(ownerAt(document, 0, 0).cell.blocks.map(block => model.runText(block.runs)), ['live0', 'live1'])
+  assert.equal(ownerAt(document, 1, 0).cell.style.textDirection, 'tbRlV')
+})
+
+for (const options of [{ extra: 'foreign' }, { syntheticTail: false }, { nativeMatches: false }]) {
+  test(`physical continuation takes priority over stale origin ${JSON.stringify(options)}`, () => {
+    const document = reopenedMerge(options)
+    assert.equal(ownerAt(document, 0, 0).cell.mergeOrigin, undefined)
+    execute(document, view(document, rect(0, 0, 1, 0)), { id: 'doc.command.table-unmerge-cells' })
+    const physical = ownerAt(document, 1, 0).cell
+    assert.equal(physical.style.textDirection, 'btLr')
+    if (options.extra) assert.equal(model.runText(physical.blocks[0].runs), options.extra)
+  })
+}

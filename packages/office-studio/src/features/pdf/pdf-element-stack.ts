@@ -24,6 +24,37 @@ export function pdfElementStack(slots: readonly PdfElementSlot[]): string | unde
   return stack.includes('AC') ? stack : undefined
 }
 
+interface LayerSnapshot {
+  readonly elementStack?: string
+  readonly content: readonly Entry[]
+  readonly annotation: readonly Entry[]
+}
+
+/** A single-layer insertion or deletion (including its inverse in history)
+ * must preserve the entire interleaving of all surviving identities. */
+export function pdfStackProjectionOwner(before: LayerSnapshot, after: LayerSnapshot): PdfElementLayer | undefined {
+  const deltaC = after.content.length - before.content.length
+  const deltaA = after.annotation.length - before.annotation.length
+  if (!!deltaC === !!deltaA) return undefined
+  for (const state of [before, after]) {
+    if (state.elementStack !== undefined && !validPdfElementStack(state.elementStack, state.content.length, state.annotation.length)) return undefined
+    for (const entries of [state.content, state.annotation]) {
+      if (entries.some(entry => !entry.id) || new Set(entries.map(entry => entry.id)).size !== entries.length) return undefined
+    }
+  }
+  const owner = deltaC ? 'content' : 'annotation'
+  const [short, long] = deltaC + deltaA > 0 ? [before, after] : [after, before]
+  const retained = new Set(short[owner].map(item => item.id))
+  const slots = pdfElementSlots(short.elementStack, short.content, short.annotation)
+  let cursor = 0
+  for (const { layer, id } of pdfElementSlots(long.elementStack, long.content, long.annotation)) {
+    if (layer === owner && !retained.has(id)) continue
+    const next = slots[cursor++]
+    if (!next || layer !== next.layer || id !== next.id) return undefined
+  }
+  return cursor === slots.length ? owner : undefined
+}
+
 /** Delete the corresponding slots, keeping peers in place. Insert before the
  * next same-layer sibling, or at the front if the new element is appended. */
 export function projectPdfElementStack(previous: readonly PdfElementSlot[], content: readonly Entry[], annotations: readonly Entry[]): string | undefined {

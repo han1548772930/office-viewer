@@ -333,3 +333,32 @@ fn printer_flags_can_be_reset_independently_without_a_sidecar() {
         assert!(contract::normalize(invalid).is_err());
     }
 }
+
+
+#[test]
+fn native_comment_position_and_error_display_roundtrip_independently() {
+    for mode in ["atEnd", "asDisplayed", "none"] {
+        let mut book = model();
+        let local = &mut book["printSettings"]["sheets"]["data"];
+        local["cellComments"] = json!(mode);
+        local["printErrors"] = json!("dash");
+        let encoded = encode(&book);
+        for source in [encoded.clone(), remove_source(&encoded)] {
+            let original = payload(&source);
+            let sheet = &original["printSettings"]["sheets"][0];
+            assert_eq!(sheet["baseline"]["cellComments"], mode);
+            assert_eq!(sheet["baseline"]["printErrors"], "dash");
+            let id = sheet["id"].as_str().expect("sheet id");
+            let mut edited = model_from_print_import(&original);
+            edited["printSettings"]["sheets"][id]["cellComments"] = json!("none");
+            let saved = remove_source(&encode(&edited));
+            assert!(text(&saved, "xl/worksheets/sheet1.xml").contains("cellComments=\"none\""));
+            let result = payload(&saved);
+            let baseline = &result["printSettings"]["sheets"][0]["baseline"];
+            assert_eq!(baseline["cellComments"], "none");
+            assert_eq!(baseline["printErrors"], "dash");
+        }
+    }
+    let invalid = json!({"version":1,"sheets":{"data":{"cellComments":"inline"}}});
+    assert!(contract::normalize(invalid).is_err());
+}

@@ -1,3 +1,5 @@
+import { documentCellInsertionBand, nearestDocumentTableText } from './document-table-text-hit'
+import { hitTestDocumentTable, documentTableVisibleRect } from './document-table-interaction'
 import { logicalTableLine, verticalTableCaret } from './document-table-vertical'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentPoint } from '../model/document-model'
@@ -84,8 +86,16 @@ export function documentPhysicalLineNavigation(layout: DocumentLayout, point: Do
   const indices = fragments.map(fragment => layout.lines.indexOf(fragment)), step = direction === 'up' ? -1 : 1
   const adjacent = layout.lines[(step < 0 ? Math.min(...indices) : Math.max(...indices)) + step]
   if (!adjacent) return undefined
-  const x = preferredX ?? caretRect(layout, point)?.x ?? line.x
   const nextFragments = documentPhysicalLineFragments(layout, adjacent)
+  if (line.verticalBaseline != null || adjacent.verticalBaseline != null) {
+    // Cursor movement across logical lines retains the inline advance, even
+    // if the physical axis changes when entering or leaving a rotated cell.
+    const logical = logicalTableLine(line)
+    const advance = (preferredX ?? documentVisualCaretForPoint(logical, point).x) - logical.x
+    const next = nextFragments[0]!
+    return hitTestDocumentLine(next, next.x + advance, next.y + advance)
+  }
+  const x = preferredX ?? caretRect(layout, point)?.x ?? line.x
   const distance = (candidate: LayoutLine) => x < candidate.x ? candidate.x - x
     : x > candidate.x + candidate.width ? x - candidate.x - candidate.width : 0
   const next = nextFragments.reduce((best, candidate) => distance(candidate) < distance(best) ? candidate : best)
@@ -96,9 +106,9 @@ export function documentVisualHorizontalNavigation(layout: DocumentLayout, point
   wordBoundaries?: ReadonlySet<number>): DocumentPoint | undefined {
   const line = lineForPoint(layout, point)
   if (!line) return undefined
-  const fragments = documentPhysicalLineFragments(layout, line), stops = fragments.flatMap(fragment => documentVisualCaretStops(fragment)
+  const fragments = documentPhysicalLineFragments(layout, line), stops = fragments.flatMap(fragment => documentVisualCaretStops(logicalTableLine(fragment))
     .map(stop => ({ ...stop, line: fragment }))).sort((a, b) => a.x - b.x || a.offset - b.offset)
-  const caret = documentVisualCaretForPoint(line, point), index = stops.findIndex(stop => stop.offset === point.offset && Math.abs(stop.x - caret.x) < 1e-6)
+  const caret = documentVisualCaretForPoint(logicalTableLine(line), point), index = stops.findIndex(stop => stop.offset === point.offset && Math.abs(stop.x - caret.x) < 1e-6)
   const step = direction === 'left' ? -1 : 1
   if (index >= 0) for (let next = index + step; next >= 0 && next < stops.length; next += step) {
     const stop = stops[next]!
@@ -108,7 +118,7 @@ export function documentVisualHorizontalNavigation(layout: DocumentLayout, point
   const indices = fragments.map(fragment => layout.lines.indexOf(fragment)), sourceStep = direction === 'right' ? line.direction === 'rtl' ? -1 : 1 : line.direction === 'rtl' ? 1 : -1
   const adjacent = layout.lines[(sourceStep < 0 ? Math.min(...indices) : Math.max(...indices)) + sourceStep]
   if (!adjacent) return undefined
-  const candidates = documentVisualCaretStops(adjacent), enterRight = sourceStep > 0 ? adjacent.direction === 'rtl' : adjacent.direction !== 'rtl'
+  const candidates = documentVisualCaretStops(logicalTableLine(adjacent)), enterRight = sourceStep > 0 ? adjacent.direction === 'rtl' : adjacent.direction !== 'rtl'
   return documentVisualPoint(adjacent, enterRight ? candidates.at(-1)! : candidates[0]!)
 }
 
@@ -119,43 +129,75 @@ export function documentStoryLayoutLines(layout: DocumentLayout, location: { pag
 }
 
 export function documentStoryCaretRect(lines: readonly LayoutStoryLine[], offset: number): LayoutRect | undefined {
+  return documentStoryCaret(lines, offset)?.rect
+}
+
+/** Keep the writing direction of the resolved line. A physical zero-width
+ * end mark cannot be identified by intersecting the resulting caret again. */
+export function documentStoryCaret(lines: readonly LayoutStoryLine[], offset: number) {
+  const at = (source: LayoutStoryLine, bidiAffinity?: DocumentPoint['bidiAffinity']) => {
+    if (source.repeatedHeader) return
+    const line = documentCellInsertionBand(source), logical = logicalTableLine(line)
+    const x = documentVisualCaretForPoint(logical, { offset, bidiAffinity }).x
+    const vertical = line.verticalBaseline != null, clip = line.clip
+    const width = clip ? Math.min(1, Math.max(0, clip.width)) : 1
+    const box = vertical ? verticalTableCaret(line, x - logical.x) : {
+      x: clip ? Math.max(clip.x, Math.min(x, clip.x + clip.width - width)) : x, y: line.y, width, height: line.height,
+    }
+    const rect = clip ? intersectTableRect(box, clip) : box
+    if (rect.width > 0 && rect.height > 0) return { rect, vertical, clip }
+  }
   // A cached field may wrap across several lines, all carrying the same object
   // range. Its leading caret uses the first glyph and its trailing caret uses
   // the last glyph, rather than stopping at the first wrapped fragment.
   for (const line of lines) {
+    if (line.repeatedHeader) continue
     const next = line.glyphs.find(glyph => glyph.offset === offset)
-    if (next) return { x: documentVisualCaretForPoint(line, { offset }).x, y: line.y, width: 1, height: line.height }
-    if (!line.glyphs.length && offset === line.start) return { x: line.x, y: line.y, width: 1, height: line.height }
+    if (next) return at(line)
+    if (!line.glyphs.length && offset === line.start) return at(line)
   }
   for (let index = lines.length - 1; index >= 0; index--) {
     const line = lines[index]!
+    if (line.repeatedHeader) continue
     for (let glyphIndex = line.glyphs.length - 1; glyphIndex >= 0; glyphIndex--) {
       const last = line.glyphs[glyphIndex]!
-      if (last.end === offset) return { x: documentVisualCaretForPoint(line, { offset, bidiAffinity: last.comb ? 'leading' : 'trailing' }).x, y: line.y, width: 1, height: line.height }
+      if (last.end === offset) return at(line, last.comb ? 'leading' : 'trailing')
     }
-    if (!line.glyphs.length && offset === line.end) return { x: line.x, y: line.y, width: 1, height: line.height }
+    if (!line.glyphs.length && offset === line.end) return at(line)
   }
   const line = lines.find((line, index) => offset >= line.start && (offset < line.end || index === lines.length - 1 || offset === line.end && line.end !== lines[index + 1]?.start)) ?? lines.at(-1)
   if (!line) return undefined
-  return { x: documentVisualCaretForPoint(line, { offset }).x, y: line.y, width: 1, height: line.height }
+  return at(line)
 }
 
 export function hitTestDocumentStory(lines: readonly LayoutStoryLine[], x: number, y: number): number {
   let nearest: LayoutStoryLine | undefined
   let bestDistance = Number.POSITIVE_INFINITY
-  for (const line of lines) {
-    if (y >= line.y && y < line.y + line.height) return documentVisualHit(line, x).offset
-    const distance = Math.abs(y - line.y - line.height / 2)
-    // Strict comparison preserves the stable-sort tie order without allocating
-    // and sorting every story line during pointer movement through a gap.
+  for (const source of lines) {
+    if (source.repeatedHeader) continue
+    const line = documentCellInsertionBand(source)
+    const vertical = line.verticalBaseline != null
+    const area = line.clip ? intersectTableRect(line, line.clip) : line
+    if (line.clip && (line.clip.width <= 0 || line.clip.height <= 0 || area.height <= 0
+      || area.width <= 0 && (vertical || line.glyphs.length > 0))) continue
+    const start = vertical ? area.x : area.y, extent = vertical ? area.width : area.height
+    const cross = vertical ? x : y
+    const inside = cross >= start && cross < start + extent
+    if (!line.clip && !vertical && inside) return documentVisualHit(line, x).offset
+    const edge = vertical ? area.y : area.x, length = vertical ? area.height : area.width, axis = vertical ? y : x
+    const outside = Math.max(0, edge - axis, axis - edge - length)
+    const distance = (inside ? 0 : Math.abs(cross - start - extent / 2)) + (line.clip ? outside : 0)
     if (distance < bestDistance) { bestDistance = distance; nearest = line }
   }
-  return nearest ? documentVisualHit(nearest, x).offset : 0
+  if (!nearest) return 0
+  const logical = logicalTableLine(nearest)
+  return documentVisualHit(logical, nearest.verticalBaseline == null ? x : logical.x + y - nearest.y).offset
 }
 
 export function caretRect(layout: DocumentLayout, point: DocumentPoint): LayoutRect | undefined {
-  const line = lineForPoint(layout, point)
-  if (!line) return undefined
+  const source = lineForPoint(layout, point)
+  if (!source) return undefined
+  const line = documentCellInsertionBand(source)
   if (line.verticalBaseline != null) {
     const logical = logicalTableLine(line), advance = documentVisualCaretForPoint(logical, point).x - logical.x
     const caret = verticalTableCaret(line, advance)
@@ -188,8 +230,9 @@ export function hitTestDocument(layout: DocumentLayout, x: number, y: number): D
   if (page?.isParityBlank) return undefined
   const pageLines = page ? layout.pageContent[page.index]?.lines ?? [] : layout.lines
   const pageCells = page ? layout.pageContent[page.index]?.cells ?? [] : layout.cells
-  let cell: LayoutCell | undefined
-  for (const candidate of pageCells) {
+  const hit = hitTestDocumentTable(layout, x, y)
+  let cell: LayoutCell | undefined = hit?.cell
+  if (!cell) for (const candidate of pageCells) {
     const visible = candidate.clip ? intersectTableRect(candidate, candidate.clip) : candidate
     if (!(visible.width > 0 && visible.height > 0 && x >= visible.x && x <= visible.x + visible.width
       && y >= visible.y && y <= visible.y + visible.height)) continue
@@ -198,9 +241,24 @@ export function hitTestDocument(layout: DocumentLayout, x: number, y: number): D
     if (!cell || ((cell.depth ?? 0) - (candidate.depth ?? 0)
       || candidate.width * candidate.height - cell.width * cell.height) < 0) cell = candidate
   }
+  if (cell?.repeatedHeader || hit?.fragment.repeatedHeader) return undefined
+  if (cell?.cellId) {
+    const owner = cell
+    const bounds = hit ? intersectTableRect(documentTableVisibleRect(owner), documentTableVisibleRect(hit.fragment))
+      : documentTableVisibleRect(owner)
+    const candidates = pageLines.filter(line => line.tableCellId === owner.cellId && line.page === owner.page
+      && line.column === owner.column && line.sectionId === owner.sectionId && line.sectionFragment === owner.sectionFragment
+      && !line.repeatedHeader && sameDocumentBlockHost(line.host, owner.host))
+    const text = nearestDocumentTableText(candidates, bounds, { x, y })
+    if (text && !candidates.some(line => (line.embedded || line.pictureInputAnchorImageId || line.codeBlock)
+      && y >= line.y && y <= line.y + line.height)) return hitTestDocumentLine(text, x, y)
+    if (!candidates.length) return undefined
+  }
   let nearest: LayoutLine | undefined
   let best = Number.POSITIVE_INFINITY, priority = -1
   for (const line of pageLines) {
+    if (line.repeatedHeader || cell?.cellId && (line.page !== cell.page || line.column !== cell.column
+      || line.sectionId !== cell.sectionId || line.sectionFragment !== cell.sectionFragment || !sameDocumentBlockHost(line.host, cell.host))) continue
     const visible = visibleLineRect(line)
     if (!(visible.width > 0 && visible.height > 0) || cell?.cellId && line.tableCellId !== cell.cellId) continue
     const rank = cell?.cellId ? 2 : documentLineContainsColumnX(layout, line, x) ? 1 : 0

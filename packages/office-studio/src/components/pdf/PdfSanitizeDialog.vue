@@ -7,8 +7,9 @@ const props = defineProps<{ open: boolean; busy: boolean; error: string }>()
 const emit = defineEmits<{ submit: [selection: PdfSanitizeSelection]; close: []; closed: [] }>()
 const types = [{ key: 'metadata', label: '文档元数据' }, { key: 'attachments', label: '文件附件' },
   { key: 'annotations', label: '批注' }, { key: 'forms', label: '表单字段' },
-  { key: 'croppedContent', label: '页面裁剪框外的正文' }, { key: 'hiddenLayers', label: '默认隐藏的图层' }] as const
-const selection = reactive<PdfSanitizeSelection>({ metadata: false, annotations: false, attachments: false, forms: false, croppedContent: false, hiddenLayers: false })
+  { key: 'croppedContent', label: '页面裁剪框外的正文' }, { key: 'croppedImagePixels', label: '可编辑图片裁剪框外的像素' },
+  { key: 'hiddenLayers', label: '默认隐藏的图层' }] as const
+const selection = reactive<PdfSanitizeSelection>({ metadata: false, annotations: false, attachments: false, forms: false, croppedContent: false, croppedImagePixels: false, hiddenLayers: false })
 const canSubmit = computed(() => types.some(({ key }) => selection[key]))
 watch(() => props.open, open => { if (open) for (const { key } of types) selection[key] = false })
 
@@ -24,6 +25,7 @@ function confirm(): void { if (props.open && !props.busy && canSubmit.value) emi
     <Form layout="vertical" :model="selection" :disabled="busy" @submit.prevent="confirm">
       <FormItem v-for="{ key, label } in types" :key="key"><Checkbox v-model:checked="selection[key]">{{ label }}</Checkbox></FormItem>
       <Alert v-if="selection.croppedContent" type="warning" show-icon title="副本会永久移除页面裁剪框外的正文，边缘文字可能整字移除。图片自身的裁剪区域不在此项范围内。" />
+      <Alert v-if="selection.croppedImagePixels" type="warning" show-icon title="副本会清除可编辑图片完全裁掉的像素，保留部分可见的边缘像素。锁定图片或同一原图有不同裁剪区域时会中止导出。" />
       <Alert v-if="selection.hiddenLayers" type="warning" show-icon title="按文件的默认图层配置清理副本。动态显隐和无法分离的共享内容会中止导出。" />
       <Alert v-if="error" type="error" :title="error" show-icon />
     </Form>

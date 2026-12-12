@@ -107,6 +107,7 @@ import { captureSlicerCanvasGesture, canResumeSlicerCanvasGesture, slicerCanvasG
 import { slicerControlPaneLayouts, slicerControlTabIndex, type SlicerControlPaneLayout } from '../../features/slicer/slicer-control-overlay.ts'
 import SlicerControlOverlay from './SlicerControlOverlay.vue'
 import { resolveSlicerRenderProfile, type SlicerRenderProfile } from '../../features/slicer/slicer-style-rendering.ts'
+import { sheetRowHeight, sheetColumnWidth } from '../../domain/sheet-axis.ts'
 import SheetContextMenu from './SheetContextMenu.vue'
 import SheetFillOptions from './SheetFillOptions.vue'
 import { sheetContextMenuFeatureSearchContext, sheetContextMenuSelectionHit, sheetContextStructureTarget, type SheetCellNoteMenuLocks, type SheetContextMenuContext } from './sheet-context-menu.ts'
@@ -1411,6 +1412,14 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   })
   return { ...structure, readOnly: props.readOnly, canEditView: canEditWorksheetProtection(props.sheet, userId), clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
     sort: props.sort, pivotTableInsert,
+    axisDimension: hit.kind === 'row' || hit.kind === 'column' ? {
+      size: hit.kind === 'row' ? sheetRowHeight(props.sheet, inside ? parseAddress(props.selectedKey)?.row ?? hit.row : hit.row)
+        : sheetColumnWidth(props.sheet, inside ? parseAddress(props.selectedKey)?.column ?? hit.column : hit.column),
+      disabled: !canEditSheet || !!props.editingKey || composing.value || !!props.sheet.chartSheet
+        || !canEditProtectedRanges(props.sheet, hit.kind === 'row' ? rowRanges : columnRanges, userId),
+      params: { unitId: props.workbookId, expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration,
+        expectedUserId: userId, host: 'workbench', ranges },
+    } : undefined,
     canClearFormat: !props.readOnly && !props.sheet.chartSheet && !props.editingKey && !composing.value
       && !props.selectedDrawingRefs?.length && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'formatCells')
       && canEditWorksheetProtection(props.sheet, userId) && canEditProtectedRanges(props.sheet, ranges, userId),

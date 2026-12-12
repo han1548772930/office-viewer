@@ -16,6 +16,7 @@ use pdf_oxide::redaction::overlay;
 use pdf_oxide::redaction::{DEFAULT_EDGE_PADDING, RedactionOptions, RedactionRegion, RegionSet};
 use serde::Deserialize;
 
+use crate::content::content_objects::RedactionLayer;
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError};
 use crate::security::redaction_images::{self, ImageBudget};
@@ -166,6 +167,7 @@ fn rewrite_document(
     }
     let mut retired = BTreeSet::new();
     let mut rewritten_bytes = 0usize;
+    let mut replacements = redaction_xobjects::Replacements::default();
     let mut image_budget = ImageBudget::new(working_bytes);
     for target in pages {
         let id = *native_pages
@@ -186,6 +188,9 @@ fn rewrite_document(
         rewritten_bytes = rewritten_bytes
             .checked_add(output.data.len())
             .ok_or(PdfError::Limit)?;
+        if let Some(layer) = &output.author_layer {
+            rewritten_bytes = rewritten_bytes.checked_add(layer.encoded_bytes()).ok_or(PdfError::Limit)?;
+        }
         for image in output.objects.values() {
             rewritten_bytes = rewritten_bytes
                 .checked_add(image.encoded_bytes())
@@ -194,9 +199,10 @@ fn rewrite_document(
         if rewritten_bytes > output_limit {
             return Err(PdfError::Limit);
         }
+        for removed in output.fully_removed { replacements.remove(removed)?; }
         let mut resources = output.resources;
         if let Some(resources) = &mut resources {
-            redaction_xobjects::install(&mut document, resources, output.objects)?;
+            replacements.install(&mut document, resources, output.objects)?;
         }
         let stream = document.try_add_object(Stream::new(Dictionary::new(), output.data))?;
         let page = document.get_dictionary_mut(id)?;
@@ -205,6 +211,9 @@ fn rewrite_document(
             page.set("Resources", resources);
         }
         page.remove(b"Thumb");
+        if let Some(layer) = output.author_layer {
+            layer.install(&mut document, id, stream)?;
+        }
     }
     drop(font_document);
 
@@ -267,6 +276,8 @@ fn validate_catalog(document: &Document) -> Result<(), PdfError> {
 }
 
 struct RewrittenPage {
+    author_layer: Option<RedactionLayer>,
+    fully_removed: BTreeSet<ObjectId>,
     data: Vec<u8>,
     resources: Option<Dictionary>,
     objects: BTreeMap<Vec<u8>, RewrittenXObject>,
@@ -282,6 +293,7 @@ struct RewriteContext<'task> {
     glyphs_left: usize,
     forms_left: usize,
     active_forms: BTreeSet<ObjectId>,
+    fully_removed: BTreeSet<ObjectId>,
 }
 
 fn rewrite_page(
@@ -362,17 +374,36 @@ fn rewrite_page(
         input_limit * 8,
         output_limit,
     );
-    let streams = content_streams(document, dictionary, retired)?;
+    let mut streams = content_streams(document, dictionary, retired)?;
+    let mut layer_budget = input_limit.min(output_limit);
+    let author_layer = RedactionLayer::plan(document, id, retired, &mut layer_budget, |bounds| {
+        if !bounds.iter().all(|&value| valid_coordinate(value)) {
+            return Err(PdfError::Invalid("Invalid PDF author layer coordinates"));
+        }
+        if !regions.any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING) { return Ok(false); }
+        if rewrite.area_regions.regions.iter().any(|region| {
+            let [l, b, r, t] = region.bbox.map(f64::from);
+            bounds[0] >= l && bounds[1] >= b && bounds[2] <= r && bounds[3] <= t
+        }) { return Ok(true); }
+        Err(PdfError::Invalid("PDF redaction partially covers an authored object"))
+    })?;
+    if let Some(layer) = &author_layer {
+        rewrite.output_limit = output_limit.checked_sub(layer.encoded_bytes()).ok_or(PdfError::Limit)?;
+        if streams.pop() != Some(layer.overlay) {
+            return Err(PdfError::Invalid("PDF author overlay is not the last page stream"));
+        }
+    }
     let mut context = RewriteContext {
         document,
         font_document,
         retired,
         image_budget,
-        input_left: input_limit,
+        input_left: input_limit - (input_limit.min(output_limit) - layer_budget),
         operators_left: MAX_PAGE_OPERATIONS,
         glyphs_left: MAX_PAGE_GLYPHS,
         forms_left: MAX_FORM_VISITS,
         active_forms: BTreeSet::new(),
+        fully_removed: BTreeSet::new(),
     };
     for stream in streams {
         let stream = document
@@ -385,9 +416,19 @@ fn rewrite_page(
         let content = Content::decode_strict(&body)?;
         rewrite.add_operations(content.operations, fonts, xobjects, resources, &mut context)?;
     }
+    if let Some(layer) = &author_layer {
+        if rewrite.graphics.ctm.0 != Transform::IDENTITY.0
+            || rewrite.retained_objects.contains(&layer.key)
+            || rewrite.removed_objects.contains_key(&layer.key)
+        {
+            return Err(PdfError::Invalid("Unexpected PDF author layer transform or reuse"));
+        }
+    }
     let resources = rewrite.detach_resources(resources, xobjects, context.retired)?;
     let objects = std::mem::take(&mut rewrite.rewritten_objects);
     Ok(RewrittenPage {
+        author_layer,
+        fully_removed: context.fully_removed,
         data: if page.regions.is_empty() {
             rewrite.finish_content()?
         } else {
@@ -440,7 +481,7 @@ impl PageRewrite<'_> {
             Some(resources)
         };
         for object in self.rewritten_objects.values() {
-            if let RewrittenXObject::Image(image) = object
+            if let RewrittenXObject::Image { image, .. } = object
                 && let Some((id, _)) = &image.mask
             {
                 retired.insert(*id);
@@ -1238,6 +1279,7 @@ impl<'regions> PageRewrite<'regions> {
             self.retained_objects.insert(name.to_vec());
             return Ok(false);
         }
+        redaction_images::retire_palette(document, image, context.retired)?;
         let fully_covered = !image.has(b"SMask") && !image.has(b"Mask")
             && self.area_regions.regions.iter().any(|region| {
                 let [left, bottom, right, top] = region.bbox;
@@ -1247,14 +1289,9 @@ impl<'regions> PageRewrite<'regions> {
                     && candidate.top() <= top
             });
         let (id, _) = referenced_object(document, reference)?;
-        if self.rewritten_objects.contains_key(name)
-            || !fully_covered && self.removed_objects.contains_key(name)
-        {
-            return Err(PdfError::Invalid(
-                "PDF redaction cannot rewrite an image reused at multiple positions",
-            ));
-        }
-        if !fully_covered {
+        if fully_covered {
+            context.fully_removed.insert(id);
+        } else {
             let rewritten = redaction_images::rewrite_image(
                 document,
                 stream,
@@ -1262,7 +1299,7 @@ impl<'regions> PageRewrite<'regions> {
                 self.regions,
                 context.image_budget,
             )?;
-            self.retain_object(name, RewrittenXObject::Image(rewritten))?;
+            self.retain_object(name, RewrittenXObject::Image { source: id, image: rewritten })?;
         }
         self.removed_objects.insert(name.to_vec(), id);
         Ok(fully_covered)
@@ -1289,6 +1326,7 @@ impl<'regions> PageRewrite<'regions> {
                 b"Type"
                     | b"Subtype"
                     | b"FormType"
+                    | b"Group"
                     | b"BBox"
                     | b"Matrix"
                     | b"Resources"
@@ -1302,6 +1340,9 @@ impl<'regions> PageRewrite<'regions> {
         {
             return Err(UNSUPPORTED);
         }
+        let group = dictionary.get(b"Group").ok()
+            .map(|group| redaction_xobjects::transparency_group(document, group))
+            .transpose()?;
         let bbox = dictionary.get_deref(b"BBox", document)?;
         let [left, bottom, right, top] = values::<4>(bbox.as_array()?)?;
         if left >= right || bottom >= top {
@@ -1330,11 +1371,6 @@ impl<'regions> PageRewrite<'regions> {
         {
             self.retained_objects.insert(name.to_vec());
             return Ok(());
-        }
-        if self.removed_objects.contains_key(name) {
-            return Err(PdfError::Invalid(
-                "PDF redaction cannot rewrite a Form reused at multiple positions",
-            ));
         }
         if context.active_forms.len() >= MAX_FORM_DEPTH {
             return Err(PdfError::Limit);
@@ -1389,13 +1425,14 @@ impl<'regions> PageRewrite<'regions> {
         replacement.set("Type", "XObject");
         replacement.set("Subtype", "Form");
         replacement.set("FormType", 1);
+        if let Some(group) = group { replacement.set("Group", group); }
         replacement.set("BBox", bbox.clone());
         replacement.set("Matrix", matrix.0.map(Object::Real).to_vec());
         if let Some(resources) = resources {
             replacement.set("Resources", resources);
         }
         let stream = Stream::new(replacement, child.finish_content()?);
-        self.retain_object(name, RewrittenXObject::Form { stream, objects })?;
+        self.retain_object(name, RewrittenXObject::Form { source: id, stream, objects })?;
         self.removed_objects.insert(name.to_vec(), id);
         context.active_forms.remove(&id);
         Ok(())
@@ -1699,6 +1736,14 @@ impl<'regions> PageRewrite<'regions> {
     /// Sibling Forms and images share the page's remaining output budget.
     /// Child rewrites receive only the budget still available at their call site.
     fn retain_object(&mut self, name: &[u8], object: RewrittenXObject) -> Result<(), PdfError> {
+        if let Some(previous) = self.rewritten_objects.get(name) {
+            // Re-evaluate every placement using its own inherited graphics state.
+            // Equal replacements share one binding and retain each Do operation.
+            if previous != &object {
+                return Err(PdfError::Invalid("Inconsistent PDF redaction of a repeated XObject"));
+            }
+            return Ok(());
+        }
         let bytes = object.encoded_bytes();
         if bytes > self.remaining_bytes() {
             return Err(PdfError::Limit);
@@ -2005,6 +2050,13 @@ mod tests {
                 b"BT /F1 10 Tf 12 20 Td (SECRET) Tj 0 30 Td (PUBLIC) Tj ET".as_slice()
             };
             let (outer, inner) = attach_form(&mut input, body, inherited_font);
+            let group = input.document.add_object(dictionary! {
+                "Type" => "Group", "S" => "Transparency", "I" => true, "K" => false, "CS" => "DeviceRGB",
+            });
+            let Object::Stream(form) = input.document.get_object_mut(outer).unwrap() else { unreachable!() };
+            form.dict.set("Group", group);
+            let Object::Stream(form) = input.document.get_object_mut(inner).unwrap() else { unreachable!() };
+            form.dict.set("Group", dictionary! { "S" => "Transparency", "K" => true });
             let source = serialize(&mut input.document);
             let output = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES)
                 .expect("rewrite nested local and inherited Form resources");
@@ -2045,6 +2097,13 @@ mod tests {
                 .expect("new inner Form")
                 .as_stream()
                 .expect("inner stream");
+            let outer_group = outer.dict.get(b"Group").unwrap().as_dict().unwrap();
+            assert_eq!(outer_group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceRGB");
+            assert!(outer_group.get(b"I").unwrap().as_bool().unwrap());
+            assert!(!outer_group.get(b"K").unwrap().as_bool().unwrap());
+            let inner_group = inner.dict.get(b"Group").unwrap().as_dict().unwrap();
+            assert!(inner_group.get(b"K").unwrap().as_bool().unwrap());
+            assert!(!inner_group.has(b"CS") && !inner_group.has(b"I"));
             let operations = Content::decode_strict(&inner.content)
                 .expect("verified rewritten Form")
                 .operations;
@@ -2182,7 +2241,7 @@ mod tests {
 
     #[test]
     fn form_alias_cycle_and_unverified_payloads_reject_atomically() {
-        for kind in ["alias", "cycle", "group", "metadata", "budget"] {
+        for kind in ["alias", "cycle", "group", "group-payload", "group-space", "metadata", "budget"] {
             let mut input = fixture(b"/Outer Do");
             let (outer, inner) =
                 attach_form(&mut input, b"BT /F1 10 Tf 12 20 Td (SECRET) Tj ET", false);
@@ -2201,8 +2260,13 @@ mod tests {
                 match kind {
                     "cycle" => form.set_content(b"/Outer Do".to_vec()),
                     "group" => {
-                        form.dict
-                            .set("Group", dictionary! { "S" => "Transparency" });
+                        form.dict.set("Group", dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" });
+                    }
+                    "group-payload" => {
+                        form.dict.set("Group", dictionary! { "S" => "Transparency", "Private" => inner });
+                    }
+                    "group-space" => {
+                        form.dict.set("Group", dictionary! { "S" => "Transparency", "I" => true, "CS" => "Lab" });
                     }
                     "metadata" => {
                         form.dict.set("Metadata", inner);
@@ -2425,6 +2489,72 @@ mod tests {
             ),
             "a surviving alias must reject the entire rewrite"
         );
+    }
+
+    #[test]
+    fn repeated_image_uses_one_replacement_only_for_identical_surviving_samples() {
+        for alias in [false, true] {
+            for offset in [100, 120] {
+                let name = if alias { "Alias" } else { "Im0" };
+                let body = format!("q 100 0 0 100 100 100 cm /Im0 Do Q q 100 0 0 100 100 {offset} cm /{name} Do Q");
+                let mut input = fixture(body.as_bytes());
+                let image = input.document.add_object(Stream::new(dictionary! {
+                    "Type" => "XObject", "Subtype" => "Image", "Width" => 10, "Height" => 10,
+                    "BitsPerComponent" => 8, "ColorSpace" => "DeviceGray",
+                }, vec![127; 100]));
+                let mut bindings = dictionary! { "Im0" => image };
+                if alias { bindings.set("Alias", image); }
+                input.document.get_dictionary_mut(input.first).unwrap().set("Resources",
+                    dictionary! { "XObject" => bindings });
+                let source = serialize(&mut input.document);
+                let result = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES);
+                if offset != 100 {
+                    assert!(result.is_err(), "two different projections would expose original samples");
+                    continue;
+                }
+                let saved = Document::load_mem(&result.unwrap()).unwrap();
+                assert!(!saved.objects.contains_key(&image));
+                let resources = saved.get_dictionary(input.first).unwrap()
+                    .get_deref(b"Resources", &saved).unwrap().as_dict().unwrap();
+                let bound = resources.get_deref(b"XObject", &saved).unwrap().as_dict().unwrap();
+                assert_eq!(bound.get(b"Im0").unwrap(), bound.get(name.as_bytes()).unwrap());
+                let data = saved.get_page_content(input.first).unwrap();
+                let content = Content::decode_strict(&data).unwrap();
+                assert_eq!(content.operations.iter().filter(|op| op.operator == "Do").count(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_image_retires_stream_palette_and_rejects_a_surviving_lookup() {
+        let mut input = fixture(b"q 100 0 0 100 100 100 cm /Im0 Do Q");
+        let table = input.document.add_object(Stream::new(Dictionary::new(), vec![24, 63, 157]));
+        let space = input.document.add_object(Object::Array(vec![Object::Name(b"Indexed".to_vec()),
+            Object::Name(b"DeviceGray".to_vec()), Object::Integer(2), Object::Reference(table)]));
+        let mut samples = vec![1; 100];
+        samples[10..50].fill(2);
+        let image = input.document.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 10, "Height" => 10,
+            "BitsPerComponent" => 8, "ColorSpace" => space,
+        }, samples.clone()));
+        input.document.get_dictionary_mut(input.first).unwrap().set("Resources",
+            dictionary! { "XObject" => dictionary! { "Im0" => image } });
+        let source = serialize(&mut input.document);
+        let output = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let saved = Document::load_mem(&output).unwrap();
+        for retired in [table, space, image] { assert!(!saved.objects.contains_key(&retired)); }
+        let replacement = saved.get_dictionary(input.first).unwrap()
+            .get_deref(b"Resources", &saved).unwrap().as_dict().unwrap()
+            .get_deref(b"XObject", &saved).unwrap().as_dict().unwrap()
+            .get_deref(b"Im0", &saved).unwrap().as_stream().unwrap();
+        samples[10..50].fill(0);
+        assert_eq!(replacement.get_plain_content_with_limit(100).unwrap(), samples);
+        let palette = replacement.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+        assert_eq!(palette[3].as_str().unwrap(), &[0, 63, 0]);
+        input.document.get_dictionary_mut(input.second).unwrap().set("PrivateLookup", table);
+        let shared = serialize(&mut input.document);
+        assert!(matches!(redact_pdf(&shared, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES),
+            Err(PdfError::Invalid("PDF redaction content is referenced elsewhere"))));
     }
 
     #[test]

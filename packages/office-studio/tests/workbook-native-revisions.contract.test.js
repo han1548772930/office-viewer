@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { revisionStyleChanges, revisionStyleMatches } from '../src/features/sheet-protection/workbook-revision-style.ts'
 import { bindImportedWorkbookRevisions } from '../src/parser/workbook-revisions-source.ts'
 import { createBlankWorkbook, createCell, defaultCellStyle } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
@@ -229,4 +230,51 @@ test('decisions retain log identity and later non-value changes prevent rejectin
   sheet.mergedRanges = []
   sheet.nativeProtection = { version: 1, flags: { sheet: true, deleteRows: false } }
   assert.equal(rows()[0].canReject, false)
+})
+
+test('a split move destination leaves an independently projected source, never a partial restore', () => {
+  const book = createBlankWorkbook(), from = book.sheets[0], to = { ...cloneModel(from), id: 'dest' }
+  book.sheets.push(to)
+  const source = { startRow: 1, endRow: 2, startCol: 1, endCol: 2 }
+  const destination = { startRow: 4, endRow: 5, startCol: 4, endCol: 5 }
+  to.metadata = { officeAxisIdentity: { version: 1, row: [{ origin: 'original', first: 0, length: 5 },
+    { origin: 'new', first: 0, length: 1 }, { origin: 'original', first: 5, length: 10 }] } }
+  book.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: from.id, nativeId: 1 }, { sheetKey: to.id, nativeId: 2 }],
+    entries: [{ logId: 'm', revisionId: 1, kind: 'rm', nativeSheetId: 2, canReject: true,
+      cellMove: { locationsCurrent: true, sourceNativeSheetId: 1, sourceAddress: 'B2:C3', source, destination } }] } }
+  const rows = (canView = () => true) => workbookReviewRows(book, { canView, canEdit: () => true })
+  const [row] = rows()
+  assert.equal(row.canReject, false)
+  assert.equal(row.moveTargets, undefined)
+  assert.equal(workbookRevisionLocation(row), undefined)
+  const location = workbookRevisionLocation(row, 'source')
+  assert.deepEqual(location, { sheetId: from.id, range: source })
+  location.range.endCol = 100
+  assert.equal(workbookRevisionLocation(row, 'source').range.endCol, 2)
+  assert.deepEqual(rows(sheet => sheet !== to), [])
+})
+
+test('rejecting inserted rows and moved cells preserves later sparse content and style references', () => {
+  const book = createBlankWorkbook(), sheet = book.sheets[0]
+  book.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 1 }], entries: [
+    { logId: 'later', revisionId: 1, kind: 'rrc', nativeSheetId: 1, canReject: true, rowColumn: { action: 'insertRow', start: 1, end: 1 } },
+    { logId: 'later', revisionId: 2, kind: 'rm', nativeSheetId: 1, canReject: true, cellMove: { locationsCurrent: true, sourceNativeSheetId: 1,
+      sourceAddress: 'B2', source: { startRow: 1, endRow: 1, startCol: 1, endCol: 1 }, destination: { startRow: 3, endRow: 3, startCol: 3, endCol: 3 } } },
+  ] } }
+  const allowed = () => workbookReviewRows(book, { canView: () => true, canEdit: () => true }).map(row => row.canReject)
+  assert.deepEqual(allowed(), [true, true])
+  for (const patch of [{ authoredStyleReference: 'catalog' }, { clearedStyleProperties: ['fill'] }, { sparkline: { type: 'line' } },
+    { metadata: { formulaSpillOwner: 'B1' } }, { metadata: { nativeFormula: { type: 'array' } } }]) {
+    sheet.cells['1:1'] = { ...createCell(1, 1, null), ...patch }
+    assert.deepEqual(allowed(), [false, false])
+  }
+})
+
+test('native style comparisons ignore object property order and never print native metadata', () => {
+  const base = { ...defaultCellStyle(), border: { left: { color: 'red', style: 'thin' } } }
+  assert.equal(revisionStyleMatches(base, { ...base, border: { left: { style: 'thin', color: 'red' } } }), true)
+  assert.equal(revisionStyleMatches(base, { ...base, protection: { locked: false } }), false)
+  const changes = revisionStyleChanges({ ...base, metadata: { opaque: 'private' }, numberFormat: '0.00' },
+    { ...base, metadata: { opaque: 'different' }, numberFormat: '0.0%' })
+  assert.deepEqual(changes, [{ property: 'numberFormat', before: '0.00', after: '0.0%' }])
 })

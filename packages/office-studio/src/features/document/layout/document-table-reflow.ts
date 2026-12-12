@@ -1,7 +1,7 @@
 import type { DocumentBlock } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
-import type { DocumentTableMeasurement } from './document-table-measurement'
+import { documentTableEndMarkAnchor, type DocumentTableMeasurement } from './document-table-measurement'
 import { documentBlockChildContainers, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import type { DocumentTableSourceContinuation } from './document-block-continuation'
@@ -35,15 +35,17 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
       }
       if (isDocumentTextBlock(child)) {
         const lines = measurement.lines.filter(line => (line.target.cellBlockId ?? line.target.blockId) === child.id)
-        const remaining = lines.filter(line => !before(line))
+        const placed = (line: DocumentTableMeasurement['lines'][number]) => line.hiddenCellEndMark
+          ? documentTableEndMarkAnchor(line) < offset - EPSILON : before(line)
+        const remaining = lines.filter(line => !placed(line))
         if (lines.length && !remaining.length) { complete.add(child.id); paragraphs.delete(child.id); continue }
-        const consumed = lines.filter(before)
+        const consumed = lines.filter(placed)
         if (remaining.length && consumed.length) {
           const base = previous?.content?.paragraphs.get(child.id)?.lineIndex ?? 0
           paragraphs.set(child.id, { offset: Math.min(...remaining.map(line => line.start)),
             lineIndex: base + new Set(consumed.map(line => line.rowKey ?? line)).size })
           started.add(child.id)
-        } else if (remaining.length && remaining[0]!.y >= offset - EPSILON
+        } else if (remaining.length && !remaining[0]!.hiddenCellEndMark && remaining[0]!.y >= offset - EPSILON
           && remaining[0]!.y - (remaining[0]!.paragraphBorderOpeningHeight ?? 0) <= offset + EPSILON) {
           // A cut inside top clearance has not consumed the first text line.
           // Keep only the remaining derived inset when the new column rewraps.

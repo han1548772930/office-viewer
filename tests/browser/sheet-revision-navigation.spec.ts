@@ -25,7 +25,9 @@ test('reviewing a move reveals either live rectangle and a row revision retains 
             destination: { startRow: 200, endRow: 203, startCol: 2, endCol: 4 } } },
         { logId: 'log', revisionId: 2, nativeSheetId: 1, kind: 'rrc', author: 'Editor', dateTime: '', canReject: false,
           rowColumn: { action: 'insertRow', start: 20, end: 22 } },
-      ] } }
+        { logId: 'log', revisionId: 3, nativeSheetId: 1, kind: 'rcc', author: 'Editor', dateTime: '', canReject: false,
+          cellStyles: { before: 1, after: 2 }, currentAddress: null, address: 'A5' },
+      ], restoredStyles: { 1: { numberFormat: '0.000' }, 2: { numberFormat: '0.0%' } } } }
       studio.createWorkbook(model)
     }
     if (action === 'open') studio.executeCommandSync('sheet.operation.open-workbook-revisions', { unitId })
@@ -38,6 +40,9 @@ test('reviewing a move reveals either live rectangle and a row revision retains 
     ['定位目标', 'destination', 200, 203, 2, 4], ['定位来源', 'source', 1, 4, 1, 3], ['定位', 'source', 20, 22, 0, 63],
   ] as const) {
     await run('open')
+    const change = dialog.locator('.revision-style').filter({ hasText: '数字格式' })
+    await expect(change).toContainText('0.000')
+    await expect(change).toContainText('0.0%')
     await dialog.getByRole('button', { name, exact: true }).click()
     await expect(dialog).toBeHidden()
     await expect(grid).toBeFocused()

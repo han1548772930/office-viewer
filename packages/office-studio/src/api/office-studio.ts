@@ -356,6 +356,7 @@ import { registerSheetOutlineCommands } from './sheet-outline-commands.ts'
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { hasVolatileValidationSource, sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
 import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, removeSheetRangeProtectionRule, setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
+import { SHEET_SET_PROTECTION_COMMAND, replaceSheetProtection, type SheetSetProtectionParams } from '../features/sheet-protection/sheet-protection-replacement.ts'
 import { assertNativeProtectionHistoryAccess, assertWorkbookProtectionCapabilityChanges, sheetProtectionCommandContext, type SheetProtectionCommandTarget } from '../features/sheet-protection/sheet-protection-command-context'
 import { WORKBOOK_PROTECTION_PERMISSION_COMMAND, useWorkbookProtectionPermissions, workbookProtectionPermissionCommandInput,
   workbookProtectionPermissionDefaults, workbookProtectionPermissionPatch, type WorkbookProtectionPermissions } from '../features/sheet-protection/workbook-protection-permissions'
@@ -4417,6 +4418,14 @@ export class OfficeStudio {
       return this.commitWorkbook(unitId, 'Sort worksheet range', (model) => sortRange(requireSheet(model, sheetId), range, criteria, order, options, translateFormulaReferences, model),
         { expectedRevision, assertCurrent })
     })
+    this.registerCommand<SheetSetProtectionParams, boolean>(SHEET_SET_PROTECTION_COMMAND, input => {
+      const { unitId, sheetId, rule, oldRule } = input, context = sheetProtectionCommandContext(this, input)
+      return this.commitWorkbook(unitId, 'Set protection', model => {
+        if (oldRule) this.assertCanManageProtection(unitId, sheetId)
+        if (!oldRule || ('ranges' in rule) !== ('ranges' in oldRule)) this.assertCanCreateProtection(unitId, sheetId)
+        replaceSheetProtection(requireSheet(model, sheetId), input, this.currentUserId)
+      }, context)
+    })
     this.registerCommand<SheetProtectionCommandTarget & { rule: SheetRangeProtectionRule }, boolean>('sheet.command.set-range-protection', input => {
       const { unitId, sheetId, rule } = input, context = sheetProtectionCommandContext(this, input)
       return this.commitWorkbook(unitId, 'Set range protection', (model) => {
@@ -5447,7 +5456,7 @@ export class OfficeStudio {
     }
     const guard = workbookCommandGuard(params)
     const inputCommand = commandId === COMMIT_SHEET_CELL_INPUT_COMMAND
-    const protectionCommand = ['sheet.command.set-range-protection', 'sheet.command.remove-range-protection',
+    const protectionCommand = [SHEET_SET_PROTECTION_COMMAND, 'sheet.command.set-range-protection', 'sheet.command.remove-range-protection',
       'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection', 'sheet.command.protect-native-sheet', 'sheet.command.unprotect-native-sheet',
       'sheet.command.protect-native-workbook', 'sheet.command.unprotect-native-workbook'].includes(commandId)
     const convertOptions = commandId === SHEET_TABLE_CONVERT_COMMAND ? sheetTableConvertOptions(params) : undefined

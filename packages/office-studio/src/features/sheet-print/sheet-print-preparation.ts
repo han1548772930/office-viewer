@@ -32,7 +32,7 @@ import { planSheetPrint, assertSheetPrintTask, yieldSheetPrint, waitSheetPrint a
 import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
 import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
 import { prepareSheetPrintShapeAsync } from './sheet-print-shapes.ts'
-import { readLegacyPrintErrors } from '../../parser/workbookPrintSettings.ts'
+import { readLegacyPrintFields } from '../../parser/workbookPrintSettings.ts'
 import { unresolvedSheetPrintSource, sheetPrintNativeHeader } from './sheet-print-office-source.ts'
 import { nativePrintHeaderFont, nativePrintHeaderResources, type PreparedNativePrintHeader } from './sheet-print-native-header.ts'
 import { sheetShapePictureResources } from '../sheet-shapes/sheet-shape-media.ts'
@@ -136,11 +136,11 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const target of plan.targets) assertRead(target.sheetId, target.range)
     for (const [sheetId, sheet] of plan.sheets) {
       const native = sheetPrintNativeHeader(workbook, sheetId, settings)
-      const legacyMode = readLegacyPrintErrors(workbook.sheets.find(item => item.id === sheetId)?.metadata?.printOfficeSource)
-      const mode = plan.settings.sheets?.[sheetId]?.printErrors ?? legacyMode
+      const legacy = readLegacyPrintFields(workbook.sheets.find(item => item.id === sheetId)?.metadata?.printOfficeSource)
+      const mode = plan.settings.sheets?.[sheetId]?.printErrors ?? legacy?.printErrors
       const replacement = mode === 'blank' ? '' : mode === 'dash' ? '--' : mode === 'NA' ? '#N/A' : undefined
       if (replacement !== undefined) nativeErrorText.set(sheetId, replacement)
-      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea, legacyMode !== undefined)
+      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea, legacy !== undefined && (!legacy.cellComments || plan.settings.sheets?.[sheetId]?.cellComments === 'none'))
       if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
       if (native) {
         const prepared = nativePrintHeaderResources(native.header, native.native)

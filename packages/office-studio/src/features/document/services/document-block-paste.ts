@@ -1,3 +1,4 @@
+import { copyDocumentTableSlotWidth } from '../model/document-table-merge-origin'
 import { documentTableSlotAppearance } from '../model/document-table-merge-origin'
 import { documentTableSplitContents } from '../model/document-table-merge-origin'
 import type { DocumentBlock } from '../../../domain/model'
@@ -134,6 +135,7 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
         if (origin) {
           origin.rows = origin.rows.map(id => rowIds.get(id)!)
           origin.cells = origin.cells.map((part, index) => ({ id: index === 0 ? cell.id : documentId('cell'),
+            ...(part.width ? { width: copyDocumentTableSlotWidth(part.width) } : {}),
             ...(part.appearance ? { appearance: documentTableSlotAppearance(part.appearance) } : {}),
             blockIds: part.blockIds.map(id => blockIds.get(id)!), ...(part.inserted ? { inserted: true as const } : {}) }))
         }

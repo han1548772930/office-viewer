@@ -3,6 +3,7 @@ import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, 
 import { Button, Menu, Tooltip, theme } from 'antdv-next'
 import type { MenuItemType, MenuRef } from 'antdv-next'
 import { ArrowDownAZ, ArrowDownToLine, ArrowDownWideNarrow, ArrowLeftToLine, ArrowRightToLine, ArrowUpAZ, ArrowUpToLine, ChartLine, ClipboardPaste, Columns3, Copy, Download, Eraser, Eye, EyeOff, Grid2X2, Group, Hash, Image, Link, LockKeyhole, Minus, PinOff, Plus, Rows3, Scissors, ShieldCheck, Snowflake, Table2, Trash2 } from 'lucide-vue-next'
+import SheetAxisMenuInput from './SheetAxisMenuInput.vue'
 import type { SheetContextMenuContext } from './sheet-context-menu.ts'
 import type { GridHit, GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { createSheetContextMenuItems, translateSheetContextMenuItems } from './sheet-context-menu.ts'
@@ -13,6 +14,7 @@ import '../../platform/ribbon/office-menu-popup.css'
 import type { SheetClipboardCapabilities } from '../../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 
 const props = defineProps<{
+  axisDimension?: SheetContextMenuContext['axisDimension']
   readOnly?: boolean
   hit: GridHit | null
   sheetId: string
@@ -69,7 +71,7 @@ const items = computed(() => {
   const configure = (item: (typeof source)[number]): (typeof source)[number] => {
     const config = extensions?.value?.getMenuConfig(item.id, item.commandId)
     return { ...item, ...(config ? { label: config.title ?? item.label, hidden: config.hidden ?? item.hidden,
-      disabled: config.disabled ?? item.disabled, icon: config.icon ?? item.icon, commandId: config.commandId ?? item.commandId,
+      disabled: item.disabled || config.disabled, icon: config.icon ?? item.icon, commandId: config.commandId ?? item.commandId,
       params: config.params ?? item.params } : {}), ...(item.children ? { children: item.children.map(configure) } : {}) }
   }
   return source.map(configure).filter(item => !item.hidden)
@@ -152,14 +154,28 @@ const menuIcons = {
   CustomSortIcon: ArrowDownWideNarrow,
 } as const
 
+function axisMenuLabel(item: (typeof items.value)[number]) {
+  const axis = props.axisDimension
+  const standard = item.id === 'row-height' && item.commandId === 'sheet.command.set-row-height'
+    || item.id === 'column-width' && item.commandId === 'sheet.command.set-worksheet-col-width'
+  if (!axis || !standard || extensions?.value?.getMenuConfig(item.id, item.commandId)?.params !== undefined) return item.label
+  return h('div', { class: 'sheet-axis-menu-label' }, [h('span', item.label),
+    h(SheetAxisMenuInput, { label: item.label, size: axis.size, disabled: item.disabled,
+      onCancel: () => close(true), onSubmit: (value: number) => {
+        const current = itemById.value.get(item.id)
+        if (!current || current.commandId !== item.commandId || current.params !== item.params || current.disabled) return
+        execute({ ...current, params: { ...(item.params as object), value } })
+      } }), h('span', { 'aria-hidden': 'true' }, 'px')])
+}
 function toMenuItem(item: (typeof items.value)[number]): MenuItemType {
   const Icon = iconComponent(item)
   return {
     key: item.id,
+    ...(props.axisDimension && ['row-height', 'column-width'].includes(item.id) ? { 'aria-label': item.label } : {}),
     label: item.disabled && item.disabledReason
       ? h(Tooltip, { title: `${item.label}：${item.disabledReason}`, zIndex: 3002 }, {
         default: () => h('span', { 'aria-description': item.disabledReason }, item.label),
-      }) : item.label,
+      }) : axisMenuLabel(item),
     disabled: item.disabled,
     icon: Icon ? h(Icon, { size: 16 }) : undefined,
     children: item.children ? toMenuItems(item.children) : undefined,
@@ -275,6 +291,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.sheet-context-menu :deep(.sheet-axis-menu-label) { display: inline-flex; gap: 4px; align-items: center; }
 .sheet-context-menu { position: fixed; z-index: 3000; box-sizing: border-box; display: flex; flex-direction: column; width: max-content; min-width: min(208px, calc(100vw - 8px)); max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); max-height: calc(100dvh - 8px); overflow: hidden; border: 1px solid var(--context-border); border-radius: 6px; background: var(--context-background); box-shadow: var(--context-shadow); color: var(--context-text); padding: 4px 8px; }
 .sheet-context-menu__quick { display: grid; flex: 0 0 auto; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 6px; padding: 4px 0; }
 .sheet-context-menu__quick-trigger { display: block; min-width: 0; }

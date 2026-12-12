@@ -4,7 +4,7 @@ import { normalizePreviousTableCellProperties, normalizeDocumentTable, normalize
 import { documentTableBorderDefaults, documentTableRowSpacing, documentTableCellMargin } from '../src/features/document/model/document-table-style.ts'
 import { importedDocumentTableFormats } from '../src/parser/document-native-table-formats.ts'
 import { documentTableGrid } from '../src/features/document/model/document-table-grid.ts'
-import { documentTableCellFormatSnapshot, restoreDocumentTableFormat, documentTableFormatSnapshot, documentTableRowFormatSnapshot, applyDocumentTableFormat } from '../src/features/document/model/document-table-format-revisions.ts'
+import { validateDocumentTableFormatRevision, documentTableCellFormatSnapshot, restoreDocumentTableFormat, documentTableFormatSnapshot, documentTableRowFormatSnapshot, applyDocumentTableFormat } from '../src/features/document/model/document-table-format-revisions.ts'
 
 const properties = tag => ({ version: 1, namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' }, propertiesXml: `<w:${tag}/>` })
 function tableInput() {
@@ -153,4 +153,44 @@ test('cell-width revision can restore tcW without touching the logical column wi
   assert.deepEqual(table.columnWidths, [100])
   assert.equal(owner.cell.style.nativeProperties.baseline.tcW, 1500)
   assert.deepEqual(owner.cell.style.nativeProperties.baseline.preferredWidth, snapshot.preferredWidth)
+})
+
+test('native cell direction and revision are independent of vertical alignment and custom attributes', () => {
+  const input = tableInput()
+  input.details.nativeTableProperties.rows[0].cells = [{ columnIndex: 0, directTextDirection: 'tbRlV', nativeProperties: properties('tcPr') }]
+  const table = read(input), grid = documentTableGrid(table), owner = grid.anchors[0]
+  assert.equal(owner.cell.style.textDirection, 'tbRlV')
+  assert.equal(owner.cell.style.nativeProperties.baseline.textDirection, 'tbRlV')
+  owner.cell.style.selectedDropdownOptionId = 'keep'
+  const prior = normalizePreviousTableCellProperties({ style: { verticalAlign: 'bottom' }, directTextDirection: 'btLr',
+    nativeProperties: properties('tcPr') }, table, owner)
+  const change = { scope: 'cell', before: documentTableCellFormatSnapshot(prior), id: 'r', tableId: 'spacing',
+    cellId: owner.cell.id, rowId: table.rows[0].id, kind: 'formatting', author: 'A' }
+  validateDocumentTableFormatRevision(change)
+  restoreDocumentTableFormat({ table, grid, block: { metadata: {} }, cell: owner.cell }, change)
+  assert.equal(owner.cell.style.textDirection, 'btLr')
+  assert.equal(owner.cell.style.verticalAlign, 'bottom')
+  assert.equal(owner.cell.style.selectedDropdownOptionId, 'keep')
+  for (const textDirection of ['rotate', 90, false, []]) {
+    assert.throws(() => normalizePreviousTableCellProperties({ style: { textDirection } }, table, owner), TypeError)
+    assert.throws(() => validateDocumentTableFormatRevision({ ...change, before: { textDirection } }), TypeError)
+  }
+})
+
+test('cell text flags preserve explicit off through source baseline and revision rejection', () => {
+  const input = tableInput()
+  const directCellFlags = { noWrap: false, tcFitText: true, tcHideMark: true }
+  input.details.nativeTableProperties.rows[0].cells = [{ columnIndex: 0, directCellFlags, nativeProperties: properties('tcPr') }]
+  const table = read(input), grid = documentTableGrid(table), owner = grid.anchors[0]
+  assert.equal(owner.cell.style.nativeProperties.baseline.hideMark, true)
+  assert.equal(owner.cell.style.nativeProperties.baseline.noWrap, false)
+  assert.equal(owner.cell.style.tcFitText, true)
+  const before = normalizePreviousTableCellProperties({ directCellFlags: { tcHideMark: false, noWrap: true },
+    nativeProperties: properties('tcPr') }, table, owner)
+  restoreDocumentTableFormat({ table, grid, block: { metadata: {} }, cell: owner.cell }, { scope: 'cell', before: documentTableCellFormatSnapshot(before) })
+  assert.equal(owner.cell.style.noWrap, true)
+  assert.equal(owner.cell.style.tcHideMark, false)
+  assert.equal(owner.cell.style.tcFitText, undefined)
+  assert.equal(owner.cell.style.nativeProperties.baseline.tcFitText, null)
+  assert.throws(() => normalizePreviousTableCellProperties({ directCellFlags: { noWrap: 'off' } }, table, owner), TypeError)
 })

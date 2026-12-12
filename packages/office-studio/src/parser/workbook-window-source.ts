@@ -64,19 +64,25 @@ export function readWindowSheetView(window: NativeWorkbookWindow, sheetId: strin
       const view = views.item(index)!
       if (Number(view.getAttribute('workbookViewId')) !== sourceIndex) continue
       const zoom = Number(view.getAttribute('zoomScale')), fit = view.getAttribute('zoomToFit')
-      const pane = view.getElementsByTagNameNS(root.namespaceURI, 'pane').item(0)?.getAttribute('activePane') ?? ''
+      const pane = view.getElementsByTagNameNS(root.namespaceURI, 'pane').item(0)?.getAttribute('activePane') || 'topLeft'
       const selections = view.getElementsByTagNameNS(root.namespaceURI, 'selection')
-      let selection = selections.item(0)
+      let selection: ReturnType<typeof selections.item> = null
       for (let child = 0; child < selections.length; child++) {
         const candidate = selections.item(child)!
-        if ((candidate.getAttribute('pane') ?? '') === pane) { selection = candidate; break }
+        if ((candidate.getAttribute('pane') || 'topLeft') === pane) { selection = candidate; break }
       }
-      const cell = selection?.getAttribute('activeCell'), ranges = selection?.getAttribute('sqref')?.trim().split(/\s+/)
-      return normalizeNativeWorkbookWindows([{}, { sheetViews: [{ sheetId,
+      const zoomState: NativeWindowSheetView = { sheetId,
         ...(Number.isInteger(zoom) && zoom >= 10 && zoom <= 400 ? { zoomPercent: zoom } : {}),
-        ...(fit === '0' || fit === 'false' ? { zoomToFit: false } : fit === '1' || fit === 'true' ? { zoomToFit: true } : {}),
-        ...(cell ? { activeCell: cell.toUpperCase() } : {}), ...(ranges?.[0] ? { ranges: ranges.map(range => range.toUpperCase()) } : {}), ...authored,
-      }] }])[1]?.sheetViews?.[0]
+        ...(fit === '0' || fit === 'false' ? { zoomToFit: false } : fit === '1' || fit === 'true' ? { zoomToFit: true } : {}) }
+      // A manually saved selection replaces both coordinates. A zoom-only override keeps the native selection.
+      if (!selection || authored?.activeCell || authored?.ranges) return { ...zoomState, ...authored }
+      const cell = selection.getAttribute('activeCell')?.trim(), ranges = selection.getAttribute('sqref')?.trim().split(/\s+/)
+      const address = (value: string) => value.replace(/\$([A-Za-z]+|[0-9]+)/g, '$1').toUpperCase()
+      try {
+        return normalizeNativeWorkbookWindows([{}, { sheetViews: [{ ...zoomState,
+          ...(cell ? { activeCell: address(cell) } : {}), ...(ranges?.[0] ? { ranges: ranges.map(address) } : {}), ...authored,
+        }] }])[1]?.sheetViews?.[0]
+      } catch { return { ...zoomState, ...authored } }
     }
   } catch { /* This source remains available to the native writer. */ }
   return authored

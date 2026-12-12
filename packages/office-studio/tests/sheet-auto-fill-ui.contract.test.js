@@ -114,3 +114,37 @@ for (const change of ['editing', 'zoom']) test(`refill expires on ${change} even
   assert.equal(h.studio.sheetFill.getView(session.unitId), undefined)
   assert.equal(h.studio.editor.history.units[session.unitId].undo.length, 1)
 })
+
+test('a retained refill button cannot commit an editor or act after its selection leaves the session', async t => {
+  const h = host(t)
+  await h.ui.fillSelection(gridRange(h.selected.value), { row: 5, column: 0 })
+  const { id, unitId } = h.ui.fillOptions.value
+  let attempts = 0
+  h.context.finishEdit = () => { attempts++; return true }
+  h.selected.value = range(7, 4)
+  assert.equal(await h.ui.refill({ sessionId: id, applyType: 'COPY' }), false)
+  assert.equal(h.studio.sheetFill.getView(unitId).id, id)
+  h.selected.value = range(0, 0, 5)
+  h.active.value = false
+  const shortcut = key('d')
+  assert.equal(h.ui.handleFillKeydown(shortcut), false)
+  assert.equal(shortcut.defaultPrevented, false)
+  h.active.value = true
+  assert.equal(h.studio.sheetFill.getView(unitId), undefined)
+  assert.equal(await h.ui.refill({ sessionId: id, applyType: 'COPY' }), false)
+  assert.equal(attempts, 0)
+  assert.equal(h.studio.editor.history.units[unitId].undo.length, 1)
+})
+
+test('leaving and returning to the same standalone view cannot publish a delayed fill', async t => {
+  let complete
+  const h = host(t, { standalone: true, prepare: next => new Promise(resolve => { complete = () => resolve(next) }) })
+  const pending = h.ui.fillSelection(gridRange(h.selected.value), { row: 4, column: 0 })
+  h.active.value = false
+  h.active.value = true
+  complete()
+  assert.equal(await pending, false)
+  assert.equal(h.calls.applied, 0)
+  assert.equal(h.calls.changed, 0)
+  assert.equal(h.calls.focus, 0)
+})

@@ -23,6 +23,10 @@ const TABLE_FIELDS: &[&str] = &[
 ];
 const ROW_FIELDS: &[&str] = &["height", "heightRule", "allowSplit", "cellSpacing", "nativeProperties"];
 const CELL_FIELDS: &[&str] = &[
+    "tcHideMark",
+    "tcFitText",
+    "noWrap",
+    "textDirection",
     "preferredWidth",
     "fill",
     "background",

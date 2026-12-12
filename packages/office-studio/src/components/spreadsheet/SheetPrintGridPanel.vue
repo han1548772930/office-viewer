@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { type PrintSheetOption } from '../../features/sheet-print/sheet-print-workbook-choice.ts'
 import { ref, watch } from 'vue'
 import { Alert, Button, Checkbox, Drawer, Form, FormItem, Spin } from 'antdv-next'
 import type { SheetPrintSettings as Settings } from '../../domain/sheet-print.ts'
 import SheetPrintSettings from './SheetPrintSettings.vue'
 const props = defineProps<{ open: boolean; visible: boolean; printing: boolean; settings: Settings; pageCount: number; busy: boolean; error: string; canSave: boolean;
-  sheets: readonly { id: string; name: string; visible?: boolean }[]; activeSheetId: string }>()
+  sheets: readonly PrintSheetOption[]; activeSheetId: string }>()
 const emit = defineEmits<{ pending: [value: boolean]; change: [settings: Settings]; close: []; closed: []; print: []; save: []; 'update:visible': [value: boolean] }>()
 const pendingRanges = ref(false)
 watch(pendingRanges, value => emit('pending', value), { flush: 'sync' })

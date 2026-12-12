@@ -132,7 +132,7 @@ export function normalizeSheetPrintSettings(value: unknown): SheetPrintSettings 
     const sheets: Record<string, SheetPrintSheetSettings> = Object.create(null)
     for (const [id, entry] of Object.entries(value.sheets)) {
       if (!id.trim() || id.length > 1024) invalid('打印工作表ID无效。')
-      object(entry, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber', 'printErrors', 'blackAndWhite', 'draft'])
+      object(entry, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber', 'printErrors', 'cellComments', 'blackAndWhite', 'draft'])
       const setting: SheetPrintSheetSettings = {}
       if (entry.layout !== undefined) {
         object(entry.layout, layoutKeys.filter(key => key !== 'area' && key !== 'subUnitIds'))
@@ -153,6 +153,7 @@ export function normalizeSheetPrintSettings(value: unknown): SheetPrintSettings 
       if (entry.columnBreaks !== undefined) setting.columnBreaks = breaks(entry.columnBreaks, 16383)
       if (entry.blackAndWhite !== undefined) setting.blackAndWhite = boolean(entry.blackAndWhite)
       if (entry.draft !== undefined) setting.draft = boolean(entry.draft)
+      if (entry.cellComments !== undefined) setting.cellComments = member(entry.cellComments, ['none', 'asDisplayed', 'atEnd'] as const)
       if (entry.printErrors !== undefined) setting.printErrors = member(entry.printErrors, ['displayed', 'blank', 'dash', 'NA'] as const)
       if (entry.firstPageNumber !== undefined) setting.firstPageNumber = number(entry.firstPageNumber, 1, 32767, true)
       sheets[id] = setting

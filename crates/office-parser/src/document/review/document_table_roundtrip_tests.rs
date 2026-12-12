@@ -1455,3 +1455,59 @@ fn native_cell_width_revision_preserves_original_unit_and_current_dxa() {
     let prior = &details["nativeTableProperties"]["rows"][0]["cells"][1]["formatRevision"]["prior"];
     assert_eq!(prior["style"]["preferredWidth"], json!({"type":"pct","value":33.5}));
 }
+
+#[test]
+fn direct_cell_directions_and_legacy_flow_have_the_same_live_projection() {
+    let mut document = model();
+    let path = "word/document.xml";
+    assert!(!part(&export(&document), path).contains("<w:textDirection"));
+    for value in ["lrTb", "tbRl", "btLr", "lrTbV", "tbRlV", "tbLrV"] {
+        document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][0]["style"]["textDirection"] = json!(value);
+        let bytes = export(&document);
+        let xml = part(&bytes, path);
+        assert!(xml.contains(&format!(r#"<w:textDirection w:val="{value}""#)));
+        let legacy = rewrite_part(&bytes, path, &xml.replace("w:textDirection", "w:textFlow"));
+        for source in [&bytes, &legacy] {
+            let parsed = reopen(source);
+            let proof = &tables(&parsed)[0]["details"]["nativeTableProperties"];
+            assert_eq!(proof["rows"][0]["cells"][0]["directTextDirection"], value);
+        }
+    }
+    document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][0]["style"]["textDirection"] = json!("rotate");
+    assert!(office_writer::export_docx_bytes(&document.to_string()).is_err());
+}
+
+#[test]
+fn cell_direction_change_keeps_two_native_values_for_rejection() {
+    let mut table = host_table("revision-table");
+    table["metadata"]["table"]["rows"][0]["cells"][1]["style"]["textDirection"] = json!("tbRlV");
+    let state = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],"tableFormats":[
+        {"id":"cell-direction","kind":"formatting","scope":"cell","tableId":"revision-table","rowId":"revision-table-row-0",
+         "cellId":"revision-table-cell-0-1","author":"Cell author","before":{"textDirection":"lrTb"}}
+    ]});
+    let document = json!({"kind":"document","name":"Cell direction revision","blocks":[table],
+        "metadata":{"documentRevisions":state}});
+    let parsed = reopen(&export(&document));
+    let cell = &tables(&parsed)[0]["details"]["nativeTableProperties"]["rows"][0]["cells"][1];
+    assert_eq!(cell["directTextDirection"], "tbRlV");
+    assert_eq!(cell["formatRevision"]["prior"]["directTextDirection"], "lrTb");
+}
+
+#[test]
+fn cell_text_switches_distinguish_false_from_absent_in_both_property_sets() {
+    let mut table = host_table("revision-table");
+    table["metadata"]["table"]["rows"][0]["cells"][1]["style"] = json!({"tcHideMark":true,"tcFitText":false,"noWrap":true});
+    let state = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],"tableFormats":[
+        {"id":"text-flags","kind":"formatting","scope":"cell","tableId":"revision-table","rowId":"revision-table-row-0",
+         "cellId":"revision-table-cell-0-1","author":"Cell author","before":{"tcHideMark":false,"noWrap":false}}
+    ]});
+    let mut document = json!({"kind":"document","name":"Cell text flags","blocks":[table],
+        "metadata":{"documentRevisions":state}});
+    let bytes = export(&document);
+    let parsed = reopen(&bytes);
+    let cell = &tables(&parsed)[0]["details"]["nativeTableProperties"]["rows"][0]["cells"][1];
+    assert_eq!(cell["directCellFlags"], json!({"tcHideMark":true,"tcFitText":false,"noWrap":true}));
+    assert_eq!(cell["formatRevision"]["prior"]["directCellFlags"], json!({"tcHideMark":false,"noWrap":false}));
+    document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][1]["style"]["tcHideMark"] = json!("on");
+    assert!(office_writer::export_docx_bytes(&document.to_string()).is_err());
+}

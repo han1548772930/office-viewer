@@ -339,6 +339,17 @@ pub fn authorize_mutations(
     } else {
         Vec::new()
     };
+    let check_stack = |path: &[Segment], target: &Targets| -> Result<()> {
+        use crate::pdf_model::ProjectionOwner;
+        let owner = crate::pdf_model::stack_projection_owner(before, after, path);
+        if owner != Some(ProjectionOwner::Content) {
+            authorize(connection, unit, user, Action::Comment, target)?;
+        }
+        if owner != Some(ProjectionOwner::Annotation) {
+            authorize(connection, unit, user, Action::Edit, target)?;
+        }
+        Ok(())
+    };
     let mut pdf_page_replacement = false;
     for change in changes {
         let direct = sheet_comments && crate::sheet_thread_contract::direct_comment(change);
@@ -348,7 +359,8 @@ pub fn authorize_mutations(
             let target = targets_for_paths(before, after, &[path])?;
             let path = &target.paths[0];
             if pdf && crate::pdf_model::element_stack_path(path) {
-                authorize(connection, unit, user, Action::Comment, &target)?;
+                check_stack(path, &target)?;
+                continue;
             }
             if pdf && crate::pdf_model::annotation_path(path) {
                 authorize(connection, unit, user, Action::Comment, &target)?;
@@ -397,12 +409,12 @@ pub fn authorize_mutations(
     }
     if pdf_page_replacement {
         for path in crate::pdf_model::replaced_annotations(before, after) {
-            let stack = crate::pdf_model::element_stack_path(&path);
-            let target = targets_for_paths(before, after, &[path])?;
-            if stack {
-                authorize(connection, unit, user, Action::Edit, &target)?;
+            let target = targets_for_paths(before, after, std::slice::from_ref(&path))?;
+            if crate::pdf_model::element_stack_path(&path) {
+                check_stack(&path, &target)?;
+            } else {
+                authorize(connection, unit, user, Action::Comment, &target)?;
             }
-            authorize(connection, unit, user, Action::Comment, &target)?;
         }
     }
     Ok(())

@@ -1,4 +1,4 @@
-import { nextTick, ref, shallowRef, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, nextTick, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { createBlankWorkbook, type CellRange } from '../../domain/model.ts'
 import { sheetColumnWidth, sheetRowHeight } from '../../domain/sheet-axis.ts'
@@ -46,19 +46,25 @@ interface PendingAxisSize {
 
 export function useSheetAxisDimensions(context: SheetAxisUiContext) {
   const pending = shallowRef<PendingAxisSize | null>(null), axisSizeError = ref('')
-  let contextGeneration = 0
+  let contextGeneration = 0, disposed = false
+  let submitting: PendingAxisSize | undefined, closeCurrent: (() => boolean) | undefined
+  if (getCurrentScope()) onScopeDispose(() => { disposed = true; contextGeneration++; pending.value = null; closeCurrent = undefined })
   function currentOwner(): SheetAxisCommandOwner {
     if (context.commandOwner) return context.commandOwner()
     const studio = context.studio(), id = context.workbook().id
     return { expectedUserId: context.userId(), ...(studio && id ? { expectedRevision: studio.getWorkbookRevision(id),
       expectedHistoryGeneration: studio.editor.history.captureSavepoint(id).generation } : {}) }
   }
-  function cancelAxisSize(): void { pending.value = null; axisSizeError.value = '' }
+  function cancelAxisSize(): void {
+    if (pending.value) closeCurrent = captureDimensionHost().publishedCurrent()
+    pending.value = null
+    axisSizeError.value = ''
+  }
   watch([context.studio, () => context.workbook().id ?? context.workbook().name, context.sheetId, context.active, context.userId, context.region],
-    () => { contextGeneration++; cancelAxisSize() }, { flush: 'sync' })
+    () => { contextGeneration++; pending.value = null; closeCurrent = undefined; axisSizeError.value = '' }, { flush: 'sync' })
   function captureDimensionHost() {
     const generation = contextGeneration, host = captureSheetAxisCommandHost(context), userId = context.userId(), region = context.region()
-    const sameTarget = () => host.sameTarget() && generation === contextGeneration && context.userId() === userId && context.region() === region
+    const sameTarget = () => !disposed && host.sameTarget() && generation === contextGeneration && context.userId() === userId && context.region() === region
     const sourceCurrent = () => host.sourceCurrent() && sameTarget()
     const publishedCurrent = (revision?: number) => {
       const current = host.publishedCurrent(revision)
@@ -67,15 +73,18 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     return { ...host, generation, userId, region, sameTarget, sourceCurrent, publishedCurrent }
   }
   function afterAxisSizeClose(): void {
-    const current = captureDimensionHost().publishedCurrent()
-    void nextTick(() => { if (!pending.value && current()) context.focus() })
+    const current = closeCurrent
+    closeCurrent = undefined
+    void nextTick(() => { if (!pending.value && current?.()) context.focus() })
   }
-  async function runAxisDimensionCommand(commandId: string, params?: unknown): Promise<boolean> {
-    if (!context.active()) return false
+  async function runAxisDimensionCommand(commandId: string, params?: unknown, dialog?: PendingAxisSize): Promise<boolean> {
+    const valid = () => !disposed && (!dialog || pending.value === dialog)
+    if (!valid() || !context.active()) return false
     const input = sheetAxisDimensionCommandInput(params), action = sheetAxisDimensionActionForCommand(commandId)
     if (!action) return false
     assertSheetAxisCommandOwner(input, currentOwner())
-    if (!context.finishEdit() || !context.active()) return false
+    const beforeEdit = captureDimensionHost()
+    if (!context.finishEdit() || !valid() || !beforeEdit.sameTarget()) return false
     assertSheetAxisCommandOwner(input, currentOwner())
     const host = captureDimensionHost(), { view: workbook, studio, userId, region } = host
     if (!host.sameTarget()) return false
@@ -102,6 +111,7 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     if (input.unitId !== undefined && input.unitId !== workbook.id) throw new Error('找不到目标工作簿。')
     const sourceSignature = JSON.stringify(workbook), candidate = cloneModel(workbook)
     const sourceMatches = () => {
+      if (!valid()) return false
       assertSheetAxisCommandOwner(input, currentOwner())
       return host.sourceCurrent() && JSON.stringify(context.workbook()) === sourceSignature && host.sourceCurrent()
     }
@@ -130,10 +140,15 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     return true
   }
   function openAxisSizeDialog(axis: 'row' | 'column', params?: unknown): void {
-    if (!context.active() || !context.finishEdit()) return
+    if (disposed || !context.active()) return
+    const args = sheetAxisDimensionCommandInput(params), beforeEdit = captureDimensionHost()
+    assertSheetAxisCommandOwner(args, currentOwner())
+    if (!context.finishEdit() || !beforeEdit.sameTarget()) return
+    assertSheetAxisCommandOwner(args, currentOwner())
     const host = captureDimensionHost(), { view: workbook, studio, userId, region, generation } = host
     if (!host.sameTarget()) return
-    const input = sheetAxisDimensionCommandInput(params), sheetId = input.sheetId ?? input.subUnitId ?? context.sheetId()
+    const input = args, sheetId = input.sheetId ?? input.subUnitId ?? context.sheetId()
+    if (sheetId !== context.sheetId() || input.unitId !== undefined && input.unitId !== workbook.id) throw new Error('行列操作宿主已更改。')
     const sheet = workbook.sheets.find(item => item.id === sheetId)
     if (!sheet || !canViewWorksheetProtection(sheet, userId)) throw new Error('找不到可访问的目标工作表。')
     if (!canEditWorksheetProtection(sheet, userId)) throw new Error('此工作表受保护，当前用户不能调整行列尺寸。')
@@ -149,20 +164,25 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
       studio, unitId, userId, region, generation, signature: studio && unitId ? '' : JSON.stringify(workbook), input: {
         unitId, sheetId, ranges, ...currentOwner(), host: 'workbench' } }
     if (!host.sourceCurrent()) return
+    closeCurrent = undefined
     pending.value = state
     axisSizeError.value = ''
   }
   async function confirmAxisSize(value: number): Promise<void> {
     const state = pending.value
-    if (!state || !context.active()) return
+    if (!state || submitting === state || !context.active()) return
+    submitting = state
+    axisSizeError.value = ''
     try {
-      if (!context.finishEdit()) return
       if (state !== pending.value || state.generation !== contextGeneration || state.studio !== context.studio() || state.unitId !== context.workbook().id
         || state.request.sheetId !== context.sheetId() || state.userId !== context.userId() || state.region !== context.region()) throw new Error('目标工作簿、工作表、用户或区域设置已切换，请重新打开尺寸设置。')
       if ((!state.studio || !state.unitId) && state.signature !== JSON.stringify(context.workbook())) throw new Error('工作簿已更改，请重新打开尺寸设置。')
-      await runAxisDimensionCommand(state.request.axis === 'row' ? SHEET_AXIS_DIMENSION_COMMANDS.rowHeight : SHEET_AXIS_DIMENSION_COMMANDS.columnWidth, { ...state.input, value })
-      if (pending.value === state) cancelAxisSize()
+      const changed = await runAxisDimensionCommand(state.request.axis === 'row' ? SHEET_AXIS_DIMENSION_COMMANDS.rowHeight : SHEET_AXIS_DIMENSION_COMMANDS.columnWidth, { ...state.input, value }, state)
+      if (pending.value !== state) return
+      if (changed || state.request.value === value) cancelAxisSize()
+      else axisSizeError.value = '未应用行列尺寸，请重试或取消。' 
     } catch (error: unknown) { if (pending.value === state) axisSizeError.value = error instanceof Error ? error.message : '无法设置行列尺寸。' }
+    finally { if (submitting === state) submitting = undefined }
   }
   return { pending, axisSizeError, openAxisSizeDialog, runAxisDimensionCommand, confirmAxisSize, cancelAxisSize, afterAxisSizeClose }
 }

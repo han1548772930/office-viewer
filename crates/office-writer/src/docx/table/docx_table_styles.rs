@@ -336,7 +336,7 @@ fn properties(
         }
     };
     for (name, xml, current, always_replace) in generated {
-        if matches!(name, "tblOverlap" | "tblCellSpacing")
+        if matches!(name, "tblOverlap" | "tblCellSpacing" | "textDirection" | "noWrap" | "tcFitText" | "hideMark")
             && current.is_null()
             && baseline.is_some_and(|baseline| baseline.get(name).is_none())
         {
@@ -365,7 +365,8 @@ fn properties(
                 continue;
             }
         }
-        root.content.retain(|content| !matches!(content, source_xml::Content::Element(child) if child.is_word(name)));
+        root.content.retain(|content| !matches!(content, source_xml::Content::Element(child)
+            if child.is_word(name) || name == "textDirection" && child.is_word("textFlow")));
         if !xml.is_empty() {
             let wrapper = source_xml::parse_xml(
                 &format!("<w:{tag} xmlns:w=\"{word_namespace}\">{xml}</w:{tag}>"),
@@ -428,6 +429,7 @@ fn properties(
             "noWrap",
             "tcMar",
             "textDirection",
+            "textFlow",
             "tcFitText",
             "vAlign",
             "hideMark",
@@ -785,6 +787,23 @@ fn cell_properties(
             "DOCX table cell style must be an object",
         ));
     }
+    let toggle = |name: &'static str, field: &str| -> Result<_, ExportError> {
+        let current = get(style, field);
+        let xml = if current.is_null() {
+            String::new()
+        } else if boolean(style, field, false)? {
+            format!("<w:{name}/>")
+        } else {
+            format!(r#"<w:{name} w:val="0"/>"#)
+        };
+        Ok((name, xml, current.clone(), false))
+    };
+    let direction = enum_value(style, "textDirection", &["lrTb", "tbRl", "btLr", "lrTbV", "tbRlV", "tbLrV"], "")?;
+    let direction_xml = if direction.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<w:textDirection w:val="{direction}"/>"#)
+    };
     let align = enum_value(style, "verticalAlign", &["top", "center", "bottom"], "top")?;
     let cell_margin = margins(table, Some(cell))?;
     let mask = margin_mask(style)?;
@@ -904,6 +923,7 @@ fn cell_properties(
                 false,
             ),
             ("shd", shading, json!(fill), false),
+            toggle("noWrap", "noWrap")?,
             (
                 "tcMar",
                 margin,
@@ -916,11 +936,19 @@ fn cell_properties(
                 false,
             ),
             (
+                "textDirection",
+                direction_xml,
+                get(style, "textDirection").clone(),
+                false,
+            ),
+            toggle("tcFitText", "tcFitText")?,
+            (
                 "vAlign",
                 format!("<w:vAlign w:val=\"{align}\"/>"),
                 json!(align),
                 false,
             ),
+            toggle("hideMark", "tcHideMark")?,
             ("hMerge", String::new(), Value::Null, true),
         ],
     )

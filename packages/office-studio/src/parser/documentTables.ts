@@ -1,3 +1,6 @@
+import { documentTableAppearanceSlots } from '../features/document/model/document-table-merge-origin'
+import { cellBaseline } from '../features/document/model/document-table-native-cell'
+import { isDocumentCellTextDirection } from '../features/document/model/document-model'
 import type { DocumentBlock } from '../domain/model'
 import type {
   DocumentCell, DocumentTable, DocumentTableBorder, DocumentTableBorders, DocumentTableCellMargin,
@@ -21,7 +24,7 @@ const nativeStyleKeys = new Set([
   'fill', 'background', 'backgroundColor', 'verticalAlign', 'margin', 'marginSides', 'marginTwips', 'borders',
   'align', 'alignment', 'sourceAlignment', 'sourceInheritedAlignment', 'indent', 'indentTwips', 'offsetY', 'floating', 'positioning',
   'width', 'widthTwips', 'nativeGridTwips', 'preferredWidth', 'sourceWidth', 'layout', 'cellMargin', 'cellMarginTwips', 'columnWidthsTwips',
-  'gridSpan', 'rowSpan', 'vMergeContinuation', 'textDirection', 'sourceTextDirection', 'noWrap', 'sourceNoWrap',
+  'gridSpan', 'rowSpan', 'vMergeContinuation', 'textDirection', 'sourceTextDirection', 'noWrap', 'sourceNoWrap', 'tcHideMark', 'tcFitText',
   'styleId', 'sourceStyleId', 'sourceLook', 'bidiVisual', 'sourceBidiVisual', 'sourceInheritedBidiVisual',
   'cellSpacing', 'cellSpacingTwips', 'inheritedCellSpacing', 'inheritedRowCellSpacing', 'nativeTableExceptions', 'collapsedGridColumns', 'nativeProperties', 'nativeContinuations', 'nativeContinuationContent',
   'height', 'heightPx', 'heightTwips', 'heightRule', 'allowSplit', 'cantSplit', 'isHeader', 'sourceInheritedHeader',
@@ -148,6 +151,17 @@ function tableStyle(value: unknown, background: unknown, native: Record<string, 
 
 function cellStyle(value: unknown, property?: Record<string, unknown>): DocumentTableCellStyle {
   const raw = record(value), result: DocumentTableCellStyle = { ...raw }
+  const flags = record(property?.directCellFlags)
+  for (const field of ['tcHideMark', 'tcFitText', 'noWrap'] as const) {
+    const flag = flags[field] ?? raw[field]
+    if (flag == null) delete result[field]
+    else if (typeof flag === 'boolean') result[field] = flag
+    else throw new TypeError('文档单元格开关无效')
+  }
+  const direction = property?.directTextDirection ?? raw.textDirection
+  if (direction == null) delete result.textDirection
+  else if (isDocumentCellTextDirection(direction)) result.textDirection = direction
+  else throw new TypeError('文档单元格文字方向无效')
   const preferred = preferredWidth(raw.preferredWidth)
   if (preferred) result.preferredWidth = preferred
   const fill = raw.fill ?? raw.background ?? raw.backgroundColor
@@ -176,6 +190,10 @@ function validateStyle(style: DocumentTableStyle | DocumentTableCellStyle, table
   }
   if (!table) {
     const cell = style as DocumentTableCellStyle, direct = cell.marginSides
+    for (const field of ['tcHideMark', 'tcFitText', 'noWrap'] as const) {
+      if (cell[field] !== undefined && typeof cell[field] !== 'boolean') throw new TypeError('文档单元格开关无效')
+    }
+    if (cell.textDirection !== undefined && !isDocumentCellTextDirection(cell.textDirection)) throw new TypeError('文档单元格文字方向无效')
     if (direct !== undefined && (!cell.margin || !Array.isArray(direct) || !direct.length || new Set(direct).size !== direct.length
       || direct.some(side => !sides.includes(side)))) throw new TypeError('文档单元格内边距覆盖方向无效')
   }
@@ -278,16 +296,6 @@ export function normalizePreviousTableCellProperties(value: unknown, table: Docu
 
 function borderBaseline(border: DocumentTableBorder): Record<string, unknown> {
   return { width: border.width, color: border.color, style: border.style }
-}
-
-function cellBaseline(table: DocumentTable, cell: DocumentCell, nativeWidth: number): Record<string, unknown> {
-  const style = cell.style
-  const borderValues = Object.fromEntries(sides.flatMap(side => {
-    const border = style.borders?.[side]
-    return border === undefined ? [] : [[side, borderBaseline(border)]]
-  }))
-  return { preferredWidth: style.preferredWidth ?? null, tcW: nativeWidth, tcBorders: borderValues, shd: style.fill ?? style.background ?? null,
-    tcMar: style.margin ? sides.map(side => style.marginSides && !style.marginSides.includes(side) ? null : documentTableCellMargin(table, cell)[side]) : null, vAlign: style.verticalAlign ?? 'top' }
 }
 
 function authoredTypes(value: unknown, count: number): Record<number, DocumentTableColumnTypeConfig> | undefined {
@@ -423,7 +431,15 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
         cell.id = id(saved.id, cell.id)
         Object.assign(cell, Object.fromEntries(Object.entries(saved).filter(([key]) => !['id', 'blocks', 'columnIndex', 'rowSpan', 'colSpan', 'style'].includes(key))))
         if (source.nativeMatches === true) cell.style = { ...record(saved.style) }
-        else cell.style = retainedStyle(saved.style, cell.style)
+        else {
+          cell.style = retainedStyle(saved.style, cell.style)
+          // Native geometry or formatting changed. Old projected styles must
+          // never overwrite current Word properties on the next split.
+          if (cell.mergeOrigin) {
+            cell.style.staleMergeOrigin = cell.mergeOrigin
+            delete cell.mergeOrigin
+          }
+        }
       })
       if (source.nativeMatches === true) {
         row.style = { ...record(saved.style) }
@@ -505,7 +521,15 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
     const owner = grid.cellAt(source.row, source.column)
     if (!owner || owner.row >= source.row || owner.column !== source.column || owner.colSpan !== source.colSpan) throw new RangeError('原生跨行续格没有匹配锚点')
     const width = effectiveWidths.slice(owner.column, owner.column + owner.colSpan).reduce((sum, width) => sum + twips(width), 0)
-    const nativeSource = propertySource(nativeCellSources.get(`${source.row}:${source.column}`)?.nativeProperties, cellBaseline(table, owner.cell, width))
+    const physical = nativeCellSources.get(`${source.row}:${source.column}`)
+    const nativeSource = propertySource(physical?.nativeProperties, cellBaseline(table, owner.cell, width))
+    if (nativeSource) {
+      // The writer compares the merged owner against baseline until this row
+      // becomes independent. Its own tcPr has a different initial state.
+      const style = cellStyle(source.details.style, physical)
+      validateStyle(style, false)
+      nativeSource.physicalBaseline = cellBaseline(table, { ...owner.cell, style }, width)
+    }
     horizontalMergeProvenance(owner.cell, rows[source.row]!.id, nativeSource)
     if (nativeSource) owner.cell.style.nativeContinuations = { ...record(owner.cell.style.nativeContinuations), [source.row - owner.row]: {
       ...nativeSource, ownerCellId: owner.cell.id, rowId: rows[source.row]!.id, colSpan: owner.colSpan,
@@ -513,13 +537,13 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
     const children = array(source.cell.children)
     const independentContent = text(source.cell.content).length > 0 || children.length > 1 || children.some(child => {
       const raw = record(child), details = record(raw.details)
-      return !['text', 'paragraph'].includes(text(raw.type)) || array(raw.children).length > 0
+      return !['text', 'paragraph'].includes(text(raw.type)) || text(raw.content).length > 0 || array(raw.children).length > 0
         || details.nativeContentControlAnchor === true || details.documentTextFields !== undefined
         || details.nativeFieldSource !== undefined || details.tableRowTextRevisions !== undefined
         || details.officeParagraphFormatRevision !== undefined || Object.keys(record(details.numbering)).length > 0
         || array(details.inlines).some(inline => {
           const run = record(inline)
-          return run.documentImageRef !== undefined || run.documentShapeRef !== undefined || run.documentChartRef !== undefined
+          return text(run.text).length > 0 || run.documentImageRef !== undefined || run.documentShapeRef !== undefined || run.documentChartRef !== undefined
         })
     })
     if (independentContent) {
@@ -531,6 +555,29 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
       } }
     }
   }
-  for (const owner of grid.anchors) assertDocumentTableContinuationRows(table, owner.cell, owner.row)
+  for (const owner of grid.anchors) {
+    const { cell } = owner
+    assertDocumentTableContinuationRows(table, cell, owner.row)
+    if (!cell.mergeOrigin || !cell.style.nativeContinuations) continue
+    // The local writer emits a format-required empty paragraph for each
+    // covered row. Those placeholders do not own the local merged paragraphs.
+    // The table signature covers properties, not content, so require both
+    // synthetic markers and the absence of independent continuation bodies.
+    const generated = source?.nativeMatches === true && !cell.style.nativeContinuationContent
+      && Object.keys(record(cell.style.nativeContinuations)).length === owner.rowSpan - 1
+      && cell.mergeOrigin.version === 1 && Array.isArray(cell.mergeOrigin.rows)
+      && cell.mergeOrigin.rows.length === owner.rowSpan && cell.mergeOrigin.rows.every((_id, offset) =>
+        !offset || nativeCellSources.get(`${owner.row + offset}:${owner.column}`)?.syntheticTail === true)
+    if (generated) {
+      const mapping = cell.style.nativeContinuations
+      delete cell.style.nativeContinuations
+      if (documentTableAppearanceSlots(grid, owner)) continue
+      cell.style.nativeContinuations = mapping
+    }
+    // Keep foreign continuations as the sole live source and retain the
+    // incompatible local partition as inert provenance for future recovery.
+    cell.style.staleMergeOrigin = cell.mergeOrigin
+    delete cell.mergeOrigin
+  }
   return table
 }

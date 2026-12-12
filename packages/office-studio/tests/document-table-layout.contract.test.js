@@ -1,3 +1,4 @@
+import { documentTableSourceContinuation as captureMarkContinuation } from '../src/features/document/layout/document-table-reflow.ts'
 import { documentTableSpacedFrames, appendDocumentTableFrame } from '../src/features/document/rendering/document-table-scene.ts'
 import { documentTableCommandState as axisCommandState, documentTableSelection as readAxisSelection, executeDocumentTableCommand as runAxisCommand } from '../src/features/document/commands/table-commands.ts'
 import { documentTableSelectedTextTargets as axisTextTargets, createDocumentTableViewSelection as makeAxisView } from '../src/features/document/model/document-table-selection.ts'
@@ -8,7 +9,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
-import { layoutDocument, caretRect, hitTestDocument } from '../src/features/document/layout/document-layout.ts'
+import { layoutDocument, caretRect, hitTestDocument, hitTestDocumentLine, documentStoryCaretRect, hitTestDocumentStory, documentPhysicalLineNavigation, documentVisualHorizontalNavigation } from '../src/features/document/layout/document-layout.ts'
 import { measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
 import { documentTableKeyboardDestination, documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder,
   documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, documentTableSelectionFocusCell, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
@@ -2577,4 +2578,286 @@ test('native fit preserves merged grids and rounds all but the final column in t
   table.rows[0].cells[0].colSpan = 2
   table.rows[0].cells.splice(1, 1)
   assert.deepEqual(widths().map(value => Math.round(value * 60)), [6002, 3001, 3001])
+})
+
+function verticalTextBlock(direction = 'tbRlV', text = 'abcde', align = 'top') {
+  const block = tableBlock('rotated', 1, 1), row = tableForBlock(block).rows[0]
+  row.height = 48
+  row.heightRule = 'exact'
+  row.cells[0].style = { textDirection: direction, verticalAlign: align }
+  row.cells[0].blocks = [paragraph('rotated-text', text)]
+  return block
+}
+
+test('tbRlV uses the explicit row height for advances and the right edge for the first column', () => {
+  for (const [align, left] of [['top', 76], ['center', 40], ['bottom', 4]]) {
+    const [line] = measureDocumentTable(verticalTextBlock('tbRlV', 'abcde', align), 260, new Map(), measurer).lines
+    assert.equal(rendered([line]), 'abcde')
+    assert.deepEqual([line.x, line.y, line.width, line.height], [left, 4, 20, 40])
+    assert.deepEqual(line.glyphs.map(glyph => glyph.y), [4, 12, 20, 28, 36])
+    assert.equal(hitTestDocumentLine(line, left + 10, 13).offset, 1)
+    assert.equal(hitTestDocumentLine(line, left + 10, 19).offset, 2)
+  }
+  for (const direction of ['lrTb', 'tbRl', 'btLr', 'lrTbV', 'tbLrV']) {
+    const [line] = measureDocumentTable(verticalTextBlock(direction), 260, new Map(), measurer).lines
+    assert.equal(line.verticalBaseline, undefined)
+    assert.deepEqual(line.glyphs.map(glyph => glyph.x), [4, 12, 20, 28, 36])
+  }
+})
+
+test('vertical cell pointer, touch, selection and scene caret use one physical axis', () => {
+  const model = documentWith([verticalTextBlock()]), layout = layoutDocument(model, measurer)
+  const line = layout.lines.find(item => item.verticalBaseline != null)
+  const at = { x: line.x + 10, y: line.y + 15 }, point = hitTestDocument(layout, at.x, at.y)
+  assert.equal(point.offset, 2)
+  assert.equal(documentTableTouchCaret(layout, hitTestDocumentTable(layout, at.x, at.y), at).offset, 2)
+  const box = caretRect(layout, point)
+  assert.equal(box.y, line.y + 16)
+  assert.ok(box.width > box.height)
+  const caretCommands = []
+  const draw = offset => sceneFromDocument(model, layout, { width: 900, height: layout.height + 100, zoom: 125, scrollLeft: 7, scrollTop: 2 },
+    { selection: { anchor: point, focus: { ...point, offset } }, focused: true, caretVisible: true, composing: false, images: new Map(), caretCommands }).commands
+  assert.ok(draw(2).some(item => item.kind === 'text' && item.matrix?.b === 1 && item.matrix.c === -1))
+  assert.equal(caretCommands.length, 1)
+  assert.equal(caretCommands[0].y1, caretCommands[0].y2)
+  assert.ok(caretCommands[0].x2 > caretCommands[0].x1)
+  assert.ok(draw(4).some(item => item.kind === 'rect' && item.matrix?.b === 1 && item.clip))
+})
+
+test('vertical cell keyboard and story geometry preserve advances across adjacent columns', () => {
+  const layout = layoutDocument(documentWith([verticalTextBlock('tbRlV', 'abcdefghij')]), measurer)
+  const lines = layout.lines.filter(item => item.verticalBaseline != null)
+  assert.equal(lines.length, 2)
+  const [right, left] = lines
+  assert.ok(right.x > left.x)
+  const point = { ...right.target, offset: 2 }
+  assert.equal(documentVisualHorizontalNavigation(layout, point, 'right').offset, 3)
+  assert.equal(documentVisualHorizontalNavigation(layout, point, 'left').offset, 1)
+  assert.equal(documentPhysicalLineNavigation(layout, point, 'home').offset, 0)
+  assert.equal(documentPhysicalLineNavigation(layout, point, 'end').offset, 5)
+  const down = documentPhysicalLineNavigation(layout, point, 'down')
+  assert.equal(down.offset, 7)
+  assert.equal(documentPhysicalLineNavigation(layout, down, 'up').offset, 2)
+  assert.equal(hitTestDocumentStory(lines, left.x + left.width / 2, left.y + 16), 7)
+  assert.deepEqual(documentStoryCaretRect(lines, 7), caretRect(layout, down))
+  assert.equal(documentStoryCaretRect([{ ...left, clip: { ...left.clip, width: 0 } }], 7), undefined)
+})
+
+test('an empty vertical story cell has a horizontal insertion point and no phantom character', () => {
+  const layout = layoutDocument(documentWith([verticalTextBlock('tbRlV', '')]), measurer)
+  const lines = layout.lines.filter(item => item.verticalBaseline != null)
+  const box = documentStoryCaretRect(lines, 0)
+  assert.ok(box.width > box.height)
+  assert.equal(hitTestDocumentStory(lines, box.x, box.y + 25), 0)
+  assert.equal(lines[0].glyphs.length, 0)
+})
+
+test('only a traditional hidden final empty cell paragraph loses its line and spacing contribution', () => {
+  for (const traditional of [false, true]) for (const tcHideMark of [false, true]) {
+    const block = tableBlock('end-mark', 1, 1), cell = tableForBlock(block).rows[0].cells[0]
+    cell.style = { tcHideMark }
+    cell.blocks = [paragraph('first', 'Cell'), paragraph('middle', ''), paragraph('last', '')]
+    const before = copy(block)
+    const measurement = measureDocumentTable(block, 260, new Map(), measurer, 0, 120, { paragraphBorderTraditional: traditional })
+    const hidden = traditional && tcHideMark
+    assert.deepEqual(measurement.lines.map(line => line.height), [20, 20, hidden ? 0 : 20])
+    assert.equal(measurement.lines.at(-1).target.cellBlockId, 'last')
+    assert.equal(measurement.rowHeights[0], hidden ? 48 : 68)
+    assert.equal(measurement.indivisible.filter(item => item.kind === 'line').length, hidden ? 2 : 3)
+    assert.deepEqual(block, before)
+  }
+})
+
+test('hideMark does not hide final text or shrink an exact row', () => {
+  const block = tableBlock('keep-final-text', 1, 1), row = tableForBlock(block).rows[0]
+  row.height = 80; row.heightRule = 'exact'
+  const cell = row.cells[0]
+  cell.style = { tcHideMark: true }
+  cell.blocks = [paragraph('start', 'Start'), paragraph('end', 'End')]
+  const measure = () => measureDocumentTable(block, 260, new Map(), measurer, 0, 120, { paragraphBorderTraditional: true })
+  assert.equal(rendered(measure().lines), 'StartEnd')
+  assert.equal(measure().lines.at(-1).height, 20)
+  cell.blocks.push(paragraph('empty', ''))
+  cell.blocks.at(-1).style.spaceBefore = 28
+  assert.equal(measure().lines.at(-1).y, measure().lines[1].y + 20)
+  assert.equal(measure().rowHeights[0], 80)
+})
+
+test('centering uses the physical cell midpoint and clamps to the original starting margin', () => {
+  const block = verticalTextBlock('tbRlV', 'abc', 'center'), table = tableForBlock(block)
+  table.style.cellMargin = { top: 2, bottom: 10, left: 22, right: 6 }
+  const measure = () => measureDocumentTable(block, 260, new Map(), measurer)
+  assert.equal(measure().lines[0].x, 40)
+  table.style.cellMargin.right = 49
+  assert.equal(measure().lines[0].x, 31)
+  table.rows[0].cells[0].style.textDirection = 'lrTb'
+  assert.equal(measure().lines[0].y, 14)
+})
+
+test('an oversized split row uses the original right margin and retains vertical text on a resumed row', () => {
+  const block = verticalTextBlock('tbRlV', 'abc', 'bottom'), row = tableForBlock(block).rows[0]
+  row.height = 190; row.allowSplit = true
+  const measure = continuation => measureDocumentTable(block, 260, new Map(), measurer, 0, 120, undefined, undefined, continuation)
+  const original = measure()
+  assert.equal(original.lines[0].x, 76)
+  const resumed = measure({ row: 0, rowId: row.id, consumedHeight: 120,
+    content: { complete: new Set(), paragraphs: new Map(), started: new Set(), tables: new Map() } })
+  assert.equal(resumed.rowHeights[0], 70)
+  assert.equal(resumed.lines[0].x, 76)
+  assert.equal(resumed.lines[0].y, 0)
+  assert.deepEqual(resumed.lines[0].glyphs.map(item => item.y), [0, 8, 16])
+})
+
+test('repeated vertical headers translate with their clips, without gaining a second editable target', () => {
+  const block = tableBlock('repeated-vertical', 10, 1), table = tableForBlock(block)
+  table.rows.forEach(row => { row.height = 40; row.heightRule = 'exact'; row.allowSplit = false })
+  table.headerRowCount = 1
+  const header = table.rows[0].cells[0]
+  header.style = { textDirection: 'tbRlV', verticalAlign: 'center' }
+  header.blocks = [paragraph('header-vertical', 'Top')]
+  const model = documentWith([block]), layout = layoutDocument(model, measurer)
+  const copies = layout.lines.filter(line => line.tableCellId === header.id)
+  assert.ok(copies.length > 1)
+  assert.equal(copies.filter(line => !line.repeatedHeader).length, 1)
+  for (const line of copies) {
+    assert.equal(line.x - line.clip.x, 36)
+    assert.equal(line.glyphs[1].y - line.clip.y, 8)
+    const point = { x: line.x + 10, y: line.y + 8 }
+    const hit = hitTestDocumentTable(layout, point.x, point.y)
+    const caret = documentTableTouchCaret(layout, hit, point)
+    if (line.repeatedHeader) assert.equal(caret, undefined)
+    else assert.equal(caret.offset, 1)
+  }
+})
+
+test('ordinary text hits and mobile taps prefer the topmost painted table on blank cell padding', () => {
+  const under = tableBlock('under', 1, 1), over = tableBlock('over', 1, 1)
+  for (const block of [under, over]) {
+    const table = tableForBlock(block)
+    table.style.positioning = { horizontal: { anchor: 'page', offset: 35 }, vertical: { anchor: 'page', offset: 24 },
+      distances: { top: 0, right: 0, bottom: 0, left: 0 }, allowOverlap: true }
+    table.rows[0].height = block === under ? 45 : 60; table.rows[0].heightRule = 'exact'
+    if (block === over) table.rows[0].cells[0].blocks = [paragraph('top-empty', '')]
+  }
+  const layout = layoutDocument(documentWith([under, over]), measurer)
+  const owner = layout.cells.find(cell => cell.tableId === 'over')
+  const point = { x: owner.x + 84, y: owner.y + 34 }
+  const hit = hitTestDocumentTable(layout, point.x, point.y)
+  assert.equal(hit.cell.tableId, 'over')
+  assert.equal(hitTestDocument(layout, point.x, point.y).cellBlockId, 'top-empty')
+  assert.equal(documentTableTouchCaret(layout, hit, point).cellBlockId, 'top-empty')
+})
+
+test('a hidden end mark has a clipped insertion band without becoming a measured line again', () => {
+  const block = tableBlock('hidden', 1, 1), row = tableForBlock(block).rows[0]
+  row.cells[0].blocks = [paragraph('hidden-end', '')]
+  row.cells[0].style = { tcHideMark: true }
+  row.height = 50; row.heightRule = 'exact'
+  const layout = layoutDocument(documentWith([block]), measurer)
+  const source = layout.lines.find(line => line.tableCellId === row.cells[0].id)
+  const hidden = { ...source, height: 0, width: 0, hiddenCellEndMark: true, cellEndCaretExtent: 20 }
+  const withLine = line => ({ ...layout, lines: [line], pageContent: [{ ...layout.pageContent[0], lines: [line] }] })
+  const cell = layout.cells[0], point = { x: cell.x + 50, y: cell.y + 35 }, active = withLine(hidden)
+  const hit = hitTestDocumentTable(active, point.x, point.y)
+  const caret = documentTableTouchCaret(active, hit, point)
+  assert.equal(caret.cellBlockId, 'hidden-end')
+  assert.deepEqual(hitTestDocument(active, point.x, point.y), caret)
+  assert.ok(caretRect(active, caret).height > 0)
+  assert.equal(hidden.height, 0)
+  const clipped = withLine({ ...hidden, clip: { ...hidden.clip, width: 0 } })
+  assert.equal(documentTableTouchCaret(clipped, hit, point), undefined)
+  assert.equal(hitTestDocument(clipped, point.x, point.y), undefined)
+})
+
+test('repeated header text never creates an editable pointer target', () => {
+  const { layout, fragments } = touchPages()
+  const header = fragments.find(item => item.repeatedHeader)
+  assert.ok(hitTestDocumentTable(layout, header.x + 30, header.y + 10).cell.repeatedHeader)
+  assert.equal(hitTestDocument(layout, header.x + 30, header.y + 10), undefined)
+})
+
+const tableTextFlags = style => [style.textDirection, style.tcHideMark, style.tcFitText, style.noWrap]
+
+test('cell text directions and explicit off flags survive a merge with an inserted row', () => {
+  const model = documentWith([tableBlock('cell-props', 2, 2)]), table = tableForBlock(model.blocks[0])
+  table.rows[0].cells[0].style = { textDirection: 'tbRlV', tcHideMark: true, noWrap: false }
+  table.rows[0].cells[1].style = { textDirection: 'btLr', tcHideMark: false, tcFitText: true }
+  table.rows[1].cells[0].style = { tcFitText: false }
+  table.rows[1].cells[1].style = {}
+  const before = table.rows.map(row => row.cells.map(cell => tableTextFlags(cell.style)))
+  const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const merged = runAxisCommand(model, makeAxisView(model, 'cell-props', range), { id: 'doc.command.table-merge-cells' })
+  const next = runAxisCommand(model, merged, { id: 'doc.command.table-insert-row', position: 'before', row: 1, count: 1 })
+  runAxisCommand(model, next, { id: 'doc.command.table-unmerge-cells' })
+  assert.deepEqual(tableForBlock(model.blocks[0]).rows.map(row => row.cells.map(cell => tableTextFlags(cell.style))),
+    [before[0], before[0], before[1]])
+})
+
+for (const mode of ['source', 'destination']) test(`pasting merged text flags respects ${mode} formatting before and after split`, () => {
+  const source = documentWith([tableBlock('from', 1, 2)]), destination = documentWith([tableBlock('to', 2, 2)])
+  const row = tableForBlock(source.blocks[0]).rows[0], targetRow = tableForBlock(destination.blocks[0]).rows[0]
+  row.cells[0].style = { textDirection: 'tbRlV', noWrap: true }
+  row.cells[1].style = { tcFitText: false }
+  targetRow.cells[0].style = { tcHideMark: true }
+  targetRow.cells[1].style = { textDirection: 'tbRl', noWrap: false }
+  const expected = (mode === 'source' ? row : targetRow).cells.map(cell => tableTextFlags(cell.style))
+  const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 }
+  runAxisCommand(source, makeAxisView(source, 'from', range), { id: 'doc.command.table-merge-cells' })
+  const target = makeAxisView(destination, 'to', { ...range, endColumn: 0 }, 'cell')
+  const plan = planMergedPaste(destination, target, source.blocks, { documentId: destination.id, userId: 'local' }, mode)
+  assert.deepEqual(tableTextFlags(tableForBlock(plan.model.blocks[0]).rows[0].cells[0].style), expected[0])
+  runAxisCommand(plan.model, plan.selection, { id: 'doc.command.table-unmerge-cells' })
+  assert.deepEqual(tableForBlock(plan.model.blocks[0]).rows[0].cells.map(cell => tableTextFlags(cell.style)), expected)
+})
+
+for (const vertical of [false, true]) test(`story cell terminator has a clipped insertion band only in editing (vertical=${vertical})`, () => {
+  const clip = { x: 100, y: 200, width: 8, height: 12 }
+  const hidden = { ...clip, start: 7, end: 7, hiddenCellEndMark: true, cellEndCaretExtent: 17, glyphs: [], baseline: 212,
+    ...(vertical ? { x: 108, width: 0, height: 1, verticalBaseline: 10 } : { y: 212, height: 0 }), clip }
+  const other = { ...hidden, clip: { ...clip, y: 240 }, y: 240, start: 9, end: 9 }
+  const repeated = { ...hidden, repeatedHeader: true, start: 5, end: 5 }
+  assert.equal(hitTestDocumentStory([repeated, other, hidden], 104, 200), 7)
+  const caret = documentStoryCaretRect([repeated, hidden, other], 7)
+  assert.ok(caret.width > 0 && caret.height > 0)
+  assert.equal(caret.width > caret.height, vertical)
+  assert.ok(caret.x >= 100 && caret.x + caret.width <= 108 && caret.y >= 200 && caret.y + caret.height <= 212)
+  assert.equal(documentStoryCaretRect([{ ...hidden, clip: { ...clip, width: 0 } }], 7), undefined)
+  assert.equal(documentStoryCaretRect([repeated], 5), undefined)
+  assert.equal(vertical ? hidden.width : hidden.height, 0)
+})
+
+for (const vertical of [false, true]) test(`a hidden cell end mark on a strip cut resumes once without reserving ink (vertical=${vertical})`, () => {
+  const block = tableBlock('end-cut', 1, 2), row = tableForBlock(block).rows[0]
+  row.height = 100
+  row.heightRule = 'exact'
+  row.cells[0].style = { tcHideMark: true, textDirection: vertical ? 'tbRlV' : 'lrTb' }
+  row.cells[0].blocks = [paragraph('cut-text', 'A'), paragraph('cut-mark', '')]
+  const measurement = measureDocumentTable(block, 260, new Map(), measurer, 0, 120, { paragraphBorderTraditional: true })
+  const mark = measurement.lines.find(line => line.target.cellBlockId === 'cut-mark')
+  assert.equal(mark.hiddenCellEndMark, true)
+  assert.equal(measurement.indivisible.filter(interval => interval.kind === 'line').length, 2)
+  const at = captureMarkContinuation(block, measurement, mark.y)
+  assert.equal(at.content.complete.has('cut-mark'), false)
+  assert.equal(at.content.paragraphs.has('cut-mark'), false)
+  assert.equal(captureMarkContinuation(block, measurement, mark.y + 1).content.complete.has('cut-mark'), true)
+  const edge = mark.clip.y + mark.clip.height
+  mark.y = edge
+  assert.equal(captureMarkContinuation(block, measurement, edge).content.complete.has('cut-mark'), true)
+  insertDocumentTablePageGap(measurement, edge, 8)
+  assert.equal(measurement.lines.find(line => line.target.cellBlockId === 'cut-mark').y, edge)
+})
+
+test('an initially clipped vertical end mark reveals its insertion band through both table windows', () => {
+  const { layout, windows } = nestedWindows()
+  const line = layout.lines.find(item => item.target.cellBlockId === 'inner-p-0-3')
+  const right = line.x + line.tableInnerClip.left + line.tableInnerClip.width
+  Object.assign(line, { x: right, width: 0, height: 1, verticalBaseline: 0, hiddenCellEndMark: true,
+    cellEndCaretExtent: 20, start: 0, end: 0, glyphs: [], tableInnerClip: { left: -line.tableInnerClip.width, width: line.tableInnerClip.width } })
+  const focus = { ...line.target, offset: 0, pageAffinity: line.page }
+  const moves = documentTableCaretOffsets(layout, windows([]), focus)
+  assert.deepEqual(moves.map(move => move.tableId), ['inner', 'outer'])
+  const after = windows(moves.map(move => [move.tableId, move.value]))
+  const caret = caretRect(projectDocumentTableViewports(layout, after), focus)
+  assert.ok(caret.width > caret.height)
+  assert.deepEqual(documentTableCaretOffsets(layout, after, focus), [])
 })

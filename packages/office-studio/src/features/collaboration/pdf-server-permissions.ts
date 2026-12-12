@@ -1,3 +1,4 @@
+import { pdfStackProjectionOwner } from '../pdf/pdf-element-stack.ts'
 import type { PdfSnapshot } from '../../api/pdf-facade.ts'
 import { OfficeServerError, type OfficeServerPolicy, type SyncPath, type SyncRecord } from './office-server-protocol.ts'
 import { officePdfAuthorFields } from './pdf-server-document.ts'
@@ -5,6 +6,19 @@ import { diffSyncModels, syncEquivalent } from './sync-mutations.ts'
 import { assertSyncPolicyAction, assertSyncPolicyPath, syncMutationPermissionPaths } from './sync-permissions.ts'
 
 const annotationCollections = ['annotations', 'removedAnnotations', 'annotationOrder'] as const
+
+type SnapshotPage = PdfSnapshot['pages'][number]
+
+function journalLayers(page: SnapshotPage) {
+  // Native snapshots can omit unchanged collections. The server has no
+  // source parser, so only use a fully materialized identity list here.
+  if (page.sourceIndex !== null && (!page.contentObjects || !page.sourceContentObjectIds || !page.annotationOrder)) return
+  const authored = (page.annotations ?? []).filter(item => item.reviewState === undefined)
+  const annotation = page.annotationOrder?.map(id => ({ id })) ?? authored
+  const known = new Set(annotation.map(item => item.id))
+  if (authored.some(item => !known.has(item.id)) || page.sourceIndex === null && authored.length !== annotation.length) return
+  return { elementStack: page.elementStack, content: page.contentObjects ?? [], annotation }
+}
 
 export function officePdfFormFieldAllowed(policy: OfficeServerPolicy, userId: string, fieldId: string, pageIds: readonly string[]): boolean {
   if (!pageIds.length) return false
@@ -42,6 +56,18 @@ export function assertOfficePdfPolicyChange(policy: OfficeServerPolicy, userId: 
   }) as unknown as SyncRecord
   const current = project(before), candidate = project(after)
   const paths = diffSyncModels(current, candidate).flatMap(syncMutationPermissionPaths)
+  const originalPages = new Map(before.pages.map(page => [page.id, page]))
+  const nextPages = new Map(after.pages.map(page => [page.id, page]))
+  const checkStack = (path: SyncPath) => {
+    const key = path[1]
+    const a = key?.kind === 'id' ? originalPages.get(key.value) : key?.kind === 'index' ? before.pages[key.value] : undefined
+    const b = key?.kind === 'id' ? nextPages.get(key.value) : key?.kind === 'index' ? after.pages[key.value] : undefined
+    const prior = a && journalLayers(a), next = b && journalLayers(b)
+    const owner = prior && next && before.source === after.source && a?.id === b?.id && a?.sourceIndex === b?.sourceIndex
+      ? pdfStackProjectionOwner(prior, next) : undefined
+    if (owner !== 'content') assertSyncPolicyPath(policy, userId, 'comment', current, candidate, path)
+    if (owner !== 'annotation') assertSyncPolicyPath(policy, userId, 'edit', current, candidate, path)
+  }
   let changedPageOwner = false
   for (const path of paths) {
     const [root, page, collection] = path
@@ -49,23 +75,21 @@ export function assertOfficePdfPolicyChange(policy: OfficeServerPolicy, userId: 
     const annotation = underPages && (page?.kind === 'id' || page?.kind === 'index') && collection?.kind === 'key'
       && annotationCollections.some(name => name === collection.value)
     if (underPages && collection?.kind === 'key' && collection.value === 'elementStack') {
-      assertSyncPolicyPath(policy, userId, 'comment', current, candidate, path)
+      checkStack(path)
+      continue
     }
     assertSyncPolicyPath(policy, userId, annotation ? 'comment' : 'edit', current, candidate, path)
     if (underPages && path.length < 3) changedPageOwner = true
   }
   if (!changedPageOwner) return
 
-  const originalPages = new Map(before.pages.map(page => [page.id, page]))
   for (const page of after.pages) {
     if (originalPages.get(page.id)?.elementStack === page.elementStack) continue
     const stackPath: SyncPath = [
       { kind: 'key', value: 'pages' }, { kind: 'id', value: page.id }, { kind: 'key', value: 'elementStack' },
     ]
-    assertSyncPolicyPath(policy, userId, 'edit', current, candidate, stackPath)
-    assertSyncPolicyPath(policy, userId, 'comment', current, candidate, stackPath)
+    checkStack(stackPath)
   }
-  const nextPages = new Map(after.pages.map(page => [page.id, page]))
   for (const page of before.pages) {
     const nextPage = nextPages.get(page.id)
     if (!nextPage) continue

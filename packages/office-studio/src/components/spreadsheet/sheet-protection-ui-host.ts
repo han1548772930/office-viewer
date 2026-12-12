@@ -1,3 +1,4 @@
+import { SHEET_SET_PROTECTION_COMMAND, replaceSheetProtection, type SheetProtectionRule } from '../../features/sheet-protection/sheet-protection-replacement.ts'
 import { NATIVE_EDITABLE_RANGE_COMMANDS } from '../../api/native-editable-range-commands.ts'
 import { prepareNativeEditableRangeChange, verifyNativeEditableRange, type NativeEditableRangeChange } from '../../features/sheet-protection/native-editable-range-update.ts'
 import type { NativeEditableRangeSessions } from '../../features/sheet-protection/sheet-native-editable-range-access.ts'
@@ -66,7 +67,7 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
   const assertCurrent = () => { if (!current()) throw new Error('保护设置的工作簿、工作表、用户或版本已变化，请重新打开设置。') }
   if (!current()) return undefined
   const request = <T extends object>(data: T) => bindWorkbookCommandGuard({ ...data, unitId, sheetId,
-    expectedRevision: revision, expectedHistoryGeneration: historyGeneration, expectedUserId: userId }, assertCurrent)
+    expectedRevision: revision, expectedHistoryGeneration: historyGeneration, expectedPermissionGeneration: permissionGeneration, expectedUserId: userId }, assertCurrent)
   const getModel = () => studio ? studio.getWorkbookModel(unitId) : publishedModel ?? model
   const permissions = () => studio?.getWorkbookProtectionPermissions(unitId) ?? { createProtect: true, manageProtect: true }
   const executeWindows = (windows: readonly NativeWorkbookWindow[]): boolean => {
@@ -83,11 +84,13 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
     publishedModel = candidate
     return true
   }
-  const execute = (commandId: string, data: { rule?: SheetRangeProtectionRule | SheetWorksheetProtectionRule; ruleId?: string }): boolean => {
+  const execute = (commandId: string, data: { rule?: SheetProtectionRule; oldRule?: SheetProtectionRule; ruleId?: string }): boolean => {
     assertCurrent()
     if (studio) return studio.executeCommandSync(commandId, request(data))
     const candidate = cloneModel(model), target = candidate.sheets.find(item => item.id === sheetId)!
-    if (commandId === 'sheet.command.set-range-protection') {
+    if (commandId === SHEET_SET_PROTECTION_COMMAND) {
+      replaceSheetProtection(target, { rule: data.rule!, oldRule: data.oldRule }, userId)
+    } else if (commandId === 'sheet.command.set-range-protection') {
       const rule = data.rule as SheetRangeProtectionRule, original = target.rangeProtectionRules?.find(item => item.id === rule.id)
       if (original && original.ownerUserId !== userId || rule.ownerUserId !== userId) throw new Error('只有保护规则创建者可以修改该规则。')
       setSheetRangeProtectionRule(target, rule)

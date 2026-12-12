@@ -1,3 +1,4 @@
+import { restoreNativeDocumentTableCell } from '../model/document-table-native-cell'
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { documentUsesModernFlavor } from '../model/document-paragraph-pagination'
 import { cloneModel } from '../../../domain/serialization'
@@ -40,7 +41,7 @@ import { validateDocumentRunPatch } from '../model/document-run-range'
 import { documentTableCellBlocks, documentTableCellContentContainers, documentTableContinuationEntries, rebindDocumentTableContinuations } from '../model/document-table-continuations'
 import { documentTableTextOriginCells } from '../model/document-table-text-origin'
 import type { DocumentContentControlBindingOriginTextEdit } from '../services/content-control-bindings'
-import { documentTableFormatSlots, documentTableAppearanceSlots, documentTableSlotAppearance, restoreDocumentTableAppearance,
+import { copyDocumentTableSlotWidth, documentTableSlotWidth, restoreDocumentTableSlotWidth, copyDocumentCellTextProperties, documentTableFormatSlots, documentTableAppearanceSlots, documentTableSlotAppearance, restoreDocumentTableAppearance,
   documentTableExtendMerge, documentTableMergeOrigin, documentTableMergeSlotRemoved, documentTableSplitContents } from '../model/document-table-merge-origin'
 import { deleteDocumentTableColumns as deleteColumns, deleteDocumentTableRows, rebuildDocumentTableRows } from '../model/document-table-row-structure'
 import { reconcileDocumentContentControlTableRows } from '../model/content-control-table-rows'
@@ -251,6 +252,8 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
     const borders = documentTableCellBorders(grid, owner)
     const continuations = new Map(documentTableContinuationEntries(owner.cell).map(entry => [entry.offset, entry.content]))
     const native = owner.cell.style.nativeContinuations as Record<string, unknown> | undefined
+    const nativeSingleColumn = owner.colSpan === 1 && native && Object.values(native).some(value =>
+      value && typeof value === 'object' && 'physicalBaseline' in value)
     delete owner.cell.style.nativeContinuationContent
     delete owner.cell.style.nativeContinuations
     for (let row = owner.row; row < owner.row + owner.rowSpan; row++) for (let column = owner.column; column < owner.column + owner.colSpan; column++) {
@@ -265,7 +268,9 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
         const continuation = continuations.get(row - owner.row)
         if (continuation) cell.blocks = continuation.blocks
         const properties = native?.[row - owner.row]
-        if (properties && typeof properties === 'object') cell.style.nativeProperties = properties
+        if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
+          restoreNativeDocumentTableCell(table, cell, properties as Record<string, unknown>)
+        }
       }
       if (parts) {
         const selected = original && parts[part]?.selectedDropdownOptionId, config = table.columnTypes?.[column]
@@ -274,9 +279,11 @@ function unmergeCells(table: DocumentTable, grid: DocumentTableGrid, range: Docu
           cell.style.selectedDropdownOptionId = selected
         } else delete cell.style.selectedDropdownOptionId
       }
+      const width = appearances?.[part]?.width
+      if (width) restoreDocumentTableSlotWidth(cell, width, table.columnWidths?.[column])
       const appearance = appearances?.[part]?.appearance
       if (appearance) restoreDocumentTableAppearance(cell, appearance)
-      else cell.style = { ...cell.style, borders: {
+      else if (!nativeSingleColumn) cell.style = { ...cell.style, borders: {
         top: row === owner.row ? borders.top : { ...DOCUMENT_TABLE_DEFAULT_BORDER },
         bottom: row === owner.row + owner.rowSpan - 1 ? borders.bottom : { ...DOCUMENT_TABLE_DEFAULT_BORDER },
         left: column === owner.column ? borders.left : { ...DOCUMENT_TABLE_DEFAULT_BORDER },
@@ -1233,10 +1240,14 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
 
 /** Grid edits supersede the original tcW of changed intervals. Retain an
  * untouched cell's unit even when its absolute column index moves. */
-function reconcileNativeCellWidths(before: DocumentTableGrid, after: DocumentTableGrid): void {
+function reconcileNativeCellWidths(before: DocumentTableGrid, after: DocumentTableGrid, command: DocumentTableCommand): void {
   const previous = before.table.columnWidths, current = after.table.columnWidths
   if (!current || !after.anchors.some(owner => !!owner.cell.style.preferredWidth)) return
   const original = new Map(before.anchors.map(owner => [owner.cell.id, owner]))
+  const restored = new Set<string>()
+  if (command.id === 'doc.command.table-delete-columns') {
+    for (const owner of before.anchors) for (const part of owner.cell.mergeOrigin?.cells ?? []) if (part.width) restored.add(part.id)
+  }
   const twips = (widths: number[], owner: DocumentTableGridCell) => {
     let total = 0
     for (let index = owner.column; index < owner.column + owner.colSpan; index++) total += Math.round(widths[index]! * 15)
@@ -1246,6 +1257,20 @@ function reconcileNativeCellWidths(before: DocumentTableGrid, after: DocumentTab
     if (!owner.cell.style.preferredWidth) continue
     const old = original.get(owner.cell.id), width = twips(current, owner)
     if (previous && old && old.colSpan === owner.colSpan && twips(previous, old) === width) continue
+    if (owner.colSpan === 1 && owner.rowSpan === 1 && restored.has(owner.cell.id)) continue
+    if (command.id === 'doc.command.table-unmerge-cells') {
+      const merged = before.cellAt(owner.row, owner.column)
+      if (merged?.cell.mergeOrigin) {
+        const index = (owner.row - merged.row) * merged.colSpan + owner.column - merged.column
+        if (merged.cell.mergeOrigin.cells[index]?.width) continue
+      }
+    }
+    if (command.id === 'doc.command.table-unmerge-cells' && !old && previous) {
+      const merged = before.cellAt(owner.row, owner.column)
+      const source = merged?.cell.style.nativeContinuations as Record<number, Record<string, unknown>> | undefined
+      if (merged?.colSpan === 1 && merged.rowSpan > 1 && merged.row < owner.row && owner.colSpan === 1
+        && source?.[owner.row - merged.row]?.physicalBaseline && twips(previous, merged) === width) continue
+    }
     owner.cell.style.preferredWidth = { type: 'dxa', value: width }
   }
 }
@@ -1271,7 +1296,7 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
   const afterBlock = findDocumentBlock(model, target.blockId), afterGrid = afterBlock && tableForBlock(afterBlock) && documentTableGrid(tableForBlock(afterBlock)!)
   if (afterGrid && ['doc.command.table-insert-column', 'doc.command.table-delete-columns', 'doc.command.table-resize-column',
     'doc.command.table-distribute-columns', 'doc.command.table-merge-cells', 'doc.command.table-unmerge-cells',
-    'doc.command.table-set-style'].includes(command.id)) reconcileNativeCellWidths(sourceGrid, afterGrid)
+    'doc.command.table-set-style'].includes(command.id)) reconcileNativeCellWidths(sourceGrid, afterGrid, command)
   const afterTargets = afterGrid ? documentTablePermissionTargets(model, afterGrid, { blockId: target.blockId,
     range: selectedCellsOnly(command) ? target.range : documentTableWholeRange(afterGrid) }, command) : []
   const previousCells = new Map(sourceGrid.anchors.map(owner => [owner.cell.id, owner.cell]))
@@ -1405,6 +1430,7 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
       delete style.nativeContinuations
       delete style.nativeContinuationContent
       owner.cell.style = { ...owner.cell.style, ...style }
+      copyDocumentCellTextProperties(owner.cell.style, style)
     }
     delete owner.cell.style.selectedDropdownOptionId
   } else {
@@ -1421,13 +1447,17 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
           margin: documentTableCellMargin(destinationTable, previous.cell), verticalAlign: previous.cell.style.verticalAlign ?? 'top',
           borders: { top: documentTableCellBorder(destinationGrid, previous, 'top'), left: documentTableCellBorder(destinationGrid, previous, 'left'),
             right: documentTableCellBorder(destinationGrid, right, 'right'), bottom: documentTableCellBorder(destinationGrid, bottom, 'bottom') } }
+        const previousIndex = (row - previous.row) * previous.colSpan + column - previous.column
+        const originalAppearance = documentTableAppearanceSlots(destinationGrid, previous)?.[previousIndex]?.appearance
+        copyDocumentCellTextProperties(owner.cell.style, originalAppearance ?? previous.cell.style)
         const slots = documentTableAppearanceSlots(incomingGrid!, owner)
         slots?.forEach((part, index) => {
           const targetRow = row + Math.floor(index / owner.colSpan), targetColumn = column + index % owner.colSpan
           const target = destinationGrid.cellAt(targetRow, targetColumn)!
           const targetIndex = (targetRow - target.row) * target.colSpan + targetColumn - target.column
-          const original = documentTableAppearanceSlots(destinationGrid, target)?.[targetIndex]?.appearance
-          part.appearance = documentTableSlotAppearance(original ?? target.cell.style)
+          const destination = documentTableAppearanceSlots(destinationGrid, target)?.[targetIndex]
+          part.appearance = documentTableSlotAppearance(destination?.appearance ?? target.cell.style)
+          part.width = destination?.width ? copyDocumentTableSlotWidth(destination.width) : documentTableSlotWidth(destinationGrid, targetColumn, target.cell)
         })
         const destinationStyle = pasteDestinationStyle(previous.cell)
         for (const content of documentTableCellContentContainers(owner.cell)) applyDocumentPasteDestinationStyle(content, destinationStyle)

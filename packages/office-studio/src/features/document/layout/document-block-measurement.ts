@@ -35,6 +35,7 @@ export interface DocumentBlockMeasurementOptions {
   measureTableSteps?: typeof measureDocumentTableSteps
   target?: (blockId: string) => TextTarget
   tableCellId?: string
+  hideCellEndMark?: boolean
   storyTables?: boolean
   tableDepth?: number
   nextTableDepth?: number
@@ -248,6 +249,23 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           resumed?.lineIndex ?? 0, resumed?.offset ?? 0, maximumImageHeight, nativeTable)
         let geometry = measured.geometry, rawLines = measured.lines, rawIndex = 0, lineIndex = resumed?.lineIndex ?? 0,
           baseOffset = resumed?.offset ?? 0, heightFloor = 0
+        // A hidden final paragraph mark still owns a source position. It
+        // contributes neither fixed line height nor paragraph spacing.
+        const end = rawLines[0]
+        if (atCellEnd && options.hideCellEndMark && paragraph.type === 'paragraph' && !list && !code
+          && !resumed && !floatingShapes.length && rawLines.length === 1 && end && !end.embedded
+          && end.start === end.end && !end.glyphs.length && !paragraph.runs.some(run => run.text.length)
+          && !borderPlan?.top && !borderPlan?.bottom && !borderPlan?.left && !borderPlan?.right) {
+          cursor = paragraphStart
+          const line = positionLine(end, target(paragraph.id), left + geometry.firstIndent, cursor,
+            Math.max(1, contentWidth - geometry.firstIndent - geometry.rightIndent), 0, 0, paragraph.style.align, false)
+          line.tableCellId = options.tableCellId
+          line.baseline = cursor
+          line.hiddenCellEndMark = true
+          line.cellEndCaretExtent = measured.heights[0] ?? paragraphLineHeight(end.fontHeight, paragraph.style)
+          output.lines.push(line)
+          continue
+        }
         if (rawLines[0]?.embedded) {
           // The embedded editor is one object in every host. Reusing its
           // measured height also prevents a table or story from reducing it

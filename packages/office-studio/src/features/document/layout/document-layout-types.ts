@@ -88,6 +88,11 @@ export interface LayoutGlyph extends LayoutRect {
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   /** Distance from the right edge to the baseline of a clockwise tbRlV line. */
   verticalBaseline?: number
+  /** Undo this offset when the owning row is split into physical slices. */
+  verticalCellAlignmentShift?: number
+  /** A zero-height cell terminator remains addressable by its source range. */
+  hiddenCellEndMark?: true
+  cellEndCaretExtent?: number
   /** One child viewport occupies this full flow rectangle; source text stays in the host model. */
   embedded?: true
   host?: DocumentAuxiliaryBlockHost
@@ -194,7 +199,7 @@ export interface LayoutPageContent {
   containers?: LayoutContainerDecoration[]
 }
 export const STORY_LINE_HEIGHT = 14
-export type LayoutStoryLine = Pick<LayoutLine, 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs' | 'tabBars' | 'clip'>
+export type LayoutStoryLine = Pick<LayoutLine, 'hiddenCellEndMark' | 'cellEndCaretExtent' | 'repeatedHeader' | 'verticalBaseline' | 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs' | 'tabBars' | 'clip'>
 export interface LayoutPageHeaderFooter extends LayoutRect {
   page: number; sectionId: string; pageNumber: number; pageNumberStart: number; isParityBlank: boolean
   headerStory: DocumentPageField['story']; footerStory: DocumentPageField['story']; header: string; footer: string

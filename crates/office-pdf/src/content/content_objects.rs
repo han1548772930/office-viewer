@@ -2133,6 +2133,12 @@ fn build_layer(
     Ok((layer_id, metadata))
 }
 
+mod clean_image_crops;
+pub(crate) use clean_image_crops::clean_image_crops;
+
+mod redaction_layer;
+pub(crate) use redaction_layer::RedactionLayer;
+
 mod element_stack;
 pub(crate) use element_stack::{compose_element_stack, element_stack, valid_element_stack, validate_saved_stack};
 
@@ -3695,6 +3701,59 @@ mod tests {
     }
 
     #[test]
+    fn redaction_removes_complete_visible_and_hidden_author_records_only() {
+        use crate::security::redaction::{self, PdfRedactionPage, PdfRedactionRect};
+        let Fixture { mut document, pages, .. } = fixture();
+        // The fixture shares one source stream. Isolate it here so a surviving
+        // reference to the removed author Form is the only conflict under test.
+        document.get_dictionary_mut(pages[0]).unwrap().remove(b"Contents");
+        let source = bytes(&mut document);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+        let mut secret = spec("secret", PdfContentObjectKind::Text);
+        secret.text = "PRIVATE".into();
+        let mut hidden = secret.clone();
+        hidden.id = "hidden".into();
+        hidden.visible = false;
+        let mut keep = spec("keep", PdfContentObjectKind::Text);
+        keep.bounds = [0.72, 0.75, 0.94, 0.90];
+        keep.text = "PUBLIC".into();
+        first.content_objects = Some(vec![secret, keep, hidden]);
+        let initial = page_tree::write_pdf(Some(&source), &[first.clone(), second.clone()],
+            WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let mut original = Document::load_mem(&initial).unwrap();
+        let records = layer(&original, pages[0]).get(b"Objects").unwrap().as_array().unwrap();
+        let removed = [0, 2].map(|i| records[i].as_dict().unwrap().get(b"Form").unwrap().as_reference().unwrap());
+        let redact = |source: &[u8], width| redaction::redact_pdf(source, &[
+            PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.05, 0.12, width, 0.55)])
+        ], WORKING_BYTES, OUTPUT_BYTES);
+        assert!(redact(&initial, 0.23).is_err());
+        let output = redact(&initial, 0.54).unwrap();
+        let saved = Document::load_mem(&output).unwrap();
+        for id in removed { assert!(!saved.objects.contains_key(&id)); }
+        let objects = read_content_objects(&saved, &pages).unwrap();
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].object.id, "keep");
+        assert_eq!(objects[0].object.text, "PUBLIC");
+        assert!(owned_streams(&saved, pages[0]).unwrap().is_some());
+        for key in ["Text", "StructuredBody", "SourcePayload"] {
+            let mut aliased = Document::load_mem(&initial).unwrap();
+            let payload = aliased.try_add_object(Object::string_literal("PRIVATE")).unwrap();
+            aliased.get_dictionary_mut(pages[1]).unwrap().set("SharedText", payload);
+            let metadata = aliased.get_dictionary_mut(pages[0]).unwrap()
+                .get_mut(PRIVATE_KEY).unwrap().as_dict_mut().unwrap();
+            let Object::Array(items) = metadata.get_mut(b"Objects").unwrap() else { panic!() };
+            items[0].as_dict_mut().unwrap().set(key, payload);
+            assert!(redact(&bytes(&mut aliased), 0.54).is_err());
+        }
+        original.get_dictionary_mut(pages[1]).unwrap().set("PrivateForm", removed[1]);
+        assert!(redact(&bytes(&mut original), 0.54).is_err());
+        first.content_objects.as_mut().unwrap()[0].locked = true;
+        let locked = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        assert!(redact(&locked, 0.54).is_err());
+    }
+
+    #[test]
     fn rotation_reordering_and_clearing_preserve_original_streams_and_objects() {
         let Fixture {
             mut document,
@@ -3803,6 +3862,58 @@ mod tests {
             owned_streams(&document, pages[0]).expect("inspect native source after rejected batch"),
             None
         );
+    }
+
+    #[test]
+    fn crop_copy_clears_clipped_colour_and_alpha_but_keeps_shared_editable_geometry() {
+        use crate::security::sanitize::{PdfSanitizeOptions, sanitize_pdf};
+        let Fixture { mut document, pages, .. } = fixture();
+        let original = bytes(&mut document);
+        let png = rgba_png_fixture();
+        let asset = PdfContentImageAssetSpec { id: "photo".into(), format: PdfContentImageFormat::Png,
+            offset: 0, length: png.len() };
+        let mut photo = spec("left", PdfContentObjectKind::Image);
+        photo.image = Some(PdfContentImageSpec {
+            asset_id: asset.id.clone(), image_source_type: None, crop: [0.5, 0.0, 1.0, 1.0],
+            width: Some(2), height: Some(1), opacity: None, visual_signature: None,
+        });
+        let write = |left: f64| {
+            let mut other = photo.clone();
+            other.id = "right".into();
+            other.image.as_mut().unwrap().crop[0] = left;
+            let mut page = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+            page.content_objects = Some(vec![photo.clone(), other]);
+            let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+            page_tree::write_pdf_with_images(Some(&original), &[page, second],
+                PdfImageInputs { assets: std::slice::from_ref(&asset), bytes: &png }, WORKING_BYTES, OUTPUT_BYTES).unwrap()
+        };
+        let cleanup = |bytes: &[u8]| sanitize_pdf(bytes, PdfSanitizeOptions { cropped_image_pixels: true,
+            ..Default::default() }, WORKING_BYTES, OUTPUT_BYTES);
+        let images = |document: &Document| {
+            let records = layer(document, pages[0]).get(b"Objects").unwrap().as_array().unwrap();
+            let image = |i: usize| read_native_image(document, records[i].as_dict().unwrap()).unwrap().id;
+            assert_eq!(image(0), image(1));
+            let main = document.get_object(image(0)).unwrap().as_stream().unwrap();
+            let mask_id = main.dict.get(b"SMask").unwrap().as_reference().unwrap();
+            let mask = document.get_object(mask_id).unwrap().as_stream().unwrap();
+            ([image(0), mask_id], main.get_plain_content().unwrap(), mask.get_plain_content().unwrap())
+        };
+        let input = write(0.5);
+        let mut source = Document::load_mem(&input).unwrap();
+        let (old, samples, alpha) = images(&source);
+        assert_eq!(samples, [255, 0, 0, 13, 42, 24]);
+        assert_eq!(alpha, [128, 255]);
+        let cleaned = Document::load_mem(&cleanup(&input).unwrap()).unwrap();
+        let (_, samples, alpha) = images(&cleaned);
+        assert_eq!(samples, [0, 0, 0, 13, 42, 24]);
+        assert_eq!(alpha, [0, 255]);
+        assert!(old.iter().all(|id| !cleaned.objects.contains_key(id)));
+        let objects = read_content_objects(&cleaned, &pages).unwrap();
+        assert_eq!(objects[0].object.image.as_ref().unwrap().crop, [0.5, 0.0, 1.0, 1.0]);
+        assert!(cleanup(&write(0.0)).is_err());
+        assert!(cleanup(&write(0.1)).is_err());
+        source.get_dictionary_mut(pages[1]).unwrap().set("SharedAlpha", old[1]);
+        assert!(cleanup(&bytes(&mut source)).is_err());
     }
 
     #[test]

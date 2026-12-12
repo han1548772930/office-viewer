@@ -104,3 +104,42 @@ test('another allowed cell editor cannot modify ownership, ranges or removal thr
     assert.deepEqual(h.model(), original)
   }
 })
+
+const wholeRule = () => ({ id: 'whole', permissionId: 'all-grant', unitType: 'worksheet', ownerUserId: 'owner',
+  description: 'All', editState: 'designedUserCanEdit', allowedUserIds: ['writer'], viewState: 'othersCanView' })
+
+test('range and worksheet conversion publish grant and scope in one history step in each direction', t => {
+  const h = runtime(t), old = h.sheet.setRangeProtection('A1', draft([])), whole = wholeRule(), depth = h.depth()
+  assert.equal(h.sheet.setProtection(whole, old), true)
+  assert.deepEqual(h.rules(), []); assert.equal(h.depth(), depth + 1)
+  const current = () => h.model().sheets[0].worksheetProtection
+  assert.deepEqual(current(), whole)
+  whole.allowedUserIds.push('unrelated'); assert.deepEqual(current().allowedUserIds, ['writer'])
+  h.book.undo(); assert.equal(current(), undefined); assert.equal(h.rules()[0].permissionId, old.permissionId)
+  h.book.redo(); assert.deepEqual(current(), wholeRule()); assert.equal(h.rules().length, 0)
+  const narrowed = { ...old, id: 'narrowed', permissionId: 'new-grant', ranges: [range(1), range(4)] }
+  assert.equal(h.capture().execute(sdk.SHEET_SET_PROTECTION_COMMAND, { rule: narrowed, oldRule: wholeRule() }), true)
+  assert.equal(current(), undefined); assert.deepEqual(h.rules()[0].ranges, narrowed.ranges)
+  h.book.undo(); assert.deepEqual(current(), wholeRule()); assert.equal(h.rules().length, 0)
+  h.book.redo(); assert.equal(current(), undefined); assert.equal(h.rules()[0].permissionId, 'new-grant')
+  const reopened = h.api.createWorkbook({ ...h.book.savePublicSnapshot(), id: 'converted-snapshot' })
+  assert.deepEqual(reopened.getSheetBySheetId(h.sheet.getSheetId()).getRangeProtectionRules()[0].ranges, narrowed.ranges)
+})
+
+test('conversion is atomic for stale rules, overlapping scopes and revoked permissions', t => {
+  const h = runtime(t), old = h.sheet.setRangeProtection('A1', draft([])), whole = wholeRule()
+  const target = { sheetId: h.sheet.getSheetId(), unitId: h.book.getId(), rule: whole, oldRule: old,
+    expectedPermissionGeneration: h.studio.getWorkbookProtectionPermissionGeneration(h.book.getId()) }
+  assert.throws(() => h.sheet.setProtection(whole, { ...old, permissionId: 'stale' }))
+  assert.throws(() => h.sheet.setProtection({ ...whole, ownerUserId: 'other' }, old))
+  for (const cap of ['createProtect', 'manageProtect']) {
+    h.book.setProtectionPermissions({ [cap]: false })
+    assert.throws(() => h.sheet.setProtection(whole, old))
+    h.book.setProtectionPermissions({ [cap]: true })
+  }
+  assert.throws(() => h.studio.executeCommandSync(sdk.SHEET_SET_PROTECTION_COMMAND, target))
+  h.sheet.setRangeProtection('C3', draft([]))
+  const depth = h.depth(), snapshot = structuredClone(h.model())
+  assert.throws(() => h.sheet.setProtection(whole, old))
+  assert.equal(h.depth(), depth); assert.deepEqual(h.model(), snapshot)
+})
