@@ -435,6 +435,8 @@ export interface OfficeStudioOptions {
   auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
   signatureTrustedCertificates?: readonly Uint8Array[]
+  /** Pinned PDF signer DER SHA-256 fingerprints, in hexadecimal. Never read from a document. */
+  pdfTrustedSignerFingerprints?: readonly string[]
   /** Per-instance dictionary assets and spelling Worker boundary. */
   documentSpelling?: DocumentSpellingWorkerOptions
   numericIndexMinRows?: number
@@ -523,6 +525,7 @@ export interface PreparedWorkbookCandidate {
 export class OfficeStudio {
   readonly oleOptions: OfficeOleConfig
   readonly signatureTrustedCertificates: readonly Uint8Array[]
+  readonly pdfTrustedSignerFingerprints: readonly string[]
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
   private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
   private readonly instanceNoteSize: SheetNoteSize
@@ -665,6 +668,11 @@ export class OfficeStudio {
       this.instanceThumbnailWorker = thumbnailWorker
     }
     this.oleOptions = { ...options.ole }
+    const pins = options.pdfTrustedSignerFingerprints ?? []
+    if (!Array.isArray(pins) || pins.length > 32 || Array.from(pins).some(pin => typeof pin !== 'string' || !/^[a-f0-9]{64}$/i.test(pin))) {
+      throw new TypeError('PDF 签署证书需要最多 32 个 SHA-256 十六进制指纹。')
+    }
+    this.pdfTrustedSignerFingerprints = Object.freeze([...new Set(pins.map(pin => pin.toLowerCase()))])
     this.signatureTrustedCertificates = (options.signatureTrustedCertificates ?? []).map(certificate => certificate.slice())
     if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
     if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)

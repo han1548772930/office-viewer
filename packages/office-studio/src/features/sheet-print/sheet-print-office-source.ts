@@ -1,5 +1,5 @@
 import type { WorkbookModel } from '../../domain/model.ts'
-import type { SheetPrintSettings } from '../../domain/sheet-print.ts'
+import type { SheetPrintHeaderFooter, SheetPrintSettings } from '../../domain/sheet-print.ts'
 import { readNativePrintHeader } from '../../parser/workbookPrintHeader.ts'
 import type { WorkbookNativePrintSource } from '../../parser/workbookPrintSettings.ts'
 
@@ -45,14 +45,20 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
   })
 }
 
-export function sheetPrintNativeHeader(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings) {
+export function sheetPrintNativeHeader(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings, includeCustomEdits = false) {
   const source = workbook.sheets.find(sheet => sheet.id === sheetId)?.metadata?.printOfficeSource
   if (!record(source) || !record(source.native) || !Array.isArray(source.unresolved)) return undefined
   const baseline = source.diagnosticBaseline ?? source.baseline, render = { ...settings.render, ...settings.sheets?.[sheetId]?.render }
   if (!record(baseline) || !record(baseline.render)) return undefined
   const before = baseline.render
-  if (['headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter'].some(key => !same(before[key], render[key as keyof typeof render]))) return undefined
+  const edited: Partial<SheetPrintHeaderFooter> = {}
+  if (['headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter'].some(key => !same(before[key], render[key as keyof typeof render]))) {
+    if (!includeCustomEdits || before.isCustomHeaderFooter !== true || !render.isCustomHeaderFooter || !record(before.headerFooterSetting)) return undefined
+    for (const key of ['topLeft', 'topCenter', 'topRight', 'bottomLeft', 'bottomCenter', 'bottomRight'] as const) {
+      if (before.headerFooterSetting[key] !== render.headerFooterSetting[key]) edited[key] = render.headerFooterSetting[key]
+    }
+  }
   const native = source.native as unknown as WorkbookNativePrintSource
   const header = readNativePrintHeader(source.nativeHeaderFooter, native)
-  return header ? { header, native } : undefined
+  return header ? { header, native, edited } : undefined
 }

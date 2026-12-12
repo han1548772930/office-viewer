@@ -2,6 +2,7 @@ import type { DocumentModel, WorkbookModel } from '../domain/model.ts'
 import type { ExportOptions } from './exportService.ts'
 import type { ExportOutcome } from '../parser/export-contracts.ts'
 import { WasmProtocolError, type WasmTaskControl } from '../platform/wasm/task-protocol.ts'
+import { PdfPrintSemantics } from '../features/import-export/pdf/pdf-print-semantics.ts'
 import { OfficePdfWriterClient } from '../features/import-export/pdf/pdf-writer-client.ts'
 import { prepareDocumentPrint, type PreparedDocumentPrint } from '../features/document/printing/document-print-preparation.ts'
 import { DocumentPrintPageRasterOwner } from '../features/document/printing/document-print-scene.ts'
@@ -38,10 +39,10 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
   host.body.appendChild(surfaceHost)
   let surface: RenderSurface | undefined, writer: OfficePdfWriterClient | undefined, sheets: PreparedSheetPrint | undefined,
     docs: PreparedDocumentPrint | undefined, rasters: DocumentPrintPageRasterOwner | undefined, disposed = false
-  const maximum = context.budget.maxWorkingBytes
+  const maximum = context.budget.maxWorkingBytes, semantics = new PdfPrintSemantics()
   const current = () => { check(); return !disposed }
   const admission = (resident: number, pageBytes: number, extra = 0) => {
-    if (!Number.isSafeInteger(pageBytes) || pageBytes <= 0 || resident * 2 + pageBytes * 4 + (writer?.retainedBytes ?? 0) * 2 + extra > maximum) {
+    if (!Number.isSafeInteger(pageBytes) || pageBytes <= 0 || resident * 2 + pageBytes * 4 + (writer?.retainedBytes ?? 0) * 2 + extra + semantics.estimatedBytes * 2 > maximum) {
       throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF 页面、媒体和已写文件超过共同内存预算。')
     }
   }
@@ -79,6 +80,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         const product = createSheetPrintPageScene(sheets, page, { ...common, watermarkCanvas, watermarkPixelRatio: dpr, watermarkVersion: index + 1, conditionalFormatFormulas })
         try {
           surface.resize(page.size.w, page.size.h, dpr)
+          semantics.collect(product.scene, page.size.w, page.size.h, requested)
           surface.render(product.scene)
           // Capture the submitted WebGPU frame before the browser can present and recycle it.
           const blob = await waitSheetPrint(encodePage(surface.canvas, check), common)
@@ -111,6 +113,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         const scene = rasters.scene(docs, page)
         admission(docs.residentBytes + rasters.estimatedBytes, pageBytes, cssBytes * 5)
         surface.resize(page.width, page.height, dpr)
+        semantics.collect(scene, page.width, page.height, requested)
         surface.render(scene)
         // Both the grayscale copy and direct JPEG capture read the current frame.
         let source = surface.canvas
@@ -128,7 +131,11 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         progress(++count, docs.pages.length * docs.settings.copies); await yieldDocumentPrint(docs.options)
       }
     }
-    check(); const outcome = await writer.finish(); check(); return outcome
+    check(); const outcome = await writer.finish(); check()
+    sheets?.dispose(); sheets = undefined; docs?.dispose(); docs = undefined; rasters?.dispose(); rasters = undefined
+    surface.dispose(); surface = undefined
+    return await semantics.apply(outcome, () => options.auxiliaryWorkers?.('pdfNative')
+      ?? new Worker(new URL('../features/pdf/pdf-native.worker.ts', import.meta.url), { type: 'module', name: 'office-pdf-native' }), options.signal, deadline, check)
   } finally {
     disposed = true; writer?.dispose(); surface?.dispose(); sheets?.dispose(); docs?.dispose(); rasters?.dispose()
     surfaceHost.remove(); watermarkCanvas.width = watermarkCanvas.height = grayscale.width = grayscale.height = 1

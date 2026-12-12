@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, useId } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal, Select, theme } from 'antdv-next'
 import type { SheetPrintHeaderFooter } from '../../domain/sheet-print.ts'
-import { insertPrintHeaderSymbol, printHeaderPositions, printHeaderSymbols } from '../../features/sheet-print/sheet-print-header-editor.ts'
+import { insertPrintHeaderSymbol, printHeaderFieldInput, printHeaderPositions, printHeaderSymbols } from '../../features/sheet-print/sheet-print-header-editor.ts'
 import { normalizeSheetPrintRender } from '../../features/sheet-print/sheet-print-model.ts'
 
 const props = defineProps<{ initial: SheetPrintHeaderFooter; disabled?: boolean }>()
@@ -11,26 +11,43 @@ const id = useId(), { token } = theme.useToken()
 const draft = ref({ ...props.initial }), composing = ref(false), error = ref('')
 type Position = keyof SheetPrintHeaderFooter
 const target = ref<Position>('bottomCenter')
-const offsets = new Map<Position, number>()
+const offsets = new Map<Position, { start: number; end: number; text: string }>()
+const nodes = new Map<Position, HTMLTextAreaElement>()
 let ended = false, serial = 0
 onBeforeUnmount(() => { ended = true })
 function capture(key: Position, event: Event) {
   const node = event.target
   if (ended || !(node instanceof HTMLTextAreaElement)) return
-  offsets.set(key, node.selectionDirection === 'backward' ? node.selectionStart : node.selectionEnd)
+  nodes.set(key, node)
+  offsets.set(key, { start: node.selectionStart, end: node.selectionEnd, text: node.value })
   if (event.type === 'focus') target.value = key
 }
 function insert(value: unknown) {
   if (ended || props.disabled || composing.value) return
   const key = target.value, text = draft.value[key]
-  const next = insertPrintHeaderSymbol(text, offsets.get(key) ?? text.length, value)
+  const saved = offsets.get(key)
+  if (saved && saved.text !== text) return
+  const next = insertPrintHeaderSymbol(text, saved?.start ?? text.length, value, saved?.end)
+  if (next) applyEdit(key, next)
+}
+function beforeInput(event: Event) {
+  const node = event.target, input = event as InputEvent
+  if (ended || props.disabled || composing.value || input.isComposing || !event.cancelable || event.defaultPrevented
+    || !(node instanceof HTMLTextAreaElement)) return
+  const key = target.value
+  if (nodes.get(key) !== node || draft.value[key] !== node.value) return
+  const next = printHeaderFieldInput(node.value, node.selectionStart, node.selectionEnd, input.inputType, input.data)
   if (!next) return
+  event.preventDefault()
+  applyEdit(key, next)
+}
+function applyEdit(key: Position, next: { text: string; caret: number }) {
   draft.value[key] = next.text
-  offsets.set(key, next.caret)
+  offsets.set(key, { start: next.caret, end: next.caret, text: next.text })
   const request = ++serial
   void nextTick(() => {
     if (ended || request !== serial || props.disabled || composing.value || target.value !== key || draft.value[key] !== next.text) return
-    const node = document.getElementById(`${id}-${key}`)
+    const node = nodes.get(key) ?? document.getElementById(`${id}-${key}`)
     if (node instanceof HTMLTextAreaElement && node.isConnected) {
       node.focus({ preventScroll: true })
       node.setSelectionRange(next.caret, next.caret)
@@ -56,7 +73,7 @@ function submit() {
   <Modal open title="编辑自定义页眉页脚" :width="761" :mask="{ closable: false }" :keyboard="!composing" :closable="!composing" @cancel="cancel">
     <Form layout="vertical" :model="draft" :disabled="disabled" @compositionstart.capture="composing = true" @compositionend.capture="composing = false">
       <Alert v-if="error" :title="error" type="error" show-icon />
-      <div class="sheet-print-header-fields">
+      <div class="sheet-print-header-fields" @beforeinput.capture="beforeInput">
         <FormItem v-for="field in printHeaderPositions" :key="field.value" :name="field.value" :label="field.label" :html-for="`${id}-${field.value}`">
           <Input.TextArea :id="`${id}-${field.value}`" v-model:value="draft[field.value]" :rows="2" placeholder="点击可添加文本"
             @focus="capture(field.value, $event)" @blur="capture(field.value, $event)" @keyup="capture(field.value, $event)"

@@ -537,13 +537,14 @@ fn render_token(
             .filter(|value| !value.trim().is_empty())
             .unwrap_or(name);
         let runs = field_cache::render(context, path, token, next_relation)?;
+        let dirty = field_cache::dirty_attribute(field)?;
         let lock = if field_cache::is_locked(field)? {
             " w:fldLock=\"true\""
         } else {
             ""
         };
         return Ok(format!(
-            "<w:fldSimple w:instr=\" {} \"{lock}>{runs}</w:fldSimple>",
+            "<w:fldSimple w:instr=\" {} \"{lock}{dirty}>{runs}</w:fldSimple>",
             xml_attribute(instruction)
         ));
     }

@@ -1,4 +1,5 @@
 ﻿<script setup lang="ts">
+import SheetThreadMessageText from './SheetThreadMessageText.vue'
 import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { Button, Drawer, Form, FormItem, Select, theme } from 'antdv-next'
 import { sheetThreadPanelRows, sheetThreadTargetRow, type SheetThreadTarget, type SheetThreadRow, type SheetThreadScope, type SheetThreadStatus } from '../../features/sheet-workbench/sheet-thread-panel.ts'
@@ -36,7 +37,7 @@ watch(marked, row => emit('hover', row && target(row)))
 function release() { clearTargets(); emit('hover') }
 onBeforeUnmount(release)
 onDeactivated(release)
-watch([list, () => activeRow.value?.sheetId, () => activeRow.value?.thread.root.id], () => {
+watch([list, () => activeRow.value?.sheetId, () => activeRow.value?.thread.root.id, () => props.activeThread?.fromPanel], () => {
   if (activeRow.value && !props.activeThread?.fromPanel) {
     list.value?.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView({ block: 'center' })
   }
@@ -50,8 +51,15 @@ function selectBody(row: SheetThreadRow, event: MouseEvent) {
   if (row.thread.resolved || event.defaultPrevented || event.button !== 0) return
   const node = event.currentTarget as HTMLElement
   const selection = node.ownerDocument.getSelection()
-  if (selection && !selection.isCollapsed && node.contains(selection.anchorNode) && node.contains(selection.focusNode)) return
+  if (selection && !selection.isCollapsed) {
+    for (let index = 0; index < selection.rangeCount; index++) {
+      if (selection.getRangeAt(index).intersectsNode(node)) return
+    }
+  }
   select(row)
+}
+function trackFocus(event: FocusEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) focus.value = undefined
 }
 </script>
 
@@ -73,10 +81,10 @@ function selectBody(row: SheetThreadRow, event: MouseEvent) {
           <h4 v-if="row.thread.resolved && !visible[index - 1]?.thread.resolved">{{ labels.panel.solved }}</h4>
           <div class="thread-card" :class="{ solved: row.thread.resolved }" :aria-current="activeRow === row ? 'true' : undefined"
             @pointerenter="pointer = target(row)" @pointerleave="pointer = undefined" @pointercancel="pointer = undefined"
-            @focusin="focus = target(row)" @focusout="focus = undefined" @click="selectBody(row, $event)">
+            @focusin="focus = target(row)" @focusout="trackFocus" @click="selectBody(row, $event)">
             <Button type="link" @click.stop="select(row)">{{ row.sheetName }}!{{ row.key }}</Button>
-            <p><strong>{{ row.thread.root.author.displayName }}</strong> {{ row.thread.root.text }}</p>
-            <p v-for="reply in row.thread.replies" :key="reply.id" class="thread-reply"><strong>{{ reply.author.displayName }}</strong> {{ reply.text }}</p>
+            <p><strong>{{ row.thread.root.author.displayName }}</strong> <SheetThreadMessageText :message="row.thread.root" /></p>
+            <p v-for="reply in row.thread.replies" :key="reply.id" class="thread-reply"><strong>{{ reply.author.displayName }}</strong> <SheetThreadMessageText :message="reply" /></p>
           </div>
         </li>
       </ul>

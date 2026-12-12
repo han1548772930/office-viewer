@@ -1,3 +1,4 @@
+import { documentFieldCacheState } from '../model/document-field-refresh'
 import { createBlankDocument, type DocumentModel, type DocumentPageField, type DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
@@ -214,7 +215,7 @@ export function applyDocumentStoryBlockEdit(model: DocumentModel, content: Docum
     setDocumentTextFields(first.block, [...documentTextFields(first.block), { id, field: request.insert.field,
       instruction: request.insert.instruction, cachedResult: text, startOffset: begin - first.absoluteStart,
       endOffset: next.focus.offset, ...(first.block.id === end.block.id ? {} : { endBlockId: end.block.id }),
-      locked: request.insert.locked, containsNestedFields: request.insert.containsNestedFields, metadata }])
+      ...documentFieldCacheState(request.insert), locked: request.insert.locked, containsNestedFields: request.insert.containsNestedFields, metadata }])
     const range = documentTextFieldRanges(model).find(range => range.field.id === id)!
     applyFieldCacheRuns(model, range, { ...request.insert, story, cachedResult: text }, request.marks)
   }
@@ -293,7 +294,7 @@ export function applyDocumentStoryPageFields(model: DocumentModel, content: Docu
     const packet = documentFieldInstructionPacket(range.field.metadata)
     if (packet) metadata = withDocumentFieldInstructionPacket(metadata, packet)
     setDocumentTextFields(range.block, documentTextFields(range.block).map(native => native.id === id
-      ? { ...native, field: field.field, instruction: field.instruction, cachedResult: result, locked: field.locked,
+      ? { ...native, field: field.field, instruction: field.instruction, cachedResult: result, ...documentFieldCacheState(field), locked: field.locked,
         containsNestedFields: field.containsNestedFields, metadata } : native))
     range = documentTextFieldRanges(model).find(range => range.field.id === id)!
     applyFieldCacheRuns(model, range, { ...field, cachedResult: result })

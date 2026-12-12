@@ -210,3 +210,15 @@ test('selection output freezes disjoint list members and rejects reordered, mixe
   model.blocks[3].runs = createParagraph('longer').runs
   assert.throws(() => plan(ranges))
 })
+
+test('empty numbered members print their actual marker while a text range ending at that item does not', () => {
+  const { model } = fixture()
+  for (const i of [0, 3]) model.blocks[i].runs = createParagraph('').runs
+  const ranges = documentListSelectionRanges(model, { markerBlockId: 'a', mode: 'level' }, { documentId: model.id, userId: 'reader' })
+  const layout = layoutDocument(model, { measure: text => text.length * 8 })
+  const plan = documentPrintSelectionPlan(model, undefined, undefined, 1, undefined, ranges)
+  const output = projectDocumentPrintSelection(layout, plan)
+  assert.deepEqual(output.lines.map(line => [line.target.blockId, line.marker]), [['a', '4.'], ['b', '5.']])
+  const text = { anchor: { blockId: model.blocks[2].id, offset: 1 }, focus: { blockId: 'b', offset: 0 } }
+  assert.equal(projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, text)).lines.some(line => line.target.blockId === 'b'), false)
+})

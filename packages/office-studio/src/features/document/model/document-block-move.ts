@@ -1,5 +1,7 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
-import { documentBlockAncestry, runText, runsForTarget, textTargets, type DocumentSelection } from './document-model'
+import { documentTableGrid, documentTableWholeRange } from './document-table-grid'
+import { createDocumentTableViewSelection } from './document-table-selection'
+import { documentBlockAncestry, tableForBlock, runText, runsForTarget, textTargets, type DocumentSelection } from './document-model'
 import { documentBlockChildContainers, isDocumentStructuredBlock, isDocumentTextBlock, visitDocumentBlocks } from './document-structural-blocks'
 
 export interface DocumentMoveBlockCommand {
@@ -57,11 +59,15 @@ export function documentBlockMoveAllowed(source: DocumentBlockMoveEntry, target:
 }
 
 export function documentMovedBlockSelection(model: DocumentModel, source: DocumentBlock): DocumentSelection {
+  if (source.type === 'table') {
+    const table = tableForBlock(source)
+    if (!table) throw new RangeError('表格数据已不存在。')
+    return createDocumentTableViewSelection(model, source.id, documentTableWholeRange(documentTableGrid(table)), 'table')
+  }
   const ids = new Set<string>()
   visitDocumentBlocks([source], block => { ids.add(block.id) })
   const targets = textTargets(model).filter(target => ids.has(target.cellBlockId ?? target.blockId))
   const first = targets[0], last = targets.at(-1)
   if (!first || !last) throw new RangeError('移动块没有可定位的文字。')
-  if (source.type === 'table') return { anchor: { ...first, offset: 0 }, focus: { ...first, offset: 0 } }
   return { anchor: { ...first, offset: 0 }, focus: { ...last, offset: runText(runsForTarget(model, last)).length } }
 }

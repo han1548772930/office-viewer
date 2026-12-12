@@ -288,6 +288,7 @@ impl TextFieldPlan {
                     }
                 }
                 boolean(entry, "locked")?;
+                boolean(entry, "dirty")?;
                 boolean(entry, "containsNestedFields")?;
                 if entry
                     .get("metadata")
@@ -397,6 +398,12 @@ impl TextFieldPlan {
             let id = get(&field.value, "id").as_str().unwrap_or_default();
             let locked = boolean(&field.value, "locked")?;
             let lock_xml = if locked { " w:fldLock=\"1\"" } else { "" };
+            let dirty_xml = match field.value.get("dirty") {
+                None => "",
+                Some(Value::Bool(true)) => " w:dirty=\"1\"",
+                Some(Value::Bool(false)) => " w:dirty=\"0\"",
+                _ => return Err(ExportError::invalid("正文字段 dirty 必须为布尔值。")),
+            };
             let code = if field.code.is_some() {
                 String::new()
             } else {
@@ -408,7 +415,7 @@ impl TextFieldPlan {
                 "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
             };
             let opening = format!(
-                "<w:bookmarkStart w:id=\"{}\" w:name=\"{}\"/><w:r><w:fldChar w:fldCharType=\"begin\"{lock_xml}/></w:r>{code}{separator}",
+                "<w:bookmarkStart w:id=\"{}\" w:name=\"{}\"/><w:r><w:fldChar w:fldCharType=\"begin\"{lock_xml}{dirty_xml}/></w:r>{code}{separator}",
                 field.bookmark, field.bookmark_name
             );
             let closing = format!(

@@ -35,3 +35,51 @@ export function insertSheetThreadMention(text: string, mentions: readonly SheetC
   kept.sort((a, b) => a.start - b.start)
   return { text: next, mentions: kept, caret: throughLabel.replace(/\r\n/g, '\n').length }
 }
+
+
+/** Keep raw text intact. Imported overlapping ranges are colored once, without guessing a person. */
+export function sheetThreadMentionParts(text: string, mentions?: readonly SheetCellThreadMention[]) {
+  const parts: { text: string; mention: boolean }[] = []
+  let cursor = 0
+  for (const item of [...mentions ?? []].sort((a, b) => a.start - b.start)) {
+    const end = item.start + item.length
+    if (item.length <= 0 || !validBoundary(text, item.start) || !validBoundary(text, end) || end <= cursor) continue
+    if (cursor < item.start) parts.push({ text: text.slice(cursor, item.start), mention: false })
+    parts.push({ text: text.slice(Math.max(cursor, item.start), end), mention: true })
+    cursor = end
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), mention: false })
+  return parts
+}
+
+/** The DOM normalizes CRLF. Translate all boundaries in a single pass, including duplicate labels. */
+export function sheetThreadDomMentions(text: string, input: readonly SheetCellThreadMention[]) {
+  if (!text.includes('\r\n')) return [...input]
+  const offsets = new Uint32Array(text.length + 1)
+  for (let i = 0; i < text.length; i++) {
+    offsets[i + 1] = offsets[i]! + (text[i] === '\r' && text[i + 1] === '\n' ? 0 : 1)
+  }
+  return input.flatMap(item => {
+    const start = offsets[item.start], end = offsets[item.start + item.length]
+    return start === undefined || end === undefined || start >= end ? [] : [{ ...item, start, length: end - start }]
+  })
+}
+
+/** Use the actual beforeinput range if both unchanged edges still match. Browser
+ * autocorrection / undo can replace a larger range and use the generic diff. */
+export function sheetThreadEditMentions(previous: string, next: string, mentions: readonly SheetCellThreadMention[],
+  selection: { start: number; end: number; type: string }) {
+  let { start, end } = selection
+  if (start > end || !validBoundary(previous, start) || !validBoundary(previous, end)) return
+  const delta = next.length - previous.length
+  if (start === end && delta < 0) {
+    if (selection.type === 'deleteContentBackward') start += delta
+    else if (selection.type === 'deleteContentForward') end -= delta
+    else return
+  }
+  if (start === end && delta === 0 || end + delta < start || !validBoundary(next, end + delta)
+    || !validBoundary(previous, start) || !validBoundary(previous, end)
+    || !next.startsWith(previous.slice(0, start)) || !next.endsWith(previous.slice(end))) return
+  return mentions.flatMap(item => item.start + item.length <= start ? [item]
+    : item.start >= end ? [{ ...item, start: item.start + delta }] : [])
+}

@@ -467,6 +467,8 @@ function slicerProfile(layout: SlicerObjectLayout): SlicerRenderProfile {
 }
 const timelineMenuId = ref('')
 const slicerMenuPaneKey = ref('')
+const slicerMenuOwner = useId()
+let slicerMenuDocument: Document | undefined
 const slicerContentId = ref('')
 const focusedSlicerItems = ref(new Map<string, number>())
 const focusedTimelinePeriods = ref(new Map<string, number>())
@@ -916,6 +918,7 @@ const pasteOptionsOpen = ref(false)
 const pasteOptionsOwner = useId().replace(/:/g, '-')
 const pasteOptionsPopupClass = `sheet-paste-options-popup-${pasteOptionsOwner}`
 let pasteOptionsFocusRequest = 0, pasteOptionsFocusFrame = 0
+let pasteFocusDocument: Document | undefined
 const pasteOptionsPosition = computed(() => props.readOnly || props.editingKey ? undefined : sheetClipboardOverlayPosition(geometry.value, viewport.value, props.pasteOptions?.range))
 const pasteOptionsStyle = computed(() => pasteOptionsPosition.value
   ? { left: `${pasteOptionsPosition.value.left}px`, top: `${pasteOptionsPosition.value.top}px` } : undefined)
@@ -946,6 +949,18 @@ const pasteOptionsMenu = computed(() => {
     emit('context-command', SHEET_CLIPBOARD_COMMANDS.optionalPaste, { mode: option.mode, ...(options.clipboardId ? { clipboardId: options.clipboardId } : {}) })
   } }
 })
+function pasteFocusTarget(host: HTMLElement | null | undefined) {
+  if (!host) return null
+  let element = host.ownerDocument.activeElement
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement
+  return element
+}
+function pasteOptionsMenuNode(host: HTMLElement | null | undefined) {
+  if (!host) return
+  const selector = `.${pasteOptionsPopupClass} [role="menu"]`
+  const scope = host.getRootNode() as Document | ShadowRoot
+  return scope.querySelector?.<HTMLElement>(selector) ?? host.ownerDocument.querySelector<HTMLElement>(selector)
+}
 function ownsPasteOptions(element: Element): boolean {
   return element.closest('.sheet-paste-options')?.getAttribute('data-sheet-paste-options-owner') === pasteOptionsOwner
     || !!element.closest(`.${pasteOptionsPopupClass}`)
@@ -961,9 +976,9 @@ function focusPasteOptions(): void {
       if (request !== pasteOptionsFocusRequest || !pasteOptionsOpen.value || disposed || !active || props.editingKey
         || root.value !== host || props.sheet !== sheet || props.workbookRevision !== revision
         || props.pasteOptions !== options || JSON.stringify(props.selectedRanges) !== selection) return
-      const focused = document.activeElement
-      if (focused !== host && (!(focused instanceof Element) || !ownsPasteOptions(focused))) return
-      const menu = document.querySelector<HTMLElement>(`.${pasteOptionsPopupClass} [role="menu"]`)
+      const focused = pasteFocusTarget(host)
+      if (focused !== host && (!focused || !ownsPasteOptions(focused))) return
+      const menu = pasteOptionsMenuNode(host)
       if (menu && menu.getClientRects().length) menu.focus({ preventScroll: true })
       else if (remaining > 0) pasteOptionsFocusFrame = requestAnimationFrame(() => attempt(remaining - 1))
     }
@@ -971,12 +986,12 @@ function focusPasteOptions(): void {
   })
 }
 function onPasteOptionsKeydown(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229) return
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
   if (event.key === 'Escape' && pasteOptionsOpen.value) {
     event.preventDefault(); event.stopPropagation(); onPasteOptionsOpenChange(false)
   } else if (event.key.toLowerCase() === 'n' && pasteOptionsOpen.value && !event.altKey && !event.ctrlKey && !event.metaKey) {
     const entry = props.pasteOptionsCapabilities?.paste.link
-    if (!entry || entry.hidden || entry.disabled || !props.pasteOptions) return
+    if (entry?.hidden || entry?.disabled || !props.pasteOptions) return
     event.preventDefault(); event.stopPropagation(); pasteOptionsMenu.value.onClick({ key: 'link' })
   } else if (event.key === 'ArrowDown' && !pasteOptionsOpen.value) {
     event.preventDefault(); event.stopPropagation(); onPasteOptionsOpenChange(true)
@@ -984,20 +999,21 @@ function onPasteOptionsKeydown(event: KeyboardEvent): void {
 }
 const pasteOptionsPopup = (node: VNode) => h('div', { onKeydownCapture: onPasteOptionsKeydown }, [node])
 function onPasteOptionsFocusIn(event: FocusEvent): void {
-  if (pasteOptionsOpen.value && event.target instanceof Element && !ownsPasteOptions(event.target)) pasteOptionsOpen.value = false
+  const target = event.composedPath()[0] as Element | undefined
+  if (pasteOptionsOpen.value && target?.nodeType === 1 && !ownsPasteOptions(target)) pasteOptionsOpen.value = false
 }
 function onPasteOptionsOpenChange(open: boolean): void {
   pasteOptionsOpen.value = open
   if (open) { focusPasteOptions(); return }
-  const focused = document.activeElement, sheet = props.sheet, revision = props.workbookRevision, host = root.value
+  const focused = pasteFocusTarget(host), sheet = props.sheet, revision = props.workbookRevision, host = root.value
   const options = props.pasteOptions, selection = JSON.stringify(props.selectedRanges), request = pasteOptionsFocusRequest
-  if (!(focused instanceof Element) || !ownsPasteOptions(focused)) return
+  if (!focused || !ownsPasteOptions(focused)) return
   void nextTick(() => {
     if (pasteOptionsOpen.value || request !== pasteOptionsFocusRequest || disposed || !active || props.editingKey
       || root.value !== host || props.sheet !== sheet || props.workbookRevision !== revision
       || props.pasteOptions !== options || JSON.stringify(props.selectedRanges) !== selection) return
-    const actual = document.activeElement
-    if (actual === document.body || actual instanceof Element && ownsPasteOptions(actual)) focus()
+    const actual = pasteFocusTarget(host)
+    if (actual === host?.ownerDocument.body || actual && ownsPasteOptions(actual)) focus()
   })
 }
 watch(pasteOptionsOpen, open => {
@@ -2005,8 +2021,10 @@ function restorePendingSlicerSliderFocus(): void {
       && (gesture.revision === undefined || current.revision !== gesture.revision + 1)) {
     pendingSlicerSliderFocus = undefined; return
   }
-  const focused = document.activeElement
-  if (focused !== document.body && focused !== pending.element && focused !== null) { pendingSlicerSliderFocus = undefined; return }
+  const owner = pending.element.ownerDocument
+  let focused = owner.activeElement
+  while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement
+  if (focused !== owner.body && focused !== pending.element && focused !== null) { pendingSlicerSliderFocus = undefined; return }
   if (focused === pending.element) return
   const target = [...(root.value?.querySelectorAll<HTMLElement>('[data-slicer-id] [role="slider"]') ?? [])].find(element => {
     const pane = element.closest<HTMLElement>('[data-slicer-id]')
@@ -2016,7 +2034,9 @@ function restorePendingSlicerSliderFocus(): void {
   if (target) { pendingSlicerSliderFocus = undefined; target.focus({ preventScroll: true }) }
 }
 function onSlicerSliderFocusIn(event: FocusEvent): void {
-  if (pendingSlicerSliderFocus && event.target !== pendingSlicerSliderFocus.element && event.target !== document.body) pendingSlicerSliderFocus = undefined
+  if (pendingSlicerSliderFocus && !event.composedPath().includes(pendingSlicerSliderFocus.element)
+    && event.target !== slicerMenuDocument?.body) pendingSlicerSliderFocus = undefined
+  dismissExternalSlicerMenu(event)
 }
 function slicerControlEditable(layout: SlicerObjectLayout): boolean {
   const userId = props.currentUserId ?? 'local-user'
@@ -2084,12 +2104,16 @@ function closeSlicerLevel(restoreFocus = false): void {
 }
 function onSlicerMenuOutsidePointer(event: PointerEvent): void {
   pendingSlicerSliderFocus = undefined
+  dismissExternalSlicerMenu(event)
+}
+function dismissExternalSlicerMenu(event: PointerEvent | FocusEvent): void {
   if (!active || disposed || !timelineMenuId.value) return
-  const target = event.composedPath().find(node => node instanceof Element)
-  const trigger = target instanceof Element ? target.closest('[data-slicer-control="level"]') : null
-  const owned = event.composedPath().some(node => node instanceof Element && (
-    node.getAttribute('data-slicer-popup') === timelineMenuId.value
-    || !!trigger && node.getAttribute('data-slicer-id') === timelineMenuId.value
+  const path = event.composedPath()
+  const elements = path.filter((node): node is Element => (node as Node).nodeType === 1)
+  const trigger = elements.some(node => node.getAttribute('data-slicer-control') === 'level')
+  const owned = elements.some(node => node.getAttribute('data-slicer-menu-owner') === slicerMenuOwner && (
+    node.getAttribute('data-slicer-popup') === timelineMenuId.value && node.getAttribute('data-slicer-menu-pane') === slicerMenuPaneKey.value
+    || trigger && path.includes(root.value!) && node.getAttribute('data-slicer-id') === timelineMenuId.value
       && node.getAttribute('data-slicer-pane') === slicerMenuPaneKey.value))
   if (!owned) closeSlicerLevel()
 }
@@ -2097,7 +2121,7 @@ function onSlicerMenuEscape(event: KeyboardEvent): void {
   // The portaled Ant menu acquires focus after its opening transition. Escape
   // must also close the current menu while focus is still on the old input.
   if (!active || disposed || !timelineMenuId.value || !slicerMenuGesture
-    || event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || composing.value) return
+    || event.defaultPrevented || event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || composing.value) return
   event.preventDefault(); event.stopPropagation()
   closeSlicerLevel(true)
 }
@@ -3037,7 +3061,11 @@ function onDoubleClick(event: MouseEvent) {
   const hit = geometry.value.hitTest(p.x, p.y, viewport.value)
   const picture = cellGalleryTarget(p, hit, true)
   if (picture) { event.preventDefault(); event.stopPropagation(); showCellGallery(picture); return }
-  if (hit?.kind === 'cell') emit('edit-cell', formulaSpillEditorKey(props.sheet, hit.key))
+  if (hit?.kind === 'cell') {
+    const range = activeArrayFormulaRange(props.sheet, hit.key), user = props.currentUserId ?? 'local-user'
+    if (range && (!canViewWorksheetProtection(props.sheet, user) || !canViewProtectedRanges(props.sheet, [range], user))) return
+    emit('edit-cell', formulaSpillEditorKey(props.sheet, hit.key))
+  }
   else if (hit?.kind === 'resize-row' || hit?.kind === 'resize-column') emit('context-command',
     hit.kind === 'resize-row' ? 'sheet.command.auto-fit-row' : 'sheet.command.auto-fit-column', {
       sheetId: props.sheet.id, index: hit.kind === 'resize-row' ? hit.row : hit.column,
@@ -3759,10 +3787,12 @@ onMounted(async () => {
   reducedMotionQuery.addEventListener('change', onMotionPreference)
   document.addEventListener('visibilitychange', onCanvasVisibility)
   for (const kind of ['copy', 'cut', 'paste'] as const) document.addEventListener(kind, onDocumentClipboard)
-  document.addEventListener('focusin', onPasteOptionsFocusIn, true)
-  document.addEventListener('pointerdown', onSlicerMenuOutsidePointer, true)
-  document.addEventListener('keydown', onSlicerMenuEscape, true)
-  document.addEventListener('focusin', onSlicerSliderFocusIn, true)
+  pasteFocusDocument = root.value?.ownerDocument ?? document
+  pasteFocusDocument.addEventListener('focusin', onPasteOptionsFocusIn, true)
+  slicerMenuDocument = root.value?.ownerDocument ?? document
+  slicerMenuDocument.addEventListener('pointerdown', onSlicerMenuOutsidePointer, true)
+  slicerMenuDocument.addEventListener('keydown', onSlicerMenuEscape, true)
+  slicerMenuDocument.addEventListener('focusin', onSlicerSliderFocusIn, true)
   // Layout and navigation must be ready while the GPU adapter/pipeline is
   // still loading. Otherwise early name-box/keyboard navigation uses a 1px
   // viewport and silently fails to scroll to the selected cell.
@@ -3801,7 +3831,7 @@ onDeactivated(() => {
   clearPointerGesture()
   surface?.resize(0, 0, window.devicePixelRatio || 1)
 })
-onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste'] as const) document.removeEventListener(kind, onDocumentClipboard); stopCaretBlink(); reducedMotionQuery?.removeEventListener('change', onMotionPreference); document.removeEventListener('visibilitychange', onCanvasVisibility); keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', onFontsChanged); surface?.dispose() })
+onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste'] as const) document.removeEventListener(kind, onDocumentClipboard); stopCaretBlink(); reducedMotionQuery?.removeEventListener('change', onMotionPreference); document.removeEventListener('visibilitychange', onCanvasVisibility); keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); pasteFocusDocument?.removeEventListener('focusin', onPasteOptionsFocusIn, true); slicerMenuDocument?.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); slicerMenuDocument?.removeEventListener('keydown', onSlicerMenuEscape, true); slicerMenuDocument?.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', onFontsChanged); surface?.dispose() })
 </script>
 
 <template>
@@ -3832,10 +3862,10 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     <span v-if="shapeHandles.focusedLabel.value" class="shape-handle-announcement" role="status" aria-live="polite">{{ shapeHandles.focusedLabel.value }}；方向键调整，Shift 加快，Escape 取消；Tab 切换调整点。</span>
     <SlicerControlOverlay v-for="pane in slicerControlPanes" :key="pane.key" :pane="pane" :panes="slicerControlPanes"
       :profile="slicerProfile(pane.layout)" :colors="slicerProfile(pane.layout).palette" :disabled="!slicerControlEditable(pane.layout)"
-      :menu-open="timelineMenuId === pane.layout.id && slicerMenuPaneKey === pane.key" :multi-selected="multiSelect.has(pane.layout.id)"
+      :menu-owner="slicerMenuOwner" :menu-open="timelineMenuId === pane.layout.id && slicerMenuPaneKey === pane.key" :multi-selected="multiSelect.has(pane.layout.id)"
       :focused-item="focusedSlicerItems.get(pane.layout.id)" :focused-period="focusedTimelinePeriods.get(pane.layout.id)"
       @native-pointer="onPointerDown" @activate="activateSlicerControl" @keyboard-action="slicerKeyboardAction"
-      @level-pointer="beginSlicerLevel" @level-toggle="toggleSlicerLevel" @level-change="chooseSlicerLevel"
+      @level-pointer="beginSlicerLevel" @level-toggle="toggleSlicerLevel" @level-change="payload => { if (slicerMenuPaneKey === pane.key) chooseSlicerLevel(payload) }"
       @level-close="id => { if (timelineMenuId === id && slicerMenuPaneKey === pane.key) closeSlicerLevel(true) }"
       @scroll-pointer="beginSlicerAntScroll" @scroll-change="previewSlicerAntScroll" @scroll-complete="finishSlicerAntScroll"
       @scroll-leave="leaveSlicerAntScroll" @cancel="cancelSlicerControl" @retry="id => emit('slicer-retry', id)" />

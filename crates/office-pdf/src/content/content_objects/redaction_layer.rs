@@ -6,7 +6,7 @@ use std::fmt::Write;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
-use super::{MAX_PAGE_OBJECTS, PdfContentObjectKind, object_form, write_spec, MAX_TOTAL_TEXT_BYTES, ObjectPlacement, PRIVATE_KEY, charge, clean_image_crops,
+use super::{MAX_PAGE_OBJECTS, PdfContentObjectKind, PdfContentObjectSpec, object_form, write_spec, MAX_TOTAL_TEXT_BYTES, ObjectPlacement, PRIVATE_KEY, charge, clean_image_crops,
     element_stack, numbers, read_layer, read_native_image, read_spec, validate, validate_saved_stack};
 use crate::content::content_image_extract;
 use crate::document::page_boxes;
@@ -206,7 +206,7 @@ impl RedactionLayer {
                 return Err(PdfError::Invalid("PDF redaction covers a locked object"));
             }
             if matches!(action, AuthorHit::Partial) && spec.kind == PdfContentObjectKind::Rectangle {
-                if spec.angle.rem_euclid(360.0) != 0.0 || spec.stroke.is_some() || spec.fill.is_none()
+                if spec.angle.rem_euclid(90.0) != 0.0 || (spec.stroke.is_none() && spec.fill.is_none())
                     || !spec.text.is_empty() || spec.body.is_some() || spec.chart.is_some()
                     || spec.word_art.is_some() || spec.image.is_some() { return Err(INVALID); }
                 clean_image_crops::checked_appearance(document, page, &spec, None, form_id, budget)?;
@@ -216,17 +216,22 @@ impl RedactionLayer {
                     let [x, y, r, t] = area.bbox.map(f64::from);
                     page_boxes::enclosing(screen([x, y]), screen([r, t]))
                 });
-                let fragments = redaction::rectangle_fragments(spec.bounds, cuts, MAX_PAGE_OBJECTS)?;
+                let fragments = rectangle_paint(&spec, &placement, cuts,
+                    MAX_PAGE_OBJECTS.saturating_sub(plan.records.len()))?;
                 keep.push(fragments.len());
                 retired.insert(form_id);
-                for (part, bounds) in fragments.into_iter().enumerate() {
+                for (part, paint) in fragments.into_iter().enumerate() {
                     let mut piece = spec.clone();
-                    piece.bounds = bounds;
+                    piece.bounds = paint.bounds;
+                    piece.angle = 0.0;
+                    piece.kind = paint.kind;
+                    piece.fill = Some(paint.color);
+                    piece.stroke = None;
                     if part > 0 {
                         piece.id = format!("{}:fragment-{part}", spec.id);
                         if !ids.insert(piece.id.clone()) { return Err(INVALID); }
-                        validate(&piece, &mut text)?;
                     }
+                    validate(&piece, &mut text)?;
                     let placed = ObjectPlacement::new(document, page, &piece)?;
                     let appearance = object_form(document, page, &piece, &placed, None, budget)?;
                     let record = write_spec(&piece, placed.basis_rotation, form_id, budget)?;
@@ -377,6 +382,80 @@ impl RedactionLayer {
         }
         Ok(())
     }
+}
+
+struct PaintFragment {
+    kind: PdfContentObjectKind,
+    bounds: [f64; 4],
+    color: [f64; 3],
+}
+
+// Convert the verified writer's round-joined stroke into four strips and four
+// discs. Never stroke a cut edge: that would put paint back inside the removal.
+fn rectangle_paint(
+    spec: &PdfContentObjectSpec,
+    placement: &ObjectPlacement,
+    cuts: impl Iterator<Item = [f64; 4]> + Clone,
+    limit: usize,
+) -> Result<Vec<PaintFragment>, PdfError> {
+    let [x0, y0, x1, y1] = spec.bounds;
+    let sx = (x1 - x0) / placement.width;
+    let sy = (y1 - y0) / placement.height;
+    let (w, h) = if spec.angle.rem_euclid(180.0) == 0.0 {
+        (placement.width, placement.height)
+    } else {
+        (placement.height, placement.width)
+    };
+    let (x, y) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let (left, right) = (x - w * sx * 0.5, x + w * sx * 0.5);
+    let (top, bottom) = (y - h * sy * 0.5, y + h * sy * 0.5);
+    let mut result = Vec::new();
+    let mut boxes = Vec::with_capacity(5);
+    let mut inset = [0.0; 2];
+    if let Some(color) = spec.stroke {
+        let width = spec.line_width / placement.user_unit;
+        // A zero-width stroke is device dependent, so it cannot be flattened.
+        if width < 0.000001 || !width.is_finite() {
+            return Err(INVALID);
+        }
+        let (dx, dy) = (width * sx * 0.5, width * sy * 0.5);
+        inset = [dx, dy];
+        for cx in [left, right] {
+            boxes.push(([cx - dx, top, cx + dx, bottom], color));
+            for cy in [top, bottom] {
+                let bounds = [cx - dx, cy - dy, cx + dx, cy + dy];
+                let pieces = redaction::rectangle_fragments(bounds, cuts.clone(), limit)?;
+                if pieces.is_empty() {
+                    continue;
+                }
+                // Partial circular arcs have no lossless editable representation.
+                if pieces.as_slice() != [bounds] {
+                    return Err(INVALID);
+                }
+                if result.len() >= limit {
+                    return Err(PdfError::Limit);
+                }
+                result.push(PaintFragment { kind: PdfContentObjectKind::Ellipse, bounds, color });
+            }
+        }
+        for cy in [top, bottom] {
+            boxes.push(([left, cy - dy, right, cy + dy], color));
+        }
+    }
+    let [dx, dy] = inset;
+    if let Some(color) = spec.fill {
+        if left + dx < right - dx && top + dy < bottom - dy {
+            boxes.push(([left + dx, top + dy, right - dx, bottom - dy], color));
+        }
+    }
+    for (bounds, color) in boxes {
+        let remaining = limit.checked_sub(result.len()).ok_or(PdfError::Limit)?;
+        let pieces = redaction::rectangle_fragments(bounds, cuts.clone(), remaining)?;
+        for bounds in pieces {
+            result.push(PaintFragment { kind: PdfContentObjectKind::Rectangle, bounds, color });
+        }
+    }
+    Ok(result)
 }
 
 fn transformed_bounds(

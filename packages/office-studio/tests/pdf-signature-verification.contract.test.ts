@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { isPdfNativeSignatureReports, verifyNativePdfSignatureRecords } from '../src/features/pdf/pdf-signature-verification.ts'
+import { applyPdfSignerPins, isPdfNativeSignatureReports, verifyNativePdfSignatureRecords } from '../src/features/pdf/pdf-signature-verification.ts'
 
 const rsa = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
 
@@ -54,4 +54,20 @@ test('PDF signature verification rejects inconsistent proof spans and an unavail
     proof: { ...record.proof, publicKey: { byteOffset: 1, byteLength: bytes.length } },
   }], bytes, 1000, subtle), { code: 'WASM_PROTOCOL_MISMATCH' })
   assert.equal(isPdfNativeSignatureReports([{ ...absent[0]!, status: 'valid' }], 1000), false)
+})
+
+test('only the configured DER fingerprint can establish a direct PDF signer pin after proof', async () => {
+  const { subtle, bytes, record } = await fixture()
+  const cert = { fingerprintSha256: 'ac'.repeat(32), notBefore: 80, notAfter: 100, digitalSignatureAllowed: true, supportedConstraints: true }
+  const verify = (patch = {}) => verifyNativePdfSignatureRecords([{ ...record, proof: { ...record.proof, ...cert, ...patch } }], bytes, 1000, subtle)
+  const reports = await verify(), pins = [cert.fingerprintSha256]
+  assert.equal(applyPdfSignerPins(reports, [], 90)[0]?.trust, 'untrusted')
+  assert.equal(applyPdfSignerPins(reports, pins, 80)[0]?.trust, 'pinned')
+  assert.equal(applyPdfSignerPins(reports, pins, 101)[0]?.trust, 'invalid')
+  assert.equal(applyPdfSignerPins(await verify({ digitalSignatureAllowed: false }), pins, 90)[0]?.trust, 'invalid')
+  assert.equal(applyPdfSignerPins(await verify({ supportedConstraints: false }), pins, 90)[0]?.trust, 'unsupported')
+  assert.equal(isPdfNativeSignatureReports(applyPdfSignerPins(reports, pins, 90), 1000), false)
+  await assert.rejects(verify({ notAfter: 79 }), { code: 'WASM_PROTOCOL_MISMATCH' })
+  bytes[record.proof.signature.byteOffset] = bytes[record.proof.signature.byteOffset]! ^ 1
+  assert.equal(applyPdfSignerPins(await verify(), pins, 90)[0]?.trust, 'notEvaluated')
 })

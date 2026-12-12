@@ -153,6 +153,13 @@ test('Insert media opens the selected-cell discussion by shortcut and lists it w
     if (node instanceof HTMLElement) node.click()
   })
   await expect(editor).not.toBeVisible()
+  await body.evaluate(node => {
+    const selection = node.ownerDocument.getSelection()!, range = node.ownerDocument.createRange()
+    range.setStart(node.closest('.thread-rows')!, 0); range.setEnd(node, node.childNodes.length)
+    selection.removeAllRanges(); selection.addRange(range)
+    if (node instanceof HTMLElement) node.click()
+  })
+  await expect(editor).not.toBeVisible()
   await body.evaluate(node => node.ownerDocument.getSelection()?.removeAllRanges())
   await body.click()
   await expect(editor.getByText('media thread', { exact: true })).toBeVisible()

@@ -7,6 +7,15 @@ export interface DocumentRefreshField {
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 
+/** For native round trips, preserve the difference between absent and explicitly clean. */
+export function documentFieldCacheState(field: DocumentRefreshField): { dirty?: boolean } {
+  const source = field.metadata?.source
+  const dirty = Reflect.get(field, 'dirty') ?? (record(source) ? source.dirty : undefined)
+  if (dirty === undefined) return {}
+  if (typeof dirty !== 'boolean') throw new TypeError('原生字段缓存状态必须为布尔值。')
+  return { dirty }
+}
+
 export function documentFieldNativeFlag(field: DocumentRefreshField, key: 'locked' | 'containsNestedFields'): boolean {
   // Explicit author changes supersede immutable import provenance.
   if (field[key] !== undefined) return field[key] === true

@@ -1,3 +1,4 @@
+import { documentFieldCacheState } from './document-field-refresh'
 import type { DocumentBlock, DocumentDefaultStyle, DocumentPageField, DocumentSectionHeaderFooter, DocumentStoryContent, DocumentStoryParagraph } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from './document-default-style'
@@ -130,7 +131,7 @@ export function projectDocumentStoryBlocks(content: DocumentStoryContent, mode: 
     const textStyle = cache[0] ? documentStoryTextStyle(cache[0], documentDefaultStyle().text) : undefined
     pageFields.push({ story: 'header', field: range.field.field.toUpperCase() as DocumentPageField['field'],
       offset: range.absoluteStart - removedLength, instruction: range.field.instruction, cachedResult: displayText.slice(range.absoluteStart, range.absoluteEnd),
-      locked: range.field.locked, containsNestedFields: range.field.containsNestedFields,
+      ...documentFieldCacheState(range.field), locked: range.field.locked, containsNestedFields: range.field.containsNestedFields,
       textStyle,
       metadata: { ...range.field.metadata, officeStoryBlockField: { version: 1, blockId: range.block.id, fieldId: range.field.id },
         ...(textStyle ? { officeStoryStyleBaseline: { ...textStyle } } : {}),
@@ -218,7 +219,7 @@ export function migrateDocumentStoryBlocks(content: DocumentStoryContent, fields
       const startOffset = length
       runs.push(...cache); length += runText(cache).length
       definitions.push({ id: `legacy-story-field:${key}:${fieldIndex}`, field: field.field, instruction: field.instruction,
-        cachedResult: field.cachedResult ?? '', startOffset, endOffset: length, locked: field.locked, containsNestedFields: field.containsNestedFields,
+        cachedResult: field.cachedResult ?? '', startOffset, endOffset: length, ...documentFieldCacheState(field), locked: field.locked, containsNestedFields: field.containsNestedFields,
         metadata: { ...field.metadata, officeStoryPageFieldSource: { version: 1, index: fieldIndex } } })
       cursor = offset
     }

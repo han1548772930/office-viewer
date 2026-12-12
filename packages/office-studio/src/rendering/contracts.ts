@@ -6,6 +6,8 @@ import type { SheetDrawingLeafRef } from '../domain/sheet-drawings.ts'
 export interface RenderRect { x: number; y: number; width: number; height: number }
 /** A drawing owner supplies its content; the worksheet owns the common stacking order. */
 export interface DrawingCommandOwner {
+  /** Logical run represented by this draw. Shaped runs attach once to the first painted glyph. */
+  printedRun?: RenderRect & { text: string; href?: string | null }
   drawingRef?: SheetDrawingLeafRef
   drawingOverlay?: boolean
   /** Maps local command CSS pixels into the scene; clip is always in scene coordinates. */

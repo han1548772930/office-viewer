@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import SheetThreadMessageText from './SheetThreadMessageText.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Modal, Popconfirm, Select, Space, Tag, TextArea } from 'antdv-next'
 import { retainSheetThreadMentions, SHEET_CELL_THREAD_TEXT_LIMIT, sheetThreadMessages,
   type SheetCellThread, type SheetCellThreadMention, type SheetCellThreadMessage, type SheetCellThreadPerson } from '../../domain/sheet-cell-threads'
 import { canEditSheetThreadMessage, type SheetCellThreadChange } from '../../features/sheet-workbench/sheet-cell-thread-edit'
 
-import { insertSheetThreadMention, sheetThreadTextOffset } from '../../features/sheet-workbench/sheet-thread-mention-insert'
+import { insertSheetThreadMention, sheetThreadTextOffset, sheetThreadDomMentions, sheetThreadEditMentions } from '../../features/sheet-workbench/sheet-thread-mention-insert'
 import { useSheetCommentInput } from './use-sheet-comment-input'
 
 const props = defineProps<{ open: boolean; address?: string; thread?: SheetCellThread; editable: boolean; userId: string;
@@ -19,7 +20,14 @@ const composeLabel = computed(() => editingId.value ? '编辑评论' : props.thr
 const canWrite = computed(() => props.open && props.editable && !props.thread?.resolved)
 
 const { field, session, busy, reset, focus, submit, composition, keydown } = useSheetCommentInput(() => canWrite.value)
+let editRange: { start: number; end: number; type: string; prior: string } | undefined
+function rememberRange(event: Event) {
+  const area = event.target as HTMLTextAreaElement
+  if (!canWrite.value || area.tagName !== 'TEXTAREA' || !field.value?.contains(area)) return
+  editRange = { start: area.selectionStart, end: area.selectionEnd, type: (event as InputEvent).inputType, prior: area.value }
+}
 function resetDraft(): void {
+  editRange = undefined
   reset()
   editingId.value = undefined; draft.text = ''; draft.mentions = []; mentionPersonId.value = undefined
 }
@@ -30,7 +38,12 @@ watch(() => [props.open, props.address, props.thread, props.editable, props.user
 function setText(value?: string | number): void {
   if (!canWrite.value) return
   const text = String(value ?? '')
-  draft.mentions = retainSheetThreadMentions(draft.text, text, draft.mentions) ?? []
+  const previous = draft.text.replace(/\r\n?/g, '\n')
+  const mentions = sheetThreadDomMentions(draft.text, draft.mentions)
+  const selection = editRange
+  editRange = undefined
+  draft.mentions = (selection?.prior === previous ? sheetThreadEditMentions(previous, text, mentions, selection) : undefined)
+    ?? retainSheetThreadMentions(previous, text, mentions) ?? []
   draft.text = text
 }
 function addMention(): void {
@@ -41,6 +54,7 @@ function addMention(): void {
   const next = insertSheetThreadMention(draft.text, draft.mentions, sheetThreadTextOffset(draft.text, area.selectionStart),
     sheetThreadTextOffset(draft.text, area.selectionEnd), person)
   if (!next) return
+  editRange = undefined
   draft.text = next.text; draft.mentions = next.mentions
   mentionPersonId.value = undefined
   focus(next.caret)
@@ -88,11 +102,11 @@ function save(): void {
             <Button size="small" type="link" :disabled="busy" danger>删除</Button>
           </Popconfirm>
         </Space>
-        <p class="sheet-thread__text">{{ message.text }}</p>
+        <p class="sheet-thread__text"><SheetThreadMessageText :message="message" /></p>
       </li>
     </ol>
     <Form v-if="canWrite" :model="draft" layout="vertical">
-      <div :key="session" ref="field" @compositionstart.capture="composition" @compositionend.capture="composition" @keydown="keydown">
+      <div :key="session" ref="field" @beforeinput.capture="rememberRange" @compositionstart.capture="composition" @compositionend.capture="composition" @keydown="keydown">
         <FormItem name="text" :label="composeLabel">
           <TextArea :value="draft.text" :aria-label="composeLabel" :rows="3" :maxlength="SHEET_CELL_THREAD_TEXT_LIMIT" @update:value="setText" />
         </FormItem>

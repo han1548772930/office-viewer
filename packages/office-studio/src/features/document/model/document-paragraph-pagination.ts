@@ -23,7 +23,7 @@ function documentPaginationFlavor(model: Pick<DocumentModel, 'metadata'>) {
 
 export function documentUsesModernFlavor(model: Pick<DocumentModel, 'metadata'>): boolean {
   const { flavor } = documentPaginationFlavor(model)
-  return flavor === 2 || flavor === 'modern'
+  return flavor === 2 || typeof flavor === 'string' && flavor.toLowerCase() === 'modern'
 }
 
 export function documentUsesTraditionalPagination(model: Pick<DocumentModel, 'metadata'>): boolean {

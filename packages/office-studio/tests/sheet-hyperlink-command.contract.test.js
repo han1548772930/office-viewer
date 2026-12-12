@@ -376,3 +376,35 @@ test('one protected destination blocks the entire image placement or flip transa
     assert.equal(studio.editor.history.units[book.getId()].undo.length, count)
   } finally { studio.dispose() }
 })
+
+test('crop reopen closes only the captured session and observes synchronous cancellation', async () => {
+  const { bindSheetImageCropper } = await server.ssrLoadModule('/packages/office-studio/src/api/sheet-image-croppers.ts')
+  const { bindSheetImageSelection } = await server.ssrLoadModule('/packages/office-studio/src/api/sheet-image-selection.ts')
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const { workbook, sheet, axes } = sheetImageFixture()
+    sheet.images = [sheetImageAt('a', axes)]
+    const unitId = api.createWorkbook(workbook).getId(), sheetId = sheet.id, imageId = 'a'
+    const open = 'sheet.operation.open-image-crop', close = 'sheet.operation.close-image-crop'
+    const calls = [], make = () => ({ sheetId, imageId, owner: {} })
+    let current = make(), mode = 'replace'
+    bindSheetImageSelection(studio, unitId, () => ({ sheetId, imageIds: [imageId] }))
+    bindSheetImageCropper(studio, unitId, (id, input) => {
+      calls.push(id)
+      if (id === close) { assert.equal(input.isAuto, true); current = undefined }
+      else current = make()
+      return { handled: true }
+    }, () => current)
+    studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id !== close) return
+      if (mode === 'replace') current = make()
+      if (mode === 'cancel') event.cancel = true
+    })
+    const reopen = () => studio.executeCommandSync(open, { unitId, sheetId, imageId })
+    assert.equal(reopen(), false); assert.deepEqual(calls, [])
+    const replacement = current
+    mode = 'cancel'; assert.equal(reopen(), false); assert.equal(current, replacement)
+    mode = 'normal'; assert.equal(reopen(), true); assert.deepEqual(calls, [close, open])
+    assert.notEqual(current, replacement)
+  } finally { studio.dispose() }
+})

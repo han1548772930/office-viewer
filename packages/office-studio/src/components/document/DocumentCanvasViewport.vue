@@ -119,7 +119,7 @@ import { assertDocumentShapeEditable, type DocumentShapeCommand } from '../../fe
 import DocumentShapeOverlay from './DocumentShapeOverlay.vue'
 import { documentShapeWrapPlacement } from './document-shape-ribbon'
 import DocumentDrawingOverlay from './DocumentDrawingOverlay.vue'
-import {documentDrawingCanvasObjects,documentDrawingAtPoint,documentDrawingHandleCursor,documentDrawingSelectedObjects,documentDrawingGroupCommand,documentDrawingUngroupCommand,documentDrawingEditable,documentDrawingTransformCommand,documentDrawingCanvasRequest,
+import {documentDrawingCanvasObjects,documentDrawingAtPoint,documentDrawingHandleCursor,documentDrawingSelectionInstances,type DocumentDrawingAffinity,documentDrawingSelectedObjects,documentDrawingGroupCommand,documentDrawingUngroupCommand,documentDrawingEditable,documentDrawingTransformCommand,documentDrawingCanvasRequest,
   type DocumentCanvasDrawing,type DocumentDrawingCanvasRequest} from '../../features/document/controllers/document-drawing-canvas'
 import type {DocumentDrawingRef} from '../../domain/document-shapes'
 import {drawingRefKey} from '../../features/drawing-groups/drawing-group-model'
@@ -439,14 +439,30 @@ const chartRender = useDocumentChartRender({ owner: () => props.watermarkOwner ?
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext,
   chartThemes: () => props.chartThemes ?? props.studio?.chartThemes, renderTheme: () => documentChartTheme.value })
 const shapeGesture = shallowRef<DocumentShapeGesture>(), shapePreview = shallowRef<DrawingAffineGeometry>()
-const drawingObjects=computed(()=>documentDrawingCanvasObjects(props.model,layout.value,props.host)),selectedDrawings=computed(()=>documentDrawingSelectedObjects(drawingObjects.value,props.selectedDrawingRefs??[])),
+const drawingAffinity = shallowRef(new Map<string, DocumentDrawingAffinity>())
+function rememberDrawingInstance(ref: DocumentDrawingRef, instance: DocumentDrawingAffinity, additive = false) {
+  const next = additive ? new Map(drawingAffinity.value) : new Map<string, DocumentDrawingAffinity>()
+  next.set(drawingRefKey(ref), { page: instance.page, key: instance.key })
+  drawingAffinity.value = next
+}
+watch(() => [props.model.id, props.host] as const, ([id, host], [previousId, previousHost]) => {
+  if (id !== previousId || !sameDocumentBlockHost(host, previousHost)) drawingAffinity.value = new Map()
+})
+watch(() => [props.selectedShapeId, props.selectedDrawingRefs] as const, ([shapeId, refs]) => {
+  const retained = new Set((refs ?? []).map(drawingRefKey))
+  if (shapeId) retained.add('shape:' + shapeId)
+  drawingAffinity.value = new Map([...drawingAffinity.value].filter(([key]) => retained.has(key)))
+})
+const drawingObjects = computed(() => documentDrawingCanvasObjects(props.model, layout.value, props.host))
+const drawingSelectionObjects = computed(() => documentDrawingSelectionInstances(drawingObjects.value, drawingAffinity.value))
+const selectedDrawings = computed(() => documentDrawingSelectedObjects(drawingSelectionObjects.value, props.selectedDrawingRefs ?? [])),
   drawingGesture=shallowRef<{object:DocumentCanvasDrawing;source:DocumentModel;host?:DocumentAuxiliaryBlockHost;input?:DocumentInputSession;selection:DocumentSelection;drawingSelection:DocumentDrawingRef[];start:{x:number;y:number};handle?:DocumentShapeGesture['handle'];pointerId:number}>(),drawingGeometryPreview=shallowRef<DrawingAffineGeometry>()
 const contentDrawingObjects = computed(() => drawingObjects.value.map(object => object.selectable === false ? { ...object, selectable: true } : object))
 const drawingPreview=computed(()=>drawingGesture.value&&drawingGeometryPreview.value?{refs:[drawingGesture.value.object.ref],transform:multiplyDrawingAffine(drawingGeometryPreview.value.matrix,invertDrawingAffine(drawingGesture.value.object.geometry.matrix))}:undefined)
 function drawingsEditable(refs = props.selectedDrawingRefs ?? []){return !readOnly.value && active&&!disposed&&!legacyStoryActive.value&&!composing.value&&!storyComposing.value&&documentDrawingEditable(editingModel.value,refs,props.permissionContext??{documentId:props.model.id??'',userId:'local-user'})}
 function drawingDispatch(command:DocumentCommand,target?:DocumentDrawingUiTarget){const refs=currentDrawingRefs();if((!target||drawingUiCurrent(target))&&drawingsEditable(refs))emit('drawing-command',documentDrawingCanvasRequest(props.model,props.selection,command,props.host,props.captureInputSession?.(props.model),refs,props.permissionContext?.userId??'local-user'))}
-function drawingGroup(target?:DocumentDrawingUiTarget){if(target&&!drawingUiCurrent(target))return;try{drawingDispatch(documentDrawingGroupCommand(editingModel.value,layout.value,drawingObjects.value,[...(props.selectedDrawingRefs??[])]),target)}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
-function drawingUngroup(target?:DocumentDrawingUiTarget){if(target&&!drawingUiCurrent(target))return;try{drawingDispatch(documentDrawingUngroupCommand(editingModel.value,layout.value,drawingObjects.value,props.selectedDrawingRefs??[]),target)}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
+function drawingGroup(target?:DocumentDrawingUiTarget){if(target&&!drawingUiCurrent(target))return;try{drawingDispatch(documentDrawingGroupCommand(editingModel.value,layout.value,drawingSelectionObjects.value,[...(props.selectedDrawingRefs??[])]),target)}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
+function drawingUngroup(target?:DocumentDrawingUiTarget){if(target&&!drawingUiCurrent(target))return;try{drawingDispatch(documentDrawingUngroupCommand(editingModel.value,layout.value,drawingSelectionObjects.value,props.selectedDrawingRefs??[]),target)}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
 function drawingOperation(target=drawingToolbarTarget.value){const object=selectedDrawings.value[0];if(object&&selectedDrawings.value.length===1&&object.ref.kind==='chart'&&drawingUiCurrent(target)&&drawingsEditable())emit('drawing-operation',object,target)}
 function cancelDrawingGesture(){drawingCursor.value=undefined;const gesture=drawingGesture.value;drawingGesture.value=undefined;drawingGeometryPreview.value=undefined;if(gesture&&scrollRef.value?.hasPointerCapture(gesture.pointerId))scrollRef.value.releasePointerCapture(gesture.pointerId);requestDraw()}
 const drawingCursor = ref<string>()
@@ -484,6 +500,7 @@ function drawingPointerDown(event:PointerEvent,point?:{x:number;y:number}):boole
     && !(props.selectedDrawingRefs ?? []).some(ref => ref.kind !== 'image')) return false
   const additive=event.ctrlKey||event.metaKey||event.shiftKey,selection:DocumentDrawingRef[]=additive?[...(props.selectedDrawingRefs?.length?props.selectedDrawingRefs:props.selectedShapeId?[{kind:'shape' as const,id:props.selectedShapeId}]:(props.selectedImageIds??[]).map(id=>({kind:'image' as const,id})))]:[],at=selection.findIndex(ref=>drawingRefKey(ref)===drawingRefKey(hit.ref))
   if(at>=0&&additive)selection.splice(at,1);else if(at<0)selection.push(hit.ref)
+  if (at < 0) rememberDrawingInstance(hit.ref, hit, additive)
   event.preventDefault();cancelShapeGesture();cancelImageGesture();cancelSelectionDrag();emit('shape-selection',undefined);emit('image-selection',undefined);emit('drawing-selection',selection)
   updateDrawingCursor(result)
   if(!additive&&drawingsEditable([hit.ref])){
@@ -493,8 +510,12 @@ function drawingPointerDown(event:PointerEvent,point?:{x:number;y:number}):boole
 function drawingGestureCurrent(){const gesture=drawingGesture.value,latest=props.captureInputSession?.(props.model);return !!gesture&&drawingsEditable()&&gesture.source===props.model&&sameDocumentBlockHost(gesture.host,props.host)&&JSON.stringify(gesture.drawingSelection)===JSON.stringify(props.selectedDrawingRefs??[])&&JSON.stringify(gesture.selection)===JSON.stringify(props.selection)&&(!props.captureInputSession||!!gesture.input?.valid&&!!latest?.valid&&gesture.input.generation===latest.generation&&gesture.input.modelRevision===latest.modelRevision&&sameDocumentInputLocation(gesture.input.location,latest.location))}
 function drawingPointerMove(event:PointerEvent):boolean{const gesture=drawingGesture.value;if(!gesture||gesture.pointerId!==event.pointerId)return false;if(!drawingGestureCurrent()){cancelDrawingGesture();return true}const point=coordinatesFromEvent(event);if(point && (point.x !== gesture.start.x || point.y !== gesture.start.y))drawingGeometryPreview.value=documentShapePointerGeometry(gesture.object.geometry,gesture.start,point,gesture.handle,gesture.object.ref.kind!=='group'||event.shiftKey,event.shiftKey);else drawingGeometryPreview.value=undefined;event.preventDefault();requestDraw();return true}
 function drawingPointerUp(event:PointerEvent):boolean{const gesture=drawingGesture.value;if(!gesture||gesture.pointerId!==event.pointerId)return false;if(event.type==='pointerup')drawingPointerMove(event);const geometry=drawingGeometryPreview.value,current=drawingGestureCurrent();cancelDrawingGesture();if(event.type==='pointerup'&&current&&geometry&&JSON.stringify(geometry)!==JSON.stringify(gesture.object.geometry))drawingDispatch(documentDrawingTransformCommand(editingModel.value,layout.value,gesture.object,geometry));if(event.type==='pointerup')updateDrawingCursor(drawingHit(coordinatesFromEvent(event),event.altKey,event.pointerType));return true}
-const canvasShape = computed(() => [...shapeRaster.sources.value.values()].map(value => value.shape).find(shape => shape.shape.id === props.selectedShapeId
-  && sameDocumentBlockHost(shape.host, props.host)))
+const canvasShape = computed(() => {
+  const shapes = [...shapeRaster.sources.value.values()].map(value => value.shape).filter(shape => shape.shape.id === props.selectedShapeId
+    && sameDocumentBlockHost(shape.host, props.host))
+  const preferred = drawingAffinity.value.get('shape:' + props.selectedShapeId)
+  return shapes.find(shape => shape.key === preferred?.key) ?? shapes.find(shape => shape.page === preferred?.page) ?? shapes[0]
+})
 function shapeTarget(shapeId = props.selectedShapeId) { return shapeId ? captureDocumentShapeCanvasTarget(props.model,shapeId,props.selection,props.host,props.captureInputSession?.(props.model)) : undefined }
 function shapeOperation(mode:'format'|'text',ui?:DocumentDrawingUiTarget){if(ui&&!drawingUiCurrent(ui))return;const target=shapeTarget();if(target&&shapeTargetCurrent(target)&&shapeEditable())emit('shape-operation',{target,mode})}
 function shapeCommand(command:DocumentShapeCommand,ui?:DocumentDrawingUiTarget){if(ui&&!drawingUiCurrent(ui))return;const target=shapeTarget();if(target&&shapeTargetCurrent(target)&&shapeEditable())emit('shape-command',{target,command})}
@@ -512,6 +533,7 @@ function shapePointerDown(event: PointerEvent,coordinates?: {x:number;y:number})
   const selected=canvasShape.value,handle=selected&&shapeEditable()?documentShapeCanvasControlAt(drawingControls.value.get('shape:'+selected.shape.id)?.controls??[],coordinates.x,coordinates.y,viewport.value.zoom,event.pointerType)?.kind:undefined,
     hit=handle?selected:documentShapeAtPoint(shapeRaster.sources.value,coordinates.x,coordinates.y,props.host,event.altKey)
   if (!hit) return false
+  rememberDrawingInstance({ kind: 'shape', id: hit.shape.id }, hit)
   const target=shapeTarget(hit.shape.id)!
   event.preventDefault(); cancelShapeGesture();cancelSelectionDrag();cancelImageGesture();emit('image-selection',undefined);emit('shape-selection',target)
   if (shapeEditable(hit.shape.id) && (handle || hit.shape.placement.wrappingStyle!=='inline' || hit.glyph.shapeAtom?.group)) {
@@ -734,7 +756,7 @@ function objectKeydown(event:KeyboardEvent):boolean {
   }
   if(action.kind==='blocked'||readOnly.value)return true
   if(action.kind==='move'){
-    if(drawingsEditable(refs))try{const command=documentDrawingNudgeCommand(editingModel.value,layout.value,drawingObjects.value,refs,action.x,action.y);if(command)drawingDispatch(command)}
+    if(drawingsEditable(refs))try{const command=documentDrawingNudgeCommand(editingModel.value,layout.value,drawingSelectionObjects.value,refs,action.x,action.y);if(command)drawingDispatch(command)}
     catch(error){emit('notify',error instanceof Error?error.message:String(error))}
   }else if(action.kind==='group'||action.kind==='ungroup'){if(props.selectedDrawingRefs?.length){if(action.kind==='group')drawingGroup();else drawingUngroup()}}
   else if(props.selectedDrawingRefs?.length){if(action.kind==='remove')drawingDispatch({id:'doc.command.remove-drawings',selection:[...props.selectedDrawingRefs]});else drawingOperation()}
@@ -2270,6 +2292,7 @@ function contextMenu(event: MouseEvent) {
     event.preventDefault();cancelDrawingGesture();cancelShapeGesture();cancelImageGesture();cancelSelectionDrag()
     const point=officeEmbedClientPoint(root,event.clientX,event.clientY),key=drawingRefKey(drawing.ref),
       mixed=(props.selectedDrawingRefs??[]).some(ref=>drawingRefKey(ref)===key)
+    rememberDrawingInstance(drawing.ref, drawing, mixed)
     if(mixed||drawing.ref.kind==='chart'||drawing.ref.kind==='group'){
       const refs=mixed?[...(props.selectedDrawingRefs??[])]:[drawing.ref]
       props.captureInputSession?.(source)

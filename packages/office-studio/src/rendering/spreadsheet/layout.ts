@@ -1,3 +1,4 @@
+import { fixedArrayLayoutIndex } from '../../features/sheet-workbench/sheet-fixed-array-index.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
 import type { RenderRect } from '../contracts'
 import { normalizeSheetFreeze } from '../../domain/sheet-freeze.ts'
@@ -214,14 +215,17 @@ export class SpreadsheetGeometry {
       }
     }
     this.mergeRowIndex = buildMergeRowIndex([...bands.values()])
+    const arrays = page ? undefined : fixedArrayLayoutIndex()
     for (const [address, cell] of Object.entries(sheet.cells)) {
       const position = parseAddress(address)
+      if (position && cell.formula && cell.metadata) arrays?.add(cell, position.row, position.column)
       if (!position || position.row >= this.rows.count || position.column >= this.columns.count
         || this.rows.size(position.row) <= 0 || this.columns.size(position.column) <= 0 || isSheetCellCoverable(cell)) continue
       const columns = this.contentColumns.get(position.row) ?? []
       columns.push(position.column)
       this.contentColumns.set(position.row, columns)
     }
+    arrays?.publish(sheet.cells)
     for (const columns of this.contentColumns.values()) columns.sort((a, b) => a - b)
   }
   mergeAt(row: number, column: number): GridRange | undefined {

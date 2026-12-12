@@ -188,3 +188,19 @@ test('layer padding selects the row, separate lock and visibility actions preser
   }
   assert.equal((await state()).history.undo, before.history.undo + 2)
 })
+
+test('Escape discards a layer detail draft without committing on blur or closing the drawer', async () => {
+  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('button', { name: '图层', exact: true }).click()
+  const panel = page.locator('.sheet-layers')
+  await panel.getByRole('button', { name: 'First', exact: true }).click()
+  const before = await state()
+  for (const field of [panel.getByRole('textbox', { name: '对象名称', exact: true }), panel.locator('.layer-details textarea')]) {
+    const text = await field.inputValue()
+    await field.fill('临时输入'); await field.press('Escape')
+    await expect(panel).toBeVisible(); await expect(field).toHaveValue(text)
+    assert.deepEqual((await state()).history, before.history)
+  }
+  await panel.getByRole('button', { name: 'Second', exact: true }).click()
+  assert.deepEqual((await state()).model, before.model)
+})

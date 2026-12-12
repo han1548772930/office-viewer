@@ -33,6 +33,8 @@ export interface DocumentTextField {
   endNoteReferenceCount?: number
   endBlockId?: string
   locked?: boolean
+  /** Native cached-result state. Absence is preserved across unrelated edits. */
+  dirty?: boolean
   containsNestedFields?: boolean
   language?: string
   metadata?: Record<string, unknown>
@@ -69,7 +71,7 @@ function validateFields(fields: readonly DocumentTextField[], text: string, bloc
     for (const key of ['instruction', 'cachedResult', 'language'] as const) {
       if (field[key] !== undefined && typeof field[key] !== 'string') throw new TypeError(`正文字段 ${field.id} 的 ${key} 无效。`)
     }
-    for (const key of ['locked', 'containsNestedFields'] as const) {
+    for (const key of ['locked', 'dirty', 'containsNestedFields'] as const) {
       if (field[key] !== undefined && typeof field[key] !== 'boolean') throw new TypeError(`正文字段 ${field.id} 的 ${key} 必须为布尔值。`)
     }
     if (field.metadata !== undefined && !isRecord(field.metadata)) throw new TypeError(`正文字段 ${field.id} 的来源无效。`)

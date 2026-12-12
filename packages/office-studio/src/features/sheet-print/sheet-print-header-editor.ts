@@ -15,15 +15,44 @@ export const printHeaderSymbols = (Object.keys(fieldLabels) as (keyof typeof sym
   value: symbols[key], label: `${fieldLabels[key]} (${symbols[key]})`,
 }))
 
-/** Ant textarea offsets are UTF-16. Existing field identifiers are indivisible insertion targets. */
-export function insertPrintHeaderSymbol(text: string, offset: number, value: unknown): { text: string; caret: number } | undefined {
-  if (!Number.isInteger(offset) || offset < 0 || offset > text.length || typeof value !== 'string'
-    || !printHeaderSymbols.some(option => option.value === value)) return
-  if (offset > 0 && offset < text.length && text.codePointAt(offset - 1)! > 0xffff) offset++
-  const start = text.lastIndexOf('@', offset - 1)
-  if (start >= 0 && start < offset) {
-    const field = printHeaderSymbols.find(option => text.startsWith(option.value, start))
-    if (field) offset = Math.max(offset, start + field.value.length)
+type Edit = { text: string; caret: number }
+function validSelection(text: string, start: number, end: number) {
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && end <= text.length
+}
+function fieldAt(text: string, index: number) {
+  const start = text.lastIndexOf('@', index)
+  if (start < 0 || index < start) return
+  const field = printHeaderSymbols.find(option => text.startsWith(option.value, start))
+  if (field && index < start + field.value.length) return { start, end: start + field.value.length }
+}
+/** TextArea uses UTF-16 offsets. Only expand boundaries inside a field or a surrogate pair. */
+function replace(text: string, start: number, end: number, value: string): Edit {
+  const inside = (offset: number) => offset > 0 && (text.codePointAt(offset - 1) ?? 0) > 0xffff
+  if (start === end) {
+    end = fieldAt(text, end - 1)?.end ?? (inside(end) ? end + 1 : end)
+    start = end
+  } else {
+    start = fieldAt(text, start)?.start ?? (inside(start) ? start - 1 : start)
+    end = fieldAt(text, end - 1)?.end ?? (inside(end) ? end + 1 : end)
   }
-  return { text: text.slice(0, offset) + value + text.slice(offset), caret: offset + value.length }
+  return { text: text.slice(0, start) + value + text.slice(end), caret: start + value.length }
+}
+export function insertPrintHeaderSymbol(text: string, offset: number, value: unknown, end = offset): Edit | undefined {
+  if (!validSelection(text, offset, end) || typeof value !== 'string' || !printHeaderSymbols.some(option => option.value === value)) return
+  return replace(text, offset, end, value)
+}
+/** Keep ordinary text edits in the native textarea, including composition and undo. */
+export function printHeaderFieldInput(text: string, start: number, end: number, type: string, data: string | null): Edit | undefined {
+  if (!validSelection(text, start, end)) return
+  const backward = type === 'deleteContentBackward'
+  const deletion = backward || type === 'deleteContentForward'
+  if (start === end && deletion) {
+    const field = fieldAt(text, backward ? start - 1 : start)
+    return field && replace(text, field.start, field.end, '')
+  }
+  const left = fieldAt(text, start), right = fieldAt(text, end - 1)
+  if ((!left || left.start === start) && (!right || right.end === end)) return
+  if (deletion || type === 'deleteByCut') return replace(text, start, end, '')
+  if (type === 'insertText' && data !== null) return replace(text, start, end, data)
+  if (type === 'insertLineBreak') return replace(text, start, end, '\n')
 }

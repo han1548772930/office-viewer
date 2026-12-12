@@ -22,9 +22,18 @@ const descriptions: Readonly<Record<string, string>> = {
 const styleNames: Record<string, string> = {
   'font.family': '字体', 'font.size': '字号', 'font.bold': '加粗', 'font.italic': '倾斜', 'font.underline': '下划线',
   'font.strike': '删除线', 'font.color': '字体颜色', 'font.script': '上下标', fill: '填充颜色', patternFill: '图案填充',
+  'patternFill.pattern': '图案类型', 'patternFill.foreground': '图案前景色', 'patternFill.background': '图案背景色',
   numberFormat: '数字格式', horizontal: '水平对齐', vertical: '垂直对齐', wrap: '自动换行', wrapStrategy: '换行策略',
   border: '边框', rotation: '旋转角度', rotationVertical: '竖排', indent: '缩进', shrinkToFit: '缩小字体填充',
   'protection.locked': '锁定', 'protection.hidden': '隐藏公式',
+}
+const borderLabels = {
+  top: '上边框', right: '右边框', bottom: '下边框', left: '左边框', diagonal: '对角线', diagonalDown: '向下斜线', diagonalUp: '向上斜线',
+  topLeftBottomCenter: '左上至下中', topLeftMiddleRight: '左上至右中', middleLeftTopRight: '左中至右上', bottomCenterTopRight: '下中至右上',
+}
+for (const [side, label] of Object.entries(borderLabels)) {
+  styleNames[`border.${side}.style`] = `${label}线型`
+  styleNames[`border.${side}.color`] = `${label}颜色`
 }
 const axisDescriptions = { insertRow: '插入行', deleteRow: '删除行', insertCol: '插入列', deleteCol: '删除列' } as const
 function cellText(cell?: WorkbookRevisionCell): string {

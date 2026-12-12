@@ -7,7 +7,7 @@ import { documentShapeAtom } from '../shapes/document-shape-anchors';
 import '../model/document-block-host';
 import type { DocumentTextLayoutDisplay, DocumentLayout, LayoutGlyph, LayoutLine, LayoutRect } from './document-layout-types'
 import { documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
-import {documentDrawingGroupLayoutContext,documentLayoutGroupInstances,documentGroupMemberGeometry,type DocumentGroupImage} from './document-drawing-group-layout'
+import {documentDrawingInstanceKey,documentDrawingGroupLayoutContext,documentLayoutGroupInstances,documentGroupMemberGeometry,type DocumentGroupImage} from './document-drawing-group-layout'
 
 export interface DocumentShapeBox extends LayoutRect { scale: number; left: number; top: number }
 export interface DocumentShapeLayoutGroup { id: string; primaryId: string;primaryRef:DocumentDrawingRef;frame:DrawingAffineGeometry;placement:DocumentShapePlacement;shapes:DocumentDrawingShapeDTO[];images:DocumentGroupImage[];charts:DocumentDrawingChartDTO[] }
@@ -66,29 +66,27 @@ export function bindDocumentFloatingShapeOrigins(line: LayoutLine, floating: rea
 
 /** Actual glyph positions are authoritative after pagination, columns, tables,
  * repeated headers, linked stories and note fragments have been translated. */
-export function documentLayoutShapes(layout: DocumentLayout): DocumentLayoutShape[] {
-  const lines = [...layout.lines, ...(layout.auxiliaryContent ?? []).flatMap(content => content.lines), ...(layout.noteDecorations ?? []).flatMap(content => content.lines)]
-  const seen = new Set<LayoutLine>(), output: DocumentLayoutShape[] = [], primary = new Map<string, { x: number; y: number }>()
-  const key = (line: LayoutLine, atom: DocumentShapeGlyph) => `${line.page}:${line.sectionFragment ?? ''}:${line.column ?? ''}:${line.tableCellId ?? ''}:${!!line.repeatedHeader}:${atom.group?.id ?? atom.shapeId}`
-  for (const line of lines) for (const glyph of line.glyphs) if (glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom)) primary.set(key(line, glyph.shapeAtom), { x: glyph.x, y: glyph.y })
+export function documentLayoutShapes(layout: DocumentLayout,
+  lines: readonly LayoutLine[] = [...layout.lines, ...(layout.auxiliaryContent ?? []).flatMap(content => content.lines), ...(layout.noteDecorations ?? []).flatMap(content => content.lines)],
+): DocumentLayoutShape[] {
+  const seen = new Set<LayoutLine>(), output: DocumentLayoutShape[] = []
   for (const line of lines) {
     if (seen.has(line)) continue
     seen.add(line)
     for (const glyph of line.glyphs) {
       const atom = glyph.shapeAtom
       if (!atom || atom.group || atom.shape.visible === false) continue
-      const origin = atom.origin ? { x: glyph.x + atom.origin.dx, y: glyph.y + atom.origin.dy } : atom.group ? primary.get(key(line, atom)) : { x: glyph.x, y: glyph.y }
-      if (!origin) continue
+      const origin = atom.origin ? { x: glyph.x + atom.origin.dx, y: glyph.y + atom.origin.dy } : { x: glyph.x, y: glyph.y }
       const matrix = multiplyDrawingAffine({ a: atom.box.scale, b: 0, c: 0, d: atom.box.scale,
         e: origin.x - atom.box.left * atom.box.scale, f: origin.y - atom.box.top * atom.box.scale }, atom.shape.geometry.matrix)
       const geometry = { ...atom.shape.geometry, matrix }, bounds = drawingAffineBounds(geometry)
-      output.push({ key: `${key(line, atom)}:${atom.shapeId}:${glyph.offset}`, shape: atom.shape, geometry,
+      output.push({ key: `shape:${atom.shapeId}:${documentDrawingInstanceKey(line, glyph)}`, shape: atom.shape, geometry,
         x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height, page: line.page, host: line.host, clip: line.clip,
         line, glyph, layer: atom.shape.placement.layer ?? 0,
         ...(atom.reference ? { placementOrigin: { x: glyph.x + atom.reference.pageDx, y: glyph.y + atom.reference.paragraphDy } } : {}) })
     }
   }
-  for(const instance of documentLayoutGroupInstances(layout))for(const shape of instance.group.shapes){if(shape.visible===false)continue;const geometry=documentGroupMemberGeometry(instance,shape.geometry),bounds=drawingAffineBounds(geometry),{line,glyph}=instance
-    output.push({key:`group:${instance.group.id}:${line.page}:${shape.id}:${glyph.offset}`,shape:{...shape,placement:{...shape.placement,...instance.group.placement,anchor:shape.placement.anchor}},geometry,x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,page:line.page,host:line.host,clip:line.clip,line,glyph,layer:shape.placement.layer??0,drawingGroupId:instance.group.id})}
+  for(const instance of documentLayoutGroupInstances(layout, lines))for(const shape of instance.group.shapes){if(shape.visible===false)continue;const geometry=documentGroupMemberGeometry(instance,shape.geometry),bounds=drawingAffineBounds(geometry),{line,glyph}=instance
+    output.push({key:`group:${instance.group.id}:${shape.id}:${documentDrawingInstanceKey(line, glyph)}`,shape:{...shape,placement:{...shape.placement,...instance.group.placement,anchor:shape.placement.anchor}},geometry,x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,page:line.page,host:line.host,clip:line.clip,line,glyph,layer:shape.placement.layer??0,drawingGroupId:instance.group.id})}
   return output
 }

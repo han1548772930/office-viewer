@@ -75,3 +75,16 @@ test('tree normalization keeps the selected paragraph and rolls back on permissi
   executeDocumentCommand(model, next, command)
   assert.deepEqual(model, repaired)
 })
+
+test('raw DOCX blocks, exclusions and decorations follow a stripped one-column group', () => {
+  const dataStream = group('A😀B\r') + '\n', startIndex = dataStream.indexOf('😀'), endIndex = dataStream.indexOf('B')
+  const source = { dataStream, columnGroups: [range('one', dataStream, dataStream.slice(0, -1))],
+    docxRawBlocks: [{ startIndex, endIndex, xml: '<w:r/>' }], customDecorations: [{ startIndex, endIndex, id: 'mark' }],
+    docxExportExcludedRanges: [{ start: startIndex, end: endIndex + 1 }] }
+  const { body } = normalize(source)
+  assert.deepEqual(body.customDecorations, [{ startIndex: 1, endIndex: 3, id: 'mark' }])
+  assert.deepEqual(body.docxRawBlocks, [{ startIndex: 1, endIndex: 3, xml: '<w:r/>' }])
+  assert.deepEqual(body.docxExportExcludedRanges, [{ start: 1, end: 4 }])
+  assert.equal(source.customDecorations[0].startIndex, startIndex)
+  assert.throws(() => normalize({ ...source, customDecorations: [{ startIndex: 0, endIndex: 0 }] }), RangeError)
+})

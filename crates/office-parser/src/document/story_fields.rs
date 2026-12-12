@@ -73,6 +73,9 @@ pub struct StoryField {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cached_runs: Vec<StoryRun>,
     pub locked: bool,
+    /// Preserve the native cache flag independently from field locking and cached content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
     pub contains_nested_fields: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nested_fields: Vec<StoryNestedField>,
@@ -86,6 +89,9 @@ pub struct StoryNestedField {
     pub start_offset: usize,
     pub end_offset: usize,
     pub locked: bool,
+    /// Preserve the native cache flag independently from field locking and cached content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
     pub contains_nested_fields: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nested_fields: Vec<StoryNestedField>,
@@ -137,10 +143,19 @@ pub fn read_story(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str, sheet: &P
     Ok(Some(story))
 }
 
+fn story_dirty(value: Option<&str>) -> Result<Option<bool>, String> {
+    match value {
+        None => Ok(None),
+        Some("1" | "true" | "on") => Ok(Some(true)),
+        Some("0" | "false" | "off") => Ok(Some(false)),
+        Some(_) => Err("Invalid story field dirty attribute.".into()),
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     instruction: String, cached: Vec<StoryRun>, text_style: Option<TextStyle>, source_format: Option<StorySourceFormat>,
-    separated: bool, locked: bool, contains_nested_fields: bool, nested_fields: Vec<StoryNestedField>,
+    separated: bool, locked: bool, dirty: Option<bool>, contains_nested_fields: bool, nested_fields: Vec<StoryNestedField>,
 }
 
 struct StoryReader<'a> {
@@ -195,7 +210,7 @@ impl StoryReader<'_> {
             if parent.separated {
                 let start_offset = parent.cached.iter().map(|run| run.text.encode_utf16().count()).sum::<usize>();
                 parent.nested_fields.push(StoryNestedField { field: name, instruction: instruction.to_owned(), start_offset,
-                    end_offset: start_offset + cached_result.encode_utf16().count(), locked: pending.locked,
+                    end_offset: start_offset + cached_result.encode_utf16().count(), locked: pending.locked, dirty: pending.dirty,
                     contains_nested_fields: pending.contains_nested_fields, nested_fields: pending.nested_fields });
                 parent.cached.extend(pending.cached);
             } else { self.unsupported("nestedFieldCodes"); }
@@ -206,7 +221,7 @@ impl StoryReader<'_> {
             self.story.fields.push(StoryField { field: name, offset: self.literal_offset, instruction: instruction.to_owned(), cached_result,
                 text_style: pending.cached.first().and_then(|run| run.style.clone()).or(pending.text_style).or_else(|| self.context.styles().default_run_style.clone()),
                 source_format: pending.cached.first().and_then(|run| run.source_format.clone()).or(pending.source_format), cached_runs: pending.cached,
-                locked: pending.locked, contains_nested_fields: pending.contains_nested_fields, nested_fields: pending.nested_fields });
+                locked: pending.locked, dirty: pending.dirty, contains_nested_fields: pending.contains_nested_fields, nested_fields: pending.nested_fields });
             self.buffer_offset += 1;
         } else {
             self.unsupported("unknownFields");
@@ -298,6 +313,7 @@ impl StoryReader<'_> {
                             Some("begin") => {
                                 if let Some(mut parent) = self.pending.take() { parent.contains_nested_fields = true; self.parents.push(parent); }
                                 self.pending = Some(Pending { text_style: style.clone(), source_format: Some(source_format.clone()),
+                                    dirty: story_dirty(child.attribute("dirty"))?,
                                     locked: child.attribute("fldLock").is_some_and(|value| !matches!(value, "0" | "off" | "false")), ..Default::default() });
                             },
                             Some("separate") => {
@@ -317,6 +333,7 @@ impl StoryReader<'_> {
                 if let Some(mut parent) = self.pending.take() { parent.contains_nested_fields = true; self.parents.push(parent); }
                 self.pending = Some(Pending { instruction: node.attribute("instr").ok_or("A simple story field has no instruction.")?.to_owned(),
                     text_style: parse_run_style("<w:r/>", &self.context, paragraph_style), source_format: Some(self.source_format(None, paragraph_style, &scope)),
+                    dirty: story_dirty(node.attribute("dirty"))?,
                     separated: true, locked: node.attribute("fldLock").is_some_and(|value| !matches!(value, "0" | "off" | "false")), ..Default::default() });
                 for child in &node.children { self.visit_inline(child, paragraph_style, link.clone(), &scope)?; }
                 let pending = self.pending.take().ok_or("A simple story field has an invalid nested delimiter.")?;

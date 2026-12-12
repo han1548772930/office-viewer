@@ -20,6 +20,7 @@ const props = defineProps<{
   profile?: SlicerRenderProfile
   disabled: boolean
   menuOpen: boolean
+  menuOwner?: string
   multiSelected: boolean
   focusedItem?: number
   focusedPeriod?: number
@@ -57,7 +58,7 @@ const levels = computed<Array<{ key: TimelineLevel; label: string }>>(() => [
 const menu = computed(() => ({ items: levels.value.map(level => ({ ...level, disabled: props.disabled })), selectedKeys: [model.value.level ?? 'month'],
   onClick: (info: { key: string | number }) => {
     const level = levels.value.find(level => level.key === info.key)
-    if (level && !props.disabled) emit('level-change', { id: layout.value.id, level: level.key })
+    if (level && props.menuOpen && !props.disabled) emit('level-change', { id: layout.value.id, level: level.key })
   } }))
 const controlTheme = computed(() => ({ token: {
   colorPrimary: props.colors.selected, colorBgContainer: props.colors.item, colorBgElevated: props.colors.background,
@@ -103,6 +104,12 @@ const visible = (rect: RenderRect) => slicerControlVisible(props.pane, rect)
 const tabIndex = (rect: RenderRect) => slicerControlTabIndex(props.panes, props.pane, rect)
 const periodRect = (rect: RenderRect): RenderRect => ({ x: rect.x, y: layout.value.track?.y ?? rect.y, width: rect.width,
   height: layout.value.track?.height ?? rect.height })
+function openLevel(event: KeyboardEvent) {
+  if (props.disabled || props.menuOpen || event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.ctrlKey || event.metaKey || event.shiftKey || event.key !== 'ArrowDown') return
+  event.preventDefault()
+  ;(event.currentTarget as HTMLElement).click()
+}
 function activate() { if (!props.disabled) emit('activate', layout.value.id) }
 function keyboard(event: MouseEvent, action: 'clear' | 'multiSelect' | 'item' | 'period', value?: string, index?: number) {
   if (!props.disabled && event.detail === 0) emit('keyboard-action', { id: layout.value.id, action, event, value, index })
@@ -118,14 +125,14 @@ function leaveScroll(event: FocusEvent): void {
   emit('scroll-leave', layout.value.id)
 }
 function popup(menuNode: VNode): VNode {
-  return h('div', { 'data-slicer-popup': layout.value.id, onKeydownCapture: (event: KeyboardEvent) => {
-    if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+  return h('div', { 'data-slicer-popup': layout.value.id, 'data-slicer-menu-owner': props.menuOwner, 'data-slicer-menu-pane': props.pane.key, onKeydownCapture: (event: KeyboardEvent) => {
+    if (!event.defaultPrevented && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault(); event.stopPropagation(); emit('cancel', layout.value.id)
     }
   } }, [menuNode])
 }
 function keydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+  if (!event.defaultPrevented && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault(); emit('cancel', layout.value.id)
   }
 }
@@ -133,7 +140,7 @@ function keydown(event: KeyboardEvent) {
 
 <template>
   <ConfigProvider :theme="controlTheme">
-    <div class="slicer-control-pane" :style="outerStyle" :data-slicer-id="layout.id" :data-slicer-kind="model.type" :data-slicer-pane="pane.key"
+    <div class="slicer-control-pane" :data-slicer-menu-owner="menuOwner" :style="outerStyle" :data-slicer-id="layout.id" :data-slicer-kind="model.type" :data-slicer-pane="pane.key"
       @keydown.stop="keydown" @dblclick.stop @contextmenu.stop>
       <div class="slicer-object-controls" :style="innerStyle">
         <div v-if="layout.dataStatus?.error && visible(dataRect)" class="slicer-data-feedback" :style="style(dataRect)" @pointerdown.stop @keydown.stop>
@@ -180,7 +187,7 @@ function keydown(event: KeyboardEvent) {
         <template v-else>
           <Dropdown v-if="model.showTimeLevel !== false && visible(layout.level)" :trigger="[]" :open="menuOpen" :menu="menu"
             :classes="{ root: `${popupClass} office-command-menu` }" :popup-render="popup" auto-focus destroy-on-hidden @update:open="open => { if (!open) emit('level-close', layout.id) }">
-            <Button class="slicer-level-control" data-slicer-control="level" :style="levelStyle" size="small" :disabled="disabled"
+            <Button class="slicer-level-control" data-slicer-control="level" @keydown="openLevel" :style="levelStyle" size="small" :disabled="disabled"
               :tabindex="tabIndex(layout.level)" :aria-hidden="tabIndex(layout.level) === -1 ? true : undefined"
               :aria-label="translate('sheet.timeline.level', '时间粒度')" :aria-expanded="menuOpen" aria-haspopup="menu" @focus="activate"
               @pointerdown.prevent.stop="emit('level-pointer', { id: layout.id, event: $event, pane })"

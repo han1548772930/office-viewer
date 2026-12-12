@@ -1,3 +1,4 @@
+import { fixedArrayAt } from './sheet-fixed-array-index.ts'
 import type { CellRange } from '../../domain/model.ts'
 import { protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
@@ -69,20 +70,21 @@ export function assertFormulaSpillContentEdit(sheet: SpillSheet, ranges: readonl
 /** Resolve the active A1 address directly. Painting must never enumerate all formula cells. */
 function activeArrayFormula(sheet: FormulaViewSheet, key: string): { key: string; range?: CellRange } | undefined {
   const cell = sheet.cells[key]
-  if (!cell) return
   const owner = readFormulaSpillOwner(cell)
-  if (!owner && !cell.formula) return
   const selected = parseCellKey(key)
   if (!selected || selected.row >= 1_048_576 || selected.col >= 16_384) return
   if (owner && (owner.sheetId !== sheet.id || owner.row + owner.rowOffset !== selected.row
     || owner.column + owner.columnOffset !== selected.col)) return
-  const row = owner?.row ?? selected.row, column = owner?.column ?? selected.col
-  const anchorKey = owner ? cellKey(row, column) : key
+  const indexed = !owner && !cell?.formula ? fixedArrayAt(sheet.cells, selected.row, selected.col) : undefined
+  const row = owner?.row ?? indexed?.startRow ?? selected.row, column = owner?.column ?? indexed?.startCol ?? selected.col
+  const anchorKey = owner || indexed ? cellKey(row, column) : key
   const anchor = sheet.cells[anchorKey]
   if (!anchor?.formula?.trim() || anchor.metadata?.formulaSpillBlocked === anchor.formula
     || anchor.metadata?.formulaError === '#SPILL!' || anchor.value === '#SPILL!') return
   const spill = readFormulaSpill(anchor)
-  const range = protectedFormulaArrayRange(anchor, row, column) ?? (spill && formulaSpillRange({ row, column }, spill))
+  const fixed = protectedFormulaArrayRange(anchor, row, column)
+  if (indexed && (!fixed || fixed.endRow !== indexed.endRow || fixed.endCol !== indexed.endCol)) return
+  const range = fixed ?? (spill && formulaSpillRange({ row, column }, spill))
   // Older calculated views can carry owner links without a cached footprint.
   if (!range) return owner ? { key: anchorKey } : undefined
   if (range.endRow >= 1_048_576 || range.endCol >= 16_384 || !contains(range, selected.row, selected.col)

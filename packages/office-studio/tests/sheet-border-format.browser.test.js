@@ -416,3 +416,14 @@ test('border grid moves in five-column rows without committing, and pen samples 
   const segments = panel.locator('[data-border-style="medium-dashed"] svg line')
   assert.ok(await segments.count() > 1); await expect(segments.first()).toHaveAttribute('stroke-width', '2')
 })
+
+test('border presets share a single tab stop and reset to the accepted preset when leaving the grid', async () => {
+  const panel = await openBorder(), presets = panel.locator('.border-preset'), depth = await history()
+  const tab = panel.locator('.border-preset[tabindex="0"]')
+  await expect(tab).toHaveCount(1); await expect(tab).toHaveAttribute('aria-pressed', 'true')
+  await presets.first().focus(); await page.keyboard.press('End'); await expect(presets.last()).toBeFocused()
+  await expect(presets.last()).toHaveAttribute('tabindex', '0')
+  await page.keyboard.press('Shift+ArrowUp'); await expect(presets.last()).toBeFocused()
+  await page.keyboard.press('Tab'); await expect(tab).toHaveAttribute('aria-pressed', 'true')
+  assert.deepEqual(await history(), depth)
+})

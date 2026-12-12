@@ -46,13 +46,15 @@ export function documentContentControlParentSelection(model: DocumentModel, cont
   if (!scoped) return undefined
   const targetIds = new Set(textTargets(scoped).map(target => target.cellBlockId ?? target.blockId))
   const controls = scoped.contentControls?.filter(control => !control.metadata?.officeStoryLockSource && targetIds.has(control.blockId))
-  const child = controls?.find(control => control.id === controlId)
+  const byId = new Map<string, DocumentContentControl | undefined>()
+  for (const control of controls ?? []) byId.set(control.id, byId.has(control.id) ? undefined : control)
+  const child = byId.get(controlId)
   if (!child || !contentControlSelectionInModel(scoped, child.id)) return undefined
   const contains = (parent: DocumentContentControl) => documentContentControlContains(scoped, parent, child)
   const sourceOrders = documentContentControlSourceOrders(controls ?? [])
   const childOrder = sourceOrders.get(child.id)
   const eligible = (parent: DocumentContentControl) => {
-    if (!contains(parent)) return false
+    if (parent.id === child.id || !contains(parent)) return false
     if (!documentContentControlContains(scoped, child, parent)) return true
     const order = sourceOrders.get(parent.id)
     return childOrder !== undefined && order !== undefined && order > childOrder
@@ -63,14 +65,26 @@ export function documentContentControlParentSelection(model: DocumentModel, cont
     ? resolveDocumentContentControlTableRows(scoped, control.tableRowRange).rowIds.length * 1_000_000
     : control.endOffset - control.startOffset
   try {
-    const parent = child.parentId ? controls?.find(control => control.id === child.parentId && contains(control))
+    const parent = child.parentId !== undefined ? byId.get(child.parentId)
       : controls?.filter(eligible).sort((left, right) => {
         const leftContains = documentContentControlContains(scoped, left, right), rightContains = documentContentControlContains(scoped, right, left)
         if (leftContains !== rightContains) return leftContains ? 1 : -1
         return span(left) - span(right)
           || (sourceOrders.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (sourceOrders.get(right.id) ?? Number.MAX_SAFE_INTEGER)
       })[0]
-    const selection = parent && contentControlSelectionInModel(scoped, parent.id)
+    if (!parent || !contains(parent)) return undefined
+    // Imported explicit links may point back to a descendant with exactly the same bounds.
+    const visited = new Set([child.id])
+    let ancestor = parent
+    while (true) {
+      if (visited.has(ancestor.id) || byId.get(ancestor.id) !== ancestor) return undefined
+      visited.add(ancestor.id)
+      if (ancestor.parentId === undefined) break
+      const next = byId.get(ancestor.parentId)
+      if (!next || !documentContentControlContains(scoped, next, ancestor)) return undefined
+      ancestor = next
+    }
+    const selection = contentControlSelectionInModel(scoped, parent.id)
     if (selection && pageAffinity !== undefined) {
       selection.anchor.pageAffinity = pageAffinity; selection.focus.pageAffinity = pageAffinity
       if (selection.tableSelection) selection.tableSelection.pageAffinity = pageAffinity

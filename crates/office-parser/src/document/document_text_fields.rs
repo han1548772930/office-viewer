@@ -32,6 +32,7 @@ struct Pending {
     begin: Position,
     result: Option<Position>,
     locked: bool,
+    dirty: Option<bool>,
     nested: bool,
     in_instruction: bool,
     language: Option<String>,
@@ -91,13 +92,16 @@ pub(crate) fn read_identities(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result
 }
 
 impl Reader {
-    fn begin(&mut self, at: Position, locked: bool, simple: Option<&str>) {
+    fn begin(&mut self, at: Position, node: &Element, simple: Option<&str>) {
         self.next_id += 1;
         for ancestor in &mut self.pending { ancestor.nested = true; }
         let id = self.tagged_identity.take().filter(|(offset, _)| *offset == at.offset).map(|(_, id)| id)
             .unwrap_or_else(|| format!("{}{}", if self.id_prefix.is_empty() { "word-field-" } else { &self.id_prefix }, self.next_id));
         self.pending.push(Pending { id, begin_sequence: self.next_id, instruction: simple.unwrap_or_default().to_owned(), code: Vec::new(),
-            begin: at, result: simple.map(|_| at), locked, nested: false,
+            begin: at, result: simple.map(|_| at),
+            locked: node.attribute("fldLock").is_some_and(on_off),
+            dirty: node.attribute("dirty").map(on_off),
+            nested: false,
             in_instruction: self.pending.iter().any(|field| field.result.is_none()), language: None,
             parent_id: self.pending.last().map(|field| field.id.clone()), namespaces: BTreeMap::new(), has_instruction_text: false });
     }
@@ -160,7 +164,7 @@ impl Reader {
                     self.capture_paused -= 1;
                     return Ok(());
                 }
-                self.begin(at, node.attribute("fldLock").is_some_and(on_off), Some(instruction));
+                self.begin(at, node, Some(instruction));
                 for child in &node.children { self.visit(child, xml, paragraph, projection, &scope, paragraph_style, properties)?; }
                 self.end(Position { paragraph, offset: projection.offset, note_reference_count: projection.note_reference_count })?;
                 return Ok(());
@@ -169,7 +173,7 @@ impl Reader {
                 match node.attribute("fldCharType") {
                     Some("begin") => {
                         self.code(&xml[node.start..node.end], properties, false, at, true);
-                        self.begin(at, node.attribute("fldLock").is_some_and(on_off), None);
+                        self.begin(at, node, None);
                     }
                     Some("separate") => {
                         self.code(&xml[node.start..node.end], properties, true, at, true);
@@ -312,6 +316,9 @@ fn field_value(field: Field, paragraphs: &[Paragraph<'_>], projections: &HashMap
             "nestedInInstruction": pending.in_instruction, "parentFieldId": pending.parent_id, "beginSequence": pending.begin_sequence,
             "instructionNamespaces": pending.namespaces, "hasInstructionText": pending.has_instruction_text,
             "beginNodeId": paragraphs[begin.paragraph].source_id, "beginOffset": begin.offset } } });
+    if let Some(dirty) = pending.dirty {
+        value["dirty"] = json!(dirty);
+    }
     if has_source_packet {
         let position = |at: Position| json!({ "blockId": paragraphs[at.paragraph].block_id,
             "offset": at.offset, "noteReferenceCount": at.note_reference_count });

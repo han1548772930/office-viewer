@@ -5,7 +5,7 @@ import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
 
 interface NativeTextGroup {
   text: string; x: number; y: number; font: string; color: string; direction: 'ltr' | 'rtl'
-  runId: string; end: number; left: number; right: number; expanded: boolean
+  href?: string | null; top: number; height: number; runId: string; end: number; left: number; right: number; expanded: boolean
 }
 /** Native fallback is painted as one logical directional string. Rust
  * outlines use individual glyph tiles with the same scene/clip ownership. */
@@ -23,7 +23,8 @@ export class DocumentTextScenePainter {
   flush(): void {
     if (!this.group) return
     const { text, x, y, font, color, direction } = this.group
-    this.commands.push({ kind: 'text', text, x, y, font, color, direction, baseline: 'alphabetic', clip: this.options.clip })
+    this.commands.push({ kind: 'text', text, x, y, font, color, direction, baseline: 'alphabetic', clip: this.options.clip,
+      printedRun: { text, href: this.group.href, x, y: this.group.top, width: (this.group.right - this.group.left) * this.options.scale, height: this.group.height } })
     this.group = undefined
   }
   append(glyph: LayoutGlyph, baseline: number, color: string): void {
@@ -62,12 +63,15 @@ export class DocumentTextScenePainter {
     if (glyph.shaped && !glyph.shaped.native) {
       this.flush()
       if (!raster) throw new Error('DOC_GLYPH_RASTER_MISSING: 字体塑形场景缺少字形纹理宿主。')
+      const start = this.commands.length
       for (const path of glyph.shaped.paths) {
         const tile = raster.get(path.outline, color, scale)
         if (tile) this.commands.push({ kind: 'image', source: tile.canvas,
           x: x(glyph.x + path.x + tile.bounds.x), y: y(baseline + path.y + tile.bounds.y),
           width: tile.bounds.width * scale, height: tile.bounds.height * scale, clip })
       }
+      const first = this.commands[start]
+      if (first) first.printedRun = { text: displayed, href: glyph.run.href, x: x(glyph.x), y: y(glyph.y), width: glyph.width * scale, height: glyph.height * scale }
       return
     }
     if (glyph.tab) {
@@ -86,6 +90,6 @@ export class DocumentTextScenePainter {
     if (this.group) {
       this.group.text += text; this.group.end = glyph.end; this.group.left = Math.min(this.group.left, left); this.group.right = Math.max(this.group.right, right)
       this.group.x = x(this.group.left); this.group.expanded = expanded
-    } else this.group = { text, x: x(left), y: y(baseline), font, color, direction, runId: glyph.run.id, end: glyph.end, left, right, expanded }
+    } else this.group = { text, x: x(left), y: y(baseline), font, color, direction, href: glyph.run.href, top: y(glyph.y), height: glyph.height * scale, runId: glyph.run.id, end: glyph.end, left, right, expanded }
   }
 }

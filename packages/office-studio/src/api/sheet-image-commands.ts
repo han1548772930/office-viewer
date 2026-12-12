@@ -243,11 +243,20 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
       return save(input.saveConfig ? validateSheetImageSaveConfig(input.saveConfig) : sheetImageSaveConfig())
     })
   }))
+  // Keep the session identity private. Command listeners may replace a crop on
+  // the same image without changing either its workbook or its revision.
+  const pendingCropCloses = new WeakMap<object, { host: object; owner: object; consumed: boolean; revision?: number }>()
   for (const id of Object.values(SHEET_IMAGE_CROP_OPERATIONS)) registrations.push(api.registerCommand<SheetImageCommandInput | undefined, boolean>(id, params => {
     let state = imageTarget(api, params)
     const { unitId, sheetId } = state.target
     const { host, session } = sheetImageCropperSession(api, unitId)
-    if (session && id !== SHEET_IMAGE_CROP_OPERATIONS.close) {
+    const receipt = params && pendingCropCloses.get(params)
+    if (receipt) {
+      if (receipt.consumed || id !== SHEET_IMAGE_CROP_OPERATIONS.close || receipt.host !== host
+        || receipt.owner !== session?.owner || !state.input.isAuto || state.input.isCancel) return false
+      receipt.consumed = true
+    }
+    if (host && session && id !== SHEET_IMAGE_CROP_OPERATIONS.close) {
       const { imageId } = session, { revision, historyGeneration, input } = state, user = api.currentUserId
       const selected = () => {
         const ids = getSheetImageSelection(api, unitId, sheetId)
@@ -257,10 +266,14 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
         || !sheetImageCropTargetMatches({ unitId, sheetId, imageId, revision, generation: historyGeneration }, input)) return false
       const close = { ...input, unitId, sheetId, imageId, cropType: undefined, isAuto: true, isCancel: false,
         expectedRevision: revision, expectedHistoryGeneration: historyGeneration }
-      const closed = api.executeCommandSync<typeof close, boolean>(SHEET_IMAGE_CROP_OPERATIONS.close, close)
+      const expected = { host, owner: session.owner, consumed: false, revision: undefined as number | undefined }
+      pendingCropCloses.set(close, expected)
+      let closed: boolean
+      try { closed = api.executeCommandSync<typeof close, boolean>(SHEET_IMAGE_CROP_OPERATIONS.close, close) }
+      finally { pendingCropCloses.delete(close) }
       if (!closed || api.isDisposed || input.signal?.aborted || api.currentUserId !== user || !selected()) return false
       const current = sheetImageCropperSession(api, unitId), after = api.getWorkbookRevision(unitId)
-      if (host !== current.host || current.session || after !== revision && after !== revision + 1
+      if (host !== current.host || current.session || expected.revision !== after || after !== revision && after !== revision + 1
         || after === revision && state.target.workbook !== api.getWorkbookModel(unitId)
         || api.getCommandDisabledReasons(id, unitId).length) return false
       state = imageTarget(api, { ...input, unitId, sheetId, imageId, isAuto: undefined,
@@ -270,9 +283,14 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
       { ...state.input, unitId: state.target.unitId, sheetId: state.target.sheetId })
     if (!result.handled) return false
     state.assertCurrent()
-    if (!result.image) return true
+    if (!result.image) {
+      if (receipt) receipt.revision = state.revision
+      return true
+    }
     if (result.expectedRevision !== undefined && result.expectedRevision !== state.revision) throw new Error('图片裁剪内容已过期。')
-    return commitImage(api, state, SHEET_IMAGE_COMMANDS.updateBatch, { ...state.input, images: [result.image] })
+    const committed = commitImage(api, state, SHEET_IMAGE_COMMANDS.updateBatch, { ...state.input, images: [result.image] })
+    if (receipt && committed) receipt.revision = state.revision + 1
+    return committed
   }))
   const disposed = api.events.addEvent('WorkbookDisposed', event => {
     clearSheetImagePickers(api, event.workbookId); clearSheetImageSavers(api, event.workbookId); clearSheetImageEditors(api, event.workbookId)

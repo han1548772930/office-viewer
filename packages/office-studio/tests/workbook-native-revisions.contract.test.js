@@ -278,3 +278,17 @@ test('native style comparisons ignore object property order and never print nati
     { ...base, metadata: { opaque: 'different' }, numberFormat: '0.0%' })
   assert.deepEqual(changes, [{ property: 'numberFormat', before: '0.00', after: '0.0%' }])
 })
+
+test('review projects only changed edges, diagonal strokes and fill fields, omitting native subobjects', () => {
+  const first = { border: { left: { style: 'thin', color: 'red' }, diagonalUp: { style: 'double' } },
+    patternFill: { pattern: 'darkGrid', foreground: '#FFFF00', background: '#000000' } }
+  const second = { border: { left: { style: 'thin', color: 'blue', metadata: { raw: 'private' } } },
+    patternFill: { ...first.patternFill, foreground: '#112233' } }
+  assert.deepEqual(revisionStyleChanges(first, second), [
+    { property: 'patternFill.foreground', before: '#FFFF00', after: '#112233' },
+    { property: 'border.left.color', before: 'red', after: 'blue' },
+    { property: 'border.diagonalUp.style', before: 'double', after: '无' },
+  ])
+  assert.deepEqual(revisionStyleChanges(second, second), [])
+  assert.equal(JSON.stringify(revisionStyleChanges({}, { border: { raw: 'private' } })).includes('private'), false)
+})

@@ -362,3 +362,28 @@ fn native_comment_position_and_error_display_roundtrip_independently() {
     let invalid = json!({"version":1,"sheets":{"data":{"cellComments":"inline"}}});
     assert!(contract::normalize(invalid).is_err());
 }
+
+#[test]
+fn custom_edits_preserve_native_sibling_portions_and_separate_first_and_even_pages() {
+    let imported = payload(&native_header_layout_fixture());
+    let mut book = model_from_print_import(&imported);
+    let id = book["sheets"][0]["id"].as_str().unwrap().to_owned();
+    let fields = &mut book["printSettings"]["sheets"][&id]["render"]["headerFooterSetting"];
+    fields["topRight"] = json!("A & B @Page");
+    fields["bottomCenter"] = json!("");
+    let bytes = encode(&book);
+    for source in [bytes.clone(), remove_source(&bytes)] {
+        let reopened = payload(&source);
+        let row = &reopened["printSettings"]["sheets"][0];
+        let header = &row["nativeHeaderFooter"];
+        assert_eq!(header["differentFirst"], true);
+        assert_eq!(header["differentOddEven"], true);
+        assert_eq!(header["sections"]["oddHeader"][0][0]["kind"], "picture");
+        assert_eq!(header["sections"]["oddHeader"][1][0]["bold"], true);
+        assert_eq!(header["sections"]["oddFooter"][1], json!([]));
+        assert_eq!(header["sections"]["evenHeader"][2][0]["text"], "Even");
+        assert_eq!(header["sections"]["firstHeader"][1][0]["text"], "First");
+        assert_eq!(row["baseline"]["render"]["headerFooterSetting"]["topRight"], "A & B @Page");
+        assert!(row["unresolved"].as_array().unwrap().iter().any(|item| item == "SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER"));
+    }
+}

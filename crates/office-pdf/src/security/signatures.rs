@@ -38,6 +38,11 @@ pub struct PdfSignatureByteSpan {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PdfSignatureProof {
+    pub fingerprint_sha256: String,
+    pub not_before: u64,
+    pub not_after: u64,
+    pub digital_signature_allowed: bool,
+    pub supported_constraints: bool,
     pub algorithm: CertificateSignatureAlgorithm,
     pub public_key_algorithm: String,
     pub named_curve: Option<String>,
@@ -402,6 +407,14 @@ pub fn inspect_pdf_signatures(
                     entry.status = PdfSignatureStatus::Pending;
                     entry.detail = "";
                     entry.proof = Some(PdfSignatureProof {
+                        fingerprint_sha256: certificate.fingerprint_sha256,
+                        not_before: certificate.not_before,
+                        not_after: certificate.not_after,
+                        digital_signature_allowed: certificate.digital_signature_allowed,
+                        supported_constraints: certificate.extensions.unsupported_constraints.is_empty()
+                            && certificate.critical_extensions.iter().all(|oid| {
+                                certificate.extensions.handled_critical.contains(oid)
+                            }),
                         algorithm: material.algorithm,
                         public_key_algorithm: certificate.public_key_algorithm,
                         named_curve: certificate.named_curve,

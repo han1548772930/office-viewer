@@ -274,3 +274,15 @@ for (const kind of ['slicer', 'timeline']) test(`${kind} authored quick styles u
   await page.evaluate(() => window.sheetDrawingFixture.undo())
   assert.deepEqual((await state()).model, reopened.model)
 })
+
+test('keyboard level menu belongs to its focused pane and yields to external focus without a command', async () => {
+  const trigger = page.locator('[data-slicer-id="t"] [data-slicer-control="level"][tabindex="0"]')
+  await expect(trigger).toHaveCount(1); await trigger.focus()
+  const before = await state(), popup = page.locator('[data-slicer-popup="t"]')
+  await trigger.press('ArrowDown'); await expect(popup).toBeVisible()
+  const owner = await trigger.evaluate(node => node.closest('[data-slicer-pane]').dataset.slicerPane)
+  await expect(popup).toHaveAttribute('data-slicer-menu-pane', owner)
+  const outside = page.getByRole('textbox', { name: '名称框', exact: true })
+  await outside.focus(); await expect(popup).toHaveCount(0); await expect(outside).toBeFocused()
+  assert.deepEqual((await state()).history, before.history)
+})

@@ -2,7 +2,23 @@ import { isUnsignedCount, isWasmRecord, WasmProtocolError } from '../../platform
 import { verifyOfficeSignatureKey } from '../signatures/office-signature-crypto.ts'
 import { OfficeSignatureError, type OfficeCertificateVerificationAlgorithm, type OfficeSignatureByteSpan } from '../signatures/office-signature-types.ts'
 
+export interface PdfSignerCertificate {
+  readonly fingerprintSha256: string
+  /** UTC seconds since the Unix epoch. */
+  readonly notBefore: number
+  readonly notAfter: number
+  readonly digitalSignatureAllowed: boolean
+  readonly supportedConstraints: boolean
+}
+
+function signerCertificate(value: unknown): value is PdfSignerCertificate {
+  return isWasmRecord(value) && typeof value.fingerprintSha256 === 'string' && /^[a-f0-9]{64}$/.test(value.fingerprintSha256)
+    && isUnsignedCount(value.notBefore) && isUnsignedCount(value.notAfter) && value.notAfter <= 253402300799
+    && value.notBefore <= value.notAfter && typeof value.digitalSignatureAllowed === 'boolean' && typeof value.supportedConstraints === 'boolean'
+}
+
 export interface PdfNativeSignatureReport {
+  readonly certificate?: PdfSignerCertificate
   readonly id: string
   readonly fieldName: string | null
   readonly signerName: string | null
@@ -13,7 +29,7 @@ export interface PdfNativeSignatureReport {
   readonly status: 'valid' | 'modified' | 'invalid' | 'unsupported'
   readonly digestValid: boolean | null
   readonly cryptographicValid: boolean | null
-  readonly trust: 'untrusted' | 'invalid' | 'unsupported' | 'notEvaluated'
+  readonly trust: 'pinned' | 'untrusted' | 'invalid' | 'unsupported' | 'notEvaluated'
   /** Bytes included in the digest, excluding the reserved Contents token. */
   readonly signedBytes: number | null
   readonly currentRevision: boolean
@@ -39,6 +55,8 @@ function isReport(value: unknown, sourceBytes: number): value is PdfNativeSignat
   return isMetadata(value, sourceBytes)
     && (value.status === 'valid' || value.status === 'modified' || value.status === 'invalid' || value.status === 'unsupported')
     && (value.cryptographicValid === null || typeof value.cryptographicValid === 'boolean')
+    && (value.certificate === undefined || signerCertificate(value.certificate))
+    // A Worker may supply proof, never a host trust decision.
     && (value.trust === 'untrusted' || value.trust === 'invalid' || value.trust === 'unsupported' || value.trust === 'notEvaluated')
     && (value.status !== 'valid' || value.digestValid === true && value.cryptographicValid === true && value.currentRevision)
     && (value.cryptographicValid !== true || value.digestValid === true)
@@ -97,6 +115,11 @@ export async function verifyNativePdfSignatureRecords(
       || proof.signedAttributes.byteOffset !== proof.signature.byteOffset + proof.signature.byteLength) {
       throw invalidResult()
     }
+    if (proof.fingerprintSha256 !== undefined) {
+      if (!signerCertificate(proof)) throw invalidResult()
+      const { fingerprintSha256, notBefore, notAfter, digitalSignatureAllowed, supportedConstraints } = proof
+      Object.assign(base, { certificate: { fingerprintSha256, notBefore, notAfter, digitalSignatureAllowed, supportedConstraints } })
+    }
     consumed = proof.signedAttributes.byteOffset + proof.signedAttributes.byteLength
     const data = (span: OfficeSignatureByteSpan) => bytes.subarray(span.byteOffset, span.byteOffset + span.byteLength)
     if (!crypto) {
@@ -124,4 +147,17 @@ export async function verifyNativePdfSignatureRecords(
   }
   if (consumed !== bytes.length) throw invalidResult()
   return output
+}
+
+/** Evaluate an explicitly pinned end-entity DER certificate, separately from
+ * CMS verification. This does not claim CA path, timestamp or revocation validation. */
+export function applyPdfSignerPins(reports: readonly PdfNativeSignatureReport[], pins: readonly string[],
+  now = Math.floor(Date.now() / 1000)): readonly PdfNativeSignatureReport[] {
+  return reports.map(report => {
+    const cert = report.certificate
+    if (report.cryptographicValid !== true || report.digestValid !== true || !cert || !pins.includes(cert.fingerprintSha256)) return report
+    const trust = !cert.digitalSignatureAllowed || !(now >= cert.notBefore && now <= cert.notAfter) ? 'invalid'
+      : cert.supportedConstraints ? 'pinned' : 'unsupported'
+    return { ...report, trust }
+  })
 }

@@ -47,6 +47,7 @@ import { contentImageAssets, contentObjectId, isPdfContentImageFormat, MAX_PAGE_
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfContentObjectInsertion, PdfContentObjectTransformPreview, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
 import { pdfImageSourceType, readPdfBase64Image, resolvePdfImage, type PdfImageSourceOptions } from '../features/pdf/pdf-image-source.ts'
 import { detectPdfImageFormat } from '../features/pdf/pdf-image-bytes.ts'
+import { applyPdfSignerPins } from '../features/pdf/pdf-signature-verification.ts'
 import type { PdfNativeSignatureReport } from '../features/pdf/pdf-native-client.ts'
 import { normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../features/pdf/pdf-object-formatting.ts'
@@ -1975,7 +1976,7 @@ export class PdfUnits {
       signal.throwIfAborted()
       this.assert(unit, 'view')
       if (unit.revision !== revision || this.commands.currentUserId !== user) throw cancelPdfTask()
-      return reports
+      return applyPdfSignerPins(reports, this.commands.pdfTrustedSignerFingerprints)
     } finally { unit.tasks.delete(controller) }
   }
 

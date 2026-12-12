@@ -560,8 +560,10 @@ export { FDocumentStructuredBlock, FDocumentQuote, FDocumentCallout, FDocumentCo
   type DocumentStructuredKind, type DocumentStructuredFindQuery, type DocumentStructuredRange, type DocumentStructuredInsertOptions,
   type DocumentQuoteInsertOptions, type DocumentCalloutInsertOptions, type DocumentCodeInsertOptions,
   type DocumentQuoteStyle, type DocumentCalloutStyle, type DocumentCalloutBorderStyle, type DocumentCalloutBorderPatch } from './api/document-structured-blocks.ts'
+export { normalizeDocumentColumnGroupBody, rebaseDocumentColumnOffset, type DocumentColumnBodyNormalization } from './features/document/model/document-column-normalization.ts'
+export type { DocumentMoveBlockCommand } from './features/document/model/document-block-move.ts'
 export { FDocumentColumnGroup, FDocumentColumn, DocsColumnPositions,
-  type DocumentColumnFindQuery, type DocumentColumnInsertOptions, type DocumentColumnOffsetRange,
+  type DocumentColumnFindQuery, type DocumentColumnInsertOptions, type DocumentColumnMenuInsertOptions, type DocumentColumnOffsetRange,
   type DocumentColumnGroupOffsetRange, type DocumentColumnContentRange } from './api/document-columns.ts'
 export type { DocumentPoint, DocumentSelection, DocumentTableViewSelection, DocumentTable, DocumentTableRow, DocumentCell, DocumentTableContinuationContent,
   DocumentTableStyle, DocumentTablePositioning, DocumentTableCellStyle, DocumentTableBorder, DocumentTableBorders, DocumentTableCellMargin,
@@ -1015,3 +1017,6 @@ export type { DocumentMailMergeRecordOptions, DocumentMailMergeOutput, DocumentM
 export type { DocumentMailMergeImportOptions } from './features/document/services/document-mail-merge-import'
 
 export type { PdfPaintedBounds } from './features/pdf/pdf-native-client.ts'
+
+export type { PdfSignerCertificate } from './features/pdf/pdf-signature-verification.ts'
+export { resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from './features/document/controllers/document-note-navigation.ts'

@@ -6,6 +6,8 @@ import { applySheetViewClearCommand } from '../src/features/sheet-workbench/shee
 import { applySheetViewMergeCommand } from '../src/features/sheet-workbench/sheet-merge-command.ts'
 import { activeArrayFormulaRange, sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
 
+import { fixedArrayLayoutIndex } from '../src/features/sheet-workbench/sheet-fixed-array-index.ts'
+
 const anchor = { startRow: 2, endRow: 2, startCol: 2, endCol: 2 }
 const child = { startRow: 3, endRow: 3, startCol: 2, endCol: 2 }
 const entire = { startRow: 2, endRow: 3, startCol: 2, endCol: 2 }
@@ -69,4 +71,37 @@ test('legacy owners without dimensions keep editing support without guessing an 
   delete view.cells.C3.metadata.formulaSpill
   assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
   assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+})
+
+test('a layout can resolve unmaterialized fixed cells without enumerating or manufacturing children', () => {
+  const view = fixture('fixed')
+  delete view.cells.C4
+  const layout = fixedArrayLayoutIndex()
+  layout.add(view.cells.C3, 2, 2)
+  layout.publish(view.cells)
+  assert.deepEqual(activeArrayFormulaRange(view, 'C4'), entire)
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+  assert.equal(formulaSpillEditorKey(view, 'D4'), 'D4')
+  assert.equal(view.cells.C4, undefined)
+  view.cells.C3.value = '#SPILL!'
+  assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
+  view.cells.C3.value = 1
+  view.cells.C3.metadata.nativeFormula.fixed.rows = 1
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+  delete view.cells.C3
+  assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
+})
+test('ambiguous fixed footprints and a subsequent empty layout discard prior redirects', () => {
+  const view = fixture('fixed')
+  delete view.cells.C4
+  const first = fixedArrayLayoutIndex()
+  first.add(view.cells.C3, 2, 2); first.publish(view.cells)
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+  fixedArrayLayoutIndex().publish(view.cells)
+  assert.equal(formulaSpillEditorKey(view, 'C4'), 'C4')
+  const second = fixedArrayLayoutIndex()
+  view.cells.C2 = structuredClone(view.cells.C3)
+  view.cells.C2.metadata.nativeFormula.fixed.rows = 3
+  second.add(view.cells.C2, 1, 2); second.add(view.cells.C3, 2, 2); second.publish(view.cells)
+  assert.equal(activeArrayFormulaRange(view, 'C4'), undefined)
 })

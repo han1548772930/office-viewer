@@ -138,7 +138,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   try {
     for (const target of plan.targets) assertRead(target.sheetId, target.range)
     for (const [sheetId, sheet] of plan.sheets) {
-      const native = sheetPrintNativeHeader(workbook, sheetId, settings)
+      const native = sheetPrintNativeHeader(workbook, sheetId, settings, true)
       const legacy = readLegacyPrintFields(workbook.sheets.find(item => item.id === sheetId)?.metadata?.printOfficeSource)
       const mode = plan.settings.sheets?.[sheetId]?.printErrors ?? legacy?.printErrors
       const replacement = mode === 'blank' ? '' : mode === 'dash' ? '--' : mode === 'NA' ? '#N/A' : undefined
@@ -146,7 +146,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea, legacy !== undefined && (!legacy.cellComments || plan.settings.sheets?.[sheetId]?.cellComments !== undefined))
       if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
       if (native) {
-        const prepared = nativePrintHeaderResources(native.header, native.native)
+        const prepared = nativePrintHeaderResources(native.header, native.native, native.edited)
         nativeHeaders.set(sheetId, prepared)
         for (const resource of prepared.images.values()) {
           if (!media.has(resourceKey(resource))) { budget(resource.source.length * 2); residentBytes += resource.source.length * 2; media.set(resourceKey(resource), resource) }

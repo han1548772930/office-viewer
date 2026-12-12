@@ -12,6 +12,10 @@ import { WasmProtocolError } from '../../../platform/wasm/task-protocol.ts'
 
 export interface OfficePdfOptions {
   dpr?: 1 | 2 | 3 | 4
+  /** Include searchable runs from the prepared print scene. */
+  searchableText?: boolean
+  /** Preserve external links on printed text runs. */
+  hyperlinks?: boolean
   sheetSettings?: SheetPrintSettings
   selections?: readonly SheetPrintSelection[]
   documentSettings?: Partial<DocumentPrintSettings>
@@ -69,10 +73,15 @@ function drawingSelection(value: unknown): DocumentDrawingRef[] {
 export function normalizeOfficePdfOptions(value: unknown, kind: 'workbook' | 'document'): OfficePdfOptions {
   try {
     assertDocumentWatermarkJson(value, true, 32 * 1024 * 1024)
-    if (!isPdfPlainRecord(value) || Object.keys(value).some(key => !['dpr', 'sheetSettings', 'selections', 'documentSettings', 'documentSelection', 'listSelectionRanges', 'drawingSelection', 'selectionHost'].includes(key))
+    if (!isPdfPlainRecord(value) || Object.keys(value).some(key => !['dpr', 'searchableText', 'hyperlinks', 'sheetSettings', 'selections', 'documentSettings', 'documentSelection', 'listSelectionRanges', 'drawingSelection', 'selectionHost'].includes(key))
       || kind === 'workbook' && value.documentSettings !== undefined
       || kind === 'document' && (value.sheetSettings !== undefined || value.selections !== undefined)) throw new TypeError('PDF 设置字段与文档类型不匹配。')
     const result: OfficePdfOptions = {}
+    for (const key of ['searchableText', 'hyperlinks'] as const) {
+      if (value[key] === undefined) continue
+      if (typeof value[key] !== 'boolean') throw new TypeError('PDF 搜索与链接选项需要布尔值。')
+      result[key] = value[key]
+    }
     if (value.dpr !== undefined) {
       if (value.dpr !== 1 && value.dpr !== 2 && value.dpr !== 3 && value.dpr !== 4) throw new TypeError('PDF DPR 无效。')
       result.dpr = value.dpr

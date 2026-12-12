@@ -9,6 +9,31 @@ import { documentNoteReferenceLocation, documentNoteReferenceRecords } from '../
 import type { DocumentNoteKind } from '../notes/document-note-types'
 
 export interface DocumentNoteNavigationPosition { selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost }
+export interface DocumentNoteNavigationRequest {
+  unitId?: string
+  noteId?: string
+  kind?: DocumentNoteKind
+  toReference?: boolean
+}
+
+/** Operation navigation requires a live body reference. The inspector can still open detached stories. */
+export function resolveDocumentNoteNavigationRequest(model: DocumentModel, params: unknown,
+  host?: DocumentAuxiliaryBlockHost): Required<Omit<DocumentNoteNavigationRequest, 'unitId'>> | undefined {
+  if (!documentSupportsNotes(model) || params !== undefined && (!params || typeof params !== 'object' || Array.isArray(params))) return undefined
+  const { unitId, noteId, kind, toReference } = (params ?? {}) as Record<string, unknown>
+  if (unitId !== undefined && (typeof unitId !== 'string' || !unitId || unitId !== model.id)
+    || kind !== undefined && kind !== 'footnote' && kind !== 'endnote'
+    || toReference !== undefined && typeof toReference !== 'boolean') return undefined
+  const active = host?.kind === 'note' ? host : undefined
+  const id = noteId === undefined ? active?.noteId : noteId
+  if (typeof id !== 'string' || !id || noteId === undefined && kind !== undefined && kind !== active?.noteKind) return undefined
+  const expected = kind ?? (noteId === undefined ? active?.noteKind : undefined)
+  const matches = documentNoteReferenceRecords(model).filter(item => item.note.id === id && !item.host && item.point
+    && (expected === undefined || item.kind === expected))
+  if (matches.length !== 1) return undefined
+  return { kind: matches[0]!.kind, noteId: id, toReference: typeof toReference === 'boolean' ? toReference : noteId === undefined }
+}
+
 interface DocumentNoteNavigationState { body?: DocumentSelection; footnote?: string; endnote?: string }
 
 /** View memory is isolated by document identity and is never part of content history. */

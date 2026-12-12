@@ -141,6 +141,7 @@ export interface LayoutCell extends LayoutRect, Partial<LayoutFlowLocation> {
 }
 export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   drawingGroupId?:string
+  groupInstanceKey?: string
   localGeometry?:import('../../../domain/drawing-affine').DrawingAffineGeometry
   host?: DocumentAuxiliaryBlockHost
   blockId: string; src: string; alt: string; page: number; clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean

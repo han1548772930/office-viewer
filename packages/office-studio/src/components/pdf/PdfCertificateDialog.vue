@@ -15,7 +15,7 @@ const statuses = {
   invalid: { title: '签名校验失败', color: 'red' },
   unsupported: { title: '签名格式无法校验', color: 'default' },
 }
-const trust = { untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
+const trust = { pinned: '签署证书与宿主指纹一致（未检查证书链与吊销）', untrusted: '未建立证书信任', invalid: '证书无效', unsupported: '证书格式无法校验', notEvaluated: '证书信任尚未校验' }
 
 watch(() => props.request, (request, _previous, cleanup) => {
   reports.value = []
@@ -37,13 +37,17 @@ watch(() => props.request, (request, _previous, cleanup) => {
     :focusable="{ focusTriggerAfterClose: false }" :closable="{ afterClose: () => emit('closed') }" @cancel="emit('close')">
     <div class="pdf-certificate-report" aria-live="polite" :aria-busy="busy">
       <Spin v-if="busy" tip="正在检查原始文件中的签名" />
-      <Alert v-else-if="error" :message="error" type="error" show-icon />
+      <Alert v-else-if="error" :title="error" type="error" show-icon />
       <Empty v-else-if="!reports.length" description="原始文件没有证书签名" />
       <Descriptions v-for="item in reports" :key="item.id" :title="item.fieldName || 'PDF 签名'" :column="1" size="small" bordered>
         <DescriptionsItem label="校验结果"><Tag :color="statuses[item.status].color">{{ statuses[item.status].title }}</Tag></DescriptionsItem>
         <DescriptionsItem label="信任状态">{{ trust[item.trust] }}</DescriptionsItem>
         <DescriptionsItem v-if="item.signerName || item.certSubject" label="签署人">{{ item.signerName || item.certSubject }}</DescriptionsItem>
         <DescriptionsItem v-if="item.certIssuer" label="颁发者">{{ item.certIssuer }}</DescriptionsItem>
+        <template v-if="item.certificate">
+          <DescriptionsItem label="证书 SHA-256">{{ item.certificate.fingerprintSha256 }}</DescriptionsItem>
+          <DescriptionsItem label="证书有效期">{{ new Date(item.certificate.notBefore * 1000).toLocaleString() }} – {{ new Date(item.certificate.notAfter * 1000).toLocaleString() }}</DescriptionsItem>
+        </template>
         <DescriptionsItem v-if="item.signingTime" label="签署时间">{{ item.signingTime }}</DescriptionsItem>
         <DescriptionsItem v-if="item.detail" label="详情">{{ item.detail }}</DescriptionsItem>
       </Descriptions>

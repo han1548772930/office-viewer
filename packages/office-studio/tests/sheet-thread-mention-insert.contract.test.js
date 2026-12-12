@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { insertSheetThreadMention, sheetThreadTextOffset } from '../src/features/sheet-workbench/sheet-thread-mention-insert.ts'
+import { insertSheetThreadMention, sheetThreadTextOffset, sheetThreadDomMentions, sheetThreadEditMentions, sheetThreadMentionParts } from '../src/features/sheet-workbench/sheet-thread-mention-insert.ts'
 import { SHEET_CELL_THREAD_TEXT_LIMIT } from '../src/domain/sheet-cell-threads.ts'
 
 const person = { id: 'new', displayName: '甲' }
@@ -33,4 +33,21 @@ test('invalid UTF-16 cuts, empty identity and overlong edits do not allocate ids
   const text = 'x'.repeat(SHEET_CELL_THREAD_TEXT_LIMIT)
   assert.equal(insertSheetThreadMention(text, [], 0, 0, person, assert.fail), undefined)
   assert.equal(insert(text, [], 0, 3).text.length, SHEET_CELL_THREAD_TEXT_LIMIT)
+})
+
+test('deleting one of two identical mention labels keeps the selected survivor after LF normalization', () => {
+  const raw = '📌\r\n@甲 @甲', tags = [tag('first', 4), tag('second', 7)]
+  const dom = sheetThreadDomMentions(raw, tags)
+  assert.deepEqual(dom, [tag('first', 3), tag('second', 6)])
+  const edit = (start, end) => sheetThreadEditMentions('📌\n@甲 @甲', '📌\n@甲', dom, { start, end, type: 'deleteByCut' })
+  assert.deepEqual(edit(3, 6), [tag('second', 3)])
+  assert.deepEqual(edit(5, 8), [tag('first', 3)])
+  assert.equal(edit(0, 3), undefined)
+  assert.equal(tags[1].start, 7)
+})
+test('render overlapping and out-of-order native mentions exactly once without splitting emoji', () => {
+  const raw = '📌@甲乙尾'
+  const parts = sheetThreadMentionParts(raw, [tag('tail', 3), tag('first', 2), tag('broken', 1)])
+  assert.equal(parts.map(part => part.text).join(''), raw)
+  assert.equal(parts.filter(part => part.mention).map(part => part.text).join(''), '@甲乙')
 })

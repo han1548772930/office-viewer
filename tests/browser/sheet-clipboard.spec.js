@@ -543,3 +543,21 @@ test('paste affordance expands on hover and stays expanded until keyboard dismis
   await page.keyboard.press('Escape'); await expect(grid()).toBeFocused()
   await expect(arrow).toBeHidden(); assert.equal((await history()).undo, 1)
 })
+
+test('a handled paste shortcut stays handled and shadow focus is not stolen during dismissal', async () => {
+  const copied = await copySelection(); await select('E5'); await dispatch('paste', copied)
+  await optionsButton().focus()
+  await optionsButton().evaluate(button => {
+    const key = new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true })
+    key.preventDefault(); button.dispatchEvent(key)
+  })
+  const popup = page.locator('.sheet-paste-options-popup')
+  await expect(popup).toBeHidden(); await page.keyboard.press('ArrowDown'); await expect(popup).toBeVisible()
+  await page.evaluate(() => {
+    const host = document.body.appendChild(document.createElement('div'))
+    const input = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('input'))
+    input.id = 'paste-external-shadow'; input.focus()
+  })
+  await expect(popup).toBeHidden(); await expect(page.locator('#paste-external-shadow')).toBeFocused()
+  assert.equal((await history()).undo, 1)
+})

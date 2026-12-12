@@ -185,3 +185,20 @@ test('public facade save and reopen preserve implicit parent navigation after cu
     assert.equal(reopened.editor.history.units[source.id]?.undo.length ?? 0, 0)
   } finally { studio.dispose(); reopened?.dispose() }
 })
+
+test('parent selection rejects duplicate identities, self links and longer equal-bounds cycles before publishing page affinity', () => {
+  for (const id of ['z-inner', 'a-middle']) {
+    const source = fixture()
+    source.contentControls.push(copy(source.contentControls.find(control => control.id === id)))
+    assert.equal(parent(source, 'z-inner', undefined, 2), undefined)
+  }
+  const source = fixture(), [outer, child, middle] = source.contentControls
+  child.parentId = child.id
+  assert.equal(parent(source), undefined)
+  child.parentId = middle.id; middle.parentId = outer.id; outer.parentId = child.id
+  assert.equal(parent(source), undefined)
+  delete child.parentId
+  assert.equal(parent(source), undefined)
+  delete outer.parentId
+  assert.equal(parent(source, child.id, undefined, 3).selection.focus.pageAffinity, 3)
+})

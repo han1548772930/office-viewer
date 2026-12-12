@@ -123,3 +123,22 @@ for (const mode of ['workbook', 'document-color', 'document-grayscale'] as const
     }
   })
 }
+
+test('Docs printed links and searchable text survive a native PDF reopen', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const doc = officeAPI.createDocument({ id: 'pdf-print-semantics', name: 'Printed links', kind: 'document', modified: false, wordCount: 1,
+      page: { width: 440, height: 340, marginTop: 32, marginRight: 32, marginBottom: 32, marginLeft: 32 },
+      blocks: [{ id: 'body', type: 'paragraph', level: 0, metadata: {},
+        style: { align: 'left', indent: 0, lineHeight: 1.2, spaceBefore: 0, spaceAfter: 0 },
+        runs: [{ id: 'url', text: 'Lookup', href: 'https://example.org/', fontSize: 16, fontFamily: 'Arial',
+          color: '#111111', bold: false, italic: false, underline: true, strike: false }] }] })
+    const file = await officeAPI.exportPdfAsync(doc.id, { pdf: { searchableText: true, hyperlinks: true, documentSettings: { copies: 2 } } })
+    const pdf = await officeAPI.openPdf(file, { makeCurrent: false })
+    return { links: pdf.getPages().map(item => pdf.getLinks(item.id).map(link => link.target)), hits: (await pdf.search('Lookup')).matches.length }
+  }, undefined)
+  expect(result.links).toHaveLength(2)
+  for (const links of result.links) expect(links).toContainEqual({ kind: 'uri', url: 'https://example.org/' })
+  expect(result.hits).toBe(2)
+})

@@ -1,3 +1,4 @@
+import { documentUsesModernFlavor } from '../model/document-paragraph-pagination'
 import type { DocumentDefaultStyle, DocumentModel, DocumentNote } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { transformDocumentCommentAnchorsForTextEdit } from '../comments/thread-comments'
@@ -30,10 +31,7 @@ import { isDocumentReviewOnly, DOCUMENT_REVIEW_ONLY_ERROR } from '../model/docum
 import { sealDocumentNoteReviewProof } from '../model/document-note-review-proof'
 
 export function documentSupportsNotes(model: DocumentModel): boolean {
-  const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-  const flavor = model.metadata?.documentFlavor ?? record(model.metadata?.documentStyle).documentFlavor
-    ?? record(record(model.metadata?.source).documentStyle).documentFlavor
-  return flavor !== 2 && !(typeof flavor === 'string' && flavor.toLowerCase() === 'modern')
+  return !documentUsesModernFlavor(model)
 }
 
 function assertNoteKind(kind: DocumentNoteKind): void {

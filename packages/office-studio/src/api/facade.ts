@@ -235,10 +235,10 @@ import { assertDocumentTableRequestData } from './document-table-command-host.ts
 import { documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 import { insertWorksheetShape, getWorksheetShape, getWorksheetShapes, type SheetShapePublicCreateInput,
   type FSheetShape, type FConnectorShape } from './sheet-shapes.ts'
-import { FDocumentQuote, FDocumentCallout, FDocumentCode, documentStructuredBlocks, findDocumentStructuredBlocks, documentStructuredBlockAt,
+import { FDocumentQuote, FDocumentCallout, FDocumentCode, documentStructuredSelection, documentStructuredBlocks, findDocumentStructuredBlocks, documentStructuredBlockAt,
   insertDocumentQuote, insertDocumentCallout, insertDocumentCode, type DocumentStructuredFindQuery,
   type DocumentQuoteInsertOptions, type DocumentCalloutInsertOptions, type DocumentCodeInsertOptions } from './document-structured-blocks'
-import { FDocumentColumnGroup, insertDocumentColumnGroup, type DocumentColumnFindQuery, type DocumentColumnInsertOptions } from './document-columns'
+import { FDocumentColumnGroup, insertDocumentColumnGroup, insertDocumentColumnGroupFromMenu, type DocumentColumnMenuInsertOptions, type DocumentColumnFindQuery, type DocumentColumnInsertOptions } from './document-columns'
 import { FDocumentLatex, documentLatexFormulaTargets, documentLatexRangeAt, findDocumentLatexFormulas, insertDocumentLatexAtRange,
   insertDocumentLatexAtSelection, type DocumentLatexCreateOptions, type DocumentLatexInsertOptions, type DocumentLatexFindQuery } from './document-latex'
 import { resolveDocumentSegmentHost } from './document-segments'
@@ -4744,6 +4744,19 @@ export class FDocument {
     return findDocumentStructuredBlocks(this, 'columns', { blockId: filter.columnGroupId, text: filter.text }, segmentId).map(block => new FDocumentColumnGroup(this, block.id, segmentId))
   }
   findColumnGroupByText(text: string, segmentId = ''): FDocumentColumnGroup | null { return this.findColumnGroups(text, segmentId)[0] ?? null }
+  moveBlock(blockId: string, targetBlockId: string, position: 'before' | 'after', segmentId = ''): boolean {
+    const host = this.getSegmentHost(segmentId)
+    return this.executeCommand({ id: 'doc.command.move-block', blockId, targetBlockId, position, ...(host ? { host } : {}) },
+      documentStructuredSelection(this, undefined, segmentId)).changed
+  }
+  normalizeColumnGroups(segmentId = ''): boolean {
+    const host = this.getSegmentHost(segmentId)
+    return this.executeCommand({ id: 'doc.command.normalize-column-groups', ...(host ? { host } : {}) },
+      documentStructuredSelection(this, undefined, segmentId)).changed
+  }
+  insertColumnGroupFromMenu(columnCount: number, options: DocumentColumnMenuInsertOptions = {}): FDocumentColumnGroup | null {
+    return insertDocumentColumnGroupFromMenu(this, columnCount, options)
+  }
   insertColumnGroup(columnCount: number, options: DocumentColumnInsertOptions = {}): FDocumentColumnGroup | null { return insertDocumentColumnGroup(this, columnCount, options) }
   getTables(segmentId = ''): FDocumentTable[] { return getDocumentTables(this, segmentId) }
   getTable(tableId: string, segmentId = ''): FDocumentTable | null {

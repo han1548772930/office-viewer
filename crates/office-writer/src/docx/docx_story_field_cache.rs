@@ -13,6 +13,7 @@ struct NestedField<'a> {
     start: usize,
     end: usize,
     locked: bool,
+    dirty: &'static str,
     children: Vec<NestedField<'a>>,
 }
 
@@ -44,6 +45,21 @@ pub(super) fn is_locked(field: &Value) -> Result<bool, ExportError> {
             flag(source, "locked")?
         },
     )
+}
+
+/// A missing flag must stay missing. An explicit false overrides imported provenance.
+pub(super) fn dirty_attribute(field: &Value) -> Result<&'static str, ExportError> {
+    let source = get(get(field, "metadata"), "source");
+    let value = field
+        .get("dirty")
+        .filter(|v| !v.is_null())
+        .or_else(|| source.get("dirty"));
+    match value {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::Bool(true)) => Ok(" w:dirty=\"true\""),
+        Some(Value::Bool(false)) => Ok(" w:dirty=\"false\""),
+        _ => Err(ExportError::invalid("页眉页脚字段 dirty 标记无效。")),
+    }
 }
 
 fn children<'a>(
@@ -116,6 +132,7 @@ fn children<'a>(
             start,
             end,
             locked: flag(field, "locked")?,
+            dirty: dirty_attribute(field)?,
             children: nested,
         });
         cursor = end;
@@ -145,6 +162,7 @@ fn prepare(field: &Value, resolved: bool) -> Result<Vec<NestedField<'_>>, Export
 
 pub(super) fn validate(field: &Value) -> Result<(), ExportError> {
     is_locked(field)?;
+    dirty_attribute(field)?;
     // Unchanged unsupported source can still be retained verbatim. A changed
     // source must contain a complete nested-field mapping before rendering.
     prepare(field, false)?;
@@ -217,12 +235,13 @@ fn range(
                 next_relation,
             )?);
         }
+        let dirty = field.dirty;
         let lock = if field.locked {
             " w:fldLock=\"true\""
         } else {
             ""
         };
-        result.push_str(&format!("<w:r><w:fldChar w:fldCharType=\"begin\"{lock}/></w:r><w:r><w:instrText xml:space=\"preserve\"> {} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", xml_text(field.instruction)));
+        result.push_str(&format!("<w:r><w:fldChar w:fldCharType=\"begin\"{lock}{dirty}/></w:r><w:r><w:instrText xml:space=\"preserve\"> {} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", xml_text(field.instruction)));
         result.push_str(&range(
             context,
             path,
@@ -326,6 +345,17 @@ mod tests {
             let field = json!({ "cachedResult": "a😀b", "metadata": { "source": { "nestedFields": nested } } });
             assert!(validate(&field).is_err());
         }
+    }
+
+    #[test]
+    fn dirty_flags_keep_absence_and_explicit_false_distinct() {
+        assert_eq!(dirty_attribute(&json!({})).unwrap(), "");
+        let mut field = json!({ "metadata": { "source": { "dirty": true } } });
+        assert_eq!(dirty_attribute(&field).unwrap(), " w:dirty=\"true\"");
+        field["dirty"] = json!(false);
+        assert_eq!(dirty_attribute(&field).unwrap(), " w:dirty=\"false\"");
+        field["dirty"] = json!("false");
+        assert!(validate(&field).is_err());
     }
 
     #[test]

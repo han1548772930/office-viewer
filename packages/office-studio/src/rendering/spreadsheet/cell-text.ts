@@ -100,7 +100,10 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
     const fragmentUnderline = options.underline ?? (fragment?.hyperlink ? true : fragment?.underline) ?? underline
     const fragmentStrike = options.strike ?? fragment?.strike ?? strike
     const [textX, textY] = position(x, y)
-    commands.push({ kind: 'text', text: value, x: textX, y: textY, font: fragment?.font ?? font, color: fragmentColor, align: alignment, baseline: 'middle', rotation, clip })
+    const height = fragment?.lineHeight ?? lineHeight
+    commands.push({ kind: 'text', text: value, x: textX, y: textY, font: fragment?.font ?? font, color: fragmentColor, align: alignment, baseline: 'middle', rotation, clip,
+      printedRun: rotation ? undefined : { text: value, x: textX - (alignment === 'center' ? width / 2 : alignment === 'right' ? width : 0),
+        y: textY - height / 2, width, height, href: fragment?.hyperlink ?? cell?.hyperlink } })
     const localLeft = alignment === 'center' ? x - width / 2 : alignment === 'right' ? x - width : x
     if (options.hyperlinkHit && fragment?.linkRun && offset !== undefined && width > 0) {
       const [hitX, hitY] = position(localLeft, y)

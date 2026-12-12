@@ -128,6 +128,22 @@ export function normalizeDocumentColumnGroupBody(input: UniverDocumentBody): Doc
     item.startIndex = at(item.startIndex); item.endIndex = at(item.endIndex + 1) - 1
     if (item.endIndex < item.startIndex) throw new RangeError('无法在删除多栏标记后保留原有范围。')
   }
+  // Source-only ranges are kept by the body writer even when the tree has no matching node.
+  for (const name of ['customDecorations', 'docxRawBlocks', 'docxExportExcludedRanges'] as const) {
+    const entries = body[name]
+    if (!Array.isArray(entries)) continue
+    const exclusive = name === 'docxExportExcludedRanges'
+    const startKey = exclusive ? 'start' : 'startIndex', endKey = exclusive ? 'end' : 'endIndex'
+    for (const item of entries) {
+      if (!item || typeof item !== 'object') continue
+      const start = item[startKey], end = item[endKey]
+      if (typeof start === 'number') item[startKey] = at(start)
+      if (typeof end === 'number') item[endKey] = exclusive ? at(end) : at(end + 1) - 1
+      if (typeof start === 'number' && typeof end === 'number' && item[endKey] < item[startKey]) {
+        throw new RangeError('多栏标记删除后无法保留原生块或文字装饰范围。')
+      }
+    }
+  }
   if (body.renderedPageBreaks) body.renderedPageBreaks = body.renderedPageBreaks.map(at)
   const office = body.officeStudio
   const breaks = office && typeof office === 'object' ? Reflect.get(office, 'flowBreaks') : undefined

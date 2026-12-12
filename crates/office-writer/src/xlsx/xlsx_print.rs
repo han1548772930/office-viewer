@@ -170,10 +170,28 @@ fn project(source: &mut contract::NativePrint, layout: &Value, render: &Value, s
     }
     if ["headerFooter","headerFooterSetting","isCustomHeaderFooter"].iter().any(|key| changed(render,baseline,"render",key)) {
         let mut header = node(source,"headerFooter")?;
-        header.set_attr("differentOddEven","0"); header.set_attr("differentFirst","0");
+        let previous = baseline.and_then(|value| value.get("render"))
+            .filter(|before| before["isCustomHeaderFooter"] == true && render["isCustomHeaderFooter"] == true)
+            .and_then(|before| before.get("headerFooterSetting")).filter(|fields| fields.is_object());
+        if previous.is_none() {
+            header.set_attr("differentOddEven","0"); header.set_attr("differentFirst","0");
+        }
         let fields = header_fields(render);
         for (name,keys) in [("oddHeader",["topLeft","topCenter","topRight"]),("oddFooter",["bottomLeft","bottomCenter","bottomRight"])] {
-            let mut text = String::new(); for (section,key) in ["&L","&C","&R"].into_iter().zip(keys) { let value = fields[key].as_str().unwrap_or(""); if !value.is_empty() { text.push_str(section); text.push_str(&header_text(value)); } }
+            if previous.is_some_and(|before| keys.iter().all(|key| before[*key] == fields[*key])) {
+                continue;
+            }
+            let text = if let Some(before) = previous {
+                let original = header.child(name).map_or("", |child| child.text.as_str());
+                patch_header_portions(original, keys, before, &fields)?
+            } else {
+                let mut text = String::new();
+                for (section, key) in ["&L", "&C", "&R"].into_iter().zip(keys) {
+                    let value = fields[key].as_str().unwrap_or("");
+                    if !value.is_empty() { text.push_str(section); text.push_str(&header_text(value)); }
+                }
+                text
+            };
             // Excel's native header/footer payload is bounded at 255 UTF-16 units.
             // Refuse truncation; the browser print pipeline supports longer text.
             if text.encode_utf16().count() > 255 { return Err(ExportError::unsupported(format!("SHEET_PRINT_HEADER_NATIVE_LIMIT: {name} exceeds the 255-character XLSX header/footer limit"))); }
@@ -228,6 +246,42 @@ fn header_fields(render: &Value) -> Value {
     }
     if presets.iter().any(|v| v == "Time") { fields["bottomLeft"] = json!(format!("{}@TimeA",if fields["bottomLeft"] == "" {"".to_owned()} else {format!("{} ",fields["bottomLeft"].as_str().unwrap())})); }
     fields
+}
+/// Retain the original run stream for untouched portions, including repeated sections,
+/// escaped ampersands, font names and VML picture references. Untagged text is centered.
+fn patch_header_portions(source: &str, keys: [&str; 3], before: &Value, fields: &Value) -> Result<String, ExportError> {
+    let tags = ["&L", "&C", "&R"];
+    let changed = keys.map(|key| before[key] != fields[key]);
+    let mut output = String::new();
+    let mut start = 0;
+    let mut section = 1;
+    let mut chars = source.char_indices();
+    while let Some((index, ch)) = chars.next() {
+        if ch != '&' { continue; }
+        let Some((_, code)) = chars.next() else { break };
+        let next = match code {
+            'L' => 0, 'C' => 1, 'R' => 2,
+            '"' => {
+                if !chars.by_ref().any(|(_, value)| value == '"') {
+                    return Err(ExportError::unsupported("SHEET_PRINT_HEADER_PORTION_INVALID: unclosed header font name"));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if !changed[section] { output.push_str(&source[start..index]); }
+        start = index;
+        section = next;
+    }
+    if !changed[section] { output.push_str(&source[start..]); }
+    for (index, key) in keys.into_iter().enumerate() {
+        let value = fields[key].as_str().unwrap_or("");
+        if changed[index] && !value.is_empty() {
+            output.push_str(tags[index]);
+            output.push_str(&header_text(value));
+        }
+    }
+    Ok(output)
 }
 fn header_text(source: &str) -> String {
     let mut result = String::new(); let mut rest = source;

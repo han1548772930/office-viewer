@@ -18,7 +18,7 @@ function invalid(): never {
   throw new DocumentPrintError('DOC_PRINT_INVALID_SELECTION', '请选择有效的文字、表格单元格或绘图后再打印。')
 }
 
-interface PrintSpan { start: number; end: number }
+interface PrintSpan { start: number; end: number; wholeItem?: true }
 
 const projected = new WeakSet<DocumentLayout>()
 export function isDocumentPrintSelectionLayout(layout: DocumentLayout): boolean { return projected.has(layout) }
@@ -41,7 +41,7 @@ export function documentPrintSelectionPlan(source: DocumentModel, selection?: Do
       const target = targets[cursor++]
       const block = target && blockAtPoint(model, target)
       if (!block || !target || member.focus.offset !== runText(block.runs).length) invalid()
-      ranges.set(targetKey(target), { start: 0, end: member.focus.offset })
+      ranges.set(targetKey(target), { start: 0, end: member.focus.offset, wholeItem: true })
     }
   } else if (drawings) {
     if (selection !== undefined) invalid()
@@ -85,7 +85,7 @@ export function documentPrintSelectionPlan(source: DocumentModel, selection?: Do
       ranges.set(targetKey(targets[i]!), { start: i === first ? start.offset : 0, end: i === last ? end.offset : Infinity })
     }
   }
-  const whole = { start: 0, end: Infinity }
+  const whole: PrintSpan = { start: 0, end: Infinity, wholeItem: true }
   const span = (target: TextTarget) => blocks.has(target.cellBlockId ?? target.blockId) ? whole : ranges.get(targetKey(target))
   return { cells, blocks, span, model, legacy, drawings, host: host && { ...host }, currentPage }
 
@@ -125,7 +125,11 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
       }
       return true
     })
-    if (!glyphs.length) return []
+    // An empty list paragraph has a visible marker but no text glyphs. An ordinary
+    // selection ending at offset zero of the following paragraph must not include it.
+    const markerOnly = line.start === 0 && line.end === 0 && range.start === 0 && (line.marker || line.checklist)
+      && (range.wholeItem || range.end === Infinity)
+    if (!glyphs.length && !markerOnly) return []
     const result = { ...line, glyphs, start: Math.max(line.start, range.start), end: Math.min(line.end, range.end) }
     if (range.start > 0) {
       delete result.marker

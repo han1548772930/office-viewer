@@ -249,9 +249,9 @@ fn parsed_story(data: &Value) -> &Value {
 fn native_story_nested_fields_locks_and_cache_links_survive_an_unrelated_edit_and_two_saves() {
     let mut model = json!({ "kind": "document", "name": "nested-story", "blocks": [{ "id": "body", "type": "paragraph", "runs": [{ "text": "body unchanged" }] }],
         "sectionHeaderFooters": { "first": { "header": "word", "footer": "", "pageFields": [{ "story": "header", "field": "DATE", "instruction": "DATE", "offset": 4,
-            "cachedResult": "A😀12Z", "locked": true, "containsNestedFields": true,
+            "cachedResult": "A😀12Z", "dirty": true, "locked": true, "containsNestedFields": true,
             "metadata": { "source": { "containsNestedFields": true, "nestedFields": [
-                { "field": "TIME", "instruction": "TIME", "startOffset": 3, "endOffset": 5, "locked": true, "containsNestedFields": true,
+                { "field": "TIME", "instruction": "TIME", "startOffset": 3, "endOffset": 5, "dirty": false, "locked": true, "containsNestedFields": true,
                   "nestedFields": [{ "field": "REF", "instruction": "REF Inner", "startOffset": 0, "endOffset": 1, "locked": true, "containsNestedFields": false }] }
             ] }, "officeStoryFieldCache": { "version": 1, "runs": [
                 { "id": "a", "text": "A😀", "bold": true },
@@ -264,6 +264,9 @@ fn native_story_nested_fields_locks_and_cache_links_survive_an_unrelated_edit_an
         assert_eq!(story["text"], if round == 0 { "word" } else { "edit" });
         let field = &story["fields"][0];
         assert_eq!(field["cachedResult"], "A😀12Z");
+        assert_eq!(field["dirty"], true);
+        assert_eq!(field["nestedFields"][0]["dirty"], false);
+        assert!(field["nestedFields"][0]["nestedFields"][0].get("dirty").is_none());
         assert_eq!(field["locked"], true);
         assert_eq!(field["containsNestedFields"], true);
         let nested = &field["nestedFields"][0];

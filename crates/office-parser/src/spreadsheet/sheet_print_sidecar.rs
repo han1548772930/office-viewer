@@ -53,7 +53,15 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
             // an explicit author choice. Unknown values retain the diagnostic.
             let unsupported = "SHEET_PRINT_NATIVE_COMMENTS_ERRORS";
             let pending = unresolved.iter().any(|code| code == unsupported);
+            // A custom edit may retain rich portions and separate first/even pages.
+            // Old author projections cleared both diagnostics on any field change.
+            let header_codes = unresolved.iter().filter(|code| matches!(code.as_str(),
+                "SHEET_PRINT_NATIVE_RICH_HEADER" | "SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER"))
+                .cloned().collect::<Vec<_>>();
             unresolved = projection.unresolved.clone();
+            for code in header_codes {
+                if !unresolved.contains(&code) { unresolved.push(code); }
+            }
             if pending && !unresolved.iter().any(|code| code == unsupported) {
                 unresolved.push(unsupported.into());
             } else if !pending && unresolved.iter().any(|code| code == unsupported) {

@@ -19,6 +19,7 @@ const emit = defineEmits<{
 }>()
 const { token } = theme.useToken()
 const nameInput = useSheetMenuComposition()
+const descriptionInput = useSheetMenuComposition()
 const labels = computed(() => sheetLayerLocales[props.locale ?? 'zh-CN'] ?? sheetLayerLocales['en-US']!)
 const query = ref(''), filter = ref<SheetLayerFilter>('all')
 const collapsed = ref(new Set<SheetLayerSection>())
@@ -37,7 +38,7 @@ function select(entry: SheetDrawingObjectEntry, event: MouseEvent) {
   emit('select', entry.ref, event.ctrlKey || event.metaKey)
 }
 watch(() => props.open, open => {
-  if (!open) { nameInput.reset(); query.value = ''; filter.value = 'all'; collapsed.value.clear() }
+  if (!open) { nameInput.reset(); descriptionInput.reset(); query.value = ''; filter.value = 'all'; collapsed.value.clear() }
 })
 function patch(entry: SheetDrawingObjectEntry, value: SheetDrawingPropertiesPatch) {
   if (props.disabled || !props.open || !entry.available) return
@@ -82,6 +83,18 @@ function commit(event: FocusEvent, field: 'name' | 'description') {
   const change = sheetLayerTextPatch(entry, field, input.value, currentName.value)
   if (change) patch(entry, change)
   if (input.value !== (field === 'name' ? currentName.value : entry.description ?? '')) resets.value[field]++
+}
+function discard(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || !event.target) return
+  const node = event.target as HTMLInputElement | HTMLTextAreaElement
+  const field = node.tagName === 'TEXTAREA' ? 'description' : 'name'
+  if (!node.dataset.layerOwner || composing.has(node) || (field === 'name' ? nameInput : descriptionInput).blocked(event)) return
+  event.stopPropagation(); event.preventDefault()
+  editOwners.delete(node)
+  // Discard before blur. Remount the input with the current model, including fallback names.
+  node.removeAttribute('data-layer-owner')
+  node.blur()
+  resets.value[field]++
 }
 function enter(event: KeyboardEvent) {
   if (nameInput.blocked(event) || event.target && composing.has(event.target)) return
@@ -130,14 +143,14 @@ function enter(event: KeyboardEvent) {
           </template>
         </section>
       </div>
-      <section v-if="current" :key="layerKey(current.ref)" class="layer-details" @compositionstart="composition" @compositionend="composition" :style="{ borderColor: token.colorBorderSecondary }">
+      <section v-if="current" :key="layerKey(current.ref)" class="layer-details" @keydown.capture="discard" @compositionstart="composition" @compositionend="composition" :style="{ borderColor: token.colorBorderSecondary }">
         <strong>{{ labels.details }}</strong>
         <FormItem :label="labels.name">
           <Input :key="`${resets.name}:${currentName}`" :default-value="currentName" :aria-label="labels.nameInput" :data-layer-owner="layerKey(current.ref)" :data-original="current.name ?? ''"
             :disabled="disabled || !current.available" @focus="focus" @blur="event => commit(event, 'name')" @compositionstart="nameInput.start" @compositionend="nameInput.end" @keydown.enter="enter" />
         </FormItem>
         <FormItem :label="labels.description">
-          <Input.TextArea :key="`${resets.description}:${current.description ?? ''}`" :default-value="current.description ?? ''" :rows="3" :aria-label="labels.description" :placeholder="labels.descriptionPlaceholder"
+          <Input.TextArea :key="`${resets.description}:${current.description ?? ''}`" :default-value="current.description ?? ''" :rows="3" @compositionstart="descriptionInput.start" @compositionend="descriptionInput.end" :aria-label="labels.description" :placeholder="labels.descriptionPlaceholder"
             :data-layer-owner="layerKey(current.ref)" :data-original="current.description ?? ''" :disabled="disabled || !current.available" @focus="focus" @blur="event => commit(event, 'description')" />
         </FormItem>
       </section>

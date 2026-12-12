@@ -108,3 +108,25 @@ test('native header wraps overflowing text on the full margin width while retain
   assert.equal(output.map(command => command.text).join(''), 'Long header '.repeat(20) + 'Final')
   assert.ok(output.every(command => command.x >= 40 - 1e-6 && command.x < 140))
 })
+
+test('custom edits replace only the selected ordinary portions, leaving first/even pages and sibling media intact', () => {
+  const { workbook, settings, header } = nativeHeaderSample(), original = structuredClone(header)
+  settings.render.headerFooterSetting.bottomCenter = 'Sheet @SheetPage / @TotalSheetPage'
+  const resolve = () => {
+    const parsed = sheetPrintNativeHeader(workbook, 's', settings, true)
+    return nativePrintHeaderResources(parsed.header, parsed.native, parsed.edited)
+  }
+  const prepared = resolve(), commands = page => nativePrintHeaderCommands(context(settings), prepared, page, () => ({}))
+  assert.equal(commands(0).find(command => command.kind === 'text').text, 'First')
+  assert.equal(commands(1).find(command => command.kind === 'text').text, 'Even')
+  assert.ok(commands(2).some(command => command.text === 'Sheet 7 / 3'))
+  assert.ok(commands(2).some(command => command.kind === 'image'))
+  assert.ok(!commands(2).some(command => command.text === '9'))
+  settings.render.headerFooterSetting.topLeft = 'Logo replaced'
+  assert.equal(resolve().images.has('LH'), false)
+  settings.render.headerFooterSetting.topLeft = ''
+  assert.equal(resolve().images.has('LH'), true)
+  assert.deepEqual(header, original)
+  settings.render.isCustomHeaderFooter = false
+  assert.equal(sheetPrintNativeHeader(workbook, 's', settings, true), undefined)
+})

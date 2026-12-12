@@ -181,3 +181,23 @@ test('Docs PDF selection projects the requested paragraphs without the interveni
   model.blocks[2].runs = createParagraph('changed').runs
   assert.throws(plan)
 })
+
+import { PdfPrintSemantics } from '../src/features/import-export/pdf/pdf-print-semantics.ts'
+
+test('print semantics only includes complete printed fragments after pane projection', () => {
+  const options = normalizeOfficePdfOptions({ searchableText: true, hyperlinks: true }, 'workbook')
+  const run = { kind: 'text', printedRun: { x: 5, y: 10, width: 20, height: 10, text: '可见', href: 'https://example.org/' },
+    matrix: { a: 1, b: 0, c: 0, d: 1, e: 20, f: 10 }, clip: { x: 25, y: 20, width: 30, height: 15 } }
+  const clipped = { ...run, printedRun: { ...run.printedRun, text: 'hidden', width: 31 } }
+  const scene = { commands: [run, clipped, { ...run, printedRun: { ...run.printedRun, text: 'second', href: '#local' } }] }
+  const output = new PdfPrintSemantics()
+  output.collect(scene, 100, 100, {})
+  assert.equal(output.plan.length, 0)
+  output.collect({ commands: [] }, 100, 100, options)
+  output.collect(scene, 100, 100, options)
+  assert.deepEqual(output.pages.map(item => item.sourceIndex), [1])
+  assert.deepEqual(output.pages[0].spans.map(item => item.text), ['可见', 'second'])
+  assert.equal(output.plan[1].links.length, 1)
+  assert.deepEqual(output.plan[1].links[0].bounds, [0.25, 0.7, 0.45, 0.8])
+  assert.throws(() => normalizeOfficePdfOptions({ searchableText: 'yes' }, 'document'))
+})

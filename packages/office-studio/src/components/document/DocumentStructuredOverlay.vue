@@ -15,9 +15,11 @@ import { resolveDocumentPermission, permissionTargetsForBlock, permissionTargets
 import { lineForPoint } from '../../features/document/layout/document-layout'
 import type { DocumentLayout, LayoutContainerDecoration, LayoutRect } from '../../features/document/layout/document-layout-types'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
+import { GripVertical } from 'lucide-vue-next'
+import { documentBlockDropAt, documentBlockDropBands, type DocumentBlockDropBand } from '../../features/document/controllers/document-block-drop'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import { documentCodeScrollRegions, type DocumentCodeScrollOffsets, type DocumentCodeScrollRegion } from '../../features/document/layout/document-code-scroll'
-import { documentTableBlockMenuPosition, documentTableFloatingAnchor, documentTableFragmentKey, documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
+import { documentTableBlockMenuPosition, documentTableBlockMenuFragment, documentTableFragmentKey, documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
 import { documentTableCommandState } from '../../features/document/commands/table-commands'
 import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary, documentColumnResizeLabels, documentColumnResizeBands,
   type DocumentStructuredCanvasTarget, type DocumentStructuredCanvasCommandRequest, type DocumentStructuredCanvasOperationRequest,
@@ -221,9 +223,8 @@ const tableBlockControl = computed(() => {
   const origin = offset.value
   const area = { x: -origin.x / zoom, y: -origin.y / zoom, width: props.viewport.width / zoom, height: props.viewport.height / zoom }
   const pageAffinity = view.pageAffinity ?? props.selection.focus.pageAffinity
-  const fragment = (props.layout.tableFragments ?? []).find(candidate => candidate.tableId === tableId
-    && sameDocumentBlockHost(candidate.host, props.host)
-    && documentTableFloatingAnchor([candidate], { ...view, pageAffinity }, area))
+  const fragment = documentTableBlockMenuFragment((props.layout.tableFragments ?? []).filter(candidate => sameDocumentBlockHost(candidate.host, props.host)),
+    { ...view, pageAffinity }, area)
   if (!fragment) return undefined
   const rect = documentTableVisibleRect(fragment)
   const placement = documentTableBlockMenuPosition({ x: origin.x + rect.x * zoom, y: origin.y + rect.y * zoom }, props.viewport, true)
@@ -253,6 +254,86 @@ function handleStyle(handle: typeof handles.value[number]) {
     width: `${handle.width * zoom}px`, height: `${handle.height * zoom}px`,
     '--column-bar-left': `${(handle.x - handle.left - 1) * zoom}px`, '--column-bar-width': `${2 * zoom}px` }
 }
+interface BlockDrag {
+  target: DocumentStructuredCanvasTarget
+  pointerId: number
+  element: HTMLElement
+  sourceId: string
+  bands: DocumentBlockDropBand[]
+  drop?: ReturnType<typeof documentBlockDropAt>
+}
+const moving = shallowRef<BlockDrag>()
+const moveHandle = computed(() => {
+  const paragraph = paragraphControl.value
+  if (disabled.value || props.viewport.width <= 640 || props.tableCommandLocked?.('doc.command.move-block')) return undefined
+  const table = tableBlockControl.value
+  if (table && !table.context.disabled && props.selection.tableSelection?.kind === 'table') {
+    return { id: props.selection.tableSelection.tableId, style: { left: `max(0px, calc(${table.style.left} - 12px))`, top: table.style.top } }
+  }
+  if (!paragraph || paragraph.empty) return undefined
+  const path = documentBlockAncestry(props.model, focusId.value)
+  if (!path) return undefined
+  const start = path.map(block => block.type).lastIndexOf('table') + 1
+  const block = path.slice(start).find(item => item.type !== 'columns')
+  if (!block || !resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit', permissionTargetsForBlock(props.model, block.id)).allowed) return undefined
+  return { id: block.id, style: { left: `max(0px, calc(${paragraph.style.left} - 12px))`, top: paragraph.style.top } }
+})
+const moveLine = computed(() => {
+  const drop = moving.value?.drop
+  if (!drop) return undefined
+  return { left: `${offset.value.x + drop.x * scale.value}px`, top: `${offset.value.y + drop.y * scale.value}px`,
+    width: `${Math.max(60, drop.width * scale.value)}px` }
+})
+function startBlockDrag(event: PointerEvent) {
+  const handle = moveHandle.value, element = event.currentTarget
+  if (!handle || event.button !== 0 || !event.isPrimary || !(element instanceof HTMLElement)) return
+  event.preventDefault(); event.stopPropagation(); cancelInteraction()
+  const target = capture()
+  if (!current(target)) return
+  const bands = documentBlockDropBands(props.model, props.layout, handle.id, props.host)
+  if (!bands.length) return
+  element.setPointerCapture(event.pointerId)
+  moving.value = { element, target, pointerId: event.pointerId, sourceId: handle.id, bands }
+  element.addEventListener('lostpointercapture', cancelBlockPointer)
+  window.addEventListener('pointermove', previewBlockDrag)
+  window.addEventListener('pointerup', finishBlockDrag)
+  window.addEventListener('pointercancel', cancelBlockPointer)
+  window.addEventListener('blur', cancelBlockDrag)
+}
+function previewBlockDrag(event: PointerEvent) {
+  const drag = moving.value, element = root.value
+  if (!drag || drag.pointerId !== event.pointerId) return
+  event.preventDefault()
+  if (!element || moveHandle.value?.id !== drag.sourceId || !current(drag.target)) { cancelBlockDrag(); return }
+  const point = officeEmbedClientPoint(element, event.clientX, event.clientY)
+  const drop = documentBlockDropAt(drag.bands, drag.sourceId, (point.y - offset.value.y) / scale.value)
+  const allowed = drop && resolveDocumentPermission(props.source.permissionRules ?? [], context.value, 'edit',
+    permissionTargetsForBlock(props.model, drop.command.targetBlockId)).allowed
+  moving.value = { ...drag, drop: allowed ? drop : undefined }
+}
+function finishBlockDrag(event: PointerEvent) {
+  const drag = moving.value
+  if (!drag || drag.pointerId !== event.pointerId) return
+  event.preventDefault()
+  cancelBlockDrag()
+  if (drag.drop && moveHandle.value?.id === drag.sourceId && current(drag.target)) emit('command', { ...drag.target, command: drag.drop.command })
+}
+function cancelBlockPointer(event: PointerEvent) {
+  if (event.pointerId === moving.value?.pointerId) cancelBlockDrag()
+}
+function cancelBlockDrag() {
+  const drag = moving.value
+  if (!drag) return
+  moving.value = undefined
+  window.removeEventListener('pointermove', previewBlockDrag)
+  window.removeEventListener('pointerup', finishBlockDrag)
+  window.removeEventListener('pointercancel', cancelBlockPointer)
+  window.removeEventListener('blur', cancelBlockDrag)
+  drag.element.removeEventListener('lostpointercapture', cancelBlockPointer)
+  if (drag.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId)
+}
+watch([() => props.layout, () => props.viewport.scrollLeft, () => props.viewport.scrollTop, () => context.value.userId,
+  () => moveHandle.value?.id], cancelBlockDrag, { flush: 'sync' })
 interface Gesture { target: DocumentStructuredCanvasTarget; container: LayoutContainerDecoration; index: number; startX: number;
   pointerId: number; element: HTMLElement; preview?: DocumentColumnResizeResult; moved: boolean }
 const gesture = shallowRef<Gesture>()
@@ -351,10 +432,10 @@ function escape(event: KeyboardEvent) {
     if (current(target)) emit('focus', target)
     return
   }
-  if (event.key === 'Escape' && (gesture.value || popMenus.value?.hasInteraction())) { event.preventDefault(); event.stopPropagation(); popMenus.value?.cancelInteraction(true); cancelInteraction() } }
-function cancelInteraction() { iconPicker.value = undefined; popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture() }
+  if (event.key === 'Escape' && (moving.value || gesture.value || popMenus.value?.hasInteraction())) { event.preventDefault(); event.stopPropagation(); popMenus.value?.cancelInteraction(true); cancelInteraction() } }
+function cancelInteraction() { cancelBlockDrag(); iconPicker.value = undefined; popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture() }
 watch([() => props.source, () => props.model], () => {
-  popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture()
+  cancelBlockDrag(); popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture()
   const pending = iconPicker.value
   if (pending) void nextTick(() => {
     if (iconPicker.value === pending && !current(pending.target)) iconPicker.value = undefined
@@ -372,6 +453,9 @@ defineExpose({ cancelInteraction })
 
 <template>
   <div ref="root" class="structured-overlay" :style="style" @pointerdown.stop @dblclick.stop @contextmenu.stop>
+    <Button v-if="moveHandle" type="text" size="small" class="structured-move-block" :style="moveHandle.style"
+      aria-label="拖动块" title="拖动块" @pointerdown="startBlockDrag" @click.prevent.stop><GripVertical :size="12" /></Button>
+    <div v-if="moveLine" class="structured-move-line" :style="moveLine" aria-hidden="true" />
     <DocumentStructuredPopMenus ref="popMenus" :active="activeMenu" :decoration="decoration" :command-locked="tableCommandLocked" :toolbar-style="toolbarStyle" :paragraph="paragraphControl" :content-insert="contentInsert" :tables="tableControls" :table-block="tableBlockControl"
       :latex-state="latexState" :float-latex="floatLatex" :mobile-latex="mobileLatex"
       :mobile="viewport.width <= 640" :disabled="disabled" :capture-target="capture" :target-current="current"
@@ -403,6 +487,9 @@ defineExpose({ cancelInteraction })
 </template>
 
 <style scoped>
+.structured-overlay .structured-move-block { position: absolute; cursor: grab; pointer-events: auto; touch-action: none; padding: 0; border: 0; width: 10px; min-width: 0; height: 16px; }
+.structured-overlay .structured-move-block:active { cursor: grabbing; }
+.structured-move-line { position: absolute; z-index: 10000; height: 2px; background: var(--structured-primary); border-radius: 999px; pointer-events: none; }
 .structured-overlay { position: absolute; inset: 0; z-index: 4; pointer-events: none; color: var(--structured-text); }
 .structured-callout-icon { position: absolute; pointer-events: auto; padding: 0; min-width: 0; border: 0; cursor: pointer; }
 .structured-callout-icon:focus-visible { outline: 1px solid var(--structured-primary); }

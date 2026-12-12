@@ -9,7 +9,7 @@ import {documentLayoutShapes,type DocumentLayoutShape} from '../layout/document-
 import {isFreehandGeometry} from '../../drawing-groups/freehand-stroke'
 import {documentFreehandTouches} from './document-freehand'
 import {documentLayoutCharts} from '../layout/document-chart-layout'
-import {documentLayoutGroupInstances,documentGroupMemberGeometry} from '../layout/document-drawing-group-layout'
+import {documentDrawingInstanceKey,documentLayoutGroupInstances,documentGroupMemberGeometry} from '../layout/document-drawing-group-layout'
 import type {DocumentLayout,LayoutRect} from '../layout/document-layout-types'
 import {sameDocumentBlockHost,type DocumentAuxiliaryBlockHost} from '../model/document-block-host'
 import {drawingDescendants,drawingRefKey,indexDrawingState,readDrawingState} from '../../drawing-groups/drawing-group-model'
@@ -22,7 +22,7 @@ import {permissionTargetsForImage,resolveDocumentPermission,type DocumentPermiss
 import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
 import {textTargets,findDocumentBlock} from '../model/document-model'
 import {documentShapeTransformGeometry,type DocumentShapeHandle} from './document-shape-canvas'
-export interface DocumentCanvasDrawing extends LayoutRect{ref:DocumentDrawingRef;geometry:DrawingAffineGeometry;page:number;host?:DocumentAuxiliaryBlockHost;groupId?:string;placement?:DocumentShapePlacement;selectable?:boolean;inkPath?:DocumentLayoutShape;key?:string;clip?:LayoutRect}
+export interface DocumentCanvasDrawing extends LayoutRect{ref:DocumentDrawingRef;geometry:DrawingAffineGeometry;page:number;host?:DocumentAuxiliaryBlockHost;groupId?:string;groupInstanceKey?:string;placement?:DocumentShapePlacement;selectable?:boolean;inkPath?:DocumentLayoutShape;key?:string;clip?:LayoutRect}
 export interface DocumentDrawingCanvasRequest {source:DocumentModel;selection:DocumentSelection;host?:DocumentAuxiliaryBlockHost;session?:DocumentInputSession;command:DocumentCommand;drawingSelection?:DocumentDrawingRef[];userId?:string}
 export function documentDrawingCanvasRequest(source:DocumentModel,selection:DocumentSelection,command:DocumentCommand,host?:DocumentAuxiliaryBlockHost,session?:DocumentInputSession,drawingSelection?:readonly DocumentDrawingRef[],userId?:string):DocumentDrawingCanvasRequest{return {source,selection:cloneModel(selection),command,...(host?{host:cloneModel(host)}:{}),...(session?{session:cloneModel(session)}:{}),...(drawingSelection?{drawingSelection:cloneModel([...drawingSelection])}:{}),...(userId!==undefined?{userId}:{})}}
 /** Orient resize cursors in screen space, including flipped drawing frames. */
@@ -60,13 +60,13 @@ export function documentDrawingTransformCommand(model:DocumentModel,layout:Docum
   throw new RangeError('该绘图使用其对应的编辑工具。')
 }
 export function documentDrawingCanvasObjects(model:DocumentModel,layout:DocumentLayout,host?:DocumentAuxiliaryBlockHost):DocumentCanvasDrawing[]{
-  const result:DocumentCanvasDrawing[]=documentLayoutShapes(layout).map(item=>({...item,ref:{kind:'shape',id:item.shape.id},groupId:item.drawingGroupId,placement:item.shape.placement,
+  const result:DocumentCanvasDrawing[]=documentLayoutShapes(layout).map(item=>({...item,ref:{kind:'shape',id:item.shape.id},groupId:item.drawingGroupId,groupInstanceKey:item.drawingGroupId?documentDrawingInstanceKey(item.line,item.glyph):undefined,placement:item.shape.placement,
     ...(isFreehandGeometry(item.shape.source)?{inkPath:item}:{})}))
-  for(const chart of documentLayoutCharts(layout))result.push({...chart,ref:{kind:'chart',id:chart.chart.id},groupId:chart.drawingGroupId,placement:chart.chart.placement})
+  for(const chart of documentLayoutCharts(layout))result.push({...chart,ref:{kind:'chart',id:chart.chart.id},groupId:chart.drawingGroupId,groupInstanceKey:chart.drawingGroupId?documentDrawingInstanceKey(chart.line,chart.glyph):undefined,placement:chart.chart.placement})
   const seen=new Set<object>();for(const image of [...layout.images,...(layout.auxiliaryContent??[]).flatMap(content=>content.images),...(layout.noteDecorations??[]).flatMap(content=>content.images)]){if(seen.has(image)||!image.objectImage)continue;seen.add(image)
     const geometry=image.localGeometry?{...image.localGeometry,matrix:multiplyDrawingAffine({a:1,b:0,c:0,d:1,e:image.x,f:image.y},image.localGeometry.matrix)}:drawingAffineFromFrame({left:image.x+(image.width-(image.paintWidth??image.width))/2,top:image.y+(image.height-(image.paintHeight??image.height))/2,width:image.paintWidth??image.width,height:image.paintHeight??image.height},image.angle??0)
     result.push({...image,ref:{kind:'image',id:image.blockId},geometry,groupId:image.drawingGroupId})}
-  for(const instance of documentLayoutGroupInstances(layout)){const geometry=documentGroupMemberGeometry(instance,instance.group.frame),bounds=drawingAffineBounds(geometry);result.push({ref:{kind:'group',id:instance.group.id},geometry,x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,page:instance.line.page,host:instance.line.host,placement:instance.group.placement})}
+  for(const instance of documentLayoutGroupInstances(layout)){const geometry=documentGroupMemberGeometry(instance,instance.group.frame),bounds=drawingAffineBounds(geometry);result.push({ref:{kind:'group',id:instance.group.id},geometry,x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,page:instance.line.page,host:instance.line.host,clip:instance.line.clip,key:documentDrawingInstanceKey(instance.line, instance.glyph),placement:instance.group.placement})}
   const properties=documentDrawingEffectiveProperties(model)
   return result.filter(item=>sameDocumentBlockHost(item.host,host)&&properties.get(drawingRefKey(item.ref))?.visible!==false)
     .map(item=>({...item,selectable:properties.get(drawingRefKey(item.ref))?.selectable!==false}))
@@ -80,6 +80,22 @@ export function documentDrawingAtPoint(objects:readonly DocumentCanvasDrawing[],
     const point=drawingAffinePoint(invertDrawingAffine(item.geometry.matrix),x,y)
     return point.x>=0&&point.x<=item.geometry.width&&point.y>=0&&point.y<=item.geometry.height
   })
+}
+export interface DocumentDrawingAffinity { key?: string; page: number }
+
+/** Only reorder the selection lookup, never the paint/hit-test stack. Keep the children
+ * of a repeated group attached to the same physical primary as its selection handles. */
+export function documentDrawingSelectionInstances(objects: readonly DocumentCanvasDrawing[],
+  affinity: ReadonlyMap<string, DocumentDrawingAffinity>): readonly DocumentCanvasDrawing[] {
+  if (!affinity.size) return objects
+  const exact: DocumentCanvasDrawing[] = [], samePage: DocumentCanvasDrawing[] = [], rest: DocumentCanvasDrawing[] = []
+  for (const item of objects) {
+    const preferred = affinity.get(item.groupId ? 'group:' + item.groupId : drawingRefKey(item.ref))
+    if (!preferred || item.page !== preferred.page) rest.push(item)
+    else if (preferred.key && (item.groupId ? item.groupInstanceKey : item.key) === preferred.key) exact.push(item)
+    else samePage.push(item)
+  }
+  return [...exact, ...samePage, ...rest]
 }
 export function documentDrawingSelectedObjects(objects:readonly DocumentCanvasDrawing[],selection:readonly DocumentDrawingRef[]):DocumentCanvasDrawing[]{return selection.map(ref=>objects.find(item=>drawingRefKey(ref)===drawingRefKey(item.ref))).filter((item):item is DocumentCanvasDrawing=>!!item)}
 function documentDrawingMemberGeometry(model:DocumentModel,objects:readonly DocumentCanvasDrawing[],ref:DocumentDrawingRef):DrawingAffineGeometry{

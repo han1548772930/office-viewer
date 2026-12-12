@@ -18,7 +18,8 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   const add = (targets: readonly DocumentPermissionTarget[]) => { for (const target of targets) result.set(`${target.scope}:${target.id}`, target) }
   add([...new Set([page.sectionId, ...page.sections.map(section => section.sectionId)])].map(id => ({ scope: 'section', id })))
   const content = layout.pageContent[page.index], auxiliary = [...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(item => item.page === page.index)
-  for (const line of [...(content?.lines ?? []), ...auxiliary.flatMap(item => item.lines)]) add(permissionTargetsForBlock(model, line.target.cellBlockId ?? line.target.blockId))
+  const lines = [...(content?.lines ?? []), ...auxiliary.flatMap(item => item.lines)]
+  for (const line of lines) add(permissionTargetsForBlock(model, line.target.cellBlockId ?? line.target.blockId))
   for (const cell of [...(content?.cells ?? []), ...auxiliary.flatMap(item => item.cells)]) {
     if (cell.tableId) add(permissionTargetsForBlock(model, cell.tableId))
     if (cell.cellId) add([{ scope: 'entity', id: cell.cellId }])
@@ -32,11 +33,11 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
     add(permissionTargetsForImage(model, image.blockId))
     groups(key)
   }
-  for (const shape of documentLayoutShapes(layout)) if (shape.page === page.index && properties.get('shape:' + shape.shape.id)?.visible !== false) {
+  for (const shape of documentLayoutShapes(layout, lines)) if (shape.page === page.index && properties.get('shape:' + shape.shape.id)?.visible !== false) {
     add(documentShapePermissionTargets(model, shape.shape.id))
     groups('shape:' + shape.shape.id)
   }
-  for (const chart of documentLayoutCharts(layout)) if (chart.page === page.index && properties.get('chart:' + chart.chart.id)?.visible !== false) {
+  for (const chart of documentLayoutCharts(layout, lines)) if (chart.page === page.index && properties.get('chart:' + chart.chart.id)?.visible !== false) {
     add(documentChartPermissionTargets(model, chart.chart.id))
     groups('chart:' + chart.chart.id)
   }

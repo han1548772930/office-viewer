@@ -30,10 +30,15 @@ const emit = defineEmits<{
 
 const { token } = theme.useToken()
 const direction = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
+const focusedPreset = ref<SheetBorderPreset>()
+function leavePresets(event: FocusEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) focusedPreset.value = undefined
+}
 function navigatePresets(event: KeyboardEvent) {
-  if (props.disabled || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return
+  if (props.disabled || event.defaultPrevented || event.shiftKey || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return
   const buttons = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button.border-preset'))
-  const current = buttons.indexOf(event.target as HTMLButtonElement)
+  const button = (event.target as Element).closest<HTMLButtonElement>('button.border-preset')
+  const current = button ? buttons.indexOf(button) : -1
   if (current < 0) return
   const step = direction.value === 'rtl' ? -1 : 1
   const targets: Record<string, number> = { ArrowLeft: current - step, ArrowRight: current + step,
@@ -85,9 +90,10 @@ function apply(preset: SheetBorderPreset): void {
 
 <template>
       <section class="border-selector" :dir="direction" :style="{ '--edge-ink': token.colorText, '--edge-guide': token.colorBorder, '--edge-active': token.colorPrimaryBg, '--edge-control-height': `${token.controlHeightSM}px` }">
-        <div class="border-selector-options" role="group" :aria-label="translate('sheet.border.presets', '边框预设')" @keydown="navigatePresets">
+        <div class="border-selector-options" role="group" :aria-label="translate('sheet.border.presets', '边框预设')" @keydown="navigatePresets" @focusout="leavePresets">
           <Tooltip v-for="preset in presetOrder" :key="preset" :title="label(preset)" :trigger="['hover', 'focus']">
-            <Button type="text" class="border-preset" :disabled="disabled" :aria-label="label(preset)" :aria-pressed="props.preset === preset" @mousedown.prevent @click="apply(preset)">
+            <Button type="text" class="border-preset" :disabled="disabled"
+              :tabindex="!disabled && preset === (focusedPreset ?? props.preset) ? 0 : -1" @focus="focusedPreset = preset" :aria-label="label(preset)" :aria-pressed="props.preset === preset" @mousedown.prevent @click="apply(preset)">
               <SheetBorderIcon :preset="preset" />
             </Button>
           </Tooltip>

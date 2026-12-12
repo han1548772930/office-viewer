@@ -188,7 +188,7 @@ import { prepareDocumentNoteMutation } from '../features/document/notes/document
 import type { DocumentNoteKind, DocumentNoteMutationRequest } from '../features/document/notes/document-note-types'
 import { DOCUMENT_NOTE_COMMANDS, mapDocumentNoteSelection } from '../api/document-note-commands'
 import { documentNoteEditState, documentNoteInsertState, documentNoteSettingsState } from '../features/document/commands/document-note-command-state'
-import { adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
+import { adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, resolveDocumentNoteNavigationRequest, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
 import { documentNoteReferenceLocation } from '../features/document/notes/document-note-references'
@@ -2413,7 +2413,7 @@ function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean) 
   try {
     const position = documentNoteNavigationPosition(model.value, kind, id, toReference)
     if (!position) throw new RangeError('注释没有可导航的引用或内容。')
-    activateNotePosition(position)
+    activateNotePosition(position, false, { kind: 'note', noteKind: kind, noteId: id })
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
 function updateBlockHostInspection(source: DocumentModel, host?: DocumentAuxiliaryBlockHost, force = false, stored = false) {
@@ -2434,14 +2434,17 @@ function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryB
     if (noteSettings.value?.source === source && sameDocumentBlockHost(editingHost.value, host)) noteSettings.value = undefined
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
-function activateNotePosition(position: DocumentNoteNavigationPosition, inspect = false) {
+function activateNotePosition(position: DocumentNoteNavigationPosition, inspect = false, origin?: DocumentAuxiliaryBlockHost) {
   const source = model.value, api = liveDocumentApi.value
   const previousSession = api ? captureInputSession(source) : undefined, closingNotes = notesPanelOpen.value
   if (api && (api.id !== source.id || !previousSession?.valid)) return
   const revision = api?.getModelRevision()
   const body = !editingHost.value && !legacyStoryActive.value ? sanitizeDocumentInputSelection(source, selection.value) : returnBodySelection.value
   const scoped = position.host ? documentModelForBlockHost(source, position.host) : source
-  if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(scoped, position.selection)).allowed) {
+  const targets = permissionTargetsForSelection(scoped, position.selection)
+  const note = position.host?.kind === 'note' ? position.host : origin
+  if (note?.kind === 'note') targets.push({ scope: 'entity', id: documentBlockHostId(note) })
+  if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', targets).allowed) {
     notify('当前内容区没有查看权限。'); return
   }
   noteNavigationMemory.observe(source, { selection: selection.value, host: editingHost.value })
@@ -5241,12 +5244,10 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'docs.operation.previous-endnote': adjacentNote('endnote', 'previous'); break
     case 'docs.operation.next-endnote': adjacentNote('endnote', 'next'); break
     case 'docs.operation.navigate-footnote': {
-      const input = params && typeof params === 'object' ? params : undefined
-      const host = editingHost.value
-      const kind = input && 'kind' in input && (input.kind === 'footnote' || input.kind === 'endnote') ? input.kind : host?.kind === 'note' ? host.noteKind : undefined
-      const noteId = input && 'noteId' in input && typeof input.noteId === 'string' ? input.noteId : host?.kind === 'note' ? host.noteId : undefined
-      const toReference = input && 'toReference' in input ? input.toReference === true : !input || !('noteId' in input)
-      if (kind && noteId) navigateNote(kind, noteId, toReference)
+      try {
+        const request = resolveDocumentNoteNavigationRequest(model.value, params, editingHost.value)
+        if (request) navigateNote(request.kind, request.noteId, request.toReference)
+      } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
       break
     }
     case 'doc.operation.open-notes': notesError.value = ''; setNotesPanelOpen(true); break

@@ -325,3 +325,23 @@ fn invalid_native_parent_graphs_fail_export_instead_of_becoming_different_fields
         assert!(office_writer::export_docx_bytes(&model.to_string()).is_err());
     }
 }
+
+#[test]
+fn cross_paragraph_cache_flag_is_independent_of_lock_and_instruction_runs() {
+    for dirty in [None, Some(false), Some(true)] {
+        let mut model = instruction_packet_model();
+        let field = &mut model["blocks"][2]["metadata"]["documentTextFields"]["fields"][0];
+        if let Some(value) = dirty {
+            field["dirty"] = json!(value);
+        }
+        let result = reopen(model);
+        let blocks = paragraphs(&result);
+        let field = &blocks[2]["details"]["documentTextFields"]["fields"][0];
+        assert_eq!(field.get("dirty").and_then(Value::as_bool), dirty);
+        assert_eq!(field["locked"], true);
+        assert_eq!(field["cachedResult"], "yes");
+    }
+    let mut model = instruction_packet_model();
+    model["blocks"][2]["metadata"]["documentTextFields"]["fields"][0]["dirty"] = json!(1);
+    assert!(office_writer::export_docx_bytes(&model.to_string()).is_err());
+}

@@ -1,7 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingRef,DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { DocumentImage } from '../model/document-model'
-import { documentStoredBlockHosts } from '../model/document-block-host'
+import { documentBlockHostId, documentStoredBlockHosts } from '../model/document-block-host'
 import { documentImageEntries,documentImageEntryMetadata } from '../images/document-image-model'
 import { documentImageAuthorGeometry,documentImageRelativeGeometry } from '../images/document-image-geometry'
 import { documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
@@ -32,6 +32,12 @@ export function documentDrawingGroupLayoutContext(model:DocumentModel):Map<strin
   }
   return result
 }
+/** A single author can have several painted instances on one page, e.g. a repeated table header in another column. */
+export function documentDrawingInstanceKey(line: LayoutLine, glyph: LayoutGlyph): string {
+  return JSON.stringify([line.page, line.host ? documentBlockHostId(line.host) : null, line.sectionFragment,
+    line.column, line.tableCellId, !!line.repeatedHeader, line.rowKey, line.fragmentIndex, glyph.offset, glyph.x, glyph.y])
+}
+
 export interface DocumentGroupLayoutInstance {group:DocumentShapeLayoutGroup;line:LayoutLine;glyph:LayoutGlyph;origin:{x:number;y:number};scale:number}
 export function documentLayoutGroupInstances(layout:DocumentLayout,
   lines:readonly LayoutLine[]=[...layout.lines,...(layout.auxiliaryContent??[]).flatMap(content=>content.lines),...(layout.noteDecorations??[]).flatMap(content=>content.lines)],
@@ -55,7 +61,7 @@ export function documentGroupMemberGeometry(instance:DocumentGroupLayoutInstance
 export function appendDocumentGroupImages(layout:DocumentLayout):void{
   for(const instance of documentLayoutGroupInstances(layout))for(const image of instance.group.images){const geometry=documentGroupMemberGeometry(instance,image.geometry),bounds=drawingAffineBounds(geometry),line=instance.line,
     projected:LayoutImage={blockId:image.id,src:image.image.src,alt:image.image.alt,x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,localGeometry:documentImageRelativeGeometry(geometry,bounds.width,bounds.height),page:line.page,host:line.host,clip:line.clip,objectImage:true,
-      wrappingStyle:instance.group.placement.wrappingStyle,layer:image.image.layer??0,crop:image.image.crop,drawingGroupId:instance.group.id}
+      wrappingStyle:instance.group.placement.wrappingStyle,layer:image.image.layer??0,crop:image.image.crop,drawingGroupId:instance.group.id,groupInstanceKey:documentDrawingInstanceKey(line, instance.glyph),tableCellId:line.tableCellId,repeatedHeader:line.repeatedHeader}
     if(line.host){const content=layout.auxiliaryContent?.find(content=>content.page===line.page&&content.lines.includes(line));if(content){content.images.push(projected);continue}const decoration=layout.noteDecorations?.find(content=>content.page===line.page&&content.lines.includes(line));if(decoration){decoration.images.push(projected);continue}}
     layout.images.push(projected);layout.pageContent[line.page]?.images.push(projected)
   }

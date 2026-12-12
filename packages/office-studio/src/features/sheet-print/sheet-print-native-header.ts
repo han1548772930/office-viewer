@@ -1,3 +1,4 @@
+import type { SheetPrintHeaderFooter } from '../../domain/sheet-print.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import { measureSpreadsheetText } from '../../rendering/spreadsheet/text-metrics.ts'
@@ -7,13 +8,18 @@ import { sheetPrintFieldText, type SheetPrintFieldContext } from './sheet-print-
 import { SheetPrintError } from './sheet-print-model.ts'
 import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-source.ts'
 
-export interface PreparedNativePrintHeader { header: NativePrintHeader; images: ReadonlyMap<string, SheetImageResource> }
+export interface PreparedNativePrintHeader { header: NativePrintHeader; edited?: Partial<SheetPrintHeaderFooter>; images: ReadonlyMap<string, SheetImageResource> }
 export function nativePrintHeaderFont(run: NativePrintHeaderRun, scale = 1): string {
   return `${run.italic ? 'italic ' : ''}${run.bold ? 'bold ' : ''}${run.fontSize * scale}px ${JSON.stringify(run.fontFamily)}`
 }
-export function nativePrintHeaderResources(header: NativePrintHeader, native: WorkbookNativePrintSource): PreparedNativePrintHeader {
+export function nativePrintHeaderResources(header: NativePrintHeader, native: WorkbookNativePrintSource, edited?: Partial<SheetPrintHeaderFooter>): PreparedNativePrintHeader {
   const images = new Map<string, SheetImageResource>(), owned = new Map<string, SheetImageResource>()
+  const ordinarySlots: Record<string, keyof SheetPrintHeaderFooter> = {
+    LH: 'topLeft', CH: 'topCenter', RH: 'topRight', LF: 'bottomLeft', CF: 'bottomCenter', RF: 'bottomRight',
+  }
   for (const [slot, picture] of Object.entries(header.pictures)) {
+    const key = ordinarySlots[slot]
+    if (key && edited?.[key] !== undefined) continue
     const source = native.headerFooterDrawing!.images.find(image => image.relationshipId === picture.relationshipId)!
     let resource = owned.get(source.relationshipId)
     if (!resource) {
@@ -22,7 +28,7 @@ export function nativePrintHeaderResources(header: NativePrintHeader, native: Wo
     }
     images.set(slot, resource)
   }
-  return { header, images }
+  return { header, images, edited }
 }
 /** ONLYOFFICE places all three portions across the full margin width and uses
  * the native image extent inline; a logo is never squeezed into a third-page box. */
@@ -43,7 +49,14 @@ export function nativePrintHeaderCommands(context: SheetPrintFieldContext, prepa
       if (used > 0 && used + part.width > clip.width) nextLine()
       lines.at(-1)!.push(part); used += part.width
     }
-    for (const run of runs) {
+    const position = (['Left', 'Center', 'Right'] as const)[section]!
+    const override = variant === 'odd' ? prepared.edited?.[`${side === 'Header' ? 'top' : 'bottom'}${position}`] : undefined
+    // Edited portions use the same defaults as sheet_print_header.rs. Keep unrelated native runs intact.
+    const content: NativePrintHeaderRun[] = override === undefined ? runs : override === '' ? [] : [{
+      kind: 'text', text: sheetPrintFieldText(override, context), fontFamily: 'Arial', fontSize: 11 * 4 / 3,
+      bold: false, italic: false, underline: 0, strike: false, color: '#000000',
+    }]
+    for (const run of content) {
       if (run.kind === 'picture') {
         const picture = header.pictures[slot]!, resource = prepared.images.get(slot)!
         append({ run, image: resource, width: picture.width * scale, height: picture.height * scale }); continue

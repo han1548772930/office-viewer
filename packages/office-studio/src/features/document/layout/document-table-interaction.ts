@@ -106,6 +106,22 @@ export function documentTableFragmentOwnsLastRow(fragment: LayoutTableFragment, 
 
 /** The toolbar belongs to the visible portion of the structural selection on
  * its physical page. Text input has no structural toolbar anchor. */
+/** Whole-table block actions belong to the active physical fragment even when no
+ * single fragment contains every selected row. Keep range toolbar rules separate. */
+export function documentTableBlockMenuFragment(fragments: readonly LayoutTableFragment[], view: DocumentTableViewSelection, viewport: LayoutRect) {
+  const candidates = fragments.filter(fragment => fragment.tableId === view.tableId
+    && (view.pageAffinity === undefined || fragment.page === view.pageAffinity))
+  if (view.kind !== 'table') return candidates.find(fragment => !!documentTableFloatingAnchor([fragment], view, viewport))
+  let repeated: LayoutTableFragment | undefined
+  for (const fragment of candidates) {
+    const visible = intersectTableRect(documentTableVisibleRect(fragment), viewport)
+    if (visible.width <= 0 || visible.height <= 0) continue
+    if (!fragment.repeatedHeader) return fragment
+    repeated ??= fragment
+  }
+  return repeated
+}
+
 export function documentTableFloatingAnchor(fragments: readonly LayoutTableFragment[], view: DocumentTableViewSelection | undefined,
   viewport: LayoutRect): LayoutRect | undefined {
   if (!view) return undefined

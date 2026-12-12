@@ -15,10 +15,13 @@ export function documentChartHoverPlacement(model: DocumentModel, objects: reado
   if (top.ref.kind === 'group') {
     const refs = new Set(drawingDescendants(indexDrawingState(readDrawingState(model.drawingState)), [top.ref]).map(drawingRefKey))
     top = documentDrawingAtPoint(objects.filter(object => object.ref.kind !== 'group' && object.page === top!.page && sameDocumentBlockHost(object.host, top!.host)
-      && refs.has(drawingRefKey(object.ref))).map(object => ({ ...object, groupId: undefined, selectable: true })), point.x, point.y, true)
+      && (!top!.key || object.groupInstanceKey === top!.key) && refs.has(drawingRefKey(object.ref))).map(object => ({ ...object, groupId: undefined, selectable: true })), point.x, point.y, true)
   }
   if (!top || top.ref.kind !== 'chart') return
-  const placement = charts.find(chart => top!.key ? chart.key === top!.key : chart.chart.id === top!.ref.id && chart.page === top!.page && sameDocumentBlockHost(chart.host, top!.host))
+  const hit = top
+  const candidates = charts.filter(chart => chart.chart.id === hit.ref.id && chart.page === hit.page
+    && sameDocumentBlockHost(chart.host, hit.host) && (!hit.key || chart.key === hit.key))
+  const placement = candidates.length === 1 ? candidates[0] : undefined
   if (!placement || placement.clip && !inside(placement.clip, point)) return
   let local: ChartVector
   try { local = drawingAffinePoint(invertDrawingAffine(placement.geometry.matrix), point.x, point.y) } catch { return }

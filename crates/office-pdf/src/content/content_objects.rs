@@ -3784,10 +3784,27 @@ mod tests {
         }
         original.get_dictionary_mut(pages[1]).unwrap().set("Alias", forms[0]);
         assert!(redact(&bytes(&mut original)).is_err());
-        for case in ["stroke", "angle", "locked", "text"] {
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            let mut bordered = visible.clone();
+            bordered.angle = angle;
+            bordered.stroke = Some([1.0, 0.0, 0.0]);
+            first.content_objects = Some(vec![bordered.clone()]);
+            let output = redact(&write(&first)).unwrap();
+            let saved = Document::load_mem(&output).unwrap();
+            let parts = read_content_objects(&saved, &pages).unwrap();
+            assert!(parts.iter().any(|piece| piece.object.fill == bordered.stroke));
+            assert!(parts.iter().any(|piece| piece.object.fill == bordered.fill));
+            for item in parts {
+                let [l, t, r, b] = item.object.bounds;
+                assert!(r <= 0.200001 || l >= 0.299999 || b <= 0.300001 || t >= 0.399999);
+                assert!(item.object.stroke.is_none());
+                assert_eq!(item.object.angle, 0.0);
+            }
+        }
+        for case in ["hairline", "angle", "locked", "text"] {
             let mut invalid = visible.clone();
             match case {
-                "stroke" => invalid.stroke = Some([1.0, 0.0, 0.0]),
+                "hairline" => { invalid.stroke = Some([1.0, 0.0, 0.0]); invalid.line_width = 0.0; }
                 "angle" => invalid.angle = 22.0,
                 "locked" => invalid.locked = true,
                 _ => invalid.text = "private".into(),

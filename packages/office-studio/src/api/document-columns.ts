@@ -1,7 +1,8 @@
 import type { DocumentColumn, DocumentColumnGroup } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import type { FDocument, FDocumentParagraph, FDocumentTextRange } from './facade'
-import { documentId, findDocumentBlock } from '../features/document/model/document-model'
+import { sameDocumentBlockHost } from '../features/document/model/document-block-host'
+import { documentId, findDocumentBlock, selectionCollapsed } from '../features/document/model/document-model'
 import { documentTextFieldParagraphs } from '../features/document/model/document-text-fields'
 import { DOCUMENT_COLUMN_HORIZONTAL_PADDING, DOCUMENT_COLUMN_MIN_HEIGHT } from '../features/document/model/document-structural-blocks'
 import { DOCUMENT_BODY_TOKENS as T, type UniverDocumentColumnGroup } from './document-body-types'
@@ -176,4 +177,47 @@ export function insertDocumentColumnGroup(document: FDocument, columnCount: numb
     ...(options.horizontalPadding === undefined ? {} : { horizontalPadding: columnLengthInPixels(options.horizontalPadding, '栏水平内边距') }),
     ...(options.minHeight === undefined ? {} : { minHeight: columnLengthInPixels(options.minHeight, '栏最小高度') }), ...(host ? { host } : {}) }, selection)
   return result.changed && findDocumentBlock(document.getSegmentModel(segmentId), columnGroupId)?.columns ? new FDocumentColumnGroup(document, columnGroupId, segmentId) : null
+}
+
+export interface DocumentColumnMenuInsertOptions {
+  segmentId?: string
+  offset?: number
+  contentInsertRange?: DocumentColumnContentRange
+}
+
+/** The menu inserts below a whole top-level target. Direct insertion can split a paragraph. */
+export function insertDocumentColumnGroupFromMenu(document: FDocument, columnCount: number, options: DocumentColumnMenuInsertOptions): FDocumentColumnGroup | null {
+  const range = options.contentInsertRange, segmentId = options.segmentId ?? range?.segmentId ?? ''
+  const index = document.getPublicBodyIndex(segmentId), host = document.getSegmentHost(segmentId)
+  const blocks = index.model.blocks
+  if (range) {
+    if (range.segmentId !== segmentId) throw new RangeError('分栏插入范围与目标文档区域不匹配。')
+    assertDocumentPublicRange(index, range.startOffset, range.endOffset)
+  }
+  const offset = options.offset ?? range?.startOffset
+  let afterBlockId: string | undefined
+  if (offset !== undefined) {
+    assertDocumentPublicRange(index, offset, offset)
+    const stream = index.data.body.dataStream
+    const target = index.structures.blocks.find(entry => entry.container === blocks && entry.start <= offset && offset < entry.end)
+    const anchor = target?.block ?? (offset === stream.length - 1 && stream[offset] === T.section ? blocks.at(-1) : undefined)
+    if (!anchor || anchor.type === 'columns' || (target && range && options.offset === undefined && range.endOffset > target.end))
+      throw new RangeError('分栏菜单需要同一顶层段落、表格或块内的插入位置。')
+    afterBlockId = anchor.id
+  } else {
+    const state = document.getInputState()
+    if (!state?.valid || state.location.kind !== 'body' || !sameDocumentBlockHost(state.location.host, host)) return null
+    const { selection } = state.location
+    if (selection.tableSelection || !selectionCollapsed(selection)) return null
+    const id = selection.focus.cellBlockId ?? selection.focus.blockId
+    if (!blocks.some(block => block.id === id && block.type !== 'columns')) return null
+    afterBlockId = id
+  }
+  const existing = new Set(blocks.map(block => block.id))
+  const result = document.executeCommand({ id: 'doc.command.menu-insert-column-group', columnCount, afterBlockId, ...(host ? { host } : {}) },
+    documentStructuredSelection(document, undefined, segmentId))
+  if (!result.changed) return null
+  const updated = document.getSegmentModel(segmentId).blocks, i = updated.findIndex(block => block.id === afterBlockId)
+  const group = i >= 0 ? updated[i + 1] : undefined
+  return group?.columns && !existing.has(group.id) ? new FDocumentColumnGroup(document, group.id, segmentId) : null
 }
