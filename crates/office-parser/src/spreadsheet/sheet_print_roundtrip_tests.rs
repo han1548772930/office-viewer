@@ -311,3 +311,25 @@ fn invalid_print_error_setting_does_not_reach_the_writer() {
     let bad = json!({"version": 1, "sheets": {"data": {"printErrors": "error"}}});
     assert!(contract::normalize(bad).is_err(), "reject unknown error mode");
 }
+
+#[test]
+fn printer_flags_can_be_reset_independently_without_a_sidecar() {
+    for (flag, other) in [("blackAndWhite", "draft"), ("draft", "blackAndWhite")] {
+        let mut book = model();
+        book["printSettings"]["sheets"]["data"][flag] = json!(true);
+        book["printSettings"]["sheets"]["data"][other] = json!(true);
+        let original = payload(&remove_source(&encode(&book)));
+        let sheet = &original["printSettings"]["sheets"][0];
+        assert_eq!(sheet["baseline"][flag], true);
+        let id = sheet["id"].as_str().expect("print projection sheet id");
+        let mut edited = model_from_print_import(&original);
+        edited["printSettings"]["sheets"][id][flag] = json!(false);
+        let current = payload(&remove_source(&encode(&edited)));
+        let output = &current["printSettings"]["sheets"][0]["baseline"];
+        assert_eq!(output[flag], false);
+        assert_eq!(output[other], true);
+        let mut invalid = json!({"version":1,"sheets":{"data":{}}});
+        invalid["sheets"]["data"][flag] = json!(1);
+        assert!(contract::normalize(invalid).is_err());
+    }
+}

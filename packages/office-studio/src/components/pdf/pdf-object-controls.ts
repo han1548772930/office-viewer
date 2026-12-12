@@ -3,6 +3,7 @@ import type { DrawCommand } from '../../rendering/contracts.ts'
 import { placeRotationHandle, type IRotationHandlePlacement } from '../../rendering/drawing-transformer-rotation.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
+export type PdfTransformControlMode = 'object' | 'table' | 'divider' | 'fixed-text' | 'move-only'
 export type PdfObjectBounds = readonly [number, number, number, number]
 export type PdfObjectHandle = 'left' | 'right' | 'top' | 'bottom' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
 export type PdfObjectControl = PdfObjectHandle | 'rotate'
@@ -17,9 +18,10 @@ export interface PdfObjectControls {
 // Fixed Univer engine-render transformer-config.ts / scene.transformer.ts.
 // Source, copyright and Apache-2.0 adaptation: third_party/univer-transformer/NOTICE.
 const BORDER_OFFSET = 3 // borderSpacing 2 + borderStrokeWidth 1
-const ROTATE_OFFSET = 41 // 28 + 2 + 2 * 1 + 18 / 2
-const ROTATE_RADIUS = 9
-const TOUCH_RADIUS = 22
+// PDF 1.6.3 measures the stem from the outline to the edge of the disk.
+const ROTATE_RADIUS = 7
+const ROTATE_OFFSET = BORDER_OFFSET + 21 + ROTATE_RADIUS
+const VIEWPORT_CLEARANCE = 22
 
 export function rotatedObjectPoint(point: PdfPagePoint, bounds: PdfObjectBounds, angle: number, width: number, height: number): PdfPagePoint {
   const cx = (bounds[0] + bounds[2]) / 2, cy = (bounds[1] + bounds[3]) / 2
@@ -36,30 +38,38 @@ export function objectCorners(bounds: PdfObjectBounds, angle: number, width: num
 
 /** Controls are in displayed CSS pixels; their geometry is shared by drawing and picking. */
 export function objectControlLayout(bounds: PdfObjectBounds, angle: number, width: number, height: number,
-  viewport?: PdfRectangle, previousSide?: IRotationHandlePlacement['side']): PdfObjectControls {
+  viewport?: PdfRectangle, previousSide?: IRotationHandlePlacement['side'], mode: PdfTransformControlMode = 'object'): PdfObjectControls {
   const [left, top, right, bottom] = bounds
   const project = (x: number, y: number) => {
     const point = rotatedObjectPoint({ x, y }, bounds, angle, width, height)
     return { x: point.x * width, y: point.y * height }
   }
-  const l = left - BORDER_OFFSET / width, t = top - BORDER_OFFSET / height
-  const r = right + BORDER_OFFSET / width, b = bottom + BORDER_OFFSET / height
-  // _getOutlinePosition accounts separately for the centered 1px stroke.
-  const ol = l - .5 / width, ot = t - .5 / height, or = r - .5 / width, ob = b - .5 / height
-  const outline = [project(ol, ot), project(or, ot), project(or, ob), project(ol, ob)]
+  const margin = mode === 'move-only' ? 0 : BORDER_OFFSET
+  const l = left - margin / width, t = top - margin / height
+  const r = right + margin / width, b = bottom + margin / height
+  const outline = [project(l, t), project(r, t), project(r, b), project(l, b)]
   const resize: ResizeControl[] = []
-  const add = (handle: PdfObjectHandle, x: number, y: number, w: number, h: number, radius: number) => {
-    // _createResizeAnchor offsets both local origins by half the 1.5px stroke.
-    resize.push({ handle, ...project(x - .75 / width, y - .75 / height), width: w, height: h, radius })
+  const layout = { width, height, angle, outline, resize }
+  if (mode === 'move-only') return layout
+  const add = (handle: PdfObjectHandle, x: number, y: number, w: number, h: number) => {
+    resize.push({ handle, ...project(x, y), width: w, height: h, radius: Math.min(w, h) / 2 })
   }
-  add('top-left', l, t, 8, 8, 4)
-  add('top', (left + right) / 2, t, 16, 5, 2.5)
-  add('top-right', r, t, 8, 8, 4)
-  add('left', l, (top + bottom) / 2, 5, 16, 2.5)
-  add('right', r, (top + bottom) / 2, 5, 16, 2.5)
-  add('bottom-left', l, b, 8, 8, 4)
-  add('bottom', (left + right) / 2, b, 16, 5, 2.5)
-  add('bottom-right', r, b, 8, 8, 4)
+  const cx = (left + right) / 2, cy = (top + bottom) / 2
+  if (mode !== 'fixed-text') {
+    if (mode !== 'divider') {
+      add('top-left', l, t, 8, 8)
+      add('top', cx, t, 16, 5)
+      add('top-right', r, t, 8, 8)
+    }
+    add('right', r, cy, 5, 16)
+    if (mode !== 'divider') {
+      add('bottom-right', r, b, 8, 8)
+      add('bottom', cx, b, 16, 5)
+      add('bottom-left', l, b, 8, 8)
+    }
+    add('left', l, cy, 5, 16)
+    if (mode !== 'object') return layout
+  }
   const candidate = (side: 'top' | 'bottom') => {
     const direction = side === 'top' ? -1 : 1, edge = side === 'top' ? top : bottom
     return { side, center: project((left + right) / 2, edge + direction * ROTATE_OFFSET / height),
@@ -69,50 +79,50 @@ export function objectControlLayout(bounds: PdfObjectBounds, angle: number, widt
   const placement = placeRotationHandle({
     bounds: { left: Math.max(0, visible.x) * width, top: Math.max(0, visible.y) * height,
       right: Math.min(1, visible.x + visible.width) * width, bottom: Math.min(1, visible.y + visible.height) * height },
-    radius: TOUCH_RADIUS, artworkRadius: ROTATE_RADIUS + 1, preferred: candidate('bottom'), opposite: candidate('top'),
+    radius: VIEWPORT_CLEARANCE, artworkRadius: ROTATE_RADIUS + 1, preferred: candidate('bottom'), opposite: candidate('top'),
     corners: outline, previousSide,
     obstacles: [...resize.map(control => ({ x: control.x, y: control.y, radius: Math.hypot(control.width, control.height) / 2 })),
       { ...project((left + right) / 2, (top + bottom) / 2), radius: 0 }],
   })
-  const offsetCenter = (center: PdfPagePoint, strokeWidth: number) => {
-    const radians = angle * Math.PI / 180, offset = -strokeWidth / 2
-    return { x: center.x + offset * (Math.cos(radians) - Math.sin(radians)),
-      y: center.y + offset * (Math.sin(radians) + Math.cos(radians)) }
-  }
-  // Keep the placement center for its connector, and the actual shape/icon
-  // centers from _positionRotationControls for drawing and hit testing.
-  const rotation = placement ? { ...placement, controlCenter: offsetCenter(placement.center, 1), iconCenter: offsetCenter(placement.center, 1.25) } : undefined
-  return { width, height, angle, outline, resize, rotation }
+  const rotation = placement && { ...placement, controlCenter: placement.center, iconCenter: placement.center }
+  return { ...layout, rotation }
 }
 
 export function objectControlAt(controls: PdfObjectControls, point: PdfPagePoint, pointerType = 'mouse'): PdfObjectControl | undefined {
   const x = point.x * controls.width, y = point.y * controls.height
   const radians = controls.angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
-  let best: { handle: PdfObjectControl; distance: number } | undefined
-  const accept = (handle: PdfObjectControl, distance: number) => {
-    if (!best || distance < best.distance) best = { handle, distance }
+  const tolerance = pointerType === 'touch' ? 12 : 4
+  const local = (center: PdfPagePoint) => {
+    const dx = x - center.x, dy = y - center.y
+    return { x: dx * cosine + dy * sine, y: dy * cosine - dx * sine }
   }
-  // Match the transformer draw order for overlapping mouse targets. Touch
-  // retains the reference's larger target and selects the nearest control.
-  for (let index = controls.resize.length - 1; index >= 0; index--) {
-    const control = controls.resize[index]!
-    const dx = x - control.x, dy = y - control.y
-    const localX = Math.abs(dx * cosine + dy * sine), localY = Math.abs(-dx * sine + dy * cosine)
-    const distance = Math.hypot(dx, dy)
-    // Control inherits BaseObject.isHit: the local rectangle plus centered
-    // stroke remains clickable even outside the rounded painted corner.
-    if (localX <= control.width / 2 + .75 && localY <= control.height / 2 + .75 || pointerType === 'touch' && distance <= TOUCH_RADIUS) {
-      if (pointerType !== 'touch') return control.handle
-      accept(control.handle, distance)
+  if (controls.rotation) {
+    const delta = local(controls.rotation.center)
+    if (Math.max(Math.abs(delta.x), Math.abs(delta.y)) <= ROTATE_RADIUS + tolerance) return 'rotate'
+  }
+  // An exact pick takes precedence over every expanded target. Resolve ties
+  // in clockwise order, leaving a narrow interior available for moving.
+  for (const padding of [0, tolerance]) {
+    let best: PdfObjectHandle | undefined, distance = Infinity
+    let left = false, right = false, top = false, bottom = false
+    for (const control of controls.resize) {
+      const delta = local(control)
+      if (Math.abs(delta.x) > control.width / 2 + padding || Math.abs(delta.y) > control.height / 2 + padding) continue
+      const candidate = delta.x ** 2 + delta.y ** 2
+      if (candidate < distance) { best = control.handle; distance = candidate }
+      left ||= control.handle.includes('left')
+      right ||= control.handle.includes('right')
+      top ||= control.handle.includes('top')
+      bottom ||= control.handle.includes('bottom')
     }
+    if (!best) continue
+    if (padding && ((left && right) || (top && bottom))) {
+      const start = local(controls.outline[0]!), end = local(controls.outline[2]!)
+      if (start.x > 0 && start.y > 0 && end.x < 0 && end.y < 0) return undefined
+    }
+    return best
   }
-  const rotation = controls.rotation
-  if (rotation) {
-    const dx = x - rotation.controlCenter.x, dy = y - rotation.controlCenter.y, distance = Math.hypot(dx, dy)
-    if (Math.abs(dx * cosine + dy * sine) <= ROTATE_RADIUS + .5 && Math.abs(-dx * sine + dy * cosine) <= ROTATE_RADIUS + .5
-      || pointerType === 'touch' && distance <= TOUCH_RADIUS) accept('rotate', distance)
-  }
-  return best?.handle
+  return undefined
 }
 
 export function objectHandleAt(bounds: PdfObjectBounds, point: PdfPagePoint, width: number, height: number, angle = 0): PdfObjectHandle | undefined {
@@ -121,7 +131,7 @@ export function objectHandleAt(bounds: PdfObjectBounds, point: PdfPagePoint, wid
 }
 
 export function pdfResizeCursor(handle: PdfObjectControl, angle: number) {
-  if (handle === 'rotate') return 'move'
+  if (handle === 'rotate') return 'grab'
   const diagonal = handle === 'left' || handle === 'right' ? 0 : handle === 'top' || handle === 'bottom' ? 90
     : handle === 'top-left' || handle === 'bottom-right' ? 45 : 135
   const sector = ((Math.round((diagonal + angle) / 45) % 4) + 4) % 4
@@ -154,7 +164,7 @@ function roundedPoints(x: number, y: number, width: number, height: number, radi
 }
 
 export function objectFrameCommands(bounds: PdfObjectBounds, angle: number, width: number, height: number, color: string, paper: string,
-  screenScale: number, showHandles = true, layout?: PdfObjectControls): DrawCommand[] {
+  screenScale: number, showHandles = true, layout?: PdfObjectControls, active?: PdfObjectControl): DrawCommand[] {
   const controls = layout ?? objectControlLayout(bounds, angle, width / screenScale, height / screenScale)
   const sx = width / controls.width, sy = height / controls.height
   const project = (point: PdfPagePoint) => ({ x: point.x * sx, y: point.y * sy })
@@ -164,22 +174,22 @@ export function objectFrameCommands(bounds: PdfObjectBounds, angle: number, widt
     commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: screenScale })
   })
   if (!showHandles) return commands
-  const grip = (x: number, y: number, w: number, h: number, radius: number, stroke: number) => {
+  const grip = (x: number, y: number, w: number, h: number, radius: number, stroke: number, fill = paper) => {
     commands.push({ kind: 'polygon', points: roundedPoints(x, y, w + stroke, h + stroke, radius + stroke / 2, angle).map(project), fill: color },
-      { kind: 'polygon', points: roundedPoints(x, y, w - stroke, h - stroke, Math.max(0, radius - stroke / 2), angle).map(project), fill: paper })
+      { kind: 'polygon', points: roundedPoints(x, y, w - stroke, h - stroke, Math.max(0, radius - stroke / 2), angle).map(project), fill })
   }
   const rotation = controls.rotation
   if (rotation) {
-    const { center, controlCenter, iconCenter, attachment, adjusted } = rotation
-    if (adjusted) {
+    const { center, controlCenter, iconCenter, attachment } = rotation
+    {
       const distance = Math.hypot(center.x - attachment.x, center.y - attachment.y), t = Math.max(0, 1 - ROTATE_RADIUS / Math.max(distance, 1))
       const a = project(attachment), b = project({ x: attachment.x + (center.x - attachment.x) * t, y: attachment.y + (center.y - attachment.y) * t })
       commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: screenScale })
     }
-    grip(controlCenter.x, controlCenter.y, 18, 18, 9, 1)
+    grip(controlCenter.x, controlCenter.y, 2 * ROTATE_RADIUS, 2 * ROTATE_RADIUS, ROTATE_RADIUS, 1)
     const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
     const iconPoint = (x: number, y: number) => {
-      const dx = (x - 12) * 14 / 24, dy = (y - 12) * 14 / 24
+      const dx = (x - 12) * 10 / 24, dy = (y - 12) * 10 / 24
       return project({ x: iconCenter.x + dx * cosine - dy * sine, y: iconCenter.y + dx * sine + dy * cosine })
     }
     const segment = (a: PdfPagePoint, b: PdfPagePoint) => commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: 1.25 * screenScale, lineCap: 'round' })
@@ -196,6 +206,6 @@ export function objectFrameCommands(bounds: PdfObjectBounds, angle: number, widt
     }
     segment(previous, iconPoint(21, 8)); segment(iconPoint(21, 3), iconPoint(21, 8)); segment(iconPoint(21, 8), iconPoint(16, 8))
   }
-  for (const control of controls.resize) grip(control.x, control.y, control.width, control.height, control.radius, 1.5)
+  for (const control of controls.resize) grip(control.x, control.y, control.width, control.height, control.radius, 1.5, active === control.handle ? color : paper)
   return commands
 }

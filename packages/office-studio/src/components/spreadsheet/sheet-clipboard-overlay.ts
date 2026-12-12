@@ -2,7 +2,7 @@ import type { CellRange } from '../../domain/model.ts'
 import type { SheetPasteMode } from '../../features/sheet-workbench/sheet-paste.ts'
 import { type GridRange, type GridViewport, type SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 
-export interface SheetClipboardPasteOptionsView { range: CellRange; mode: SheetPasteMode }
+export interface SheetClipboardPasteOptionsView { clipboardId?: string; range: CellRange; mode: SheetPasteMode }
 
 export const SHEET_CLIPBOARD_PASTE_OPTIONS = [
   { mode: 'all', label: '全部粘贴', translationKey: 'sheet.context-menu.paste' },
@@ -20,8 +20,8 @@ export function sheetClipboardGridRange(range: CellRange): GridRange {
 }
 
 /** Anchor only to the visible endpoint in its actual frozen/scrolling pane, using CSS-pixel geometry. */
-export function sheetClipboardOverlayPosition(geometry: SpreadsheetGeometry, viewport: GridViewport, range?: CellRange): { left: number; top: number } | undefined {
-  const width = 44, height = 24, margin = 4
+export function sheetClipboardOverlayPosition(geometry: SpreadsheetGeometry, viewport: GridViewport, range?: CellRange, kind: 'paste' | 'fill' = 'paste'): { left: number; top: number } | undefined {
+  const width = 44, height = 24, margin = 2
   if (!range || !Number.isSafeInteger(range.endRow) || !Number.isSafeInteger(range.endCol)
     || range.endRow < 0 || range.endCol < 0 || range.endRow >= geometry.rows.count || range.endCol >= geometry.columns.count
     || ![viewport.width, viewport.height, viewport.scrollLeft, viewport.scrollTop].every(Number.isFinite)
@@ -33,6 +33,14 @@ export function sheetClipboardOverlayPosition(geometry: SpreadsheetGeometry, vie
   const rect = geometry.cellRect(range.endRow, range.endCol, viewport, false), clip = pane.clip
   if (rect.width <= 0 || rect.height <= 0 || rect.x >= clip.x + clip.width || rect.x + rect.width <= clip.x
     || rect.y >= clip.y + clip.height || rect.y + rect.height <= clip.y) return undefined
+  if (kind === 'paste') {
+    // ClipboardPopupMenu reserves 50px at the far edge and moves back 100px on overflow.
+    const endX = rect.x + rect.width, endY = rect.y + rect.height
+    const x = endX + 50 <= viewport.width ? endX : viewport.width - 100
+    const y = endY + 50 <= viewport.height ? endY : viewport.height - 100
+    if (x < 50 || y < 30) return undefined
+    return { left: x + margin, top: y + margin }
+  }
   return {
     left: Math.max(geometry.headerWidth + margin, Math.min(rect.x + rect.width + margin, viewport.width - width - margin)),
     top: Math.max(geometry.headerHeight + margin, Math.min(rect.y + rect.height + margin, viewport.height - height - margin)),

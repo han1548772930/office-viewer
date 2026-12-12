@@ -101,7 +101,11 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
   }
   function allowed(model: DocumentModel, id: string, selection?: DocumentSelection) {
     const context = host.permission(), rules = model.permissionRules ?? []
-    const targets = selection ? permissionTargetsForSelection(model, selection) : permissionTargetsForBlock(model, id)
+    const table = permissionTargetsForBlock(model, id)
+    if (!resolveDocumentPermission(rules, context, 'view', table).allowed
+      || !resolveDocumentPermission(rules, context, 'edit', table).allowed) return false
+    if (!selection) return true
+    const targets = permissionTargetsForSelection(model, selection)
     return resolveDocumentPermission(rules, context, 'view', targets).allowed
       && (!!selection?.tableSelection || resolveDocumentPermission(rules, context, 'edit', targets).allowed)
   }
@@ -168,10 +172,11 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     const corner = view && focusedKey && view.tableId === host.focusedTable() && documentTableCornerAt(
       documentTableDisplayFragments(layout.tableFragments ?? [], focusedKey, view), view,
       { x: -origin.x / scale, y: -origin.y / scale, width: viewport.width / scale, height: viewport.height / scale }, point, scale, layout.pages)
-    const inset = !corner && !hit ? host.windowAt?.(point) : undefined
-    const tableId = corner ? view?.tableId : hit?.fragment.tableId ?? inset?.tableId
-    const key = corner ? focusedKey : hit ? documentTableTouchKey(hit.fragment) : inset?.key
+    const region = corner ? undefined : host.windowAt?.(point)
+    const tableId = corner ? view?.tableId : region?.tableId ?? hit?.fragment.tableId
+    const key = corner ? focusedKey : region?.key ?? (hit && documentTableTouchKey(hit.fragment))
     if (!tableId || !key || !allowed(model, tableId)) { cancel(true); return false }
+    const owner = hit && documentTableTouchKey(hit.fragment) === key ? hit : hitTestDocumentTableTouch(layout, point, key)
     const start = { x: event.clientX, y: event.clientY }
     event.preventDefault()
     try { element.setPointerCapture(event.pointerId) } catch {
@@ -180,8 +185,8 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       return true
     }
     lastPoint = point
-    gesture = { model, pointer: event.pointerId, initial, tableId, key, inset: !!inset, corner: corner || undefined, point,
-      hit: hit && documentTableTouchKey(hit.fragment) === key ? hit : undefined,
+    gesture = { model, pointer: event.pointerId, initial, tableId, key, inset: !!region && !owner, corner: corner || undefined, point,
+      hit: owner,
       pan: documentTablePan(start, performance.now(), documentUsesTraditionalPagination(model)) }
     return true
   }
@@ -189,12 +194,11 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     const current = gesture, element = host.element()
     if (!current || current.pointer !== event.pointerId) return false
     event.preventDefault()
-    if (!element || !host.enabled() || current.model !== host.model()) { cancel(true); return true }
+    if (!element || !host.enabled() || current.model !== host.model() || !allowed(current.model, current.tableId)) { cancel(true); return true }
     const delta = current.pan.move({ x: event.clientX, y: event.clientY }, performance.now())
     if (!delta) return true
     last = undefined
     if (!current.corner) { scroll(delta); return true }
-    if (!allowed(current.model, current.tableId)) { cancel(true); return true }
     const point = coordinates()
     const hit = point && hitTestDocumentTableTouch(host.layout(), point, current.key)
     if (!hit || hit.fragment.tableId !== current.tableId) return true
@@ -209,7 +213,8 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
     if (!current || current.pointer !== event.pointerId) return false
     release()
     const { model, tableId, key, pan, hit, point, initial } = current
-    if (event.type !== 'pointerup' || !host.enabled() || model !== host.model() || !allowed(model, tableId)) {
+    if (!host.enabled() || model !== host.model() || !allowed(model, tableId)) { cancel(true); return true }
+    if (event.type !== 'pointerup') {
       last = undefined
       return true
     }
@@ -219,10 +224,13 @@ export function createDocumentTableTouchController(host: TableTouchHost) {
       if (velocity) coast(velocity)
       return true
     }
-    const layout = host.layout(), live = hitTestDocumentTableTouch(layout, point)
+    const layout = host.layout(), region = current.corner ? undefined : host.windowAt?.(point)
+    const live = hitTestDocumentTableTouch(layout, point, current.corner ? key : region?.key)
+    if (region && region.key !== key) { last = undefined; return true }
     const focused = host.focusedTable() ?? (clearedTable?.model === model ? clearedTable.id : undefined)
     if (current.inset) {
-      if (live || host.windowAt?.(point)?.key !== key || focused === tableId) return true
+      if (live || region?.key !== key) { last = undefined; return true }
+      if (focused === tableId) return true
       last = undefined
       tapModel = undefined
       const selection = documentTableTouchSelection(model, layout.tableFragments ?? [], key, initial)

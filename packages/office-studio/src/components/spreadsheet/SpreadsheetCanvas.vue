@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { sheetOutlineCanvasCommandLevel } from '../../features/sheet-outline/sheet-outline-view.ts'
+import { sheetOutlineBlockedDepth, sheetOutlineCanvasCommandLevel } from '../../features/sheet-outline/sheet-outline-view.ts'
 import '../../platform/ribbon/office-menu-popup.css'
 import { readOfficeEmbeddedSheetDrawing } from '../../features/collaboration/office-server-embedding'
 import { officeEmbedClientPoint, officeEmbedHasInnerBoundary } from '../../features/embedding/office-embed-client-point'
@@ -177,7 +177,7 @@ interface PivotCanvasProps {
 const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; cellNoteLocks?: SheetCellNoteMenuLocks;
   threadPanelMark?: { row: number; column: number };
   hyperlinkEditor?: SheetLinkAnchor; hyperlinkLabels?: SheetHyperlinkLabels; hyperlinkAccess?: (key: string, target?: string) => SheetHyperlinkAccess | undefined;
-  activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+  activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; protectionPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'viewport-headers', headers: { width: number; height: number }): void
   (event: 'chart-page-fit', fit: { zoomRatio: number; accepted(): void }): void
@@ -376,6 +376,11 @@ const resizeCoordinate = ref<number>()
 const resizeDrag = shallowRef<SheetAxisResizeGesture & { context: ReturnType<typeof captureAxisGesture> }>()
 const freezeDrag = shallowRef<{ axis: SheetInteractionAxis; origin: number; target: SheetFreezeDragTarget; moved: boolean;
   context: ReturnType<typeof captureAxisGesture> }>()
+function freezeGuideAt(position: { x: number; y: number }) {
+  const guide = hitSheetFreezeGuide(geometry.value, viewport.value, position)
+  if (!guide || hitSelectionFillHandle(geometry.value, currentFillRanges(), viewport.value, position.x, position.y)) return undefined
+  return guide
+}
 function canUseAxisGesture(): boolean {
   const user = props.currentUserId ?? 'local-user'
   return active && !disposed && !props.readOnly && !props.editingKey && !props.editSessionId && !composing.value && !props.formatPainter
@@ -509,6 +514,9 @@ const sceneLayers = computed(() => {
     chartPageTheme: { canvas: token.value.colorBgLayout, paper: token.value.colorBgContainer, border: token.value.colorBorder },
     activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, activeRangeIndex: props.activeRangeIndex, fillPreviewRange: fillPreview.value,
+    protectionPreviewRanges: !props.editingKey && props.protectionPreview?.length && canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
+      && canViewProtectedRanges(props.sheet, props.protectionPreview, props.currentUserId ?? 'local-user')
+      ? props.protectionPreview.map(sheetClipboardGridRange) : undefined,
     conditionalFormatPreviewRanges: !props.editingKey && canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
       && canViewProtectedRanges(props.sheet, props.conditionalFormatPreview ?? [], props.currentUserId ?? 'local-user')
       ? props.conditionalFormatPreview?.map(sheetClipboardGridRange) : undefined,
@@ -578,7 +586,8 @@ const scene = computed(() => {
   result.commands.push(...freehandCanvas.commands.value)
   result.commands.push(...sheetFreezeGuideCommands(geometry.value, viewport.value, {
     normal: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
-    hover: token.value.colorPrimaryHover, active: token.value.colorPrimary,
+    hover: canvasThemeColors.value?.['gray.500'] ?? token.value.colorTextSecondary,
+    active: canvasThemeColors.value?.['primary.600'] ?? token.value.colorPrimary,
   }, freezeHover.value, freezeDrag.value?.moved ? freezeDrag.value.target : undefined))
   result.commands.push(...sheetAxisResizeCommands(geometry.value, viewport.value, {
     guide: token.value.colorTextQuaternary, handle: token.value.colorTextSecondary,
@@ -619,21 +628,29 @@ function outlineOwnerCurrent(owner: SheetOutlineCommandInput): boolean {
     && owner.expectedRevision === props.workbookRevision && owner.expectedHistoryGeneration === props.workbookHistoryGeneration
     && owner.expectedUserId === (props.currentUserId ?? 'local-user')
 }
-function canChangeOutline(axis: 'row' | 'column', groupId?: string): boolean {
-  const userId = props.currentUserId ?? 'local-user'
-  if (props.readOnly || !active || disposed || props.editingKey || composing.value || props.imageInteractionBlocked || props.formatPainter
-    || !canEditWorksheetProtection(props.sheet, userId)) return false
-  const groups = props.sheet.outline?.groups.filter(group => group.axis === axis && (!groupId || group.id === groupId)) ?? []
-  return groups.length > 0 && canEditProtectedRanges(props.sheet, groups.map(group => axis === 'row'
-    ? { startRow: group.start, endRow: group.end, startCol: 0, endCol: props.sheet.columnCount - 1 }
-    : { startRow: 0, endRow: props.sheet.rowCount - 1, startCol: group.start, endCol: group.end }), userId)
+function outlineEditable(): boolean {
+  return !props.readOnly && active && !disposed && !props.editingKey && !composing.value && !props.imageInteractionBlocked
+    && !props.formatPainter && canEditWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
 }
+function outlineGroupEditable(group: { axis: 'row' | 'column'; start: number; end: number }): boolean {
+  return canEditProtectedRanges(props.sheet, [group.axis === 'row'
+    ? { startRow: group.start, endRow: group.end, startCol: 0, endCol: props.sheet.columnCount - 1 }
+    : { startRow: 0, endRow: props.sheet.rowCount - 1, startCol: group.start, endCol: group.end }], props.currentUserId ?? 'local-user')
+}
+function canChangeOutline(axis: 'row' | 'column', groupId: string): boolean {
+  const group = props.sheet.outline?.groups.find(group => group.axis === axis && group.id === groupId)
+  return !!group && outlineEditable() && outlineGroupEditable(group)
+}
+function blockedOutlineDepth(axis: 'row' | 'column') {
+  return props.sheet.outline && outlineEditable() ? sheetOutlineBlockedDepth(props.sheet.outline, axis, outlineGroupEditable) : Infinity
+}
+const outlineBlocked = computed(() => ({ row: blockedOutlineDepth('row'), column: blockedOutlineDepth('column') }))
 const outlineToggleRects = computed(() => geometry.value.outlineToggleRects(viewport.value).map(control => ({
   ...control, owner: outlineOwner(), disabled: !canChangeOutline(control.axis, control.groupId),
   label: `${control.axis === 'row' ? '行' : '列'}分组${control.collapsed ? '展开' : '折叠'}`,
 })))
 const outlineLevelButtons = computed(() => geometry.value.outlineLevelRects().map(control => ({
-  ...control, owner: outlineOwner(), disabled: !canChangeOutline(control.axis),
+  ...control, owner: outlineOwner(), disabled: control.level <= outlineBlocked.value[control.axis],
   label: `${control.axis === 'row' ? '行' : '列'}大纲级别 ${control.level}`,
 })))
 function changeOutlineControl(control: (typeof outlineToggleRects.value)[number]): void {
@@ -643,7 +660,7 @@ function changeOutlineControl(control: (typeof outlineToggleRects.value)[number]
   })
 }
 function changeOutlineLevel(control: (typeof outlineLevelButtons.value)[number]): void {
-  if (control.disabled || !outlineOwnerCurrent(control.owner) || !canChangeOutline(control.axis)) return
+  if (control.disabled || !outlineOwnerCurrent(control.owner) || control.level <= blockedOutlineDepth(control.axis)) return
   const level = props.sheet.outline && sheetOutlineCanvasCommandLevel(props.sheet.outline, control.axis, control.level)
   if (level) emit('context-command', 'sheet.command.set-outline-level', { ...control.owner, axis: control.axis, level })
 }
@@ -809,11 +826,13 @@ const pasteOptionsPosition = computed(() => props.readOnly || props.editingKey ?
 const pasteOptionsStyle = computed(() => pasteOptionsPosition.value
   ? { left: `${pasteOptionsPosition.value.left}px`, top: `${pasteOptionsPosition.value.top}px` } : undefined)
 const fillOptionsPosition = computed(() => props.readOnly || props.editingKey || props.formatPainter || props.fillOptions?.sheetId !== props.sheet.id
-  ? undefined : sheetClipboardOverlayPosition(geometry.value, viewport.value, props.fillOptions?.range))
+  ? undefined : sheetClipboardOverlayPosition(geometry.value, viewport.value, props.fillOptions?.range, 'fill'))
 const fillOptionsStyle = computed(() => fillOptionsPosition.value
   ? { left: `${fillOptionsPosition.value.left}px`, top: `${fillOptionsPosition.value.top}px` } : undefined)
-const pasteOptionsMenu = computed(() => ({
-  items: SHEET_CLIPBOARD_PASTE_OPTIONS.flatMap(option => {
+const pasteOptionsMenu = computed(() => {
+  const options = props.pasteOptions, revision = props.workbookRevision, sheet = props.sheet
+  const selection = JSON.stringify(props.selectedRanges)
+  return { selectable: true, items: SHEET_CLIPBOARD_PASTE_OPTIONS.flatMap(option => {
     const entry = props.pasteOptionsCapabilities && sheetClipboardCommandCapability(props.pasteOptionsCapabilities, SHEET_CLIPBOARD_COMMANDS.optionalPaste, option.mode)
     if (entry?.hidden) return []
     const label = translate(option.translationKey, option.label)
@@ -824,13 +843,15 @@ const pasteOptionsMenu = computed(() => ({
   selectedKeys: props.pasteOptions ? [props.pasteOptions.mode] : [],
   onClick: ({ key }: { key: string | number }) => {
     const option = SHEET_CLIPBOARD_PASTE_OPTIONS.find(candidate => candidate.mode === key)
-    if (!option || !props.pasteOptions) return
+    if (!option || !options || !pasteOptionsOpen.value || props.pasteOptions !== options || disposed || !active
+      || props.readOnly || props.editingKey || props.workbookRevision !== revision || props.sheet !== sheet
+      || JSON.stringify(props.selectedRanges) !== selection) return
     const entry = props.pasteOptionsCapabilities && sheetClipboardCommandCapability(props.pasteOptionsCapabilities, SHEET_CLIPBOARD_COMMANDS.optionalPaste, option.mode)
     if (entry?.hidden || entry?.disabled) return
-    pasteOptionsOpen.value = false
-    emit('context-command', SHEET_CLIPBOARD_COMMANDS.optionalPaste, { mode: option.mode })
-  },
-}))
+    onPasteOptionsOpenChange(false)
+    emit('context-command', SHEET_CLIPBOARD_COMMANDS.optionalPaste, { mode: option.mode, ...(options.clipboardId ? { clipboardId: options.clipboardId } : {}) })
+  } }
+})
 function ownsPasteOptions(element: Element): boolean {
   return element.closest('.sheet-paste-options')?.getAttribute('data-sheet-paste-options-owner') === pasteOptionsOwner
     || !!element.closest(`.${pasteOptionsPopupClass}`)
@@ -862,8 +883,7 @@ function onPasteOptionsKeydown(event: KeyboardEvent): void {
   } else if (event.key.toLowerCase() === 'n' && pasteOptionsOpen.value && !event.altKey && !event.ctrlKey && !event.metaKey) {
     const entry = props.pasteOptionsCapabilities?.paste.link
     if (!entry || entry.hidden || entry.disabled || !props.pasteOptions) return
-    event.preventDefault(); event.stopPropagation(); pasteOptionsOpen.value = false
-    emit('context-command', SHEET_CLIPBOARD_COMMANDS.optionalPaste, { mode: 'link' })
+    event.preventDefault(); event.stopPropagation(); pasteOptionsMenu.value.onClick({ key: 'link' })
   } else if (event.key === 'ArrowDown' && !pasteOptionsOpen.value) {
     event.preventDefault(); event.stopPropagation(); onPasteOptionsOpenChange(true)
   }
@@ -1988,7 +2008,7 @@ function routeDrawingEvent(event: MouseEvent, chartId: string): boolean {
   if (props.readOnly || !props.drawingScene || !root.value || !active || disposed) return false
   const position = point(event), pointerType = event instanceof PointerEvent ? event.pointerType : undefined, hit = drawingCanvas.pick(position),
     controls = !!hitChartResizeControl(position, pointerType) || drawingCanvas.hasControlAt(position, pointerType) || imageCanvas.hasControlAt(position, pointerType) || !!shapeHandles.hit(position)
-      || canUseAxisGesture() && !!hitSheetFreezeGuide(geometry.value, viewport.value, position),
+      || canUseAxisGesture() && !!freezeGuideAt(position),
     sharedSelection = drawingCanvas.sharedControls.value && !!hit && props.selectedDrawingRefs?.some(ref => ref.kind === hit.target.kind && ref.id === hit.target.id),
     additive = event.type === 'pointerdown' && (event.ctrlKey || event.metaKey || event.shiftKey
       && !(props.selectedDrawingRefs?.length === 1 && props.selectedDrawingRefs[0]?.kind === 'chart' && props.selectedDrawingRefs[0].id === chartId))
@@ -2282,12 +2302,13 @@ function onPointerDown(event: PointerEvent) {
       return
     }
   }
-  const frozenAxis = event.button === 0 && canUseAxisGesture() ? hitSheetFreezeGuide(geometry.value, viewport.value, position) : undefined
+  const frozenAxis = event.button === 0 && canUseAxisGesture() ? freezeGuideAt(position) : undefined
   if (frozenAxis) {
     event.preventDefault(); root.value?.focus({ preventScroll: true })
     freezeDrag.value = { axis: frozenAxis, origin: frozenAxis === 'row' ? position.y : position.x, moved: false,
       target: sheetFreezeDragTarget(geometry.value, viewport.value, frozenAxis, position), context: captureAxisGesture() }
     resizeHover.value = undefined; freezeHover.value = frozenAxis
+    if (root.value) root.value.style.cursor = 'grabbing'
     gesturePointerId = event.pointerId; root.value?.setPointerCapture(event.pointerId)
     return
   }
@@ -2426,7 +2447,7 @@ function onPointerMove(event: PointerEvent) {
     if (resizeDrag.value) resizeCoordinate.value = coordinate
     else if (freezeDrag.value) freezeDrag.value = { ...freezeDrag.value, moved: Math.abs(coordinate - freezeDrag.value.origin) >= 2,
       target: sheetFreezeDragTarget(geometry.value, viewport.value, axisDrag.axis, position) }
-    if (root.value) root.value.style.cursor = freezeDrag.value ? 'move' : axisDrag.axis === 'row' ? 'row-resize' : 'col-resize'
+    if (root.value) root.value.style.cursor = freezeDrag.value ? 'grabbing' : axisDrag.axis === 'row' ? 'row-resize' : 'col-resize'
     return
   }
   resizeHover.value = undefined; freezeHover.value = undefined
@@ -2445,10 +2466,10 @@ function onPointerMove(event: PointerEvent) {
     return
   }
   const guide = gesturePointerId === undefined && !drawingCanvas.hasGesture() && !shapeHandles.hasGesture() && !smartArtCanvas.hasGesture() && canUseAxisGesture()
-    ? hitSheetFreezeGuide(geometry.value, viewport.value, position) : undefined
+    ? freezeGuideAt(position) : undefined
   if (guide) {
     retireChartHover(); freezeHover.value = guide
-    drawingHover('move'); return
+    drawingHover('grab'); return
   }
   if (smartArtCanvas.move(position, event)) { retireChartHover(); drawingHover(); return }
   if (shapeHandles.move(position, event)) { retireChartHover(); drawingHover(); return }
@@ -2497,7 +2518,7 @@ function onPointerMove(event: PointerEvent) {
       hoveredNoteAddress.value = cellAddress(merge?.startRow ?? hover.row, merge?.startColumn ?? hover.column)
     } else hoveredNoteAddress.value = undefined
     const axisAllowed = canUseAxisGesture()
-    freezeHover.value = axisAllowed ? hitSheetFreezeGuide(geometry.value, viewport.value, position) : undefined
+    freezeHover.value = axisAllowed ? freezeGuideAt(position) : undefined
     if (!freezeHover.value && axisAllowed && (hover?.kind === 'resize-row' || hover?.kind === 'resize-column')) {
       resizeHover.value = hover.kind === 'resize-row' ? { axis: 'row', index: hover.row } : { axis: 'column', index: hover.column }
     }
@@ -2510,7 +2531,7 @@ function onPointerMove(event: PointerEvent) {
     if (link && !contextMenuOpen.value) scheduleHyperlinkPopup(link)
     else hideHyperlinkPopupSoon()
     const hasHyperlink = Boolean(link)
-    root.value.style.cursor = props.readOnly ? hasHyperlink || hover?.kind === 'outline-line' ? 'pointer' : 'cell' : freezeHover.value ? 'move' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-line' || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeHover.value?.axis === 'column' ? 'col-resize' : resizeHover.value?.axis === 'row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
+    root.value.style.cursor = props.readOnly ? hasHyperlink || hover?.kind === 'outline-line' ? 'pointer' : 'cell' : freezeHover.value ? 'grab' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-line' || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeHover.value?.axis === 'column' ? 'col-resize' : resizeHover.value?.axis === 'row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
   }
 }
 function onPointerUp(event: PointerEvent) {
@@ -3385,8 +3406,7 @@ watch(sheetViewKey, () => {
 watch(() => [props.workbookId, props.sheet.id, props.sheet.freeze?.rows ?? 0, props.sheet.freeze?.columns ?? 0,
   props.sheet.freeze?.firstRow ?? 0, props.sheet.freeze?.firstColumn ?? 0] as const, (next, previous) => {
   if (!active || disposed || !scroller.value || next[0] !== previous[0] || next[1] !== previous[1]) return
-  // qHb resets the scrolling pane to the newly committed split. Do this only
-  // after a model change, so cancellation/permissions never move the viewport.
+  // Only the committed split resets its scrolling axis.
   if (next[2] !== previous[2] || next[4] !== previous[4]) scroller.value.scrollTop = 0
   if (next[3] !== previous[3] || next[5] !== previous[5]) scroller.value.scrollLeft = 0
   syncScrollViewport()
@@ -3442,7 +3462,8 @@ watch(() => props.formulaReferencePick?.owner, owner => {
 watch([() => props.zoom, () => props.formatPainter], () => {
   if (fillDrag || pendingFillPress || richTextPress || formulaReferencePress || resizeDrag.value || freezeDrag.value) clearPointerGesture()
 }, { flush: 'sync' })
-watch([pasteOptionsPosition, () => props.pasteOptions], () => { pasteOptionsOpen.value = false })
+watch([pasteOptionsPosition, () => props.pasteOptions, () => props.workbookRevision, () => props.sheet,
+  () => JSON.stringify(props.selectedRanges)], () => { pasteOptionsOpen.value = false }, { flush: 'sync' })
 watch([() => props.sheet.id, () => props.currentUserId, () => props.copyRange, () => props.editingKey], () => {
   copyDashOffset.value = 0; queueRender()
 })
@@ -3717,7 +3738,9 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
 .canvas-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; direction: ltr; }
 .canvas-surface { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .canvas-hyperlink-tip-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
-.sheet-paste-options { position: absolute; z-index: 4; display: inline-flex; align-items: center; justify-content: center; gap: 2px; width: 44px; height: 24px; padding: 0 4px; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); border-color: var(--sheet-canvas-border); }
+.sheet-paste-options { position: absolute; z-index: 4; display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 24px; height: 24px; padding: 0 4px; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); border-color: var(--sheet-canvas-border); }
+.sheet-paste-options:not(:hover):not([aria-expanded="true"]) :deep(svg:last-child) { display: none; }
+.sheet-paste-options:hover, .sheet-paste-options[aria-expanded="true"] { width: 44px; }
 .sheet-paste-options:focus-visible { outline: 2px solid var(--sheet-canvas-primary); outline-offset: 1px; }
 .outline-control { position: absolute; z-index: 3; box-sizing: border-box; width: 14px; height: 14px; min-width: 14px; min-height: 14px; margin: 0; padding: 0; border: 1px solid var(--sheet-outline-stroke); border-radius: 3px; color: var(--sheet-outline-text); background: var(--sheet-canvas-background); box-shadow: none; line-height: 10px; }
 .sheet-header-unhide { position: absolute; z-index: 4; min-width: 0; min-height: 0; margin: 0; padding: 0; border-radius: 0; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); line-height: 1; }

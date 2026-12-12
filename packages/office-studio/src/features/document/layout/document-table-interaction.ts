@@ -1,4 +1,5 @@
 import { sameDocumentBlockHost } from '../model/document-block-host'
+import { sameDocumentBlockHost } from '../model/document-block-host'
 import type { DocumentModel } from '../../../domain/model'
 import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableViewSelection } from '../model/document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../model/document-table-grid'
@@ -10,6 +11,9 @@ import { documentPageAtPoint } from './document-viewport'
 export interface DocumentTableHit { cell: LayoutCell; fragment: LayoutTableFragment }
 export interface DocumentTableDragPointer { clientX: number; clientY: number; pointerId: number; ctrlKey: boolean; metaKey: boolean }
 export interface DocumentTableGesturePreview {
+  tableMove?: boolean
+  axisMove?: boolean
+  resize?: 'hover' | 'active'
   rectangle?: LayoutRect
   guide?: { x1: number; y1: number; x2: number; y2: number }
   available: boolean
@@ -75,11 +79,11 @@ export function documentTableHeaderHit(fragments: readonly LayoutTableFragment[]
     const rect = documentTableVisibleRect(fragment)
     if (rect.width <= 0 || rect.height <= 0) continue
     const row = axis === 'row'
-    if (row ? y < rect.y || y >= rect.y + rect.height : x < rect.x || x >= rect.x + rect.width) continue
+    if (row ? y < rect.y || y > rect.y + rect.height : x < rect.x || x > rect.x + rect.width) continue
     const edgeDistance = row ? Math.max(rect.x - x, x - rect.x - rect.width, 0) : Math.max(rect.y - y, y - rect.y - rect.height, 0)
     if (edgeDistance >= distance) continue
-    const index = row ? documentTableFragmentRows(fragment).find(item => y >= item.visibleTop && y < item.visibleBottom)?.row
-      : documentTableFragmentColumns(fragment).find(item => x >= item.start && x < item.end)?.column
+    const index = row ? documentTableFragmentRows(fragment).find(item => y >= item.visibleTop && y <= item.visibleBottom)?.row
+      : documentTableFragmentColumns(fragment).find(item => x >= item.start && x <= item.end)?.column
     if (index !== undefined) { result = { index, fragment }; distance = edgeDistance }
   }
   return result
@@ -111,24 +115,43 @@ export function documentTableFloatingAnchor(fragments: readonly LayoutTableFragm
     const left = columns[range.startColumn], right = columns[range.endColumn]
     const rows = documentTableFragmentRows(fragment).filter(row => row.row >= range.startRow && row.row <= range.endRow)
     const first = rows[0], last = rows.at(-1)
-    if (!left || !right || !first || !last) continue
+    if (!left || !right || !first || !last || first.row !== range.startRow || last.row !== range.endRow) continue
     const selection = intersectTableRect({ x: left.start, width: right.end - left.start, y: first.visibleTop, height: last.visibleBottom - first.visibleTop },
       intersectTableRect(table, viewport))
     if (selection.width <= 0 || selection.height <= 0) continue
-    return view.kind === 'cell' || view.kind === 'range' ? selection : { ...selection, y: table.y, height: 0 }
+    return view.kind === 'cell' || view.kind === 'range' ? selection : { ...selection, y: table.y, height: table.height }
   }
 }
 
 /** Table anchor shifted by the 20 px table gap and the RectPopup offset. */
 export function documentTableFloatingPopupAnchor(anchor: LayoutRect): LayoutRect {
-  return { ...anchor, y: anchor.y - 28, height: anchor.height + 16 }
+  return { ...anchor, y: anchor.y - 28, height: anchor.height + 36 }
+}
+
+/** Keep the table-local anchor stable during page scrolling. Canvas visibility
+ * is decided after the table gap and popup offsets have been converted to CSS. */
+export function documentTableCanvasPopupAnchor(fragments: readonly LayoutTableFragment[], view: DocumentTableViewSelection,
+  origin: Pick<LayoutRect, 'x' | 'y'>, viewport: Pick<LayoutRect, 'width' | 'height'>, scale: number) {
+  if (!Number.isFinite(scale) || scale <= 0) return
+  for (const fragment of fragments) {
+    const rect = documentTableFloatingAnchor([fragment], view, documentTableVisibleRect(fragment))
+    if (!rect) continue
+    const anchor = { x: origin.x + rect.x * scale, y: origin.y + rect.y * scale,
+      width: rect.width * scale, height: rect.height * scale }
+    const popup = documentTableFloatingPopupAnchor(anchor)
+    if (popup.y + popup.height < 0 || popup.y > viewport.height || popup.x + popup.width < 0 || popup.x > viewport.width) continue
+    return anchor
+  }
 }
 
 /** Push the measured popup inside the 8 px viewport inset. */
 export function documentTableFloatingPosition(anchor: LayoutRect, popup: Pick<LayoutRect, 'width' | 'height'>,
   viewport: Pick<LayoutRect, 'width' | 'height'>): { left: number; top: number } {
+  const bounds = documentTableFloatingPopupAnchor(anchor), bottom = bounds.y + bounds.height
+  const above = bounds.y >= viewport.height - bottom
+  const top = above ? bounds.y - popup.height : bottom
   return { left: Math.max(8, Math.min(anchor.x + (anchor.width - popup.width) / 2, viewport.width - popup.width - 8)),
-    top: Math.max(8, Math.min(documentTableFloatingPopupAnchor(anchor).y - popup.height, viewport.height - popup.height - 8)) }
+    top: Math.max(8, Math.min(top, viewport.height - popup.height - 8)) }
 }
 
 export const DOCUMENT_TABLE_CORNER_OFFSET = 14
@@ -165,22 +188,48 @@ export function documentTableSelectionAtHit(model: DocumentModel, hit: DocumentT
     startColumn: column, endColumn: column + (hit.cell.colSpan ?? 1) - 1 }, 'cell', hit.fragment.page, fallback)
 }
 
-/** Prefer the actual logical focus cell, then the selected cells on its derived page. */
+/** A keyboard endpoint must own the requested grid slot. Axis selections
+ * without one stay on the chosen slice, even when the range ends elsewhere. */
 export function documentTableSelectionFocusCell(layout: DocumentLayout, selection: DocumentSelection,
   focus?: { row: number; column: number }, active?: LayoutTableFragment): LayoutCell | undefined {
   const view = selection.tableSelection
-  if (!view) return undefined
-  const row = focus?.row ?? view.range.endRow, column = focus?.column ?? view.range.endColumn
-  const cells = layout.cells.filter(cell => cell.tableId === view.tableId && cell.row !== undefined && cell.columnIndex !== undefined
-    && (!active || cell.page === active.page && cell.column === active.column && cell.sectionId === active.sectionId
-      && cell.sectionFragment === active.sectionFragment && (cell.depth ?? 0) === active.depth)
-    && cell.row <= view.range.endRow && cell.row + (cell.rowSpan ?? 1) > view.range.startRow
-    && cell.columnIndex <= view.range.endColumn && cell.columnIndex + (cell.colSpan ?? 1) > view.range.startColumn
-    && documentTableVisibleRect(cell).height > 0 && documentTableVisibleRect(cell).width > 0)
-  const focused = cells.filter(cell => cell.row! <= row && cell.row! + (cell.rowSpan ?? 1) > row
-    && cell.columnIndex! <= column && cell.columnIndex! + (cell.colSpan ?? 1) > column)
-  const candidates = focused.length ? focused : cells
-  return candidates.find(cell => cell.page === view.pageAffinity) ?? candidates[0]
+  if (!view || active && active.tableId !== view.tableId) return
+  const { startRow, endRow, startColumn, endColumn } = view.range
+  const row = focus?.row ?? endRow, column = focus?.column ?? endColumn
+  let onPage: LayoutCell | undefined, endpoint: LayoutCell | undefined, fallback: LayoutCell | undefined
+  for (const cell of layout.cells) {
+    if (cell.tableId !== view.tableId || cell.row === undefined || cell.columnIndex === undefined) continue
+    if (active && (cell.page !== active.page || cell.column !== active.column || cell.sectionId !== active.sectionId
+      || cell.sectionFragment !== active.sectionFragment || (cell.depth ?? 0) !== active.depth
+      || !sameDocumentBlockHost(active.host, cell.host))) continue
+    const bottom = cell.row + (cell.rowSpan ?? 1), right = cell.columnIndex + (cell.colSpan ?? 1)
+    if (cell.row > endRow || bottom <= startRow || cell.columnIndex > endColumn || right <= startColumn) continue
+    const ownsEndpoint = cell.row <= row && row < bottom && cell.columnIndex <= column && column < right
+    if (focus && !ownsEndpoint) continue
+    const rect = documentTableVisibleRect(cell)
+    if (rect.height <= 0 || rect.width <= 0) continue
+    if (cell.page === view.pageAffinity) {
+      if (ownsEndpoint) return cell
+      if (!onPage || onPage.repeatedHeader && !cell.repeatedHeader) onPage = cell
+    }
+    if (ownsEndpoint && (!endpoint || endpoint.repeatedHeader && !cell.repeatedHeader)) endpoint = cell
+    fallback ??= cell
+  }
+  return onPage ?? endpoint ?? fallback
+}
+
+/** Prefer the same physical column while moving across the repeated strip.
+ * A missing target on that slice resumes the ordinary page-affinity search. */
+export function documentTableKeyboardDestination(layout: DocumentLayout, selection: DocumentSelection,
+  focus: { row: number; column: number }, active?: LayoutTableFragment) {
+  const local = active && documentTableSelectionFocusCell(layout, selection, focus, active)
+  const cell = local ?? documentTableSelectionFocusCell(layout, selection, focus)
+  if (!cell) return
+  const fragment = local ? active : layout.tableFragments?.find(item => item.tableId === cell.tableId
+    && item.page === cell.page && item.sectionId === cell.sectionId && item.sectionFragment === cell.sectionFragment
+    && item.column === cell.column && item.depth === (cell.depth ?? 0) && sameDocumentBlockHost(item.host, cell.host)
+    && !!item.repeatedHeader === !!cell.repeatedHeader)
+  return { cell, fragment }
 }
 
 export function documentTableAxisSelection(model: DocumentModel, tableId: string, kind: DocumentTableViewSelection['kind'],
@@ -196,6 +245,15 @@ export function documentTableAxisSelection(model: DocumentModel, tableId: string
     range.startColumn = Math.min(range.startColumn, previous.range.startColumn); range.endColumn = Math.max(range.endColumn, previous.range.endColumn)
   }
   return createDocumentTableViewSelection(model, tableId, range, kind, page, fallback)
+}
+
+/** A context click over a selected cell keeps the structural selection even
+ * if the exact pointer position also resolves to text, a formula or a link. */
+export function documentTableContextContains(view: DocumentTableViewSelection | undefined, hit: DocumentTableHit) {
+  if (!view || view.tableId !== hit.fragment.tableId) return false
+  const { row, columnIndex } = hit.cell, { startRow, endRow, startColumn, endColumn } = view.range
+  return row !== undefined && columnIndex !== undefined && row >= startRow && row <= endRow
+    && columnIndex >= startColumn && columnIndex <= endColumn
 }
 
 export function documentTableHeaderContextSelection(model: DocumentModel, tableId: string, axis: 'row' | 'column',

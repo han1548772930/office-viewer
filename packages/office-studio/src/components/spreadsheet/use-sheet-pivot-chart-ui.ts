@@ -274,9 +274,14 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
     rangeDialog.value = { id: pick.id, text: draft[field], composing: false, error: '' }
     return true
   }
-  function updateRangeDialog(id: number, text: string) {
+  watch(() => rangeDialog.value?.composing, value => {
+    const pick = picking.value
+    if (value !== undefined && pick && rangeDialog.value?.id === pick.id) { pick.epoch++; triggerRef(picking) }
+  }, { flush: 'sync' })
+  function updateRangeDialog(id: number, text: string, preview = false) {
     const state = rangeDialog.value
     if (!state || state.id !== id || picking.value?.id !== id) return
+    if (!preview) { picking.value.epoch++; triggerRef(picking) }
     state.text = text; state.error = ''
   }
   function finishRangeDialog(id: number, accept = false): boolean {
@@ -293,6 +298,15 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
     }
     return true
   }
+  const rangeBindings = computed(() => {
+    const state = rangeDialog.value
+    if (!state) return
+    return {
+      change: (value: string) => updateRangeDialog(state.id, value),
+      composition: (value: boolean) => { if (rangeDialog.value === state) state.composing = value },
+      confirm: () => finishRangeDialog(state.id, true), cancel: () => finishRangeDialog(state.id),
+    }
+  })
   function stopPick(id: number) { if (picking.value?.session.id === id) releaseRangePick() }
   const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
     const pick = picking.value
@@ -315,7 +329,7 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
       startCol: range.startColumn, endCol: range.endColumn }
     if (!canPickSheetPivotTableRange(request.source, pick.sheetId, input, pick.field, request.userId)) return false
     const reference = sheetPivotTablePickedReference(request.source, pick.sheetId, input, pick.field, request.userId)
-    if (rangeDialog.value) { updateRangeDialog(pick.id, reference); return true }
+    if (rangeDialog.value) { updateRangeDialog(pick.id, reference, true); return true }
     updateDraft(pick.session.id, { ...pick.session.draft, [pick.field]: reference })
     picked.value = { requestId: pick.session.id, field: pick.field, reference, sequence: ++sequence }
     return true
@@ -345,7 +359,7 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
   }
   function cancel(id: number, draft?: SheetPivotTableInsertDraft) {
     const session = dialog.value
-    if (session?.id === id && !publishing.value) finish(session, false, draft)
+    if (session?.id === id && !publishing.value && !rangeDialog.value) finish(session, false, draft)
   }
   function closed(id: number) {
     const session = dialog.value
@@ -381,6 +395,6 @@ export function useSheetPivotChartUi(options: SheetPivotChartUiOptions) {
     dialog.value = undefined; running.value = undefined
   })
   return { dialog, open, publishing, error, running, hasPivotTableSource, canInsert, canInsertPivotTable, canOpenPivotTableSelector, withPivotTableAvailable,
-    rangeDialog, openRangeDialog, updateRangeDialog, finishRangeDialog,
+    rangeDialog, rangeBindings, openRangeDialog, updateRangeDialog, finishRangeDialog,
     picking, picked, rangeCanvas, beginPick, stopPick, updateDraft, displayPickSheet, pickRange, confirm, cancel, closed, execute }
 }

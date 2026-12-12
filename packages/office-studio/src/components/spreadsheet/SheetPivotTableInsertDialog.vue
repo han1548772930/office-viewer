@@ -23,7 +23,7 @@ const validation = computed(() => {
 const disabled = computed(() => props.busy || props.selecting || composing.value || !props.open || !props.request.current() || !!validation.value)
 const positionOptions = computed(() => [{ value: 'new', label: t('sheet.pivot-table.new-sheet', '新工作表'),
   disabled: !!props.request.request.source.nativeProtection?.flags.structure }, { value: 'existing', label: t('sheet.pivot-table.existing-sheet', '现有工作表') }])
-function confirm() { if (!disabled.value) emit('confirm', props.request.id, { ...draft.value }) }
+function confirm() { if (!props.selecting && !disabled.value) emit('confirm', props.request.id, { ...draft.value }) }
 function stopPick() { emit('stop-pick', props.request.id) }
 function beginPick(field: SheetPivotTableRangeField) {
   if (!props.selecting && props.open && !props.busy && !composing.value && props.request.current()) emit('begin-pick', props.request.id, field, { ...draft.value })
@@ -31,6 +31,14 @@ function beginPick(field: SheetPivotTableRangeField) {
 function openRange(field: SheetPivotTableRangeField) {
   if (!props.selecting && props.open && !props.busy && !composing.value && props.request.current()) emit('open-range', props.request.id, field, { ...draft.value })
 }
+function restoreRangeFocus(shown: boolean) {
+  const field = returnField.value
+  if (!shown || !field || !props.open || props.selecting || props.busy || !props.request.current()) return
+  returnField.value = undefined
+  document.getElementById(`${fieldId}-${field}-picker`)?.focus({ preventScroll: true })
+}
+const returnField = ref<SheetPivotTableRangeField>()
+watch(() => props.selecting, selecting => { if (selecting) returnField.value = props.picking })
 function compositionStart() { stopPick(); composing.value = true }
 function compositionEnd() { composing.value = false; emit('change', props.request.id, { ...draft.value }) }
 function cancel() { if (!props.selecting && !props.busy && !composing.value) { stopPick(); emit('cancel', props.request.id, { ...draft.value }) } }
@@ -48,13 +56,13 @@ watch(() => props.picked, picked => {
   })
 })
 
-const { renderDialog, startDrag } = useSheetDialogDrag(() => props.open && !props.busy && !composing.value && props.request.current())
+const { renderDialog, startDrag } = useSheetDialogDrag(() => props.open && !props.selecting && !props.busy && !composing.value && props.request.current())
 watch([() => props.open, () => props.busy, composing], ([open, busy, ime]) => { if (!open || busy || ime) stopPick() }, { flush: 'sync' })
 onScopeDispose(stopPick)
 </script>
 
 <template>
-  <Modal :open="open && !selecting" :width="400" :mask="false" :scroll-lock="false" :keyboard="!composing && !busy"
+  <Modal :open="open && !selecting" :width="400" :mask="false" :scroll-lock="false" :keyboard="!composing && !busy && !selecting" :after-open-change="restoreRangeFocus"
     :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }"
     :focusable="{ trap: false, focusTriggerAfterClose: false }" :modal-render="renderDialog"
     :closable="{ disabled: busy || composing, afterClose: () => { if (!open) emit('closed', request.id) } }"
@@ -65,7 +73,7 @@ onScopeDispose(stopPick)
       <FormItem :label="t('sheet.pivot-table.source-range', '数据源范围')" name="sourceReference" :html-for="fieldId + '-source'">
         <Input :id="fieldId + '-source'" ref="sourceInput" v-model:value="draft.sourceReference" :disabled="busy" :aria-label="t('sheet.pivot-table.source-range', '数据源范围')"
           @focus="beginPick('sourceReference')" @compositionstart="compositionStart" @compositionend="compositionEnd">
-          <template #suffix><Button type="text" size="small" :disabled="busy || composing" :aria-pressed="picking === 'sourceReference'"
+          <template #suffix><Button type="text" size="small" :disabled="busy || composing" :id="fieldId + '-sourceReference-picker'" :aria-pressed="picking === 'sourceReference'"
             :aria-label="t('sheet.pivot-table.source-range', '数据源范围')" @pointerdown.prevent @click="openRange('sourceReference')"><Grid2X2 :size="16" /></Button></template>
         </Input>
       </FormItem>
@@ -75,7 +83,7 @@ onScopeDispose(stopPick)
       <FormItem v-if="draft.positionType === 'existing'" name="positionReference" :html-for="fieldId + '-position'">
         <Input :id="fieldId + '-position'" ref="positionInput" v-model:value="draft.positionReference" :disabled="busy" :aria-label="t('sheet.pivot-table.position', '透视表放置位置')"
           @focus="beginPick('positionReference')" @compositionstart="compositionStart" @compositionend="compositionEnd">
-          <template #suffix><Button type="text" size="small" :disabled="busy || composing" :aria-pressed="picking === 'positionReference'"
+          <template #suffix><Button type="text" size="small" :disabled="busy || composing" :id="fieldId + '-positionReference-picker'" :aria-pressed="picking === 'positionReference'"
             :aria-label="t('sheet.pivot-table.position', '透视表放置位置')" @pointerdown.prevent @click="openRange('positionReference')"><Grid2X2 :size="16" /></Button></template>
         </Input>
       </FormItem>

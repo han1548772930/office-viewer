@@ -13,7 +13,7 @@ import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObject, type PdfCo
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
 import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
-import type { PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
+import { movePdfLinkRectangle, type PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
 import { pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import { pdfWheelPercent, pdfWheelPage, PDF_MIN_VIEW_PERCENT, PDF_ZOOM_PRESETS } from '../../features/pdf/pdf-view-input.ts'
 import { PDF_EDITOR_PAGE_VIEWPORT, PDF_READER_PAGE_VIEWPORT, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
@@ -89,6 +89,7 @@ import PdfInkOptions from './PdfInkOptions.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 import { annotationHex, isPdfMarker } from './pdf-annotation-tools.ts'
 import { bindPdfRibbonPlacementDrag } from './pdf-ribbon-text-drag.ts'
+import { projectAnnotationGesture } from './use-pdf-page-pointer.ts'
 import { movedObjectBounds, pdfPlacementBounds, type PdfPlacement, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfAppendPlacement } from './pdf-page-file-plan.ts'
 import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS as actions, type PdfPageLayout, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfZoom } from '../../features/pdf/pdf-workbench-actions.ts'
@@ -704,7 +705,27 @@ watch(() => [selectedObject.value?.id, selectedObject.value?.kind, inlineDraft.v
     else if (id && id !== previous?.[0] && kind === 'table') tab.value = 'table'
     else if (tab.value === 'text' && !text || tab.value === 'image' && kind !== 'image' || tab.value === 'table' && kind !== 'table') tab.value = 'home'
   })
+const selectedLinkId = ref<string>()
+const selectedCanvasLink = computed(() => selectedLinkId.value ? pageLinks.value.find(link => link.id === selectedLinkId.value) : undefined)
+const linkMovable = computed(() => canEditContent.value && !modalOpen.value && !formatPainter.value && !imageBusy.value
+  && objectMode.value === 'select-object' && !actionLocked(actions.moveLink))
+watch([canvasInteractionOwner, currentId, objectMode], () => { selectedLinkId.value = undefined }, { flush: 'sync' })
+watch([selectedCanvasLink, linkMovable, selectedObject], ([link, movable, object]) => {
+  if (!link || !movable || object) selectedLinkId.value = undefined
+}, { flush: 'sync' })
+function selectCanvasLink(id: string): boolean {
+  const owner = canvasInteractionOwner.value, page = currentId.value, before = revision.value
+  if (!linkMovable.value || !selectCanvasObject('', false) || !linkMovable.value
+    || !canvasInteractionCurrent(owner, before, page) || !pageLinks.value.some(link => link.id === id)) return false
+  selectedLinkId.value = id
+  return true
+}
+function applyCanvasLink(id: string, at: Pick<PdfRectangle, 'x' | 'y'>, before: number, owner: unknown, pageId: string): boolean {
+  return canvasInteractionCurrent(owner, before, pageId) && selectedCanvasLink.value?.id === id && linkMovable.value
+    && execute(actions.moveLink, { pageId, value: id, at: [at.x, at.y] })
+}
 const activeCanvasTools = computed(() => ({
+  selectedLinkId: selectedLinkId.value, linkMovable: linkMovable.value,
   highlights: findRectangles.value, links: pageLinks.value, pageNumber: linkedPageNumber, followDisabled: linkFollowDisabled,
   drawingRegion: redactionDrawing.value ? 'redact' as const : drawingLink.value ? 'link' as const : designDrawing.value ? 'form' as const : undefined,
   selectionRegion: linkDialog.value?.rectangle, editableLinks: canEditContent.value,
@@ -738,7 +759,7 @@ function canvasTools(pageId: string) {
   try {
     return {
       ...activeCanvasTools.value, highlights: [], textSelection: [], selectionRegion: undefined,
-      selectedAnnotation: undefined, selectedObject: undefined, selectedCell: undefined, selectedRedaction: undefined,
+      selectedAnnotation: undefined, selectedLinkId: undefined, selectedObject: undefined, selectedCell: undefined, selectedRedaction: undefined,
       activeFieldId: undefined, fieldFrames: [],
       links: props.pdf.getLinks(pageId), annotations: showAnnotations.value ? props.pdf.getAnnotations(pageId) : [],
       objects: props.pdf.getContentObjects(pageId), formFields: formFields.value.filter(field => field.pageId === pageId),
@@ -1390,7 +1411,9 @@ function selectCanvasObject(id: string, openPanel: boolean, cell?: PdfTableCellP
       } finally { applyingFormat = false }
     }
   }
-  return content.select(id, openPanel, cell)
+  const accepted = content.select(id, openPanel, cell)
+  if (accepted) selectedLinkId.value = undefined
+  return accepted
 }
 
 function clearFormatting(): boolean {
@@ -2064,6 +2087,14 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.resetFields: return form.reset(false)
     case actions.save: return saveCurrent()
     case actions.saveCopy: return downloadCopy()
+    case actions.moveLink: {
+      const { at, pageId, value } = params
+      if (!pageId || !at || typeof value !== 'string') return false
+      const owner = canvasInteractionOwner.value, before = revision.value
+      const current = () => linkMovable.value && selectedCanvasLink.value?.id === value && !selectedObject.value
+        && canvasInteractionCurrent(owner, before, pageId)
+      return current() && prepareCurrentInput() && current() && props.pdf.moveLink(pageId, value, at[0], at[1])
+    }
     case actions.editLink:
     case actions.removeLink: return typeof params.value === 'string' && linkCommand(command, params.pageId ?? currentId.value, params.value)
     case actions.fullscreen: return toggleFullscreen()
@@ -2636,7 +2667,7 @@ const commandHost: PdfWorkbenchHost = {
   focused: () => !!root.value?.contains(root.value.ownerDocument.activeElement),
   capture: () => {
     const page = currentId.value, mode = editingMode.value, filling = fillMode.value, modal = modalOpen.value
-    const object = selectedObject.value?.id, textSelection = textRectangles.value
+    const object = selectedObject.value?.id, textSelection = textRectangles.value, link = selectedLinkId.value, tool = objectMode.value
     const bookmark = selectedBookmark.value, panel = sidebar.value
     const viewZoom = zoom.value, viewLayout = layout.value, request = scrollRequest.value
     const organizer = organizerOpen.value, otherModal = otherModalOpen.value
@@ -2645,6 +2676,7 @@ const commandHost: PdfWorkbenchHost = {
     const editing = inlineDraft.value, selection = inlineText.selection.value, insertion = inlineText.insertionStyle.value
     const cell = content.selectedCell.value, painter = formatPainter.value
     return () => painter === formatPainter.value && currentId.value === page && editingMode.value === mode && fillMode.value === filling && modalOpen.value === modal
+      && selectedLinkId.value === link && objectMode.value === tool
       && selectedObject.value?.id === object && textRectangles.value === textSelection
       && selectedBookmark.value === bookmark && sidebar.value === panel
       && zoom.value === viewZoom && layout.value === viewLayout && scrollRequest.value === request
@@ -2702,7 +2734,7 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.reorderPages]: PDF_COMMANDS.changePages,
   [actions.pageNumbers]: PDF_COMMANDS.pageNumbers,
   [actions.cropPage]: PDF_COMMANDS.changePageFrame, [actions.pageSize]: PDF_COMMANDS.changePageFrame,
-  [actions.insertLink]: PDF_COMMANDS.addLink, [actions.editLink]: PDF_COMMANDS.updateLink, [actions.removeLink]: PDF_COMMANDS.removeLink,
+  [actions.insertLink]: PDF_COMMANDS.addLink, [actions.editLink]: PDF_COMMANDS.updateLink, [actions.moveLink]: PDF_COMMANDS.updateLink, [actions.removeLink]: PDF_COMMANDS.removeLink,
   [actions.addBookmark]: PDF_COMMANDS.editOutline,
   [actions.addChildBookmark]: PDF_COMMANDS.editOutline, [actions.editBookmark]: PDF_COMMANDS.editOutline,
   [actions.moveBookmark]: PDF_COMMANDS.editOutline, [actions.removeBookmark]: PDF_COMMANDS.editOutline,
@@ -3129,6 +3161,24 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (objectMode.value && target === viewport.value && !modifier && !event.altKey) {
     if (key === 'escape') { event.preventDefault(); content.stop(); return }
+    const link = selectedCanvasLink.value
+    if (link && linkMovable.value && selected.value) {
+      const page = selected.value, step = event.shiftKey ? 10 : 1
+      if (key === 'delete' || key === 'enter') {
+        event.preventDefault()
+        execute(key === 'delete' ? actions.removeLink : actions.editLink, { pageId: page.id, value: link.id })
+        return
+      }
+      const dx = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0
+      const dy = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0
+      if (dx || dy) {
+        event.preventDefault()
+        const swapped = page.rotation % 180 !== 0
+        const at = movePdfLinkRectangle(link.rectangle, dx / (swapped ? page.height : page.width), dy / (swapped ? page.width : page.height))
+        applyCanvasLink(link.id, at, revision.value, canvasInteractionOwner.value, page.id)
+        return
+      }
+    }
     if (objectMode.value === 'select-object' && selectedObject.value) {
       if (key === 'tab' && selectedObject.value.body?.kind === 'table') {
         event.preventDefault(); execute(actions.navigateTableCell, { value: event.shiftKey ? 'backward' : 'forward' }); return
@@ -3198,16 +3248,22 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (target === viewport.value && !modifier && !event.altKey) {
     const stamp = selectedAnnotation.value
-    if (stamp?.kind === 'stamp' && stampMovable.value) {
+    if (stamp && stampMovable.value && !stamp.parentId && stamp.kind !== 'text' && !fillMode.value) {
       if (key === 'escape') { event.preventDefault(); annotation.clearSelection(); return }
-      if (key === 'delete') { event.preventDefault(); execute(actions.removeAnnotation, { value: stamp.id }); return }
+      if (key === 'delete' || key === 'backspace') {
+        event.preventDefault(); execute(actions.removeAnnotation, { pageId: currentId.value, value: stamp.id }); return
+      }
       const delta = event.shiftKey ? 10 : 1
       const { width, height } = pageSize.value
       if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(key)) {
         event.preventDefault()
         const dx = key === 'arrowleft' ? -delta / width : key === 'arrowright' ? delta / width : 0
         const dy = key === 'arrowup' ? -delta / height : key === 'arrowdown' ? delta / height : 0
-        requestStampMove(stamp.id, movedObjectBounds(stamp.bounds, dx, dy, width, height), revision.value)
+        if (stamp.kind === 'stamp') requestStampMove(stamp.id, movedObjectBounds(stamp.bounds, dx, dy, width, height), revision.value)
+        else {
+          const frame = projectAnnotationGesture(stamp, undefined, { x: 0, y: 0 }, { x: dx, y: dy }, width, height)
+          applyCanvasAnnotation(stamp.id, frame.bounds, frame.angle, revision.value, currentId.value)
+        }
         return
       }
     }
@@ -3318,10 +3374,11 @@ defineExpose({ save, saveCopy, focus })
               :editing-content-object-bounds="frame.id === currentId && inlineDraft?.body && inlineContentReady && !inlineText.locked.value ? inlineDraft.object.bounds : undefined"
               :interaction-owner="canvasInteractionOwner" :viewport-region="visiblePageRegions.get(frame.id)"
               :interaction-current="canvasInteractionCurrent"
-              :pick-object="selectCanvasObject" :pick-annotation="selectCanvasAnnotation"
+              :pick-link="selectCanvasLink" :pick-object="selectCanvasObject" :pick-annotation="selectCanvasAnnotation"
               :apply-object-transform="(id, bounds, sourceRevision, angle, owner) => transformCanvasObject(id, bounds, sourceRevision, angle, owner, frame.id)"
               v-bind="canvasTools(frame.id)"
               @follow-link="(id, event) => followLink(id, event, frame.id)" @place-region="placePageRegion"
+              @move-link="(id, at, before, owner) => applyCanvasLink(id, at, before, owner, frame.id)"
               @edit-link="link => execute(actions.editLink, { pageId: frame.id, value: link.id })"
               @remove-link="link => execute(actions.removeLink, { pageId: frame.id, value: link.id })" @move-text="text.move" @copy-text="execute(actions.copyText)"
               @text-settled="annotation.applyMarker" @draw-ink="annotation.finishInk" @place-note="annotation.placeNote"

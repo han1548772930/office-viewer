@@ -1,3 +1,4 @@
+import { SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR, sheetSparklineUiInput, type SheetSparklineUiInput, type SheetSparklineUiCommand } from './sheet-sparkline-ui-commands.ts'
 import { documentRevisionTrackingOverride } from './document-revision-commands.ts'
 import { bindDocumentComparisonStorageProvider, DOCUMENT_COMPARISON_COMMANDS, hasDocumentComparisonStorageProvider, withDocumentComparisonSource,
   type DocumentComparisonFileOptions, type DocumentComparisonMode, type DocumentComparisonResult, type DocumentComparisonSource,
@@ -138,10 +139,10 @@ import { SET_SHEET_GRIDLINES_COLOR_COMMAND, TOGGLE_SHEET_GRIDLINES_COMMAND } fro
 import { SHEET_CROSSHAIR_OPERATIONS } from '../features/sheet-crosshair/crosshair-highlight.ts'
 import { SHEET_ZOOM_COMMANDS } from '../domain/sheet-zoom.ts'
 import { worksheetHiddenState, type WorksheetHiddenState } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
-import { bindSheetTabUiHost, sheetTabUiInput, type SheetTabUiCommandId, type SheetTabUiHostOptions, type SheetTabUiInput } from './sheet-tab-ui-commands.ts'
+import { SHEET_PERMISSION_OPEN_PANEL, sheetPermissionPanelInput, type SheetPermissionPanelInput, bindSheetTabUiHost, sheetTabUiInput, type SheetTabUiCommandId, type SheetTabUiHostOptions, type SheetTabUiInput } from './sheet-tab-ui-commands.ts'
 import { bindSheetPivotChartUiHost, sheetPivotChartUiInput, type SheetPivotChartUiCommandId,
   type SheetPivotChartUiHostOptions, type SheetPivotChartUiInput, type SheetPivotChartUiResult } from './sheet-pivot-chart-ui-commands.ts'
-import { SHEET_SLICER_INSERT_DIALOG, sheetSlicerUiInput, type SheetSlicerUiInput } from './sheet-slicer-ui-commands.ts'
+import { SHEET_SLICER_INSERT_DIALOG, captureSheetSlicerUiInput, sheetSlicerUiInput, type SheetSlicerUiInput } from './sheet-slicer-ui-commands.ts'
 import { SHEET_PIVOT_TABLE_UI_COMMANDS, bindSheetPivotTableUiHost, sheetPivotTableUiInput, type SheetPivotTableUiCommandId,
   type SheetPivotTableUiHostOptions, type SheetPivotTableUiInput, type SheetPivotTableFilterUiRequest } from './sheet-pivot-table-ui-commands.ts'
 import { SHEET_AUTO_FILL_COMMAND } from '../features/sheet-workbench/sheet-auto-fill.ts'
@@ -1002,15 +1003,49 @@ export class FWorkbook {
     })
     return api.executeCommand<SheetPivotTableUiInput, boolean>(id, input)
   }
-  /** Choose fields on the active table, pivot table or pivot chart in a mounted workbook view. */
-  openSlicerInsertDialog(params: Omit<SheetSlicerUiInput, 'unitId'>): boolean {
+  /** Open the active worksheet's protection list, new rule, or a live rule by identity. */
+  openPermissionPanel(params: Omit<SheetPermissionPanelInput, 'unitId'> = {}): boolean {
     const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
-    const data = sheetSlicerUiInput(params), signature = workbookCommandParamsSignature(data)
+    const data = sheetPermissionPanelInput(params), signature = workbookCommandParamsSignature(data)
     if (data.unitId !== undefined && data.unitId !== this.id) return false
     const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
       guard?.()
       if (this.released || api.isDisposed || api.getWorkbookModel(this.id) !== source
-        || workbookCommandParamsSignature(sheetSlicerUiInput(params)) !== signature) {
+        || workbookCommandParamsSignature(sheetPermissionPanelInput(params)) !== signature) {
+        throw new RangeError('保护侧栏的 Facade、参数或工作簿已更改。')
+      }
+    })
+    return api.executeCommandSync<SheetPermissionPanelInput, boolean>(SHEET_PERMISSION_OPEN_PANEL, input)
+  }
+  /** Open group settings on the active worksheet, optionally anchored to a specific sparkline. */
+  openSparklinePanel(params: Omit<SheetSparklineUiInput, 'unitId'> = {}): boolean {
+    return this.executeSparklineUiCommand(SHEET_SPARKLINE_OPEN_PANEL, params)
+  }
+  openSparklineSelector(params: Omit<SheetSparklineUiInput, 'unitId' | 'primary' | 'groupId'> = {}): boolean {
+    return this.executeSparklineUiCommand(SHEET_SPARKLINE_OPEN_SELECTOR, params)
+  }
+  private executeSparklineUiCommand(command: SheetSparklineUiCommand, params: SheetSparklineUiInput): boolean {
+    const model = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = sheetSparklineUiInput(params), signature = workbookCommandParamsSignature(data)
+    if (data.unitId !== undefined && data.unitId !== this.id) return false
+    const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.()
+      if (this.released || api.isDisposed || api.getWorkbookModel(this.id) !== model
+        || workbookCommandParamsSignature(sheetSparklineUiInput(params)) !== signature) {
+        throw new RangeError('迷你图入口的 Facade、参数或工作簿已更改。')
+      }
+    })
+    return api.executeCommandSync<SheetSparklineUiInput, boolean>(command, input)
+  }
+  /** Choose fields on the active table, pivot table or pivot chart in a mounted workbook view. */
+  openSlicerInsertDialog(params: Omit<SheetSlicerUiInput, 'unitId'> = {}): boolean {
+    const source = this.model(), api = this.api, guard = workbookCommandGuard(params)
+    const data = sheetSlicerUiInput(params), guardInput = captureSheetSlicerUiInput(params)
+    if (data.unitId !== undefined && data.unitId !== this.id) return false
+    const input = bindWorkbookCommandGuard({ ...data, unitId: this.id }, () => {
+      guard?.()
+      guardInput()
+      if (this.released || api.isDisposed || api.getWorkbookModel(this.id) !== source) {
         throw new RangeError('切片器入口的 Facade、参数或工作簿已更改。')
       }
     })

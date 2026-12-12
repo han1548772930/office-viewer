@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Drawer, Form, Tabs } from 'antdv-next'
+import { sheetChartSourceLocked } from '../../features/sheet-workbench/sheet-chart-source.ts'
 import { sheetSingleRangeLocales } from '../../i18n/sheets/locales/single-range.ts'
 import type { CellRange, ChartModel } from '../../domain/model'
 import type { ChartData } from '../../features/charts/chart-engine'
@@ -53,13 +54,17 @@ watch([() => props.open, () => props.chart?.id, () => props.routeKey, () => prop
   }
 }, { immediate: true, flush: 'post' })
 
+const sourceLocked = computed(() => sheetChartSourceLocked(props.chart) || sheetChartSourceLocked(draft.value?.config))
 const pickLabel = computed(() => (sheetSingleRangeLocales[props.locale ?? ''] ?? sheetSingleRangeLocales['en-US']!).buttonTooltip)
 const blocked = computed(() => props.busy || props.picking || composing.value || imageLoading.value || sourceLoading.value || props.navigationCurrent?.() === false)
 function pickSource(): void {
   const source = draft.value, chart = props.chart
-  if (!source || !chart || source.config.pivotTableId || blocked.value || activeTab.value !== 'data') return
+  if (!source || !chart || sourceLocked.value || blocked.value || activeTab.value !== 'data') return
+  const route = props.routeKey, session = imageSession.value
   emit('pick', source.config.source.sheetId ?? chart.sheetId, source.sourceText, (sheetId, range) => {
-    if (!props.open || props.busy || props.navigationCurrent?.() === false || draft.value !== source || props.chart?.id !== chart.id) return
+    if (!props.open || props.busy || sourceLocked.value || props.navigationCurrent?.() === false || draft.value !== source
+      || route !== props.routeKey || session !== imageSession.value || props.chart?.id !== chart.id || props.chart.sheetId !== chart.sheetId
+      || props.chart.revision !== chart.revision || activeTab.value !== 'data') return
     draft.value = { ...source, sourceText: chartRangeNotation(range), config: {
       ...source.config, source: { ...source.config.source, sheetId, range: { ...range } },
     } }
@@ -87,8 +92,8 @@ function opened(value: boolean): void {
     <Form v-if="draft" layout="vertical" class="chart-editor-form" @submit.prevent="apply" @compositionstart.capture="composing = true" @compositionend.capture="composing = false">
       <Tabs v-model:active-key="activeTab" :items="tabs" :animated="false" destroy-on-hidden aria-label="图表设置标签页">
         <template #contentRender="{ item }">
-          <Button v-if="item.key === 'data' && activeTab === 'data' && !draft.config.pivotTableId" :disabled="blocked" @click="pickSource">{{ pickLabel }}</Button>
-          <ChartSettingsFields v-if="item.key === activeTab" :key="activeTab" v-model:draft="draft" :sheets="sourceSheets" :host-sheet-id="chart?.sheetId" :projection="projection" :date1904="date1904 ?? projection.data?.date1904" :active="open" :session-key="imageSession" :panel-tab="activeTab" :navigation="navigation" :navigation-key="navigationKey" :navigation-ready="drawerReady && !picking" :navigation-current="navigationCurrent" :disabled="busy" @resource-loading="imageLoading = $event" />
+          <Button v-if="item.key === 'data' && activeTab === 'data' && !sourceLocked" :disabled="blocked" @click="pickSource">{{ pickLabel }}</Button>
+          <ChartSettingsFields v-if="item.key === activeTab" :key="activeTab" v-model:draft="draft" :locked-source="sourceLocked" :sheets="sourceSheets" :host-sheet-id="chart?.sheetId" :projection="projection" :date1904="date1904 ?? projection.data?.date1904" :active="open" :session-key="imageSession" :panel-tab="activeTab" :navigation="navigation" :navigation-key="navigationKey" :navigation-ready="drawerReady && !picking" :navigation-current="navigationCurrent" :disabled="busy" @resource-loading="imageLoading = $event" />
         </template>
       </Tabs>
       <Alert v-if="sourceLoading" type="info" message="正在读取图表数据源…" show-icon role="status" />

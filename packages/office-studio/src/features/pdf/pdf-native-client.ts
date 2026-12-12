@@ -28,8 +28,8 @@ export type PdfGeometry = Pick<PdfPage, 'width' | 'height' | 'rotation'>
 type PdfRenderPage = Pick<PdfPage, 'sourceIndex' | 'width' | 'height' | 'rotation'>
 export interface NativePdfWritePage extends PdfRenderPage {
   blankFrameSourceIndex?: number
-  links?: readonly { id: string; bounds: readonly number[]; replaceOrdinal?: number;
-    target: { kind: 'page'; pageIndex: number; destination?: PdfDestination } | { kind: 'uri'; url: string } }[]
+  links?: readonly { id: string; bounds: readonly number[]; replaceOrdinal?: number; translation?: readonly [number, number];
+    target: { kind: 'original' } | { kind: 'page'; pageIndex: number; destination?: PdfDestination } | { kind: 'uri'; url: string } }[]
   removeLinkOrdinals?: readonly number[]
   annotations?: readonly NativePdfAnnotationEdit[]
   removeAnnotationOrdinals?: readonly number[]

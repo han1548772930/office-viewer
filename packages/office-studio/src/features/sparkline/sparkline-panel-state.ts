@@ -67,6 +67,18 @@ export function readSparklinePanelState(studio: OfficeStudio, target: SparklineP
   return { owner, ranges: [...ranges], groups: facade.getSparklineGroups(), selectedGroups: facade.getSparklineGroups(ranges) }
 }
 
+export interface SparklinePanelAnchor { groupId: string; primary: string }
+
+/** Pin the actual cell as well as the group. An explicit anchor may never fall through to a different group. */
+export function resolveSparklinePanelAnchor(snapshot: Pick<SparklinePanelSnapshot, 'selectedGroups'>,
+  primary?: string, groupId?: string): SparklinePanelAnchor | undefined {
+  const group = snapshot.selectedGroups.find(item => (groupId === undefined || groupId === item.groupId)
+    && (primary === undefined || item.selectedAddresses.includes(primary)))
+  const address = primary ?? group?.selectedAddresses[0]
+  if (!group || !address || !group.members.some(member => member.address === address)) return
+  return { groupId: group.groupId, primary: address }
+}
+
 export function createSparklinePanelDraft(snapshot: SparklinePanelSnapshot, groupId?: string, primary?: string,
   operation: SparklinePanelDraft['dataOperation'] = 'settings'): SparklinePanelDraft {
   const group = groupId ? snapshot.groups.find(candidate => candidate.groupId === groupId)

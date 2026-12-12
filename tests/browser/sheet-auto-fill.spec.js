@@ -97,3 +97,16 @@ test('theme, Escape, lost selection and frozen-pane position retain menu focus/v
   assert.ok(menuBounds.x >= gridBounds.x && menuBounds.x + menuBounds.width <= gridBounds.x + gridBounds.width)
   assert.ok(menuBounds.y >= gridBounds.y && menuBounds.y + menuBounds.height <= gridBounds.y + gridBounds.height)
 })
+
+test('wheel closes refill without scrolling the grid, then editing permanently dismisses the button', async () => {
+  await select('A1:A2'); await drag(1, 0, 5, 0)
+  await button().focus(); await button().press('ArrowDown')
+  await expect(page.locator('.sheet-fill-options-popup [role="menu"]')).toBeFocused()
+  await page.evaluate(() => document.dispatchEvent(new WheelEvent('wheel', { deltaY: 1 })))
+  await expect(button()).toHaveAttribute('aria-expanded', 'false')
+  await expect(grid()).toBeFocused()
+  await grid().press('F2'); await page.locator('.canvas-cell-input input').press('Escape')
+  await expect(button()).toHaveCount(0)
+  assert.equal(await page.evaluate(() => !!window.selectionInputFixture.fillSession()), false)
+  assert.equal((await history()).undo, 1)
+})

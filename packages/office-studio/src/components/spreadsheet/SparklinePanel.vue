@@ -1,10 +1,10 @@
 ﻿<script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, useId } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Select, Tabs, theme } from 'antdv-next'
+import { Alert, Button, Drawer, Form, FormItem, Input, Modal, Select, Tabs, theme } from 'antdv-next'
 import { Grid2X2 } from 'lucide-vue-next'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
-import { sparklinePickAddress, sparklinePickedText, sparklinePickGuides, type SparklineRangeField } from '../../features/sparkline/sheet-sparkline-range-pick.ts'
+import { sparklinePickAddress, sparklinePickedText, sparklinePickGuides, setSparklineRangeRow, sparklineRangeRows, type SparklineRangeRows, type SparklineRangeField } from '../../features/sparkline/sheet-sparkline-range-pick.ts'
 import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 import { FOffice } from '../../api/facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -12,22 +12,23 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { resolveSparklineSettings, type SparklineMutationRequest, type SparklineSettingsInput } from '../../features/sparkline/sparkline-model.ts'
 import { assertSparklinePanelMutation, buildSparklinePanelRequest, canEditSparklinePanelRanges, captureSparklinePanelOwner,
-  createSparklinePanelDraft, editSparklineSettingsDraft, readSparklinePanelState, sparklinePanelDraftDirty,
+  resolveSparklinePanelAnchor, type SparklinePanelAnchor, createSparklinePanelDraft, editSparklineSettingsDraft, readSparklinePanelState, sparklinePanelDraftDirty,
   sparklinePanelOwnerContext, sparklinePanelOwnerCurrent, sparklinePanelRepairsRetainedSource, readSparklinePanelSourceStatus,
   type SparklinePanelDraft, type SparklinePanelOwner, type SparklinePanelSnapshot } from '../../features/sparkline/sparkline-panel-state.ts'
 import { parseSparklineRangeList } from '../../features/sparkline/sparkline-reference.ts'
 import { parseSparklineSourceList } from '../../features/sparkline/sparkline-source.ts'
+import SparklineRangeDialog from './SparklineRangeDialog.vue'
 import SparklineSettingsFields from '../../features/sparkline/SparklineSettingsFields.vue'
 
 const fieldId = 'sparkline-panel-' + useId()
-const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; targetRange: string; targetRanges?: readonly string[] }>()
+const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; targetRange: string; targetRanges?: readonly string[]; anchor?: SparklinePanelAnchor; presentation?: 'selector' | 'settings' }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; closed: [owner: SparklinePanelOwner | undefined] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const snapshot = shallowRef<SparklinePanelSnapshot>(), owner = shallowRef<SparklinePanelOwner>()
 const draft = ref<SparklinePanelDraft>(), original = shallowRef<SparklinePanelDraft>()
 const scope = ref('*'), tab = ref<'basic' | 'advanced'>('basic'), error = ref(''), status = ref('')
 const busy = ref(false), composing = ref(false), generation = ref(0), observation = ref(0)
-const modalSession = ref(0)
+const modalSession = ref(0), sidebar = ref(false)
 const { token } = theme.useToken()
 const appearance = computed(() => ({ '--sparkline-text': token.value.colorText, '--sparkline-muted': token.value.colorTextSecondary,
   '--sparkline-border': token.value.colorBorderSecondary, '--sparkline-background': token.value.colorBgElevated }))
@@ -46,7 +47,7 @@ const stale = computed(() => { void observation.value; return Boolean(owner.valu
 const canConfigure = computed(() => {
   void observation.value
   const captured = owner.value
-  if (!captured || stale.value) return false
+  if (!captured || !snapshot.value || stale.value) return false
   const targets = existing.value ? selectedGroups.value.flatMap(group => group.targetRanges) : snapshot.value?.ranges ?? []
   try { return canEditSparklinePanelRanges(captured, targets) } catch { return false }
 })
@@ -83,21 +84,50 @@ function sameSession(current: SparklinePanelDraft | undefined, captured: Sparkli
   return !disposed && props.open && draft.value === current && owner.value === captured && generation.value === request
     && !!captured && captured.studio === props.studio && captured.target.workbookId === props.workbookId && captured.target.sheetId === props.sheetId
 }
-const { startDrag, renderDialog, resetDrag } = useSheetDialogDrag(() => props.open && !busy.value && !composing.value)
+const rangeEditor = shallowRef<SparklineRangeRows>(), rangeComposing = ref(false), rangeSession = ref(0)
+const { startDrag, renderDialog, resetDrag } = useSheetDialogDrag(() => !sidebar.value && !rangeEditor.value && props.open && !busy.value && !composing.value)
 const pickField = ref<SparklineRangeField>(), pickEpoch = ref(0)
-function cancelRangePick() { pickField.value = undefined; pickEpoch.value++ }
-function beginRangePick(field: SparklineRangeField, toggle = false) {
-  if (disabled.value || !props.open || !draft.value || existing.value && draft.value.dataOperation === 'settings') return
-  if (toggle && pickField.value === field) { cancelRangePick(); return }
-  pickEpoch.value++; pickField.value = field
+function cancelRangePick() {
+  pickField.value = undefined; pickEpoch.value++; rangeEditor.value = undefined; rangeComposing.value = false
 }
+function beginRangePick(field: SparklineRangeField, dialog = false) {
+  if (rangeEditor.value || disabled.value || !props.open || !draft.value || existing.value && draft.value.dataOperation === 'settings') return
+  pickEpoch.value++; pickField.value = field
+  if (dialog) {
+    rangeSession.value++
+    rangeEditor.value = sparklineRangeRows(field, draft.value[field], existing.value && draft.value.dataOperation === 'item')
+  }
+}
+const rangeBindings = computed(() => {
+  const field = pickField.value, current = draft.value, captured = owner.value, request = generation.value, session = rangeSession.value
+  const active = () => rangeEditor.value && session === rangeSession.value && !disabled.value && sameSession(current, captured, request)
+  return {
+    update(state: SparklineRangeRows) {
+      if (!active()) return
+      rangeEditor.value = state; pickEpoch.value++
+    },
+    composition(value: boolean) {
+      if (!active()) return
+      rangeComposing.value = value; pickEpoch.value++
+    },
+    finish(value?: string) {
+      if (!active() || rangeComposing.value || !field || !current) return
+      if (value !== undefined) { current[field] = value; error.value = '' }
+      cancelRangePick()
+      void nextTick(() => {
+        if (session === rangeSession.value && sameSession(current, captured, request)) document.getElementById(`${fieldId}-${field}-pick`)?.focus({ preventScroll: true })
+      })
+    },
+  }
+})
 watch([generation, disabled, () => props.open], cancelRangePick, { flush: 'sync' })
 const rangeCanvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
   const field = pickField.value, current = draft.value, captured = owner.value, request = generation.value, epoch = pickEpoch.value
-  if (!field || !current || !captured || disabled.value || !props.open) return
+  if (!field || !current || !captured || disabled.value || rangeComposing.value || !props.open) return
   const item = existing.value && current.dataOperation === 'item'
   return { owner: `${fieldId}:${modalSession.value}:${request}:${epoch}:${field}`, replacing: -1,
-    guides: sparklinePickGuides(captured, field, current[field]),
+    guides: rangeEditor.value ? rangeEditor.value.rows.flatMap((text, source) => sparklinePickGuides(captured, field, text).map(guide => ({ ...guide, source })))
+      : sparklinePickGuides(captured, field, current[field]),
     canSelect: hit => sameSession(current, captured, request) && epoch === pickEpoch.value && !disabled.value
       && !!sparklinePickAddress(captured, field, hit, item) }
 })
@@ -107,7 +137,8 @@ function pickRange(id: string, hit: GridRange, append = false) {
   const item = existing.value && current.dataOperation === 'item'
   const address = sparklinePickAddress(captured, field, hit, item)
   if (!address) return
-  current[field] = sparklinePickedText(current[field], address, append && !item)
+  if (rangeEditor.value) rangeEditor.value = setSparklineRangeRow(rangeEditor.value, address, append)
+  else current[field] = sparklinePickedText(current[field], address, append && !item)
   error.value = ''; pickEpoch.value++
 }
 function escapePick(event: KeyboardEvent) {
@@ -134,8 +165,21 @@ function refresh(force = false): void {
   }
   try {
     const current = readSparklinePanelState(props.studio, { workbookId: props.workbookId, sheetId: props.sheetId }, ranges.value)
+    const anchor = props.anchor
+    if (anchor && !resolveSparklinePanelAnchor(current, anchor.primary, anchor.groupId)) {
+      generation.value++
+      cancelRangePick()
+      snapshot.value = undefined; owner.value = undefined; draft.value = undefined; original.value = undefined
+      error.value = '原迷你图或所属组已更改，请关闭后重新打开。'
+      return
+    }
     snapshot.value = current
-    if (force || !dirty.value && !composing.value) loadDraft(current)
+    if (anchor && !draft.value) {
+      scope.value = anchor.groupId
+      loadDraft(current, 'settings', anchor.primary)
+      return
+    }
+    if (force || !dirty.value && !composing.value && !rangeEditor.value) loadDraft(current)
   } catch (failure) { snapshot.value = undefined; error.value = message(failure) }
 }
 function reload(): void { if (!busy.value && !composing.value) refresh(true) }
@@ -144,7 +188,7 @@ const modalBindings = computed(() => {
   const request = generation.value, studio = props.studio, workbookId = props.workbookId, sheetId = props.sheetId
   const current = () => !disposed && props.open && generation.value === request && props.studio === studio
     && props.workbookId === workbookId && props.sheetId === sheetId
-  return { cancel: () => { if (current()) close() }, reload: () => { if (current()) reload() } }
+  return { cancel: () => { if (current() && !rangeEditor.value) close() }, reload: () => { if (current()) reload() } }
 })
 const afterClosed = computed(() => {
   void generation.value; void props.open
@@ -154,53 +198,54 @@ const afterClosed = computed(() => {
 
 /** Event callbacks retain the input/draft owner even when a popup or IME publishes after a replacement. */
 const bindings = computed(() => {
-  const current = draft.value, captured = owner.value, request = generation.value
+  const current = draft.value, captured = owner.value, request = generation.value, session = rangeSession.value
+  const live = () => session === rangeSession.value && !rangeEditor.value && sameSession(current, captured, request)
   const updateText = (key: 'sourceText' | 'targetText', value: unknown) => {
-    if (sameSession(current, captured, request) && current && typeof value === 'string' && !busy.value) current[key] = value
+    if (live() && current && typeof value === 'string' && !busy.value) current[key] = value
   }
   return {
-    focus: (field: SparklineRangeField, toggle = false) => { if (sameSession(current, captured, request)) beginRangePick(field, toggle) },
+    focus: (field: SparklineRangeField, dialog = false) => { if (live()) beginRangePick(field, dialog) },
     source: (value: unknown) => updateText('sourceText', value), target: (value: unknown) => updateText('targetText', value),
     settings: (patch: SparklineSettingsInput) => {
-      if (!sameSession(current, captured, request) || !current || busy.value || !composing.value && disabled.value) return
+      if (!live() || !current || busy.value || !composing.value && disabled.value) return
       current.settings = editSparklineSettingsDraft(current.settings, patch)
       if (current.settings.type === 'pie') tab.value = 'basic'
     },
-    startComposition: () => { if (sameSession(current, captured, request)) composing.value = true },
+    startComposition: () => { if (live()) composing.value = true },
     endComposition: () => {
       void nextTick(() => {
-        if (!sameSession(current, captured, request)) return
+        if (!live()) return
         composing.value = false
         if (pendingRefresh) { pendingRefresh = false; refresh() }
       })
     },
     chooseScope: (value: unknown) => {
-      if (!sameSession(current, captured, request) || busy.value || composing.value || dirty.value || typeof value !== 'string' || !scopeOptions.value.some(option => option.value === value)) return
+      if (!live() || busy.value || composing.value || dirty.value || typeof value !== 'string' || !scopeOptions.value.some(option => option.value === value)) return
       scope.value = value
       if (snapshot.value) loadDraft(snapshot.value, 'settings')
     },
     choosePrimary: (value: unknown) => {
-      if (!sameSession(current, captured, request) || busy.value || composing.value || dirty.value || typeof value !== 'string' || !primaryOptions.value.some(option => option.value === value)) return
+      if (!live() || busy.value || composing.value || dirty.value || typeof value !== 'string' || !primaryOptions.value.some(option => option.value === value)) return
       const group = snapshot.value?.selectedGroups.find(candidate => candidate.members.some(member => member.address === value))
       if (!snapshot.value || !group) return
       loadDraft(snapshot.value, current?.dataOperation, value)
     },
     chooseOperation: (value: unknown) => {
-      if (!sameSession(current, captured, request) || busy.value || composing.value || dirty.value || value !== 'settings' && value !== 'item' && value !== 'group') return
+      if (!live() || busy.value || composing.value || dirty.value || value !== 'settings' && value !== 'item' && value !== 'group') return
       if (value === 'group' && selectedGroups.value.length !== 1) return
       if (snapshot.value) loadDraft(snapshot.value, value, current?.primary)
     },
     chooseTab: (value: unknown) => {
-      if (!sameSession(current, captured, request) || busy.value || composing.value || value !== 'basic' && value !== 'advanced') return
+      if (!live() || busy.value || composing.value || value !== 'basic' && value !== 'advanced') return
       if (value === 'advanced' && current?.settings.type === 'pie') return
       tab.value = value
     },
-    clear: (value: 'item' | 'group') => { if (sameSession(current, captured, request)) clear(value) },
-    combine: () => { if (sameSession(current, captured, request)) combine() },
-    uncombine: () => { if (sameSession(current, captured, request)) uncombine() },
-    apply: () => { if (sameSession(current, captured, request)) apply() },
-    close: () => { if (sameSession(current, captured, request)) close() },
-    reload: () => { if (sameSession(current, captured, request)) reload() },
+    clear: (value: 'item' | 'group') => { if (live()) clear(value) },
+    combine: () => { if (live()) combine() },
+    uncombine: () => { if (live()) uncombine() },
+    apply: () => { if (live()) apply() },
+    close: () => { if (live()) close() },
+    reload: () => { if (live()) reload() },
   }
 })
 function activeRanges(): string[] { return [...settingRanges.value] }
@@ -260,7 +305,7 @@ function closed(captured: SparklinePanelOwner | undefined, element: HTMLElement 
   })
 }
 
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.targetRange, () => props.targetRanges], ([open]) => {
+watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.targetRange, () => props.targetRanges, () => props.anchor, () => props.presentation], ([open]) => {
   preparationController?.abort(); preparationController = undefined
   generation.value += 1; busy.value = false; composing.value = false; applying = false; pendingRefresh = false
   draft.value = undefined; original.value = undefined; owner.value = undefined; snapshot.value = undefined; scope.value = '*'; tab.value = 'basic'
@@ -272,6 +317,7 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
     returnFocus = typeof HTMLElement !== 'undefined' && focused instanceof HTMLElement ? focused : undefined
     closingOwner = undefined; closingFocus = undefined; closingGeneration = generation.value
     refresh(true)
+    sidebar.value = props.presentation ? props.presentation === 'settings' : existing.value
   }
 }, { immediate: true })
 watch(() => props.studio, (studio, _previous, onCleanup) => {
@@ -287,15 +333,26 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
   onCleanup(() => { listeners.forEach(listener => listener.dispose()); stop() })
 }, { immediate: true })
 onBeforeUnmount(() => { disposed = true; preparationController?.abort(); preparationController = undefined; generation.value += 1; closingOwner = undefined; closingFocus = undefined; returnFocus = undefined })
+const shellOptions = computed(() => {
+  const after = afterClosed.value, cancel = modalBindings.value.cancel
+  return sidebar.value ? {
+    placement: 'right', size: 330, onClose: cancel, closable: { disabled: composing.value },
+    afterOpenChange: (shown: boolean) => { if (!shown) after() },
+  } : {
+    width: 400, footer: null, scrollLock: false, onCancel: cancel, modalRender: renderDialog,
+    closable: { disabled: composing.value, afterClose: after },
+    styles: { wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } },
+  }
+})
 </script>
 
 <template>
-  <Modal :key="modalSession" :open="open" :width="400" :footer="null" :root-style="appearance" :mask="false" :scroll-lock="false"
-    :keyboard="!composing && !pickField" :closable="{ disabled: composing, afterClose: afterClosed }" :modal-render="renderDialog"
-    :focusable="{ trap: false, focusTriggerAfterClose: false }" :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }"
-    destroy-on-hidden @cancel="modalBindings.cancel">
-    <template #title><span class="sparkline-title" @pointerdown="startDrag">{{ t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图') }}</span></template>
-    <Form v-if="draft" :key="generation" :model="draft" layout="vertical" class="sparkline-form" data-testid="sparkline-panel" :style="appearance"
+  <SparklineRangeDialog v-if="open && rangeEditor" :key="rangeSession" :state="rangeEditor" :composing="rangeComposing"
+    @update="rangeBindings.update" @composition="rangeBindings.composition" @finish="rangeBindings.finish" />
+  <component :is="sidebar ? Drawer : Modal" v-else :key="modalSession" :open="open" v-bind="shellOptions" :root-style="appearance" :mask="false"
+    :keyboard="!composing && !pickField" :focusable="{ trap: false, focusTriggerAfterClose: false }" destroy-on-hidden>
+    <template #title><span :class="{ 'sparkline-title': !sidebar }" @pointerdown="startDrag">{{ t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图') }}</span></template>
+    <Form v-if="draft" :key="generation" :model="draft" layout="vertical" class="sparkline-form" :class="{ 'sparkline-sidebar': sidebar }" data-testid="sparkline-panel" :style="appearance"
       @keydown.esc="escapePick" @submit.prevent="bindings.apply" @compositionstart.capture="bindings.startComposition" @compositionend.capture="bindings.endComposition">
       <Alert v-if="stale" type="warning" title="内容、用户或历史已更改。当前草稿已保留，请重新读取后再应用。" show-icon>
         <template #action><Button size="small" :disabled="busy || composing" @click="bindings.reload">重新读取</Button></template>
@@ -312,11 +369,11 @@ onBeforeUnmount(() => { disposed = true; preparationController?.abort(); prepara
       </template>
       <div v-if="!existing || draft.dataOperation !== 'settings'" class="sparkline-data-grid">
         <FormItem name="sourceText" :label="t('sheet.sparkline.source-range', '源数据区域')"><Input :value="draft.sourceText" :disabled="textDisabled" aria-label="迷你图源数据区域" placeholder="B1:E1; 销售趋势; '数据表'!局部名称" @update:value="bindings.source" @focus="bindings.focus('sourceText')">
-          <template #suffix><Button size="small" type="text" :disabled="disabled" :aria-pressed="pickField === 'sourceText'" :aria-label="t('sheet.sparkline.pick-source', '框选迷你图源数据区域')"
+          <template #suffix><Button size="small" type="text" :disabled="disabled" :id="fieldId + '-sourceText-pick'" :aria-pressed="pickField === 'sourceText'" :aria-label="t('sheet.sparkline.pick-source', '框选迷你图源数据区域')"
             @pointerdown.prevent @click="bindings.focus('sourceText', true)"><Grid2X2 :size="16" /></Button></template>
         </Input></FormItem>
         <FormItem name="targetText" :label="t('sheet.sparkline.target-range', '放置区域')"><Input :value="draft.targetText" :disabled="textDisabled" aria-label="迷你图放置区域" placeholder="F1:F2 或 F1; H3" @update:value="bindings.target" @focus="bindings.focus('targetText')">
-          <template #suffix><Button size="small" type="text" :disabled="disabled" :aria-pressed="pickField === 'targetText'" :aria-label="t('sheet.sparkline.pick-target', '框选迷你图放置区域')"
+          <template #suffix><Button size="small" type="text" :disabled="disabled" :id="fieldId + '-targetText-pick'" :aria-pressed="pickField === 'targetText'" :aria-label="t('sheet.sparkline.pick-target', '框选迷你图放置区域')"
             @pointerdown.prevent @click="bindings.focus('targetText', true)"><Grid2X2 :size="16" /></Button></template>
         </Input></FormItem>
         <div class="sparkline-range-help">{{ t('sheet.sparkline.multiple-ranges-help', '多个区域用分号分隔；单项数据修改只接受一个源区域和一个目标格。') }}</div>
@@ -329,13 +386,15 @@ onBeforeUnmount(() => { disposed = true; preparationController?.abort(); prepara
       <div class="sparkline-actions"><Button :disabled="composing" @click="bindings.close">{{ t('common.cancel', '取消') }}</Button><Button type="primary" :loading="busy" :disabled="disabled || !!validationError || existing && !dirty" @click="bindings.apply">{{ t('common.apply', '应用') }}</Button></div>
     </Form>
     <template v-else><Alert v-if="error" type="error" :title="error" show-icon /><Button :disabled="busy || composing" @click="modalBindings.reload">重新读取迷你图</Button></template>
-  </Modal>
+  </component>
 </template>
 
 <style scoped>
 .sparkline-title { display: block; cursor: move; touch-action: none; user-select: none; }
 .sparkline-form :deep([aria-pressed="true"]) { color: v-bind('token.colorPrimary'); }
 .sparkline-form { min-width: 0; max-height: 65vh; overflow: auto; color: var(--sparkline-text); }
+.sparkline-form.sparkline-sidebar { max-height: none; overflow: visible; }
+.sparkline-sidebar :deep(.sparkline-style-grid), .sparkline-sidebar :deep(.sparkline-points-grid) { grid-template-columns: minmax(0, 1fr); }
 .sparkline-form :deep(.ant-form-item) { margin-bottom: 12px; }
 .sparkline-data-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .sparkline-range-help { margin-bottom: 12px; color: var(--sparkline-muted); font-size: 12px; line-height: 1.6; }

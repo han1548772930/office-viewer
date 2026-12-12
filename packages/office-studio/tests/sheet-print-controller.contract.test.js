@@ -112,3 +112,40 @@ test('canceled events expose public Infinity independently of the persisted null
   h.listeners.set('SheetPrintCanceled', event => { after = event }); h.ui.cancel()
   assert.equal(before.layoutConfig.maxColumnsEachPage, Infinity); assert.equal(after.layoutConfig.maxRowsEachPage, Infinity); assert.equal(h.ui.settings.value.layout.maxRowsEachPage, null)
 })
+
+test('print commands and page settings cannot consume an older layout while the dialog has an unapplied range', async () => {
+  const h = host(), input = { unitId: h.book.id }
+  await h.ui.run(commands.open)
+  const session = h.ui.dialogSession.value
+  h.ui.setRangePending('dialog', true)
+  for (const action of ['print', 'open', 'openGrid', 'confirm']) assert.equal(await requestSheetPrintAction(h.api, h.book.id, action, input), false)
+  assert.equal(await h.ui.saveSettings(), false)
+  assert.equal(h.events.includes('BeforeSheetPrintConfirm'), false)
+  assert.equal(outputSheetPrint.mock.calls.length, 0)
+  assert.equal(h.ui.cancel(), true)
+  h.ui.setRangePending('dialog', true)
+  await h.ui.run(commands.open)
+  assert.notEqual(h.ui.dialogSession.value, session)
+  assert.equal(await h.ui.confirm(), true)
+})
+test('a range edit inside BeforeConfirm invalidates output before the browser takes ownership', async () => {
+  const h = host(); await h.ui.run(commands.open)
+  h.listeners.set('BeforeSheetPrintConfirm', () => h.ui.setRangePending('dialog', true))
+  assert.equal(await h.ui.confirm(), false)
+  assert.equal(h.ui.open.value, true)
+  assert.equal(outputSheetPrint.mock.calls.length, 0)
+})
+test('layout draft belongs to the grid session and cannot survive a user change', async () => {
+  const h = host(); await h.ui.run(commands.openGrid)
+  h.ui.setRangePending('grid', true)
+  await h.ui.run(commands.open)
+  assert.equal(h.ui.open.value, false)
+  assert.equal(await h.ui.confirm(), false)
+  h.user.value = 'next-reader'
+  assert.equal(h.ui.gridOpen.value, false)
+  assert.equal(h.ui.rangesPending.value, false)
+  await h.ui.run(commands.openGrid)
+  h.ui.setRangePending('grid', true)
+  await h.ui.run(commands.closeGrid)
+  assert.equal(h.ui.rangesPending.value, false)
+})

@@ -191,3 +191,15 @@ test('sidebar source pins typed coordinates to the displayed sheet and suspends 
   assert.equal(f.ui.confirm(request.id), true); assert.equal(await pending, reference)
   assert.deepEqual(f.state(), before)
 })
+
+test('source picker keeps typed input when a delayed drag or obsolete cancel arrives', async () => {
+  const f = fixture(), first = f.ui.begin(reference), id = f.ui.request.value.id
+  f.ui.cancel(id); assert.equal(await first, undefined)
+  const pending = f.ui.begin(reference), request = f.ui.request.value, drag = f.ui.canvas.value
+  f.ui.composition(id, true); f.ui.cancel(id)
+  assert.equal(f.ui.request.value, request); assert.equal(f.ui.composing.value, false)
+  f.ui.update(request.id, 'D3:H7'); drag.onPreview({ startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 })
+  assert.equal(request.reference, 'D3:H7')
+  f.ui.composition(request.id, true); f.ui.cancel(request.id); assert.equal(f.ui.request.value, request)
+  f.ui.composition(request.id, false); f.ui.cancel(request.id); assert.equal(await pending, undefined)
+})

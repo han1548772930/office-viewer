@@ -49,6 +49,9 @@ export interface SheetPrintSheetSettings {
   rowBreaks?: number[]; columnBreaks?: number[]; firstPageNumber?: number
   /** SpreadsheetML pageSetup.errors. Omitted when no local instruction exists. */
   printErrors?: 'displayed' | 'blank' | 'dash' | 'NA'
+  /** Native printer requests. Explicit false clears the corresponding Office flag. */
+  blackAndWhite?: boolean
+  draft?: boolean
 }
 /** Single author source. Layout/output products and browser resources stay outside this DTO. */
 export interface SheetPrintSettings {

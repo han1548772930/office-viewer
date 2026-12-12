@@ -1,9 +1,10 @@
+import { captureSheetSparklineUiCommandTarget, SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR } from './sheet-sparkline-ui-commands.ts'
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { captureOfficeHistoryCommandTarget, registerOfficeHistoryCommands } from './office-history-commands.ts'
 import { captureSheetActivationTarget, registerSheetActivationCommands } from './sheet-activation-commands.ts'
 import { captureSheetSlicerUiCommandTarget, SHEET_SLICER_INSERT_DIALOG } from './sheet-slicer-ui-commands.ts'
 import { captureSheetHyperlinkUiCommandTarget } from './sheet-hyperlink-ui-commands.ts'
-import { captureSheetTabUiCommandTarget, clearSheetTabUiHosts, isSheetTabUiCommand, registerSheetTabUiCommands } from './sheet-tab-ui-commands.ts'
+import { SHEET_PERMISSION_OPEN_PANEL, captureSheetTabUiCommandTarget, clearSheetTabUiHosts, isSheetTabUiCommand, registerSheetTabUiCommands } from './sheet-tab-ui-commands.ts'
 import { captureSheetPivotChartUiCommandTarget, clearSheetPivotChartUiHosts, isSheetPivotChartUiCommand,
   registerSheetPivotChartUiCommands } from './sheet-pivot-chart-ui-commands.ts'
 import { captureSheetPivotTableUiCommandTarget, clearSheetPivotTableUiHosts, isSheetPivotTableUiCommand,
@@ -5099,7 +5100,7 @@ export class OfficeStudio {
   }
 
   private commandKind(commandId: string, params: unknown): OfficeKind | undefined {
-    if (isSheetTabUiCommand(commandId)) return 'workbook'
+    if (isSheetTabUiCommand(commandId) || commandId === SHEET_PERMISSION_OPEN_PANEL) return 'workbook'
     if (isSheetPivotChartUiCommand(commandId)) return 'workbook'
     if (isSheetPivotTableUiCommand(commandId)) return 'workbook'
     if (isDocumentTableUiCommand(commandId) || isDocumentWorkbenchUiCommand(commandId) || isDocumentChartUiCommand(commandId)) return 'document'
@@ -5306,6 +5307,9 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    if (commandId === SHEET_SPARKLINE_OPEN_PANEL || commandId === SHEET_SPARKLINE_OPEN_SELECTOR) {
+      return captureSheetSparklineUiCommandTarget(this, commandId, params)
+    }
     if (commandId === SHEET_SLICER_INSERT_DIALOG) return captureSheetSlicerUiCommandTarget(this, params)
     const hyperlinkUiTarget = captureSheetHyperlinkUiCommandTarget(this, commandId, params)
     if (hyperlinkUiTarget) return hyperlinkUiTarget

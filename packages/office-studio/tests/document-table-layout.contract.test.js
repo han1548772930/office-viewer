@@ -1,3 +1,4 @@
+import { documentTableDesktopSelectionSlices, documentTableControlSlices as desktopControlSlices } from '../src/features/document/layout/document-table-controls.ts'
 import { documentTableColumnOffsets, documentTableColumnScroll, reconcileDocumentTableOffsets, documentTableCaretOffsets } from '../src/features/document/layout/document-table-viewport.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
@@ -5,16 +6,16 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { layoutDocument, caretRect, hitTestDocument } from '../src/features/document/layout/document-layout.ts'
 import { measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
-import { documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder,
+import { documentTableKeyboardDestination, documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder,
   documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, documentTableSelectionFocusCell, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
 import { documentTableCornerAt, documentTableCornerSelection, documentTableSelectionFrame, documentTableInertiaStep,
   documentTablePan, documentTableTapAction } from '../src/features/document/layout/document-table-touch.ts'
-import { hitTestDocumentTableTouch, documentTableTouchWindowAt } from '../src/features/document/layout/document-table-touch-hit.ts'
-import { documentTableRebindTouch, documentTableTouchKeys, documentTableDisplayFragments, documentTableTouchKey, documentTableTouchSelection,
+import { hitTestDocumentTableTouch, documentTableTouchWindowAt, documentTableTouchDoubleClick } from '../src/features/document/layout/document-table-touch-hit.ts'
+import { documentTableSliceSelection, documentTableRebindTouch, documentTableTouchKeys, documentTableDisplayFragments, documentTableTouchKey, documentTableTouchSelection,
   documentTableTouchSlice } from '../src/features/document/layout/document-table-touch-slice.ts'
 import { documentTableTouchCaret } from '../src/features/document/layout/document-table-touch-caret.ts'
 import { prepareDocumentTableMutation } from '../src/features/document/commands/table-mutations.ts'
-import { documentTableViewports, documentTableCaretScroll, documentTableScrollbar, documentTableWheelOffset, documentTableDragOffset, documentTableRangeScroll,
+import { documentTableColumnTarget, documentTableViewports, documentTableCaretScroll, documentTableScrollbar, documentTableWheelOffset, documentTableDragOffset, documentTableRangeScroll,
   documentTableScrollbarOffset, projectDocumentTableViewports } from '../src/features/document/layout/document-table-viewport.ts'
 import { createDocumentTableScrollController } from '../src/components/document/document-table-scroll-controller.ts'
 import { documentTablePanelScroll, documentTablePanelSpace, documentTablePanelViewport } from '../src/features/document/layout/document-table-panel.ts'
@@ -53,13 +54,13 @@ test('table floating placement uses a clipped selection, physical affinity and m
   const view = { tableId: 'table', pageAffinity: 1, kind: 'range', range: { startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 } }
   const anchor = documentTableFloatingAnchor([fragment], view, viewport)
   assert.deepEqual(anchor, { x: 80, y: 80, width: 40, height: 30 })
-  assert.deepEqual(documentTableFloatingPopupAnchor(anchor), { x: 80, y: 52, width: 40, height: 46 })
-  assert.deepEqual(documentTableFloatingAnchor([fragment], { ...view, kind: 'column' }, viewport), { x: 80, y: 50, width: 40, height: 0 })
+  assert.deepEqual(documentTableFloatingPopupAnchor(anchor), { x: 80, y: 52, width: 40, height: 66 })
+  assert.deepEqual(documentTableFloatingAnchor([fragment], { ...view, kind: 'column' }, viewport), { x: 80, y: 50, width: 40, height: 90 })
   assert.equal(documentTableFloatingAnchor([fragment], { ...view, pageAffinity: 2 }, viewport), undefined)
   assert.equal(documentTableFloatingAnchor([fragment], view, { ...viewport, x: 141 }), undefined)
   assert.equal(documentTableFloatingAnchor([fragment], undefined, viewport), undefined)
   assert.deepEqual(documentTableFloatingPosition(anchor, { width: 72, height: 40 }, { width: 180, height: 150 }), { left: 64, top: 12 })
-  assert.deepEqual(documentTableFloatingPosition({ ...anchor, x: 170, y: 40 }, { width: 72, height: 40 }, { width: 180, height: 100 }), { left: 100, top: 8 })
+  assert.deepEqual(documentTableFloatingPosition({ ...anchor, x: 170, y: 40 }, { width: 72, height: 40 }, { width: 180, height: 100 }), { left: 100, top: 52 })
 })
 
 test('table header hit testing keeps the logical row and physical fragment when the pointer stays outside the cell area', () => {
@@ -352,6 +353,17 @@ test('structural selection draws one themed perimeter per visible fragment and c
     const draw = patch => sceneFromDocument(model, layout, viewport, { ...options, ...patch }).commands
     const overlay = cmd => cmd.kind === 'rect' && cmd.stroke === '#336699' && cmd.fill === 'rgba(51, 102, 153, 0.07)'
     const circle = cmd => cmd.kind === 'polygon' && cmd.fill === '#336699'
+    const guide = { x1: 10, y1: 40, x2: 100, y2: 40 }
+    const hover = draw({ tableGesture: { resize: 'hover', available: true, guide } })
+    assert.equal(hover.filter(overlay).length, 1)
+    assert.ok(hover.some(cmd => cmd.kind === 'line' && cmd.color === 'rgba(51, 102, 153, 0.5)' && cmd.width === 2 * zoom / 100))
+    const pressed = draw({ tableGesture: { available: true } })
+    assert.equal(pressed.some(overlay), false)
+    const active = draw({ tableGesture: { resize: 'active', available: true, guide } })
+    assert.equal(active.some(overlay), false)
+    assert.ok(active.some(cmd => cmd.kind === 'line' && cmd.color === 'rgba(51, 102, 153, 0.9)' && cmd.width === 2 * zoom / 100))
+    const move = draw({ tableGesture: { available: true, tableMove: true, guide } })
+    assert.equal(move.filter(cmd => cmd.kind === 'polygon' && cmd.fill === 'rgba(51, 102, 153, 0.9)').length, 2)
     const ink = draw({ mobileFocusedTableId: 'table' })
     assert.equal(ink.filter(overlay).length, 1)
     assert.equal(ink.find(overlay).strokeWidth, 1)
@@ -699,13 +711,13 @@ test('a moved physical slice follows its source ordinal before pointer fallback 
   assert.equal(documentTableRebindTouch(moved, 'deleted', 0), undefined)
 })
 
-function touchFixture(model, initialLayout, regions = []) {
+function touchFixture(model, initialLayout, regions = [], permission = () => ({ documentId: model.id, userId: 'local' })) {
   let layout = initialLayout, selection = {}, focus, key, captured
   const log = [], element = { setPointerCapture(id) { captured = id }, hasPointerCapture: id => id === captured,
     releasePointerCapture() { captured = undefined }, scrollTop: 0, scrollLeft: 0 }
   const controller = createDocumentTableTouchController({ element: () => element, enabled: () => true,
     model: () => model, layout: () => layout, selection: () => selection, origin: () => ({ x: 0, y: 0 }),
-    viewport: () => ({ width: 560, height: layout.height + 100, zoom: 100 }), permission: () => ({ documentId: model.id, userId: 'local' }),
+    viewport: () => ({ width: 560, height: layout.height + 100, zoom: 100 }), permission,
     windowAt: point => documentTableTouchWindowAt(layout, point, regions),
     focusedTable: () => focus, setFocusedTable(id, slice) { focus = id; key = slice }, syncScroll() {},
     unresolved(previous) { assert.equal(previous, selection); selection = {}; log.push({ unresolved: true }) },
@@ -939,6 +951,11 @@ test('mobile viewport inset selects the continuation once and supplies no phanto
   const point = { x: region.x + region.leading / 2, y: head.y + 10 }
   assert.equal(hitTestDocumentTableTouch(projected, point), undefined)
   assert.equal(documentTableTouchWindowAt(projected, point, regions), region)
+  const synthetic = { sourceCapabilities: { firesTouchEvents: true } }
+  assert.equal(documentTableTouchDoubleClick(synthetic, projected, point, regions), true)
+  assert.equal(documentTableTouchDoubleClick({ pointerType: 'touch' }, projected, point, regions), true)
+  assert.equal(documentTableTouchDoubleClick({ pointerType: 'mouse' }, projected, point, regions), false)
+  assert.equal(documentTableTouchDoubleClick(synthetic, projected, point, []), false)
   const fixture = touchFixture(model, projected, regions)
   assert.equal(fixture.tap(point).tableSelection.pageAffinity, head.page)
   fixture.tap(point); fixture.tap(point)
@@ -968,7 +985,8 @@ test('a nested table keeps offscreen glyphs while parent and child scroll indepe
   assert.equal(line.x, original.x - 428)
   assert.equal(line, projected.pageContent[line.page].lines.find(entry => entry.target.cellBlockId === original.target.cellBlockId))
   const point = { x: line.x + 4, y: line.y + line.height / 2 }
-  assert.equal(hitTestDocumentTableTouch(projected, point).cell.columnIndex, 3)
+  assert.equal(hitTestDocumentTableTouch(projected, point).fragment.tableId, 'outer')
+  assert.equal(hitTestDocumentTableTouch(projected, point, child.key).cell.columnIndex, 3)
   assert.equal(hitTestDocument(projected, point.x, point.y).cellBlockId, original.target.cellBlockId)
   const sibling = layout.cells.find(cell => cell.cellId === 'outer-cell-0-0')
   assert.equal(projected.cells.find(cell => cell.cellId === sibling.cellId).x, sibling.x - 220)
@@ -1081,6 +1099,14 @@ test('scrollbar is reachable on the first move or press without selection and ca
   assert.equal(controller.command().width, 6)
   assert.equal(controller.move(event), true)
   assert.equal(controller.command().width, 8)
+  controller.control(region.key)
+  assert.equal(controller.command().width, 6)
+  controller.control('missing-slice')
+  assert.equal(controller.command(), undefined)
+  controller.control(region.key)
+  allowed = false
+  assert.equal(controller.command(), undefined)
+  allowed = true
   controller.leave()
   assert.equal(controller.command(), undefined)
   assert.equal(controller.down(event), true)
@@ -1146,4 +1172,140 @@ test('overlapping same-depth tables use desktop last and mobile first skeleton o
   const reversed = { ...layout, tableFragments: [...layout.tableFragments].reverse() }
   assert.equal(hitTestDocumentTable(reversed, point.x, point.y).fragment.tableId, 'back')
   assert.equal(hitTestDocumentTableTouch(reversed, point).fragment.tableId, 'front')
+})
+
+test('mobile viewport insets own overlapping content in physical order, including non-scrolling neighbors', () => {
+  const { model, layout, viewport } = wideTableFixture()
+  const regions = documentTableViewports(layout, { ...viewport, pageAlign: 'start', pagePaddingX: 0, width: 450 }, false, new Map())
+  const view = projectDocumentTableViewports(layout, regions), head = view.tableFragments[0]
+  const region = [...regions.values()].find(item => item.key === documentTableTouchKey(head))
+  const point = { x: region.x + region.leading / 2, y: head.y + 10 }
+  const other = { ...head, tableId: 'under', x: point.x - 5, width: 40, columnWidths: [40], clip: undefined }
+  const cell = { ...view.cells[0], tableId: 'under', cellId: 'under-cell', x: other.x, y: head.y, height: head.height,
+    width: 40, clip: undefined, row: head.rows[0].row, columnIndex: 0 }
+  const overlap = { ...view, tableFragments: [head, other, ...view.tableFragments.slice(1)], cells: [...view.cells, cell],
+    pageContent: view.pageContent.map((page, index) => index === head.page ? { ...page, cells: [...page.cells, cell] } : page) }
+  const windows = [...regions.values()]
+  assert.equal(hitTestDocumentTableTouch(overlap, point)?.fragment.tableId, 'under')
+  assert.equal(documentTableTouchWindowAt(overlap, point, windows), region)
+  const fixture = touchFixture(model, overlap, windows)
+  assert.equal(fixture.tap(point).tableSelection.tableId, head.tableId)
+  fixture.tap(point)
+  assert.equal(fixture.log.length, 1)
+  assert.equal(documentTableTouchWindowAt({ ...overlap, tableFragments: [other, head] }, point, windows), undefined)
+})
+
+test('a narrow inner table reveals columns through its ancestor without acquiring a scrollbar', () => {
+  const outer = tableBlock('owner', 1, 2), child = tableBlock('narrow', 1, 2)
+  tableForBlock(outer).columnWidths = [330, 200]
+  tableForBlock(child).columnWidths = [55, 55]
+  tableForBlock(outer).rows[0].cells[1].blocks = [child]
+  const layout = layoutDocument(documentWith([outer]), measurer)
+  const viewport = { width: 300, height: 600, scrollLeft: 0, scrollTop: 0, zoom: 100 }
+  const regions = documentTableViewports(layout, viewport, true, new Map())
+  assert.equal([...regions.values()].some(item => item.tableId === 'narrow'), false)
+  const target = documentTableColumnTarget(layout.tableFragments, regions, 'narrow')
+  assert.equal(target.tableId, 'narrow')
+  const changes = documentTableColumnOffsets(target, regions, 1, 1)
+  assert.deepEqual(changes.map(change => change.tableId), ['owner'])
+  const after = documentTableViewports(layout, viewport, true, new Map(changes.map(change => [change.tableId, change.value])))
+  assert.deepEqual(documentTableColumnOffsets(target, after, 1, 1), [])
+  assert.equal(documentTableColumnTarget(layout.tableFragments, new Map(), 'narrow'), undefined)
+})
+
+test('mobile table editing permission applies before capture and is rechecked before release', () => {
+  const { model, layout } = wideTableFixture()
+  let readOnly = true
+  const fixture = touchFixture(model, layout, [], () => ({ documentId: model.id, userId: 'local', readOnly }))
+  const cell = layout.cells[0], point = { x: cell.x + 10, y: cell.y + 10 }
+  assert.equal(fixture.down(point), false)
+  assert.equal(fixture.captured, undefined)
+  readOnly = false
+  fixture.tap(point)
+  assert.ok(fixture.key)
+  assert.equal(fixture.down(point), true)
+  readOnly = true
+  fixture.up(point)
+  assert.equal(fixture.log.length, 1)
+  assert.equal(fixture.key, undefined)
+  assert.equal(fixture.captured, undefined)
+})
+
+test('floating popup compares free space after the table gap and both popup offsets', () => {
+  const popup = { width: 96, height: 32 }, viewport = { width: 220, height: 180 }
+  const place = y => documentTableFloatingPosition({ x: 50, y, width: 60, height: 20 }, popup, viewport)
+  assert.deepEqual(place(30), { left: 32, top: 58 })
+  assert.deepEqual(place(90), { left: 32, top: 30 })
+  assert.deepEqual(place(89), { left: 32, top: 117 })
+})
+
+test('a partial selection on a continuation cannot anchor a floating popup without both physical rows', () => {
+  const strip = { tableId: 't', page: 2, x: 20, y: 60, width: 100, height: 40, columnWidths: [100],
+    rows: [{ row: 0, y: 60, height: 20 }, { row: 5, y: 80, height: 20 }] }
+  const view = { tableId: 't', kind: 'range', pageAffinity: 2, range: { startRow: 4, endRow: 5, startColumn: 0, endColumn: 0 } }
+  const viewport = { x: 0, y: 0, width: 150, height: 200 }
+  assert.equal(documentTableFloatingAnchor([strip], view, viewport), undefined)
+  assert.deepEqual(documentTableFloatingAnchor([strip], { ...view, range: { ...view.range, startRow: 0 } }, viewport),
+    { x: 20, y: 60, width: 100, height: 40 })
+})
+
+
+test('keyboard focus requires a visible owner, axis selection keeps its physical page and host', () => {
+  const selection = { tableSelection: { tableId: 't', pageAffinity: 1, kind: 'column',
+    range: { startRow: 0, endRow: 8, startColumn: 2, endColumn: 2 } } }
+  const repeated = { tableId: 't', page: 1, row: 0, columnIndex: 2, x: 120, y: 0, width: 60, height: 20, repeatedHeader: true }
+  const local = { ...repeated, repeatedHeader: false, row: 4, y: 20 }
+  const owner = { ...local, page: 2, row: 7, rowSpan: 2, columnIndex: 1, colSpan: 2 }
+  const focus = { row: 8, column: 2 }
+  assert.equal(documentTableSelectionFocusCell({ cells: [repeated, owner, local] }, selection), local)
+  assert.equal(documentTableSelectionFocusCell({ cells: [local, owner] }, selection, focus), owner)
+  const hidden = { ...owner, clip: { x: 0, y: 0, width: 50, height: 80 } }
+  assert.equal(documentTableSelectionFocusCell({ cells: [local, hidden] }, selection, focus), undefined)
+  const active = { tableId: 't', depth: 0, page: 1, host: { kind: 'story', sectionId: 's', story: 'defaultHeader' } }
+  const storyCell = { ...local, host: { ...active.host } }
+  assert.equal(documentTableSelectionFocusCell({ cells: [local, storyCell] }, selection, undefined, active), storyCell)
+  assert.equal(documentTableSelectionFocusCell({ cells: [storyCell] }, selection, undefined, { ...active, tableId: 'other' }), undefined)
+})
+
+
+test('desktop corner and first tap share physical rows while a column still spans all source rows', () => {
+  const { model, fragments, select } = touchPages()
+  const header = fragments.find(item => item.repeatedHeader)
+  const active = desktopControlSlices(fragments).find(item => item.page === header.page)
+  const corner = documentTableSliceSelection(model, active, {})
+  assert.deepEqual(corner, select(header))
+  const local = documentTableDesktopSelectionSlices(fragments, corner.tableSelection)
+  assert.equal(local.length, 1)
+  assert.equal(local[0].page, header.page)
+  assert.equal(local[0].rows[0].row, 0)
+  assert.equal(local[0].rows.at(-1).row, corner.tableSelection.range.endRow)
+  const column = documentTableAxisSelection(model, 'table', 'column', 0, header.page, corner)
+  assert.equal(column.tableSelection.range.endRow, 11)
+  assert.equal(documentTableDesktopSelectionSlices(fragments, column.tableSelection).length, desktopControlSlices(fragments).length)
+})
+
+
+test('a desktop repeated row in the second column owns the active frame without changing the model selection', () => {
+  const { fragments, select } = touchPages()
+  const head = fragments.find(item => item.repeatedHeader)
+  const duplicate = { ...head, column: 12, x: head.x + head.width + 40 }
+  const selection = select(head).tableSelection
+  const view = { ...selection, kind: 'row', range: { ...selection.range, endRow: 0 } }
+  const active = documentTableDesktopSelectionSlices([head, duplicate], view, documentTableTouchKey(duplicate))
+  assert.deepEqual(active, [duplicate])
+  assert.deepEqual(documentTableDesktopSelectionSlices([head], view, documentTableTouchKey(duplicate)), [head])
+  assert.equal(view.pageAffinity, head.page)
+})
+
+
+test('keyboard follows the clicked repeated strip until the next logical row leaves its column', () => {
+  const first = { tableId: 'table', depth: 0, page: 1, column: 0, repeatedHeader: true }
+  const second = { ...first, column: 1 }, next = { ...first, page: 2, repeatedHeader: false }
+  const cell = { row: 0, columnIndex: 1, x: 20, y: 30, width: 40, height: 20 }
+  const layout = { tableFragments: [first, second, next], cells: [{ ...first, ...cell }, { ...second, ...cell, x: 110 }, { ...next, ...cell, row: 6 }] }
+  const selection = { tableSelection: { tableId: 'table', pageAffinity: 1, kind: 'range',
+    range: { startRow: 0, endRow: 6, startColumn: 1, endColumn: 1 } } }
+  assert.equal(documentTableKeyboardDestination(layout, selection, { row: 0, column: 1 }, second).fragment, second)
+  assert.equal(documentTableKeyboardDestination(layout, selection, { row: 6, column: 1 }, second).fragment, next)
+  assert.equal(documentTableKeyboardDestination(layout, selection, { row: 5, column: 1 }, second), undefined)
 })

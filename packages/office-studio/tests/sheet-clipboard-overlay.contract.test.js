@@ -12,21 +12,24 @@ const range = (row, col, endRow = row, endCol = col) => ({ startRow: row, startC
 
 test('the paste button follows the actual endpoint and stays in CSS pixels at editor zoom', () => {
   const geometry = new SpreadsheetGeometry(sheet())
-  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport(), range(1, 1)), { left: 240, top: 82 })
-  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport({ width: 500, zoom: 2 }), range(0, 0)), { left: 240, top: 82 })
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport(), range(1, 1)), { left: 238, top: 80 })
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport({ width: 500, zoom: 2 }), range(0, 0)), { left: 238, top: 80 })
 })
 
 test('frozen endpoints stay anchored while scrolling endpoints hidden behind frozen panes disappear', () => {
   const geometry = new SpreadsheetGeometry(sheet({ freeze: { rows: 1, columns: 1 } }))
   const view = viewport({ width: 500, scrollLeft: 700, scrollTop: 700 })
-  assert.deepEqual(sheetClipboardOverlayPosition(geometry, view, range(0, 0)), { left: 144, top: 56 })
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, view, range(0, 0)), { left: 142, top: 54 })
   assert.equal(sheetClipboardOverlayPosition(geometry, view, range(1, 1)), undefined)
   assert.equal(sheetClipboardOverlayPosition(new SpreadsheetGeometry(sheet()), view, range(0, 0)), undefined)
 })
 
 test('partially visible endpoints keep the button inside the viewport and tiny or invalid viewports hide it', () => {
   const geometry = new SpreadsheetGeometry(sheet())
-  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport({ width: 200, height: 100 }), range(1, 1)), { left: 152, top: 72 })
+  assert.equal(sheetClipboardOverlayPosition(geometry, viewport({ width: 200, height: 100 }), range(1, 1)), undefined)
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport({ width: 220, height: 150 }), range(3, 1)), { left: 122, top: 52 })
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport({ width: 286, height: 128 }), range(1, 1)), { left: 238, top: 80 })
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport({ width: 285, height: 200 }), range(1, 1)), { left: 187, top: 80 })
   for (const view of [viewport({ width: 70 }), viewport({ height: 50 }), viewport({ zoom: 0 }), viewport({ zoom: Infinity }),
     viewport({ width: Infinity }), viewport({ height: NaN }), viewport({ scrollTop: Infinity }), viewport({ scrollLeft: NaN })]) {
     assert.equal(sheetClipboardOverlayPosition(geometry, view, range(1, 1)), undefined)
@@ -51,4 +54,10 @@ test('the existing copy outline emits clipped line commands for whole-sheet and 
     assert.ok(command.clip.x >= GRID_HEADER_WIDTH && command.clip.y >= GRID_HEADER_HEIGHT)
     assert.ok(command.clip.x + command.clip.width <= view.width && command.clip.y + command.clip.height <= view.height)
   }
+})
+
+test('fill uses its own two-pixel offset and reserves room for the expanded button', () => {
+  const geometry = new SpreadsheetGeometry(sheet())
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport(), range(1, 1), 'fill'), { left: 238, top: 80 })
+  assert.deepEqual(sheetClipboardOverlayPosition(geometry, viewport({ width: 200, height: 100 }), range(1, 1), 'fill'), { left: 154, top: 74 })
 })

@@ -1273,6 +1273,42 @@ test('an open page link context menu is retired when its canvas becomes a backgr
   await expect(page.getByRole('dialog', { name: '编辑链接' })).toBeHidden()
 })
 
+test('move-only PDF links keep native multiline geometry through undo, rotation and export', async ({ page }) => {
+  await openSource(page, nativePdfFixture(true))
+  const paper = page.locator(activePaperSelector)
+  const original = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return pdf.getPageByIndex(0)!.getLinks()
+  })
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const box = (await paper.boundingBox())!
+  const move = (x: number, y: number) => page.mouse.move(box.x + box.width * x, box.y + box.height * y)
+  await move(.26, .25); await page.mouse.down(); await move(.36, .45)
+  await expect(paper).toHaveAttribute('data-pdf-selected-link', original[0]!.id)
+  await expect(paper).toHaveAttribute('data-pdf-link-frame', /^\[/)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getLinks())).toEqual(original)
+  await page.mouse.up()
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!, moved = first.getLinks()
+    pdf.undo()
+    const undone = first.getLinks()
+    pdf.redo()
+    const redone = first.getLinks()
+    first.rotate(90)
+    const rotated = first.getLinks(), reopened = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    return { moved, undone, redone, rotated, saved: reopened.getPageByIndex(0)!.getLinks() }
+  })
+  expect(result.undone).toEqual(original)
+  expect(result.redone).toEqual(result.moved)
+  expect(result.moved[1]).toEqual(original[1])
+  expect(result.moved[0]!.target).toEqual(original[0]!.target)
+  expect(result.moved[0]!.rectangle.x).toBeCloseTo(original[0]!.rectangle.x + .1, 2)
+  expect(result.moved[0]!.rectangle.y).toBeCloseTo(original[0]!.rectangle.y + .2, 2)
+  expect(result.saved[0]!.quads).toHaveLength(2)
+  result.rotated[0]!.quads!.flat().forEach((v, i) => expect(result.saved[0]!.quads!.flat()[i]).toBeCloseTo(v, 5))
+})
+
 test('target-only PDF link edits retain native layer order and activation geometry before and after export', async ({ page }) => {
   await openSource(page, nativePdfFixture(true))
   const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
@@ -4017,4 +4053,70 @@ test('the annotation style dialog edits an independent dashed outline without ch
     .getAnnotationElements().find(mark => mark.getId() === 'outline')!.getStyle())
   expect(restored).toMatchObject({ fill: { color: '#ffff00' }, stroke: { opacity: .75, dash: [4, 2] } })
   expect(restored.opacity).toBeCloseTo(.4)
+})
+
+test('Canvas annotation controls resize once, preserve mirror on nudge and survive undo and reopening', async ({ page }) => {
+  await openSource(page)
+  const viewport = page.locator('.pdf-workbench .pdf-viewport'), paper = viewport.locator(activePaperSelector)
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const mark = first.insertAnnotation({ id: 'canvas-mark', annotationType: 'underline', left: 64, top: 90, width: 72, height: 30 })
+    mark.setTransform({ ...mark.getTransform(), flipX: true })
+    studio.executeCommandSync('pdf.ui.select-annotation', { unitId: pdf.getId(), pageId: first.getId(), value: mark.getId(), openPanel: false })
+  })
+  const transform = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!
+    .getAnnotationElements().find(item => item.getId() === 'canvas-mark')!.getTransform())
+  await expect(paper).toHaveAttribute('data-pdf-annotation-controls', /bottom-right/)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const handle = await paper.evaluate(element => {
+    const rect = element.getBoundingClientRect(), controls = JSON.parse(element.getAttribute('data-pdf-annotation-controls')!)
+    const right = controls.resize.find((item: { handle: string }) => item.handle === 'right')
+    return { x: rect.left + right.x, y: rect.top + right.y }
+  })
+  await page.mouse.move(handle.x, handle.y); await page.mouse.down()
+  await page.mouse.move(handle.x + 25, handle.y, { steps: 4 })
+  await expect(paper).toHaveAttribute('data-pdf-annotation-preview', /canvas-mark/)
+  expect((await transform()).width).toBeCloseTo(72)
+  await page.mouse.up()
+  await expect.poll(async () => (await transform()).width).toBeGreaterThan(72)
+  await expect(paper).not.toHaveAttribute('data-pdf-annotation-preview', /canvas-mark/)
+  const resized = await transform()
+  await viewport.focus(); await page.keyboard.press('Shift+ArrowRight')
+  await expect.poll(async () => (await transform()).left).toBeGreaterThan(resized.left)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())
+  expect((await transform()).left).toBeCloseTo(resized.left)
+  await saveAndReopenPdf(page, viewport)
+  const saved = await transform()
+  expect(saved.width).toBeCloseTo(resized.width)
+  expect(saved.flipX).toBe(true)
+})
+
+
+test('annotation raster preview uses annotate permission and never persists transient geometry', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 320, height: 480 }), target = pdf.getPageByIndex(0)!
+    try {
+      const mark = target.insertAnnotation({ id: 'draft-ink-mark', annotationType: 'underline', left: 32, top: 80, width: 70, height: 24 })
+      const before = mark.getTransform(), revision = pdf.getRevision()
+      const annotationPreview = { annotationId: mark.getId(), bounds: [.5, .4, .8, .5] as const, angle: 15 }
+      const original = await target.render({ dpi: 72 })
+      const edit = officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'edit')
+      const temporary = await target.render({ dpi: 72, annotationPreview }).finally(() => edit.dispose())
+      const changed = temporary.pixels.some((value, index) => value !== original.pixels[index])
+      const guard = officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'annotate')
+      const denied = await target.render({ dpi: 36, annotationPreview }).then(() => false, () => true).finally(() => guard.dispose())
+      const hidden = await target.render({ annotationPreview, includeAnnotations: false }).then(() => false, () => true)
+      const unchanged = JSON.stringify(mark.getTransform()) === JSON.stringify(before) && pdf.getRevision() === revision
+      const copy = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+      try {
+        const saved = copy.getPageByIndex(0)!.getAnnotationElements()[0]!.getTransform()
+        const undone = pdf.undo()
+        return { changed, denied, hidden, unchanged, before, saved, undone, count: target.getAnnotationElements().length }
+      } finally { officeAPI.closePdf(copy.getId()) }
+    } finally { officeAPI.closePdf(pdf.getId()) }
+  })
+  expect(result).toMatchObject({ changed: true, denied: true, hidden: true, unchanged: true, undone: true, count: 0 })
+  expect(result.saved.left).toBeCloseTo(result.before.left)
+  expect(result.saved.rotation).toBeCloseTo(result.before.rotation)
 })

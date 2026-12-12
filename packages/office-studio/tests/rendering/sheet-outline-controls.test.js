@@ -5,7 +5,7 @@ import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
 import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
 import { createSheetOutlineState, addSheetOutlineGroup, getCollapsedOutlineIndexes, setSheetOutlineCollapsed, setSheetOutlineLevel } from '../../src/features/sheet-outline/sheet-outline.ts'
 import { createBlankWorkbook } from '../../src/domain/model.ts'
-import { sheetOutlineCanvasCommandLevel } from '../../src/features/sheet-outline/sheet-outline-view.ts'
+import { sheetOutlineBlockedDepth, sheetOutlineCanvasCommandLevel } from '../../src/features/sheet-outline/sheet-outline-view.ts'
 import { OfficeStudio } from '../../src/api/office-studio.ts'
 
 function geometryFor(outline) {
@@ -121,4 +121,28 @@ test('outline hit width is six pixels, follows the visible segment and draws the
   const scrolled = { ...viewport, scrollTop: 150 }
   assert.equal(frozen.outlineToggleRects(scrolled).length, 0)
   assert.equal(frozen.hitTest(10, frozen.headerHeight + 32, scrolled), undefined)
+})
+
+test('outline permissions affect levels through the protected depth and every atomic unfold of a protected group', () => {
+  let state = addSheetOutlineGroup(createSheetOutlineState(), 'row', 1, 9, 20, 'outer')
+  state = addSheetOutlineGroup(state, 'row', 3, 6, 20, 'inner')
+  assert.equal(sheetOutlineBlockedDepth(state, 'row', group => group.start > 1), 1)
+  assert.equal(sheetOutlineBlockedDepth(state, 'row', group => group.id !== 'inner'), 2)
+  assert.equal(sheetOutlineBlockedDepth(state, 'column', () => false), 0)
+  const folded = setSheetOutlineLevel(state, 'row', 1)
+  assert.equal(sheetOutlineBlockedDepth(folded, 'row', group => group.id !== 'outer'), Infinity)
+  assert.equal(sheetOutlineBlockedDepth(folded, 'row', () => true), 0)
+})
+
+for (const axis of ['row', 'column']) test(`short ${axis} lines keep their hit target inside the owning pane`, () => {
+  const outline = addSheetOutlineGroup(createSheetOutlineState(), axis, 1, 1, 10, 'short')
+  const sheet = { id: 's', name: 's', rowCount: 10, columnCount: 10, cells: {}, outline, defaultRowHeight: 24, defaultColumnWidth: 24 }
+  const view = { ...viewport, zoom: 0.1 }
+  const geometry = new SpreadsheetGeometry(sheet)
+  const hit = (grid, delta) => axis === 'row' ? grid.hitTest(10, grid.headerHeight + 2.4 + delta, view)
+    : grid.hitTest(grid.headerWidth + 2.4 + delta, 10, view)
+  assert.deepEqual(hit(geometry, 13), { kind: 'outline-line', axis, groupId: 'short' })
+  assert.equal(hit(geometry, 15), undefined)
+  const frozen = new SpreadsheetGeometry({ ...sheet, frozenRows: 2, frozenColumns: 2 })
+  assert.notEqual(hit(frozen, 13)?.kind, 'outline-line')
 })

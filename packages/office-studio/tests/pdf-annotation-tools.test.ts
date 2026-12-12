@@ -1,4 +1,4 @@
-import { appendPdfInkPreview, appendPdfMarkerPreview } from '../src/components/pdf/pdf-annotation-preview.ts'
+import { appendPdfInkPreview, appendPdfMarkerPreview, paintPdfPreviewPath, type PdfPreviewPath } from '../src/components/pdf/pdf-annotation-preview.ts'
 import type { DrawCommand } from '../src/rendering/contracts.ts'
 import { normalizePdfDividerStyle } from '../src/features/pdf/pdf-content-object-model.ts'
 import { describe, expect, test } from 'vitest'
@@ -73,5 +73,46 @@ describe('PDF Canvas annotation previews', () => {
     expect(highlight).toHaveLength(5)
     expect(highlight[0]?.kind).toBe('polygon')
     expect(highlight[1]).toMatchObject({ color: 'rgba(255, 0, 0, 0.5)' })
+  })
+})
+
+
+describe('PDF foreground stroke composition', () => {
+  const points: PdfPoint[] = [[.1, .1], [.2, .3], [.2, .3], [.4, .1]]
+  test('default brush uses screen width, independent of PDF zoom and backing resolution', () => {
+    const paths: PdfPreviewPath[] = [], commands: DrawCommand[] = []
+    for (const width of [200, 800, 1600]) {
+      appendPdfInkPreview(commands, points, pdfAnnotationStyle('ink'), page, width, width / 2, width / 2, path => paths.push(path))
+    }
+    expect(paths.map(path => path.width)).toEqual([4, 4, 4])
+    expect(paths[0]).toMatchObject({ join: 'round', cap: 'round', closed: false })
+    expect(commands).toHaveLength(0)
+  })
+  test('a custom translucent path strokes once, skips duplicate samples and retains dash phase', () => {
+    const paths: PdfPreviewPath[] = []
+    const style = normalizePdfDividerStyle({ lineJoin: 'miter', miterLimit: 3, lineCap: 'square', dash: [3, 2], dashPhase: 1 })
+    appendPdfInkPreview([], points, { ...pdfAnnotationStyle('ink'), opacity: .5, paint: { inheritOpacity: true, style } },
+      page, 800, 400, 400, path => paths.push(path))
+    const path = paths[0]!
+    expect(path).toMatchObject({ width: 3, join: 'miter', miterLimit: 3, cap: 'square', dash: [6, 4], phase: 2 })
+    const calls: string[] = []
+    const context = { save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() { calls.push('segment') },
+      setLineDash(dash: number[]) { calls.push(String(dash)) }, stroke() { calls.push('stroke') } } as unknown as CanvasRenderingContext2D
+    paintPdfPreviewPath(context, path)
+    expect(calls).toEqual(['segment', 'segment', '6,4', 'stroke'])
+    expect(context.lineDashOffset).toBe(2)
+    expect(context.lineJoin).toBe('miter')
+    expect(context.miterLimit).toBe(3)
+  })
+  test('dense preview dashes approximate opacity without mutating the PDF pattern', () => {
+    const dash = [1e-8, 3e-8]
+    let used: number[] | undefined, coverage = 0
+    const ctx = { globalAlpha: 1, save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      setLineDash(value: number[]) { used = value }, stroke() { coverage = this.globalAlpha } }
+    paintPdfPreviewPath(ctx as unknown as CanvasRenderingContext2D, { points: [[1, 1], [100, 1]], width: 1, color: '#fff',
+      cap: 'butt', join: 'bevel', miterLimit: 10, closed: false, dash, phase: 0 })
+    expect(used).toEqual([])
+    expect(coverage).toBeCloseTo(.25)
+    expect(dash).toEqual([1e-8, 3e-8])
   })
 })

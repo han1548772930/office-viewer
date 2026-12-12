@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Checkbox, ConfigProvider, Popover, Select, Tooltip, theme } from 'antdv-next'
-import { ChevronDown, Grid2X2, GripHorizontal, GripVertical, Merge, Move, PaintBucket, Palette, Plus, Split, Table2, Trash2, Type } from 'lucide-vue-next'
+import { ChevronDown, Grid2X2, GripHorizontal, GripVertical, Merge, PaintBucket, Palette, Plus, Split, Trash2, Type } from 'lucide-vue-next'
 import { createDocumentDefaultStyle, type DocumentModel } from '../../domain/model'
-import { blockAtPoint, collapsedSelection, documentBlockAncestry, findDocumentBlock, marksAtPoint, runText, tableForBlock, type DocumentSelection } from '../../features/document/model/document-model'
+import { blockAtPoint, collapsedSelection, findDocumentBlock, marksAtPoint, runText, tableForBlock, type DocumentSelection } from '../../features/document/model/document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
 import { DOCUMENT_TABLE_DEFAULT_BORDER, documentTableCellBorder, documentTableCellFill, documentTableCellMargin, documentTableRowProperties } from '../../features/document/model/document-table-style'
 import { documentTableSelectedTextTargets } from '../../features/document/model/document-table-selection'
@@ -14,11 +14,11 @@ import { blockHasNumbering } from '../../features/document/model/document-number
 import { documentFontSizeFormattingState, documentTextFormattingState } from '../../features/document/services/document-text-formatting'
 import { documentClearFormattingState } from '../../features/document/services/document-clear-formatting'
 import { resolveDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
-import { hitTestDocument, lineForPoint } from '../../features/document/layout/document-layout'
+import { documentTableDropBands, documentTableParagraphDrop } from '../../features/document/layout/document-table-drop'
 import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
 import type { DocumentLayout, LayoutRect, LayoutTableFragment } from '../../features/document/layout/document-layout-types'
-import { documentTableControlOcclusions, documentTableResizeSegments } from '../../features/document/layout/document-table-controls'
-import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableLogicalHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
+import { documentTableHeaderDrop, documentTableRangeDrop, documentTableDropChangesOrder, documentTableLiveResize, documentTableResizeGuide, type DocumentTableControlInterval, documentTableRowHeaderInsert, documentTableControlSlices, documentTableControlOcclusions, documentTableResizeSegments } from '../../features/document/layout/document-table-controls'
+import { DOCUMENT_TABLE_CORNER_OFFSET, DOCUMENT_TABLE_CORNER_SIZE, documentTableAxisSelection, documentTableCanvasPopupAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder, documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview } from '../../features/document/layout/document-table-interaction'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import { DOCUMENT_MAX_FONT_SIZE } from '../../features/document/model/document-font-size'
@@ -33,17 +33,17 @@ import DocumentTableFloatingBorderPanel from './DocumentTableFloatingBorderPanel
 import DocumentTableFloatingTextPanel from './DocumentTableFloatingTextPanel.vue'
 import type { DocumentTablePanelSurface } from './document-table-panel-viewport'
 import DocumentTableMobileToolbar from './DocumentTableMobileToolbar.vue'
-import { documentTableDisplayFragments } from '../../features/document/layout/document-table-touch-slice'
+import { documentTableDisplayFragments, documentTableSliceSelection, documentTableTouchKey } from '../../features/document/layout/document-table-touch-slice'
 import { usesCompactTableTools } from '../../features/document/layout/document-table-touch'
 import type { DocumentColorParams } from '../../features/document/services/document-colors'
 import { documentTableCellBlocks } from '../../features/document/model/document-table-continuations'
 
 const props = defineProps<{ model: DocumentModel; layout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
-  permission?: DocumentPermissionContext; hover?: DocumentTableHit; mobileFocused?: boolean; mobileTableSliceKey?: string; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
+  permission?: DocumentPermissionContext; hover?: LayoutTableFragment; mobileFocused?: boolean; mobileTableSliceKey?: string; desktopTableSliceKey?: string; floatingToolbar?: boolean; disabled?: boolean; storyActive?: boolean;
   commandLocked?: (id: string) => boolean; fontList?: OfficeFontList; locale?: string; translate?: OfficeTranslator }>()
-const emit = defineEmits<{ panel: [surface?: DocumentTablePanelSurface]; selection: [selection: DocumentSelection]; command: [command: DocumentCommand, restoreFocus?: boolean]; operation: [id: string, params?: unknown];
-  preview: [preview?: DocumentTableGesturePreview]; 'drag-pointer': [pointer?: DocumentTableDragPointer];
-  'context-menu': [selection: DocumentSelection, event: MouseEvent]; 'delete-preview': [headers?: readonly LayoutRect[]]; focus: []; notify: [message: string] }>()
+const emit = defineEmits<{ panel: [surface?: DocumentTablePanelSurface]; selection: [selection: DocumentSelection, fragment?: LayoutTableFragment]; command: [command: DocumentCommand, restoreFocus?: boolean]; operation: [id: string, params?: unknown];
+  preview: [preview?: DocumentTableGesturePreview]; 'drag-pointer': [pointer?: DocumentTableDragPointer]; 'control-hover': [fragment: LayoutTableFragment];
+  'context-menu': [selection: DocumentSelection, event: MouseEvent, fragment: LayoutTableFragment]; 'delete-preview': [headers?: readonly LayoutRect[]]; focus: []; notify: [message: string] }>()
 const { token } = theme.useToken()
 const root = ref<HTMLDivElement>()
 const floatingElement = ref<HTMLDivElement>()
@@ -64,14 +64,21 @@ const floatingPanel = ref<FloatingPanel>()
 const floatingPopupKeys = new Set(['text-color', 'highlight', 'background', 'named-style', 'font-family', 'font-size'])
 const context = computed(() => props.permission ?? { documentId: props.model.id ?? '', userId: 'local-user' })
 const defaultTextColor = computed(() => props.model.defaultStyle?.text.color ?? createDocumentDefaultStyle().text.color)
-const selected = computed(() => props.storyActive ? undefined : documentTableSelection(props.model, props.selection))
-const tableId = computed(() => selected.value?.blockId ?? (!props.storyActive ? props.hover?.fragment.tableId : undefined))
+const selectionOwner = computed(() => props.storyActive ? undefined : documentTableSelection(props.model, props.selection))
+const tableId = computed(() => {
+  if (props.storyActive) return
+  const owner = selectionOwner.value?.blockId
+  if (props.mobileFocused || props.selection.tableSelection) return owner
+  return props.hover?.tableId ?? owner
+})
+const selected = computed(() => selectionOwner.value?.blockId === tableId.value ? selectionOwner.value : undefined)
 const source = computed(() => { const block = tableId.value ? findDocumentBlock(props.model, tableId.value) : undefined; return block ? tableForBlock(block) : undefined })
 const tableGrid = computed(() => source.value ? documentTableGrid(source.value) : undefined)
 const offset = computed(() => sceneOffset(props.layout, props.viewport))
 const scale = computed(() => props.viewport.zoom / 100)
 const overlayStyle = computed(() => ({ '--table-overlay-primary': token.value.colorPrimary, '--table-overlay-background': token.value.colorBgElevated,
-  '--table-overlay-border': token.value.colorBorder, '--table-overlay-shadow': token.value.boxShadowSecondary, '--table-overlay-text': token.value.colorText,
+  '--table-overlay-border': token.value.colorBorder,
+  '--table-header-background': token.value.colorFillTertiary, '--table-header-hover': token.value.colorFillSecondary, '--table-overlay-shadow': token.value.boxShadowSecondary, '--table-overlay-text': token.value.colorText,
   '--table-overlay-active-background': token.value.controlItemBgActive, '--table-overlay-disabled-text': token.value.colorTextDisabled,
   '--table-overlay-disabled-background': token.value.colorBgContainerDisabled }))
 const visible = (rectangle: { x: number; y: number; width: number; height: number }) => {
@@ -79,28 +86,34 @@ const visible = (rectangle: { x: number; y: number; width: number; height: numbe
   return off.x + (rectangle.x + rectangle.width) * k > 0 && off.x + rectangle.x * k < props.viewport.width
     && off.y + (rectangle.y + rectangle.height) * k > 0 && off.y + rectangle.y * k < props.viewport.height
 }
-const fragments = computed(() => documentTableDisplayFragments(props.layout.tableFragments ?? [],
-  props.mobileFocused ? props.mobileTableSliceKey : undefined, props.selection.tableSelection)
-  .filter(fragment => fragment.tableId === tableId.value && visible(documentTableVisibleRect(fragment))))
+const tableSlices = computed(() => {
+  const strips = documentTableDisplayFragments(props.layout.tableFragments ?? [],
+    props.mobileFocused ? props.mobileTableSliceKey : undefined, props.selection.tableSelection)
+    .filter(fragment => fragment.tableId === tableId.value)
+  return props.mobileFocused ? strips : documentTableControlSlices(strips)
+})
+const fragments = computed(() => tableSlices.value.filter(fragment => visible(documentTableVisibleRect(fragment))))
 const selectedRange = computed<DocumentTableCellRange | undefined>(() => selected.value ? { startRow: selected.value.startRow, endRow: selected.value.endRow,
   startColumn: selected.value.startColumn, endColumn: selected.value.endColumn } : undefined)
 const target = computed(() => tableId.value && selectedRange.value ? { tableId: tableId.value, range: selectedRange.value } : undefined)
 const mobile = computed(() => usesCompactTableTools(props.viewport.width))
-const floatingAllowed = computed(() => {
-  const view = props.selection.tableSelection
-  if ((!mobile.value && !props.floatingToolbar) || props.disabled || props.storyActive || !view) return false
-  const rules = props.model.permissionRules ?? [], targets = permissionTargetsForBlock(props.model, view.tableId)
+const tableEditable = computed(() => {
+  const id = tableId.value
+  if (!id || props.disabled || props.storyActive || !source.value) return false
+  const rules = props.model.permissionRules ?? [], targets = permissionTargetsForBlock(props.model, id)
   return resolveDocumentPermission(rules, context.value, 'view', targets).allowed
     && resolveDocumentPermission(rules, context.value, 'edit', targets).allowed
 })
+const floatingAllowed = computed(() => (mobile.value || !!props.floatingToolbar) && tableEditable.value
+  && props.selection.tableSelection?.tableId === tableId.value)
 const floatingAnchor = computed(() => {
   const view = props.selection.tableSelection, k = scale.value, origin = offset.value
   if (!floatingAllowed.value || floatingDismissed.value || gesture.value || !view || !target.value
     || !Number.isFinite(k) || k <= 0 || props.viewport.width <= 16 || props.viewport.height <= 16) return undefined
   const activeView = { ...view, range: target.value.range, pageAffinity: view.pageAffinity ?? props.selection.focus.pageAffinity }
-  const anchor = documentTableFloatingAnchor(fragments.value, activeView,
-    { x: -origin.x / k, y: -origin.y / k, width: props.viewport.width / k, height: props.viewport.height / k })
-  return anchor && { x: origin.x + anchor.x * k, y: origin.y + anchor.y * k, width: anchor.width * k, height: anchor.height * k }
+  const slices = props.desktopTableSliceKey && !props.mobileFocused
+    ? tableSlices.value.filter(item => documentTableTouchKey(item) === props.desktopTableSliceKey) : tableSlices.value
+  return documentTableCanvasPopupAnchor(slices, activeView, origin, props.viewport, k)
 })
 // The table's clipped bounds remain valid as its selection scrolls under a
 // drawer. Keep the portal mounted while the canvas is resized and revealed.
@@ -192,14 +205,15 @@ function commit(command: DocumentCommand, restoreFocus = true) {
 }
 function canSelectAxis(selection: DocumentSelection): boolean {
   const rules = props.model.permissionRules
-  return !rules?.length || resolveDocumentPermission(rules, context.value, 'view', permissionTargetsForSelection(props.model, selection)).allowed
+  return tableEditable.value && resolveDocumentPermission(rules ?? [], context.value, 'view', permissionTargetsForSelection(props.model, selection)).allowed
 }
 function axisSelection(fragment: LayoutTableFragment, kind: 'table' | 'row' | 'column', index: number | undefined, event: MouseEvent) {
   if (props.disabled || props.storyActive) return
-  const selection = documentTableAxisSelection(props.model, fragment.tableId, kind, index, fragment.page, props.selection, event.shiftKey)
-  if (!canSelectAxis(selection)) return
+  const selection = kind === 'table' ? documentTableSliceSelection(props.model, fragment, props.selection)
+    : documentTableAxisSelection(props.model, fragment.tableId, kind, index, fragment.page, props.selection, event.shiftKey)
+  if (!selection || !canSelectAxis(selection)) return
   popup.value = undefined
-  emit('selection', selection)
+  emit('selection', selection, fragment)
   emit('focus')
 }
 function openHeaderContext(fragment: LayoutTableFragment, axis: 'row' | 'column', index: number, event: MouseEvent) {
@@ -209,7 +223,7 @@ function openHeaderContext(fragment: LayoutTableFragment, axis: 'row' | 'column'
   const selection = documentTableHeaderContextSelection(props.model, fragment.tableId, axis, index, fragment.page, props.selection)
   if (!canSelectAxis(selection)) return
   popup.value = undefined
-  emit('context-menu', selection, event)
+  emit('context-menu', selection, event, fragment)
 }
 function rowCommand(fragment: LayoutTableFragment, row: number, position: 'before' | 'after'): DocumentTableCommand {
   return { id: 'doc.command.table-insert-row', tableId: fragment.tableId, row, position, range: { startRow: row, endRow: row, startColumn: 0, endColumn: fragment.columnWidths.length - 1 } }
@@ -245,16 +259,18 @@ function canGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment
   const prepared = prepareGesture(kind, fragment, index)
   return !!prepared && state(prepared.probe).available
 }
+const dropBands = computed(() => documentTableDropBands(props.layout))
 const controls = computed(() => {
   const grid = tableGrid.value, zoom = scale.value
-  if (props.mobileFocused || !grid || !(zoom > 0)) return []
+  if (props.mobileFocused || !tableEditable.value || !grid || !(zoom > 0)) return []
   return fragments.value.map(fragment => {
     const rect = documentTableVisibleRect(fragment), resize = documentTableResizeSegments(fragment, grid)
     const occlusions = documentTableControlOcclusions(props.layout, fragment, zoom)
-    const rows = documentTableFragmentRows(fragment).filter(row => visible({ x: rect.x - 40 / zoom,
+    const physicalRows = documentTableFragmentRows(fragment)
+    const rows = physicalRows.filter(row => visible({ x: rect.x - 40 / zoom,
       y: row.visibleTop, width: 48 / zoom, height: row.visibleBottom - row.visibleTop })).map(row => ({ ...row,
       headers: occlusions.header('row', row.visibleTop, row.visibleBottom),
-      showBefore: row.y >= rect.y && occlusions.insert('row', row.y),
+      showBefore: row === physicalRows[0] && row.y >= rect.y && occlusions.insert('row', row.y),
       showAfter: occlusions.insert('row', row.y + row.height),
       seams: row.ownsBottom ? resize.row(row.row) : [],
       insertBefore: rowCommand(fragment, row.row, 'before'), insertAfter: rowCommand(fragment, row.row, 'after'),
@@ -263,8 +279,8 @@ const controls = computed(() => {
       && column.end > rect.x && visible({ x: column.start, y: rect.y - 32 / zoom, width: column.width, height: 40 / zoom }))
       .map(column => ({ ...column, midpoint: (Math.max(rect.x, column.start) + Math.min(rect.x + rect.width, column.end)) / 2,
         headers: occlusions.header('column', Math.max(rect.x, column.start), Math.min(rect.x + rect.width, column.end)),
-        showBefore: column.start >= rect.x && occlusions.insert('column', column.start),
-        showAfter: column.end <= rect.x + rect.width && occlusions.insert('column', column.end),
+        beforeDot: column.column === 0 ? occlusions.insertBox('column', column.start) : undefined,
+        afterDot: occlusions.insertBox('column', column.end),
         seams: column.end <= rect.x + rect.width ? resize.column(column.column) : [],
         seamWidth: column.column === grid.columnCount - 1 ? 12 : 6,
         insertBefore: columnCommand(fragment, column.column, 'before'), insertAfter: columnCommand(fragment, column.column, 'after') }))
@@ -279,13 +295,43 @@ interface PointerGesture {
 interface MutationGesture extends PointerGesture {
   kind: 'row-size' | 'column-size' | 'table-move' | 'row-move' | 'column-move';
   start: { x: number; y: number }; range: DocumentTableCellRange; index?: number; size?: number; headerAxis?: 'row' | 'column';
-  command?: DocumentTableCommand; moved: boolean; reason?: string
+  command?: DocumentTableCommand; moved: boolean; reason?: string; seam?: DocumentTableControlInterval
 }
 interface HeaderSelectionGesture extends PointerGesture {
   kind: 'header-selection'; axis: 'row' | 'column'; baseline: DocumentSelection; index: number; page: number;
 }
 type Gesture = MutationGesture | HeaderSelectionGesture
 const gesture = shallowRef<Gesture>()
+
+const resizeHover = shallowRef<DocumentTableControlInterval>()
+let resizeTimer: ReturnType<typeof setTimeout> | undefined
+watch(resizeHover, seam => {
+  if (gesture.value) return
+  if (seam) {
+    for (const { fragment, rows, columns } of controls.value) {
+      const row = rows.find(item => item.seams.includes(seam))
+      const column = row ? undefined : columns.find(item => item.seams.includes(seam))
+      if (!row && !column) continue
+      const guide = documentTableResizeGuide(fragment, row ? 'row' : 'column', row ? row.visibleBottom : column!.end, seam)
+      if (guide) { emit('preview', { guide, resize: 'hover', available: true }); return }
+    }
+  }
+  emit('preview', undefined)
+}, { flush: 'sync' })
+function clearResizeHover() {
+  if (resizeTimer !== undefined) clearTimeout(resizeTimer)
+  resizeTimer = undefined
+  resizeHover.value = undefined
+}
+function scheduleResizeHover(seam: DocumentTableControlInterval, event: PointerEvent) {
+  clearResizeHover()
+  if (gesture.value || event.pointerType === 'touch' || props.disabled) return
+  resizeTimer = setTimeout(() => {
+    resizeTimer = undefined
+    if (!gesture.value && !props.disabled) resizeHover.value = seam
+  }, 100)
+}
+watch([controls, () => props.disabled, () => props.storyActive], clearResizeHover)
 
 function capturePointer(event: PointerEvent): HTMLElement | undefined {
   const element = root.value
@@ -296,6 +342,20 @@ function capturePointer(event: PointerEvent): HTMLElement | undefined {
   return element
 }
 
+function startRowHeader(fragment: LayoutTableFragment, row: number, segment: { start: number; end: number }, event: PointerEvent) {
+  if (gesture.value || event.button !== 0 || props.disabled || props.storyActive) return
+  const location = point(event)
+  if (location && documentTableRowHeaderInsert(segment, location.y, scale.value)) {
+    event.preventDefault()
+    commit(rowCommand(fragment, row, 'after'))
+    return
+  }
+  startHeaderGesture(fragment, 'row', row, event)
+}
+function columnDotStyle(box: LayoutRect, edge: number, table: LayoutRect) {
+  return { ...at(box.x, box.y, false), width: `${box.width * scale.value}px`,
+    '--dot-center': `${(edge - box.x) * scale.value}px`, '--guide-length': `${table.height * scale.value}px` }
+}
 function startHeaderGesture(fragment: LayoutTableFragment, axis: 'row' | 'column', index: number, event: PointerEvent) {
   if (gesture.value || event.button !== 0 || props.disabled || props.storyActive) return
   const selectedHeader = documentTableAxisSelection(props.model, fragment.tableId, axis, index, fragment.page, props.selection, event.shiftKey)
@@ -313,43 +373,58 @@ function startHeaderGesture(fragment: LayoutTableFragment, axis: 'row' | 'column
     ? props.selection : selectedHeader
   gesture.value = { kind: 'header-selection', axis, source: props.model, permission: context.value, fragment, pointerId: event.pointerId, element,
     index, page: fragment.page, baseline }
-  emit('selection', selectedHeader)
+  emit('selection', selectedHeader, fragment)
 }
 
-function startGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment, index: number | undefined, event: PointerEvent, headerAxis?: 'row' | 'column') {
-  if (gesture.value || event.button !== 0 || props.disabled || props.storyActive) return
+function startGesture(kind: MutationGesture['kind'], fragment: LayoutTableFragment, index: number | undefined, event: PointerEvent, headerAxis?: 'row' | 'column', seam?: DocumentTableControlInterval) {
+  if (gesture.value || event.button !== 0 || event.isPrimary === false || props.disabled || props.storyActive) return
   const start = point(event), prepared = prepareGesture(kind, fragment, index)
   if (!start || !prepared) return
   event.preventDefault(); event.stopPropagation()
   const source = props.model, { range, size, selection, probe } = prepared
   const availability = state(probe)
-  if (!availability.available) { if (availability.reason) emit('notify', availability.reason); return }
+  // A locked move command still permits a short press to select the table.
+  if (kind === 'table-move') {
+    const slice = documentTableSliceSelection(props.model, fragment, props.selection)
+    if (!slice || !canSelectAxis(slice)) return
+  }
+  if (kind !== 'table-move' && !availability.available) { if (availability.reason) emit('notify', availability.reason); return }
   popup.value = undefined
-  if (!headerAxis && (kind === 'table-move' || kind === 'row-move' || kind === 'column-move')) emit('selection', selection)
+  if (!headerAxis && (kind === 'row-move' || kind === 'column-move')) emit('selection', selection, fragment)
   if (source !== props.model) return
   const element = capturePointer(event)
   if (!element) return
-  gesture.value = { kind, source, permission: context.value, fragment, index, size, range, pointerId: event.pointerId, element, start, moved: false, headerAxis }
-  if (!headerAxis) emit('drag-pointer', event)
+  clearResizeHover()
+  gesture.value = { kind, source, seam, permission: context.value, fragment, index, size, range, pointerId: event.pointerId, element, start, moved: false, headerAxis }
+  // Suppress the selection as soon as the pointer is captured, before the
+  // movement threshold. A resize also draws its pressed segment immediately.
+  if (kind === 'row-size' || kind === 'column-size') continueGesture(event)
+  else emit('preview', { available: true })
+  if (!headerAxis && kind !== 'table-move' && gesture.value) emit('drag-pointer', event)
 }
 function moveGesture(event: PointerEvent) {
   if (!gesture.value || gesture.value.pointerId !== event.pointerId) return
   event.preventDefault(); event.stopPropagation()
+  if (event.type === 'pointermove' && event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+    cancelGesture()
+    return
+  }
   continueGesture(event)
   const current = gesture.value
-  if (event.type === 'pointermove' && current && (current.kind === 'header-selection' || !current.headerAxis || current.moved)) emit('drag-pointer', event)
+  if (event.type === 'pointermove' && current && (current.kind === 'header-selection' || current.moved || !current.headerAxis && current.kind !== 'table-move')) emit('drag-pointer', event)
 }
 function continueGesture(event: DocumentTableDragPointer) {
   const drag = gesture.value, position = point(event)
   if (!drag || drag.pointerId !== event.pointerId) return
-  if (!position || drag.source !== props.model || drag.permission !== context.value || props.disabled || props.storyActive) { cancelGesture(); return }
+  if (!position || drag.source !== props.model || drag.permission !== context.value || !tableEditable.value) { cancelGesture(); return }
   if (drag.kind === 'header-selection') {
-    const hit = documentTableHeaderHit(fragments.value, drag.axis, position.x, position.y)
+    const active = fragments.value.find(item => documentTableFragmentKey(item) === documentTableFragmentKey(drag.fragment))
+    const hit = active && documentTableHeaderHit([active], drag.axis, position.x, position.y)
     if (hit && (hit.index !== drag.index || hit.fragment.page !== drag.page)) {
       const selection = documentTableAxisSelection(props.model, drag.fragment.tableId, drag.axis, hit.index, hit.fragment.page, drag.baseline, true)
       if (!canSelectAxis(selection)) return
       gesture.value = { ...drag, index: hit.index, page: hit.fragment.page }
-      emit('selection', selection)
+      emit('selection', selection, hit.fragment)
     }
     return
   }
@@ -357,55 +432,64 @@ function continueGesture(event: DocumentTableDragPointer) {
     if (!documentTableHeaderCanReorder(props.selection.tableSelection, drag.fragment.tableId, drag.headerAxis, drag.index!)) { cancelGesture(); return }
     if (!drag.moved && !documentTableHeaderDragStarted(drag.start, position)) return
   }
+  if (drag.kind === 'table-move' && !drag.moved && !documentTableHeaderDragStarted(drag.start, position)) return
   const dx = position.x - drag.start.x, dy = position.y - drag.start.y, table = tableForBlock(findDocumentBlock(props.model, drag.fragment.tableId)!)!
   let command: DocumentTableCommand | undefined, preview: DocumentTableGesturePreview = { available: false }
   const target = { tableId: drag.fragment.tableId, range: drag.range }, fragment = drag.fragment
-  if (drag.kind === 'row-size') {
-    const height = Math.max(1, drag.size! + dy), row = fragment.rows.find(row => row.row === drag.index)!, properties = documentTableRowProperties(table, drag.index!)
-    command = { id: 'doc.command.table-resize-row', ...target, row: drag.index, height, heightRule: properties.heightRule === 'auto' ? 'atLeast' : properties.heightRule, allowSplit: properties.allowSplit }
-    preview.guide = { x1: fragment.x, y1: row.y + row.height + height - drag.size!, x2: fragment.x + fragment.width, y2: row.y + row.height + height - drag.size! }
-  } else if (drag.kind === 'column-size') {
-    const width = Math.max(1, drag.size! + dx), column = documentTableFragmentColumns(fragment)[drag.index!]!
-    command = { id: 'doc.command.table-resize-column', ...target, column: drag.index, width, widths: [...fragment.columnWidths] }
-    preview.guide = { x1: column.start + width, y1: fragment.y, x2: column.start + width, y2: fragment.y + fragment.height }
+  if (drag.kind === 'row-size' || drag.kind === 'column-size') {
+    const axis = drag.kind === 'row-size' ? 'row' : 'column'
+    const key = documentTableTouchKey(fragment)
+    const current = tableSlices.value.find(item => documentTableTouchKey(item) === key)
+    const live = current && documentTableLiveResize(fragment, current, axis, drag.index!, drag.seam)
+    if (!current || !live) { cancelGesture(); return }
+    const size = Math.max(1, drag.size! + (axis === 'row' ? dy : dx))
+    if (axis === 'row') {
+      const properties = documentTableRowProperties(table, drag.index!)
+      command = { id: 'doc.command.table-resize-row', ...target, row: drag.index, height: size,
+        heightRule: properties.heightRule === 'auto' ? 'atLeast' : properties.heightRule, allowSplit: properties.allowSplit }
+    } else {
+      command = { id: 'doc.command.table-resize-column', ...target, column: drag.index, width: size, widths: [...current.columnWidths] }
+    }
+    preview.resize = 'active'
+    preview.guide = documentTableResizeGuide(current, axis, live.edge + size - drag.size!, live.segment)
   } else if (drag.kind === 'table-move') {
+    preview.tableMove = true
     preview.rectangle = { x: fragment.x + dx, y: fragment.y + dy, width: fragment.width, height: fragment.height }
+    if ((event.ctrlKey || event.metaKey) && !dx && !dy) { gesture.value = { ...drag, command: undefined, reason: undefined }; emit('preview', { available: true }); return }
     if (event.ctrlKey || event.metaKey) command = { id: 'doc.command.table-move', ...target, deltaX: dx, deltaY: dy,
       pagePosition: source.value?.style?.positioning ? documentFloatingTablePagePosition(props.layout, drag.fragment.tableId) : undefined }
     else {
-      const caret = hitTestDocument(props.layout, position.x, position.y), id = caret?.cellBlockId ?? caret?.blockId
-      if (caret && id && !documentBlockAncestry(props.model, id)?.some(block => block.id === fragment.tableId)) {
-        const line = lineForPoint(props.layout, caret)
-        command = { id: 'doc.command.table-move', ...target, targetBlockId: id, position: line && position.y < line.y + line.height / 2 ? 'before' : 'after' }
-        if (line) preview.guide = { x1: line.x, y1: command.position === 'before' ? line.y : line.y + line.height, x2: line.x + line.width, y2: command.position === 'before' ? line.y : line.y + line.height }
+      const drop = documentTableParagraphDrop(props.layout, dropBands.value, fragment, position)
+      if (drop) {
+        command = { id: 'doc.command.table-move', ...target, targetBlockId: drop.targetBlockId, position: drop.position }
+        preview = { tableMove: true, guide: drop.guide, available: false }
       }
     }
   } else {
-    const destination = (props.layout.tableFragments ?? []).filter(candidate => candidate.tableId === fragment.tableId)
-      .sort((left, right) => {
-        const distance = (candidate: LayoutTableFragment) => { const rect = documentTableVisibleRect(candidate); return Math.max(rect.y - position.y, position.y - rect.y - rect.height, 0) }
-        return distance(left) - distance(right)
-      }).map(candidate => {
-        const rect = documentTableVisibleRect(candidate), x = drag.kind === 'row-move' ? Math.max(rect.x + 0.01, Math.min(position.x, rect.x + rect.width - 0.01)) : position.x
-        const y = drag.kind === 'column-move' ? Math.max(rect.y + 0.01, Math.min(position.y, rect.y + rect.height - 0.01)) : position.y
-        return { fragment: candidate, position: documentTableLogicalHit(candidate, x, y) }
-      }).find(candidate => candidate.position)
-    if (destination?.position) {
-      if (drag.kind === 'row-move') {
-        const row = documentTableFragmentRows(destination.fragment).find(row => row.row === destination.position!.row)!
-        const before = position.y < (row.visibleTop + row.visibleBottom) / 2
-        command = { id: 'doc.command.table-move-rows', ...target, fromRow: drag.range.startRow, count: drag.range.endRow - drag.range.startRow + 1, toRow: row.row, position: before ? 'before' : 'after' }
-        preview.guide = { x1: destination.fragment.x, y1: before ? row.visibleTop : row.visibleBottom, x2: destination.fragment.x + destination.fragment.width, y2: before ? row.visibleTop : row.visibleBottom }
-      } else {
-        const column = documentTableFragmentColumns(destination.fragment)[destination.position.column]!, before = position.x < (column.start + column.end) / 2
-        command = { id: 'doc.command.table-move-columns', ...target, fromColumn: drag.range.startColumn, count: drag.range.endColumn - drag.range.startColumn + 1, toColumn: column.column, position: before ? 'before' : 'after' }
-        preview.guide = { x1: before ? column.start : column.end, y1: destination.fragment.y, x2: before ? column.start : column.end, y2: destination.fragment.y + destination.fragment.height }
+    const axis = drag.kind === 'row-move' ? 'row' : 'column'
+    const active = drag.headerAxis && fragments.value.find(item => documentTableFragmentKey(item) === documentTableFragmentKey(fragment))
+    const drop = drag.headerAxis ? active && documentTableHeaderDrop(active, axis, position)
+      : documentTableRangeDrop(tableSlices.value, fragment, axis, position)
+    if (drop) {
+      const start = axis === 'row' ? drag.range.startRow : drag.range.startColumn
+      const end = axis === 'row' ? drag.range.endRow : drag.range.endColumn
+      preview.guide = drop.guide
+      preview.axisMove = true
+      if (documentTableDropChangesOrder(start, end, drop)) {
+        const side = drop.before ? 'before' : 'after'
+        command = axis === 'row'
+          ? { id: 'doc.command.table-move-rows', ...target, fromRow: start, count: end - start + 1, toRow: drop.index, position: side }
+          : { id: 'doc.command.table-move-columns', ...target, fromColumn: start, count: end - start + 1, toColumn: drop.index, position: side }
       }
     }
   }
-  const availability = command ? state(command) : { available: false, reason: '请拖到表格外的段落，或按 Ctrl 拖动调整表格偏移' }
+  const availability = command ? state(command) : { available: !!preview.guide,
+    reason: drag.kind === 'table-move' ? '请拖到表格外的段落，或按 Ctrl 拖动调整表格偏移' : undefined }
   preview.available = availability.available
-  gesture.value = { ...drag, command, moved: !!drag.headerAxis || drag.moved || Math.hypot(dx, dy) * scale.value > 3, reason: availability.reason }
+  const moved = command?.id === 'doc.command.table-resize-row' ? command.height !== drag.size
+    : command?.id === 'doc.command.table-resize-column' ? command.width !== drag.size
+      : drag.kind === 'table-move' || !!drag.headerAxis || drag.moved || Math.hypot(dx, dy) * scale.value > 3
+  gesture.value = { ...drag, command, moved, reason: availability.reason }
   emit('preview', preview)
 }
 function endGesture(event: PointerEvent) {
@@ -414,7 +498,11 @@ function endGesture(event: PointerEvent) {
   if (event.type === 'pointerup') moveGesture(event)
   const current = gesture.value
   cancelGesture()
-  if (!current || current.source !== props.model || current.permission !== context.value || props.disabled || props.storyActive) return
+  if (!current || current.source !== props.model || current.permission !== context.value || !tableEditable.value) return
+  if (event.type === 'pointerup' && current.kind === 'table-move' && !current.moved) {
+    axisSelection(current.fragment, 'table', undefined, event)
+    return
+  }
   if (event.type === 'pointerup' && current.kind !== 'header-selection' && current.moved) {
     if (current.command && state(current.command).available) { commit(current.command); return }
     else if (current.reason) emit('notify', current.reason)
@@ -435,6 +523,7 @@ function lostPointerCapture(event: PointerEvent) {
   if (gesture.value?.pointerId === event.pointerId) cancelGesture()
 }
 function cancelInteraction() {
+  clearResizeHover()
   cancelGesture()
   popup.value = undefined
   floatingPanel.value = undefined
@@ -472,6 +561,7 @@ watch(() => !!floatingAnchor.value, visible => {
   floatingPanel.value = undefined
   if (floatingPopupKeys.has(popup.value ?? '')) popup.value = undefined
 })
+watch(tableEditable, editable => { if (!editable) cancelInteraction() })
 onBeforeUnmount(cancelInteraction)
 defineExpose({ cancelGesture, cancelInteraction, continueGesture })
 
@@ -575,8 +665,11 @@ const deleteAxis = computed(() => {
   return deleteHovered.value && floatingAnchor.value && quickDeleteEnabled.value && (kind === 'row' || kind === 'column') ? kind : undefined
 })
 function deleteHeaderActive(axis: 'row' | 'column', index: number): boolean {
+  return deleteAxis.value === axis && selectedHeader(axis, index)
+}
+function selectedHeader(axis: 'row' | 'column', index: number): boolean {
   const range = selectedRange.value
-  if (deleteAxis.value !== axis || !range) return false
+  if (props.selection.tableSelection?.kind !== axis || !range) return false
   return axis === 'row' ? index >= range.startRow && index <= range.endRow : index >= range.startColumn && index <= range.endColumn
 }
 const deleteHeaders = computed(() => {
@@ -648,29 +741,31 @@ function setParagraphType(value: unknown) {
 </script>
 
 <template>
-  <div ref="root" class="document-table-overlay" :style="overlayStyle" @keydown="escape" @pointermove="moveGesture" @pointerup="endGesture" @pointercancel="endGesture" @lostpointercapture="lostPointerCapture">
+  <div ref="root" class="document-table-overlay" :class="{ 'table-sizing-rows': gesture?.kind === 'row-size', 'table-sizing-columns': gesture?.kind === 'column-size' }" :style="overlayStyle" @keydown="escape" @pointermove="moveGesture" @pointerup="endGesture" @pointercancel="endGesture" @lostpointercapture="lostPointerCapture">
     <template v-for="control in controls" :key="`rows-${control.key}`">
-      <Tooltip title="选择整个表格"><Button class="table-overlay-handle table-select" size="small"
+      <Tooltip title="单击选择整个表格，拖动移动表格，Ctrl 拖动调整偏移"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-select table-move" size="small"
         :style="{ ...at(control.rect.x - DOCUMENT_TABLE_CORNER_OFFSET / scale, control.rect.y - DOCUMENT_TABLE_CORNER_OFFSET / scale), width: `${DOCUMENT_TABLE_CORNER_SIZE}px`, height: `${DOCUMENT_TABLE_CORNER_SIZE}px` }"
-        :disabled="disabled" aria-label="选择整个表格" @pointerdown.stop @click="axisSelection(control.fragment, 'table', undefined, $event)"><Table2 :size="13" /></Button></Tooltip>
-      <Tooltip title="拖动移动表格；Ctrl 拖动调整偏移"><Button class="table-overlay-handle table-move" size="small" :style="at(control.rect.x + 14 / scale, control.rect.y - 14 / scale)" :disabled="!canGesture('table-move', control.fragment)" aria-label="移动表格" @pointerdown="startGesture('table-move', control.fragment, undefined, $event)"><Move :size="13" /></Button></Tooltip>
+        :disabled="disabled" aria-label="选择整个表格" :aria-pressed="selection.tableSelection?.tableId === control.fragment.tableId && selection.tableSelection.kind === 'table'"
+        @pointerdown="startGesture('table-move', control.fragment, undefined, $event)" @click="event => { if (!event.detail && !gesture) axisSelection(control.fragment, 'table', undefined, event) }">
+        <GripVertical :size="16" aria-hidden="true" />
+      </Button></Tooltip>
       <template v-for="row in control.rows" :key="row.id">
-        <Tooltip v-for="segment in row.headers" :key="`row-${segment.start}`" :title="`选择第 ${row.row + 1} 行`"><Button class="table-overlay-handle table-row-select" :class="{ 'table-header-delete-preview': deleteHeaderActive('row', row.row) }" size="small" :style="{ ...at(control.rect.x - 5 / scale, (segment.start + segment.end) / 2), height: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${row.row + 1} 行`" @pointerdown.stop="startHeaderGesture(control.fragment, 'row', row.row, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'row', row.row, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'row', row.row, $event)">{{ row.row + 1 }}</Button></Tooltip>
-        <Tooltip :title="`移动第 ${row.row + 1} 行`"><Button class="table-overlay-handle table-axis-move" size="small" :style="at(control.rect.x - 35 / scale, (row.visibleTop + row.visibleBottom) / 2)" :disabled="!canGesture('row-move', control.fragment, row.row)" :aria-label="`移动第 ${row.row + 1} 行`" @pointerdown="startGesture('row-move', control.fragment, row.row, $event)"><GripVertical :size="12" /></Button></Tooltip>
-        <Tooltip v-if="row.showBefore" :title="`在第 ${row.row + 1} 行上方插入`"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(control.rect.x - 14 / scale, row.y)" :disabled="!state(row.insertBefore).available" :aria-label="`在第 ${row.row + 1} 行上方插入`" @pointerdown.stop @click="commit(row.insertBefore)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-for="segment in row.headers" :key="`row-${segment.start}`" :title="`选择第 ${row.row + 1} 行`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-row-select" :aria-pressed="selectedHeader('row', row.row)" :class="{ 'table-header-delete-preview': deleteHeaderActive('row', row.row) }" size="small" :style="{ ...at(control.rect.x - 5 / scale, (segment.start + segment.end) / 2), height: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${row.row + 1} 行`" @pointerdown.stop="startRowHeader(control.fragment, row.row, segment, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'row', row.row, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'row', row.row, $event)"></Button></Tooltip>
+        <Tooltip :title="`移动第 ${row.row + 1} 行`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-axis-move" size="small" :style="at(control.rect.x - 35 / scale, (row.visibleTop + row.visibleBottom) / 2)" :disabled="!canGesture('row-move', control.fragment, row.row)" :aria-label="`移动第 ${row.row + 1} 行`" @pointerdown="startGesture('row-move', control.fragment, row.row, $event)"><GripVertical :size="12" /></Button></Tooltip>
+        <Tooltip v-if="row.showBefore" :title="`在第 ${row.row + 1} 行上方插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-row-dot" size="small" :style="{ ...at(control.rect.x - 14 / scale, row.y), '--guide-length': `${control.rect.width * scale}px` }" :disabled="!state(row.insertBefore).available" :aria-label="`在第 ${row.row + 1} 行上方插入`" @pointerdown.stop @click="commit(row.insertBefore)"><Plus :size="12" /></Button></Tooltip>
         <template v-if="row.ownsBottom">
-          <Tooltip v-for="seam in row.seams" :key="seam.start" :title="`调整第 ${row.row + 1} 行高度`"><Button class="table-overlay-resize table-row-resize" type="text" :style="{ ...at(seam.start, row.y + row.height, false), width: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('row-size', control.fragment, row.row)" :aria-label="`调整第 ${row.row + 1} 行高度`" @pointerdown="startGesture('row-size', control.fragment, row.row, $event)" /></Tooltip>
-          <Tooltip v-if="row.ownsTableEnd && row.showAfter" title="在表格末尾插入行"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(control.rect.x - 14 / scale, row.y + row.height)" :disabled="!state(row.insertAfter).available" aria-label="在表格末尾插入行" @pointerdown.stop @click="commit(row.insertAfter)"><Plus :size="12" /></Button></Tooltip>
+          <Tooltip v-for="seam in row.seams" :key="seam.start" :open="resizeHover === seam" :title="`调整第 ${row.row + 1} 行高度`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-resize table-row-resize" :class="{ 'table-resize-ready': resizeHover === seam }" @pointerenter="scheduleResizeHover(seam, $event)" @pointerleave="clearResizeHover" @focus="resizeHover = seam" @blur="clearResizeHover" type="text" :style="{ ...at(seam.start, row.y + row.height, false), width: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('row-size', control.fragment, row.row)" :aria-label="`调整第 ${row.row + 1} 行高度`" @pointerdown="startGesture('row-size', control.fragment, row.row, $event, undefined, seam)" /></Tooltip>
+          <Tooltip v-if="row.showAfter" :title="row.ownsTableEnd ? '在表格末尾插入行' : `在第 ${row.row + 1} 行下方插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-row-dot" size="small" :style="{ ...at(control.rect.x - 14 / scale, row.y + row.height), '--guide-length': `${control.rect.width * scale}px` }" :disabled="!state(row.insertAfter).available"  :aria-label="row.ownsTableEnd ? '在表格末尾插入行' : `在第 ${row.row + 1} 行下方插入`" @pointerdown.stop @click="commit(row.insertAfter)"><Plus :size="12" /></Button></Tooltip>
         </template>
       </template>
     </template>
     <template v-for="control in controls" :key="`columns-${control.key}`">
       <template v-for="column in control.columns" :key="column.column">
-        <Tooltip v-for="segment in column.headers" :key="`col-${segment.start}`" :title="`选择第 ${column.column + 1} 列`"><Button class="table-overlay-handle table-column-select" :class="{ 'table-header-delete-preview': deleteHeaderActive('column', column.column) }" size="small" :style="{ ...at((segment.start + segment.end) / 2, control.rect.y - 5 / scale), width: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${column.column + 1} 列`" @pointerdown.stop="startHeaderGesture(control.fragment, 'column', column.column, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'column', column.column, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'column', column.column, $event)">{{ column.column + 1 }}</Button></Tooltip>
-        <Tooltip :title="`移动第 ${column.column + 1} 列`"><Button class="table-overlay-handle table-axis-move" size="small" :style="at(column.midpoint, control.rect.y - 35 / scale)" :disabled="!canGesture('column-move', control.fragment, column.column)" :aria-label="`移动第 ${column.column + 1} 列`" @pointerdown="startGesture('column-move', control.fragment, column.column, $event)"><GripHorizontal :size="12" /></Button></Tooltip>
-        <Tooltip v-if="column.showBefore" :title="`在第 ${column.column + 1} 列左侧插入`"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(column.start, control.rect.y - 17 / scale)" :disabled="!state(column.insertBefore).available" :aria-label="`在第 ${column.column + 1} 列左侧插入`" @pointerdown.stop @click="commit(column.insertBefore)"><Plus :size="12" /></Button></Tooltip>
-        <Tooltip v-for="seam in column.seams" :key="seam.start" :title="`调整第 ${column.column + 1} 列宽度`"><Button class="table-overlay-resize table-column-resize" type="text" :style="{ ...at(column.end, seam.start, false), width: `${column.seamWidth}px`, marginLeft: `${-column.seamWidth / 2}px`, height: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('column-size', control.fragment, column.column)" :aria-label="`调整第 ${column.column + 1} 列宽度`" @pointerdown="startGesture('column-size', control.fragment, column.column, $event)" /></Tooltip>
-        <Tooltip v-if="column.column === control.fragment.columnWidths.length - 1 && column.showAfter" title="在表格末尾插入列"><Button class="table-overlay-handle table-insert-dot" size="small" :style="at(column.end, control.rect.y - 17 / scale)" :disabled="!state(column.insertAfter).available" aria-label="在表格末尾插入列" @pointerdown.stop @click="commit(column.insertAfter)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-for="segment in column.headers" :key="`col-${segment.start}`" :title="`选择第 ${column.column + 1} 列`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-column-select" :aria-pressed="selectedHeader('column', column.column)" :class="{ 'table-header-delete-preview': deleteHeaderActive('column', column.column) }" size="small" :style="{ ...at((segment.start + segment.end) / 2, control.rect.y - 5 / scale), width: `${(segment.end - segment.start) * scale}px` }" :disabled="disabled" :aria-label="`选择第 ${column.column + 1} 列`" @pointerdown.stop="startHeaderGesture(control.fragment, 'column', column.column, $event)" @click="event => { if (event.detail === 0) axisSelection(control.fragment, 'column', column.column, event) }" @contextmenu.prevent.stop="openHeaderContext(control.fragment, 'column', column.column, $event)"></Button></Tooltip>
+        <Tooltip :title="`移动第 ${column.column + 1} 列`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-axis-move" size="small" :style="at(column.midpoint, control.rect.y - 35 / scale)" :disabled="!canGesture('column-move', control.fragment, column.column)" :aria-label="`移动第 ${column.column + 1} 列`" @pointerdown="startGesture('column-move', control.fragment, column.column, $event)"><GripHorizontal :size="12" /></Button></Tooltip>
+        <Tooltip v-if="column.beforeDot" :title="`在第 ${column.column + 1} 列左侧插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-column-dot" size="small" :style="columnDotStyle(column.beforeDot, column.start, control.rect)" :disabled="!state(column.insertBefore).available" :aria-label="`在第 ${column.column + 1} 列左侧插入`" @pointerdown.stop @click="commit(column.insertBefore)"><Plus :size="12" /></Button></Tooltip>
+        <Tooltip v-for="seam in column.seams" :key="seam.start" :open="resizeHover === seam" :title="`调整第 ${column.column + 1} 列宽度`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-resize table-column-resize" :class="{ 'table-resize-ready': resizeHover === seam }" @pointerenter="scheduleResizeHover(seam, $event)" @pointerleave="clearResizeHover" @focus="resizeHover = seam" @blur="clearResizeHover" type="text" :style="{ ...at(column.end, seam.start, false), width: `${column.seamWidth}px`, marginLeft: `${-column.seamWidth / 2}px`, height: `${(seam.end - seam.start) * scale}px` }" :disabled="!canGesture('column-size', control.fragment, column.column)" :aria-label="`调整第 ${column.column + 1} 列宽度`" @pointerdown="startGesture('column-size', control.fragment, column.column, $event, undefined, seam)" /></Tooltip>
+        <Tooltip v-if="column.afterDot" :title="column.column === control.fragment.columnWidths.length - 1 ? '在表格末尾插入列' : `在第 ${column.column + 1} 列右侧插入`"><Button @pointerover="emit('control-hover', control.fragment)" class="table-overlay-handle table-insert-dot table-column-dot" size="small" :style="columnDotStyle(column.afterDot, column.end, control.rect)" :disabled="!state(column.insertAfter).available" :aria-label="column.column === control.fragment.columnWidths.length - 1 ? '在表格末尾插入列' : `在第 ${column.column + 1} 列右侧插入`" @pointerdown.stop @click="commit(column.insertAfter)"><Plus :size="12" /></Button></Tooltip>
       </template>
     </template>
     <div v-for="control in checklistControls" :key="control.key" class="document-checklist-control" :style="{ ...at(control.rectangle.x, control.rectangle.y, false), transform: `scale(${scale})` }" @pointerdown.stop @dblclick.stop>
@@ -744,20 +839,39 @@ function setParagraphType(value: unknown) {
 
 <style scoped>
 .document-table-overlay { position: absolute; inset: 0; z-index: 4; pointer-events: none; color: var(--table-overlay-text); }
+.document-table-overlay.table-sizing-rows { cursor: ns-resize; }
+.document-table-overlay.table-sizing-columns { cursor: ew-resize; }
 .table-overlay-handle { position: absolute; z-index: 2; width: 20px; min-width: 20px; height: 20px; padding: 0; display: grid; place-items: center; pointer-events: auto; font-size: 10px; background: var(--table-overlay-background); border-color: var(--table-overlay-border); }
 .table-overlay-handle:not(:disabled):hover { color: var(--table-overlay-primary); border-color: var(--table-overlay-primary); }
 .table-overlay-handle:disabled { color: var(--table-overlay-disabled-text); background: var(--table-overlay-disabled-background); }
 .table-overlay-handle.table-header-delete-preview:not(:disabled) { background: transparent; }
 .table-move, .table-axis-move, .table-row-select, .table-column-select { touch-action: none; }
 .table-move, .table-axis-move { cursor: grab; }
+.table-overlay-handle.table-select { border-radius: 5px; }
+.table-select:active { cursor: move; }
 .table-overlay-handle.table-row-select, .table-overlay-handle.table-column-select { overflow: hidden; min-width: 0; min-height: 0; border-radius: 0; font-size: 9px; line-height: 1; }
+.table-overlay-handle:is(.table-row-select, .table-column-select) { border: 0; box-shadow: none; background: var(--table-header-background); }
+.table-overlay-handle:is(.table-row-select, .table-column-select):not(:disabled):hover { background: var(--table-header-hover); }
+.table-overlay-handle:is(.table-row-select, .table-column-select)[aria-pressed="true"]:not(:disabled) { background: color-mix(in srgb, var(--table-overlay-primary) 18%, transparent); }
+.table-overlay-handle:is(.table-row-select, .table-column-select).table-header-delete-preview[aria-pressed="true"]:not(:disabled) { background: transparent; }
 .table-overlay-handle.table-row-select { width: 10px; }
 .table-overlay-handle.table-column-select { height: 10px; }
-.table-insert-dot { width: 16px; min-width: 16px; height: 16px; z-index: 4; border-radius: 50%; }
-.table-overlay-resize { position: absolute; z-index: 1; min-width: 0; padding: 0; pointer-events: auto; border: 0; border-radius: 0; background: transparent; touch-action: none; }
-.table-row-resize { height: 6px; min-height: 6px; margin-top: -3px; cursor: row-resize; }
-.table-column-resize { width: 6px; height: auto; margin-left: -3px; cursor: col-resize; }
-.table-overlay-resize:not(:disabled):hover, .table-overlay-resize:not(:disabled):focus-visible { background: var(--table-overlay-active-background); }
+.table-overlay-handle.table-insert-dot { --dot-center: 50%; width: 6px; min-width: 0; height: 6px; min-height: 0; z-index: 4; overflow: visible; border: 0; background: transparent; box-shadow: none; }
+.table-insert-dot::before, .table-insert-dot::after, .table-insert-dot :deep(svg) { position: absolute; pointer-events: none; }
+.table-insert-dot::before { content: ''; display: block; box-sizing: border-box; top: 50%; left: var(--dot-center); transform: translate(-50%, -50%); width: 4px; height: 4px; border-radius: 50%; background: var(--table-overlay-border); }
+.table-insert-dot :deep(svg) { visibility: hidden; top: 50%; left: var(--dot-center); transform: translate(-50%, -50%); }
+.table-insert-dot:not(:disabled):is(:hover, :focus-visible)::before { width: 12px; height: 12px; border: 1.5px solid var(--table-overlay-primary); background: var(--table-overlay-background); }
+.table-insert-dot:not(:disabled):is(:hover, :focus-visible) :deep(svg) { visibility: visible; color: var(--table-overlay-primary); }
+.table-insert-dot:not(:disabled):is(:hover, :focus-visible)::after { content: ''; background: var(--table-overlay-primary); }
+.table-row-dot::after { left: 17px; top: 2px; height: 2px; width: var(--guide-length); }
+.table-column-dot::after { left: calc(var(--dot-center) - 1px); top: 20px; width: 2px; height: var(--guide-length); }
+.table-overlay-resize { position: absolute; z-index: 3; cursor: default; min-width: 0; padding: 0; pointer-events: auto; border: 0; border-radius: 0; background: transparent; touch-action: none; }
+.table-row-resize { height: 6px; min-height: 6px; margin-top: -3px; }
+.table-column-resize { width: 6px; height: auto; margin-left: -3px; }
+.table-row-resize.table-resize-ready:not(:disabled) { cursor: ns-resize; }
+.table-column-resize.table-resize-ready:not(:disabled) { cursor: ew-resize; }
+.table-overlay-resize:not(:disabled):is(:hover, :focus-visible) { background: transparent; }
+.table-overlay-resize:not(:disabled):focus-visible { outline: 1px solid var(--table-overlay-primary); }
 .document-checklist-control { position: absolute; pointer-events: auto; transform-origin: top left; line-height: 16px; }
 .document-typed-cell-control { position: absolute; overflow: hidden; pointer-events: auto; background: var(--table-overlay-background); }
 .document-typed-cell-control :deep(.ant-select) { width: 100%; }

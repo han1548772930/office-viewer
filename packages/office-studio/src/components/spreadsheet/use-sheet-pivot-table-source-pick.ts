@@ -105,9 +105,16 @@ export function useSheetPivotTableSourcePick(options: SourcePickOptions) {
       } catch (reason) { reportError(session, reason); finish(undefined, session) }
     })
   }
-  function update(id: number, reference: string): void {
+  watch(composing, () => {
     const session = request.value
-    if (session?.id === id && session.current()) { session.reference = reference; error.value = ''; triggerRef(request) }
+    if (session && !releasing) { session.epoch++; triggerRef(request) }
+  }, { flush: 'sync' })
+  function update(id: number, reference: string, preview = false): void {
+    const session = request.value
+    if (session?.id === id && session.current()) {
+      if (!preview) session.epoch++
+      session.reference = reference; error.value = ''; triggerRef(request)
+    }
   }
   function pick(owner: string, range: GridRange): boolean {
     const session = request.value
@@ -115,7 +122,7 @@ export function useSheetPivotTableSourcePick(options: SourcePickOptions) {
     const { studio, unitId } = session.context, model = studio.getWorkbookModel(unitId)!,
       input = { startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }
     if (!canPickSheetPivotTableRange(model, session.sheetId, input, 'sourceReference', studio.currentUserId)) return false
-    update(session.id, sheetPivotTablePickedReference(model, session.sheetId, input, 'sourceReference', studio.currentUserId))
+    update(session.id, sheetPivotTablePickedReference(model, session.sheetId, input, 'sourceReference', studio.currentUserId), true)
     return true
   }
   const canvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
@@ -150,5 +157,9 @@ export function useSheetPivotTableSourcePick(options: SourcePickOptions) {
       context.studio.getWorkbookRevision(context.unitId), context.studio.editor.history.captureSavepoint(context.unitId).generation]
   }, () => { if (!releasing && request.value && !request.value.current()) finish() }, { flush: 'sync' })
   onScopeDispose(() => { finish(); disposed = true })
-  return { request, error, composing, canvas, begin, display, update, pick, confirm, cancel: () => { finish() } }
+  function cancel(id?: number) {
+    if (id === undefined || request.value?.id === id && !composing.value) finish()
+  }
+  function composition(id: number, value: boolean) { if (request.value?.id === id) composing.value = value }
+  return { request, error, composing, canvas, begin, display, update, pick, confirm, cancel, composition }
 }

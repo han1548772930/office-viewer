@@ -70,3 +70,27 @@ test('per-sheet print error modes survive command normalization without leaking 
   }
   for (const mode of ['na', 'error', 0, null]) assert.throws(() => normalizeSheetPrintSettings({ version: 1, sheets: { left: { printErrors: mode } } }))
 })
+
+test('per-sheet printer flags distinguish an explicit reset from an absent setting', () => {
+  const input = { version: 1, sheets: { first: { blackAndWhite: true, draft: false }, second: { draft: true }, third: {} } }
+  const normalized = normalizeSheetPrintSettings(input)
+  assert.deepEqual(normalized.sheets.first, input.sheets.first)
+  assert.equal(normalized.sheets.second.blackAndWhite, undefined)
+  assert.equal(Object.hasOwn(normalized.sheets.third, 'draft'), false)
+  for (const key of ['blackAndWhite', 'draft']) for (const invalid of ['0', 1, null]) {
+    assert.throws(() => normalizeSheetPrintSettings({ version: 1, sheets: { first: { [key]: invalid } } }))
+  }
+})
+
+test('area drafts keep pending input separate from applied page settings and reject malformed references', async () => {
+  const { sheetPrintAreaDraft, applySheetPrintAreaDraft } = await import('../src/features/sheet-print/sheet-print-ui.ts')
+  const before = { repeatRows: { start: 0, end: 1 }, blackAndWhite: false, firstPageNumber: 5 }
+  const pending = { ...sheetPrintAreaDraft(before), rangeText: '$A$1:B2; C4:D5', repeatRows: '', rowBreaks: ' 4, 3, 4 ' }
+  const current = applySheetPrintAreaDraft({ ...before, printErrors: 'dash' }, pending)
+  assert.equal(current.printErrors, 'dash'); assert.equal(current.blackAndWhite, false)
+  assert.equal(current.firstPageNumber, 5); assert.equal(current.repeatRows, undefined)
+  assert.deepEqual(current.rowBreaks, [2, 3]); assert.equal(sheetPrintAreaDraft(current).rangeText, 'A1:B2; C4:D5')
+  assert.equal(sheetPrintAreaDraft(before).repeatRows, '1:2')
+  for (const rangeText of ['A$$1:B2', 'A1$:B2', 'A1:Sheet!B2']) assert.throws(() => applySheetPrintAreaDraft(before, { ...pending, rangeText }))
+  for (const rowBreaks of ['1e2', '0xA', '2.5']) assert.throws(() => applySheetPrintAreaDraft(before, { ...pending, rowBreaks }))
+})

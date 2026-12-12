@@ -16,6 +16,8 @@ export interface PdfPageLink {
 }
 
 export interface PdfAuthoredLink {
+  /** Geometry-only replacement. Resolve the native action against the current page order. */
+  readonly preserveSourceTarget?: true
   readonly id: string
   readonly bounds: PdfLinkBounds
   readonly target: PdfLinkTarget
@@ -118,4 +120,25 @@ export function pdfLinkAt(links: readonly PdfPageLink[] | undefined, point: { x:
     const link = links[i]!
     if (hitPdfLink(link, point)) return link
   }
+}
+
+
+/** Links move as one rectangle and a set of disjoint hit areas. Keep the raw
+ * quadrilateral ordering in the source PDF, rotating only the display copies. */
+export function translatedPdfLinkGeometry(original: PdfLinkBounds, bounds: PdfLinkBounds, quads: readonly PdfLinkQuad[] | undefined,
+  rotation: PdfPage['rotation']): Pick<PdfPageLink, 'rectangle' | 'quads'> {
+  const dx = bounds[0] - original[0], dy = bounds[1] - original[1]
+  if (!isPdfLinkBounds(bounds) || Math.abs(bounds[2] - original[2] - dx) > 1e-10 || Math.abs(bounds[3] - original[3] - dy) > 1e-10) {
+    throw new RangeError('PDF link movement must preserve size.')
+  }
+  const rectangle = rotatedLinkRectangle(bounds, rotation)
+  if (!quads?.length) return { rectangle }
+  const shifted = quads.map(q => rotatedLinkQuad([q[0] + dx, q[1] + dy, q[2] + dx, q[3] + dy,
+    q[4] + dx, q[5] + dy, q[6] + dx, q[7] + dy], rotation))
+  return { rectangle, quads: shifted }
+}
+
+export function movePdfLinkRectangle(rectangle: PdfRectangle, dx: number, dy: number): PdfRectangle {
+  const { x, y, width, height } = rectangle
+  return { x: Math.max(0, Math.min(1 - width, x + dx)), y: Math.max(0, Math.min(1 - height, y + dy)), width, height }
 }

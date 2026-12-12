@@ -25,8 +25,9 @@ function host(t, options = {}) {
   if (options.standalone) delete view.value.id
   const selected = shallowRef(range(0, 0, 1)), active = shallowRef(true), editing = shallowRef(false), calls = { applied: 0, changed: 0, focus: 0, notices: [] }
   if (studio) studio.setSelection(model.id, 'data', gridRange(selected.value))
+  const zoom = shallowRef(100)
   const context = {
-    studio: () => owner.value, workbook: () => view.value, sheetId: () => view.value.activeSheetId,
+    zoom: () => zoom.value, studio: () => owner.value, workbook: () => view.value, sheetId: () => view.value.activeSheetId,
     range: () => selected.value, userId: () => 'local-user', region: () => 'en-US', active: () => active.value, editing: () => editing.value,
     finishEdit: () => !editing.value, prepareView: next => options.prepare ? options.prepare(next) : next,
     applyView: next => {
@@ -40,7 +41,7 @@ function host(t, options = {}) {
     focus: () => calls.focus++, notify: value => calls.notices.push(value),
   }
   const ui = controller.useSheetAutoFill(context)
-  return { studio, owner, view, selected, active, editing, calls, context, ui,
+  return { studio, owner, view, selected, active, editing, zoom, calls, context, ui,
     current: () => studio?.getWorkbookModel(model.id) ?? sdk.applyExcelWorkbookView(model, view.value, 'en-US') }
 }
 function key(key, extra = {}) { return { key, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false,
@@ -100,4 +101,16 @@ test('a failed standalone preparation never publishes and a changed host suppres
   const switched = host(t, { onApply: context => { context.workbook().activeSheetId = 'another' } })
   assert.equal((await switched.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 })), true)
   await nextTick(); assert.equal(switched.calls.changed, 0); assert.equal(switched.calls.focus, 0)
+})
+
+for (const change of ['editing', 'zoom']) test(`refill expires on ${change} even when selection and workbook values stay unchanged`, async t => {
+  const h = host(t)
+  await h.ui.fillSelection(gridRange(h.selected.value), { row: 5, column: 0 })
+  const session = h.ui.fillOptions.value
+  assert.ok(session)
+  if (change === 'editing') { h.editing.value = true; h.editing.value = false }
+  else { h.zoom.value = 120; h.zoom.value = 100 }
+  assert.equal(h.ui.fillOptions.value, undefined)
+  assert.equal(h.studio.sheetFill.getView(session.unitId), undefined)
+  assert.equal(h.studio.editor.history.units[session.unitId].undo.length, 1)
 })

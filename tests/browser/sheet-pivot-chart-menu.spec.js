@@ -249,6 +249,8 @@ for (const paired of [false, true]) test(`nested range accept and Escape preserv
   const picker = page.getByRole('dialog', { name: '选择一个数据范围', exact: true })
   await selector().getByRole('button', { name: '数据源范围', exact: true }).click()
   await picker.getByRole('textbox').fill('D3:G7'); await page.keyboard.press('Escape')
+  await expect(picker).not.toBeVisible()
+  await expect(selector().getByRole('button', { name: '数据源范围', exact: true })).toBeFocused()
   await expect(selector().getByRole('textbox', { name: '数据源范围' })).toHaveValue("'Data'!D3:H7")
   await selector().getByRole('radio', { name: '现有工作表' }).check()
   await selector().getByRole('button', { name: '透视表放置位置' }).click()

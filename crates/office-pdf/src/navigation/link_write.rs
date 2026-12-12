@@ -27,6 +27,9 @@ pub struct PdfLinkSpec {
     /// Replace the target of an original page annotation at this array index.
     #[serde(default)]
     pub replace_ordinal: Option<usize>,
+    /// Displacement in unrotated, normalized CropBox coordinates from the source.
+    #[serde(default)]
+    pub translation: Option<[f64; 2]>,
 }
 
 impl PdfLinkSpec {
@@ -37,6 +40,7 @@ impl PdfLinkSpec {
             bounds,
             target,
             replace_ordinal: None,
+            translation: None,
         }
     }
 }
@@ -51,6 +55,8 @@ impl PdfLinkSpec {
 )]
 #[non_exhaustive]
 pub enum PdfLinkTargetSpec {
+    /// Keep the source action, including relative URI and named navigation semantics.
+    Original,
     Page {
         page_index: usize,
         destination: Option<PdfDestination>,
@@ -125,6 +131,9 @@ fn set_destination(
 ) -> Result<(), PdfError> {
     annotation.set("NM", lopdf::text_string(&link.id));
     match &link.target {
+        PdfLinkTargetSpec::Original => {
+            return Err(PdfError::Invalid("Missing original PDF link"));
+        }
         PdfLinkTargetSpec::Page {
             page_index,
             destination,
@@ -251,6 +260,57 @@ fn original_link<'doc>(
     Ok(link)
 }
 
+// Build private coordinate arrays even if several pages share the original
+// annotation, its Rect, or its individual QuadPoints numbers.
+fn translate_link(
+    document: &Document,
+    original: &Dictionary,
+    replacement: &mut Dictionary,
+    bounds: [f64; 4],
+    visible: [f64; 4],
+    delta: [f64; 2],
+    budget: &mut usize,
+) -> Result<(), PdfError> {
+    if !delta.iter().all(|v| (-1.0..=1.0).contains(v)) {
+        return Err(PdfError::Invalid("Invalid PDF link displacement"));
+    }
+    native_rectangle(bounds, visible)?;
+    let size = [visible[2] - visible[0], visible[3] - visible[1]];
+    let rect = page_tree::box_coordinates(document, original.get(b"Rect")?)?;
+    for i in 0..4 {
+        let axis = i % 2;
+        let source = ((rect[i] - visible[axis]) / size[axis]).clamp(0.0, 1.0);
+        if (source + delta[axis] - bounds[i]).abs() > 1e-10 {
+            return Err(PdfError::Invalid("PDF link movement must preserve size"));
+        }
+    }
+    for key in [b"Rect".as_slice(), b"QuadPoints".as_slice()] {
+        let Ok(value) = original.get(key) else { continue };
+        let coords = document.dereference(value)?.1.as_array()?;
+        let valid = if key == b"Rect" {
+            coords.len() == 4
+        } else {
+            !coords.is_empty() && coords.len() % 8 == 0
+        };
+        if !valid {
+            return Err(PdfError::Invalid("Invalid PDF link coordinate count"));
+        }
+        charge(budget, coords.len().saturating_mul(mem::size_of::<Object>()))?;
+        let mut moved = Vec::new();
+        moved.try_reserve_exact(coords.len()).map_err(|_| PdfError::Limit)?;
+        for (i, coordinate) in coords.iter().enumerate() {
+            let value = document.dereference(coordinate)?.1.as_float_f64()?;
+            let shifted = value + delta[i % 2] * size[i % 2];
+            if !shifted.is_finite() {
+                return Err(PdfError::Invalid("Invalid translated PDF link coordinate"));
+            }
+            moved.push(Object::Real(shifted));
+        }
+        replacement.set(key.to_vec(), moved);
+    }
+    Ok(())
+}
+
 /// Write the rectangles added through the Link tool in fixed ONLYOFFICE
 /// web-apps f79972a4 InsTab.js, and remove only requested native Link entries.
 /// The annotation dictionaries follow x2t 17bd0351 SrcWriter/Annotation.cpp.
@@ -294,7 +354,7 @@ pub(crate) fn write_links(
         let visible = plan
             .links
             .iter()
-            .any(|link| link.replace_ordinal.is_none())
+            .any(|link| link.replace_ordinal.is_none() || link.translation.is_some())
             .then(|| page_tree::visible_page_box(document, page))
             .transpose()?;
         new_objects += plan.links.len() as u32;
@@ -318,15 +378,31 @@ pub(crate) fn write_links(
                 }
                 let original = original_link(document, original, ordinal)?;
                 let mut replacement = Dictionary::new();
+                let keep_target = matches!(link.target, PdfLinkTargetSpec::Original);
                 for (key, value) in original.iter() {
-                    if !matches!(key.as_slice(), b"A" | b"Dest" | b"NM") {
+                    if link.translation.is_some() && matches!(key.as_slice(), b"Rect" | b"QuadPoints") {
+                        continue;
+                    }
+                    if keep_target || !matches!(key.as_slice(), b"A" | b"Dest" | b"NM") {
                         charge_inline_entry(key, value, &mut copy_remaining, 0)?;
                         replacement.set(key.clone(), value.clone());
                     }
                 }
-                set_destination(document, &mut replacement, page_ids, link)?;
+                if let Some(delta) = link.translation {
+                    translate_link(
+                        document, original, &mut replacement, link.bounds,
+                        visible.ok_or(PdfError::Invalid("Missing PDF link page box"))?,
+                        delta, &mut copy_remaining,
+                    )?;
+                }
+                if !keep_target {
+                    set_destination(document, &mut replacement, page_ids, link)?;
+                }
                 replacements.insert(ordinal, replacement);
             } else {
+                if link.translation.is_some() {
+                    return Err(PdfError::Invalid("Cannot translate a new PDF link"));
+                }
                 let visible = visible.ok_or(PdfError::Invalid("Missing PDF link page box"))?;
                 let mut annotation = dictionary! {
                     "Type" => "Annot",
@@ -572,6 +648,60 @@ mod tests {
             .expect("resolve page annotations")
             .as_array()
             .expect("annotations are an array")
+    }
+
+    #[test]
+    fn translates_shared_link_geometry_without_rebuilding_native_actions() {
+        let Source { mut document, first, second, edited, .. } = source();
+        let original = document.get_dictionary(edited).unwrap().clone();
+        let indirect = document.add_object(original.get(b"QuadPoints").unwrap().clone());
+        document.get_dictionary_mut(edited).unwrap().set("QuadPoints", indirect);
+        let mut page = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
+        let mut link = PdfLinkSpec::new(
+            "link-0-2".into(), [0.35, 80.0 / 300.0, 0.55, 100.0 / 300.0],
+            PdfLinkTargetSpec::Original,
+        );
+        link.replace_ordinal = Some(2);
+        link.translation = Some([0.1, 0.1]);
+        page.links.push(link);
+        write_links(&mut document, &[first], &[page]).unwrap();
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let reopened = Document::load_mem(&bytes).unwrap();
+        let moved = reopened.dereference(&entries(&reopened, first)[2]).unwrap().1.as_dict().unwrap();
+        let untouched = reopened.dereference(&entries(&reopened, second)[2]).unwrap().1.as_dict().unwrap();
+        for key in [b"Dest".as_slice(), b"AP", b"Border", b"P"] {
+            assert_eq!(moved.get(key).unwrap(), untouched.get(key).unwrap());
+        }
+        for key in [b"Rect".as_slice(), b"QuadPoints"] {
+            let before = untouched.get_deref(key, &reopened).unwrap().as_array().unwrap();
+            assert_eq!(before, original.get(key).unwrap().as_array().unwrap());
+            let after = moved.get_deref(key, &reopened).unwrap().as_array().unwrap();
+            assert_eq!(before.len(), after.len());
+            for (i, (old, new)) in before.iter().zip(after).enumerate() {
+                assert_eq!(old.as_float_f64().unwrap() + [20.0, 30.0][i % 2], new.as_float_f64().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_link_movement_before_publishing_edits() {
+        let Source { mut document, first, edited, .. } = source();
+        let mut page = PdfPageSpec::new(Some(0), 200.0, 300.0, 0);
+        let mut link = PdfLinkSpec::new(
+            "link-0-2".into(), [0.35, 80.0 / 300.0, 0.55, 100.0 / 300.0],
+            PdfLinkTargetSpec::Original,
+        );
+        link.replace_ordinal = Some(2);
+        page.links.push(link);
+        for delta in [[f64::NAN, 0.0], [0.1, 0.2], [2.0, 0.1]] {
+            page.links[0].translation = Some(delta);
+            assert!(write_links(&mut document, &[first], &[page.clone()]).is_err());
+        }
+        page.links[0].translation = Some([0.1, 0.1]);
+        document.get_dictionary_mut(edited).unwrap().set("QuadPoints", numbers(&[70, 80]));
+        assert!(write_links(&mut document, &[first], &[page]).is_err());
+        assert_eq!(entries(&document, first)[2], Object::Reference(edited));
     }
 
     #[test]

@@ -311,3 +311,19 @@ test('nested selector owns a separate draft and rejects old drags after returnin
   assert.ok(await f.ui.confirm(request.id, request.draft)); assert.ok(await pending)
   assert.equal(f.studio.editor.history.units[ids.unit].undo.length, 2)
 })
+
+test('replaced picker callbacks and pre-IME drag cannot edit or dismiss the next range', async t => {
+  const f = fixture(t, { picking: true }), pending = f.execute(), request = await session(f)
+  assert.ok(f.ui.openRangeDialog(request.id, 'sourceReference', request.draft))
+  const previous = f.ui.rangeBindings.value
+  previous.cancel()
+  assert.ok(f.ui.openRangeDialog(request.id, 'sourceReference', request.draft))
+  const active = f.ui.rangeBindings.value, drag = f.ui.rangeCanvas.value, draft = f.ui.rangeDialog.value
+  previous.composition(true); previous.change('A1:B3'); previous.confirm(); previous.cancel()
+  assert.equal(f.ui.rangeDialog.value, draft); assert.equal(draft.composing, false); assert.equal(draft.text, request.draft.sourceReference)
+  active.composition(true); active.composition(false)
+  drag.onPreview({ startRow: 2, endRow: 6, startColumn: 3, endColumn: 6 })
+  assert.equal(draft.text, request.draft.sourceReference)
+  f.ui.cancel(request.id); assert.equal(f.ui.open.value, true)
+  active.cancel(); f.ui.cancel(request.id); assert.equal(await pending, false)
+})

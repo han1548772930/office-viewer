@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { computed, inject, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
-import { Button, Form, FormItem, Input, Modal, Select, theme } from 'antdv-next'
+import { Button, Drawer, Form, FormItem, Input, Segmented, Select, theme } from 'antdv-next'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { CellRange, SheetProtectionEditState, SheetProtectionViewState, SheetRangeProtectionRule } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
-import { createSheetRangeProtectionRule, formatProtectionRange, formatProtectionUserIds, normalizeProtectionRanges,
+import { assertProtectionRangesAvailable, createWorksheetProtectionRule, createSheetRangeProtectionRule, formatProtectionRange, formatProtectionUserIds, normalizeProtectionRanges,
   parseProtectionRanges, validateSheetRangeProtectionRule } from '../../features/sheet-protection/range-protection'
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
+import { isWholeSheetProtection, sheetProtectionList, type SheetProtectionListItem } from '../../features/sheet-protection/sheet-protection-list.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
 const props = withDefaults(defineProps<{ open: boolean; studio?: OfficeStudio; workbookId: string; sheetId: string; sourceRange: string;
-  sourceRanges?: readonly CellRange[]; startNew?: boolean; active?: boolean; createAllowed?: boolean; manageAllowed?: boolean;
+  initialRuleId?: string; sourceRanges?: readonly CellRange[]; startNew?: boolean; active?: boolean; createAllowed?: boolean; manageAllowed?: boolean;
   standalone?: SheetProtectionStandaloneContext }>(), { active: true, createAllowed: true, manageAllowed: true })
-const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; 'restore-focus': [] }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; 'restore-focus': []; preview: [item?: SheetProtectionListItem]; navigate: [item: SheetProtectionListItem] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const controlId = useId()
 const { token } = theme.useToken()
@@ -28,6 +29,10 @@ const viewStates = computed<Array<{ label: string; value: SheetProtectionViewSta
 ])
 const rules = ref<SheetRangeProtectionRule[]>([])
 const selectedId = ref<string>()
+const detail = ref(false)
+const scope = ref<'current' | 'all'>('current')
+const hovered = shallowRef<SheetProtectionListItem>()
+const focused = shallowRef<SheetProtectionListItem>()
 const rangeText = ref('')
 const sourceAtOpen = ref('')
 const rangeComposing = ref(false)
@@ -47,8 +52,42 @@ const canApply = computed(() => !busy.value && !rangeComposing.value && canEditD
 
 const capture = () => captureSheetProtectionUiHost({ studio: () => props.studio, workbookId: () => props.workbookId,
   sheetId: () => props.sheetId, active: () => props.open && props.active !== false }, props.standalone)
+const entries = computed(() => {
+  hostRevision.value
+  const target = host.value
+  if (!target?.current() || detail.value) return []
+  return sheetProtectionList(target.model.sheets, target.sheetId, scope.value === 'all', target.userId, (sheetId, ranges) => {
+    try {
+      target.studio?.assertCanViewWorksheet(target.unitId, sheetId)
+      for (const range of ranges) target.studio?.assertCanViewRange(target.unitId, sheetId, range)
+      return true
+    } catch { return false }
+  })
+})
+function clearPreview() {
+  hovered.value = undefined
+  focused.value = undefined
+  emit('preview')
+}
+watch([hovered, focused, entries], () => {
+  const item = hovered.value ?? focused.value
+  emit('preview', item && item.sheetId === props.sheetId && entries.value.includes(item) ? item : undefined)
+})
+function showList() {
+  if (busy.value || rangeComposing.value) return
+  detail.value = false
+  message.value = ''
+}
+function openEntry(item: SheetProtectionListItem) {
+  if (!host.value?.current() || busy.value || !entries.value.includes(item)) return
+  clearPreview()
+  if (item.sheetId !== props.sheetId || item.kind === 'worksheet') { emit('navigate', item); return }
+  const rule = rules.value.find(value => value.id === item.ruleId && value.permissionId === item.permissionId)
+  if (rule) loadDraft(rule)
+}
 function close(restoreFocus = true) {
   if (restoreFocus && rangeComposing.value) return
+  clearPreview()
   const focusAllowed = restoreFocus && !!host.value?.sameTarget()
   host.value?.revoke(); host.value = undefined; emit('update:open', false)
   if (focusAllowed) emit('restore-focus')
@@ -67,7 +106,11 @@ watch(() => [props.open, props.studio, props.workbookId, props.sheetId, props.ac
   sourceAtOpen.value = props.sourceRanges?.length ? normalizeProtectionRanges(props.sourceRanges).map(formatProtectionRange).join(', ')
     : props.sourceRange
   rules.value = cloneModel(host.value.sheet.rangeProtectionRules ?? [])
-  loadDraft(props.startNew ? undefined : rules.value.find(rule => rule.id === selectedId.value) ?? rules.value[0])
+  scope.value = 'current'
+  const initial = props.initialRuleId && rules.value.find(rule => rule.id === props.initialRuleId)
+  if (props.startNew) loadDraft()
+  else if (initial) loadDraft(initial)
+  else detail.value = false
 }, { immediate: true, flush: 'sync' })
 watch(() => props.studio, (studio, _previous, onCleanup) => {
   if (!studio) return
@@ -79,11 +122,16 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
     }
   })
   const disposed = studio.events.addEvent('WorkbookDisposed', event => { if (event.workbookId === host.value?.unitId) close(false) })
-  onCleanup(() => { changed.dispose(); disposed.dispose() })
+  const permission = studio.events.addEvent('ContentReadPermissionChanged', ({ unitId }) => {
+    if (host.value?.unitId === unitId) close(false)
+  })
+  onCleanup(() => { changed.dispose(); disposed.dispose(); permission.dispose() })
 }, { immediate: true })
-onUnmounted(() => host.value?.revoke())
+onUnmounted(() => { clearPreview(); host.value?.revoke() })
 
 function loadDraft(rule?: SheetRangeProtectionRule) {
+  clearPreview()
+  detail.value = true
   selectedId.value = rule?.id
   rangeText.value = rule ? rule.ranges.map(formatProtectionRange).join(', ') : sourceAtOpen.value
   description.value = rule?.description ?? ''
@@ -109,32 +157,28 @@ function apply() {
     if (selectedRule.value && props.manageAllowed === false) throw new Error(t('sheet.protection.manage-denied', '当前用户没有管理保护规则的权限。'))
     if (!selectedRule.value && props.createAllowed === false) throw new Error(t('sheet.protection.create-denied', '当前用户没有创建保护规则的权限。'))
     const ranges = parseProtectionRanges(rangeText.value, target.sheet.name)
-    const userIds = formatProtectionUserIds(allowedUsers.value)
+    const userIds = editState.value === 'onlyMe' ? [] : formatProtectionUserIds(allowedUsers.value)
     if (editState.value === 'designedUserCanEdit' && userIds.length === 0) throw new Error(t('sheet.protection.user-required', '请至少填写一个允许编辑的用户 ID。'))
-    const rule = selectedRule.value ? validateSheetRangeProtectionRule({
-        ...selectedRule.value,
-        ranges,
-        description: description.value.trim(),
-        editState: editState.value,
-        viewState: viewState.value,
-        allowedUserIds: userIds,
-      }) : createSheetRangeProtectionRule({
-        ranges,
-        description: description.value.trim(),
-        editState: editState.value,
-        viewState: viewState.value,
-        allowedUserIds: userIds,
-      }, ranges, target.userId)
-    const changed = target.execute('sheet.command.set-range-protection', { rule })
-    const model = target.getModel(), updated = model?.sheets.find(sheet => sheet.id === target.sheetId)
-      ?.rangeProtectionRules?.find(candidate => candidate.id === rule.id)
+    const fields = { description: description.value.trim(), editState: editState.value, viewState: viewState.value, allowedUserIds: userIds }
+    const whole = isWholeSheetProtection(ranges, target.sheet)
+    if (whole && selectedRule.value) throw new Error('现有范围规则无法直接转换为整表保护。')
+    assertProtectionRangesAvailable(target.sheet, ranges, selectedRule.value?.id)
+    const rule = whole ? createWorksheetProtectionRule(fields, target.userId)
+      : selectedRule.value ? validateSheetRangeProtectionRule({ ...selectedRule.value, ...fields, ranges })
+        : createSheetRangeProtectionRule({ ...fields, ranges }, ranges, target.userId)
+    const changed = target.execute(whole ? 'sheet.command.add-worksheet-protection' : 'sheet.command.set-range-protection', { rule })
+    const sheet = target.getModel()?.sheets.find(sheet => sheet.id === target.sheetId)
+    const updated = whole ? sheet?.worksheetProtection : sheet?.rangeProtectionRules?.find(candidate => candidate.id === rule.id)
     if (!changed && !equivalentModelData(updated, rule)) throw new Error(t('sheet.protection.save-canceled', '保护设置没有应用，草稿已保留。'))
     emit('applied')
     if (target.sameTarget()) {
       target.revoke(); host.value = capture(); hostRevision.value++
-      rules.value = cloneModel(model?.sheets.find(sheet => sheet.id === target.sheetId)?.rangeProtectionRules ?? [])
-      loadDraft(updated)
-    } else close()
+      if (!host.value) { close(false); return }
+      rules.value = cloneModel(sheet?.rangeProtectionRules ?? [])
+      selectedId.value = undefined
+      detail.value = false
+      scope.value = 'current'
+    } else close(false)
   } catch (reason) {
     message.value = reason instanceof Error ? reason.message : t('sheet.protection.save-failed', '范围保护规则未能保存。')
   } finally { busy.value = false }
@@ -154,7 +198,7 @@ function removeRule() {
     emit('applied')
     if (target.sameTarget()) {
       target.revoke(); host.value = capture(); hostRevision.value++
-      rules.value = cloneModel(next); loadDraft(rules.value[0])
+      rules.value = cloneModel(next); selectedId.value = undefined; detail.value = false
     } else close()
   } catch (reason) {
     message.value = reason instanceof Error ? reason.message : t('sheet.protection.remove-failed', '无法移除范围保护规则。')
@@ -163,24 +207,17 @@ function removeRule() {
 </script>
 
 <template>
-  <Modal :open="open" :title="t('sheet.protection.title', '范围保护')" :ok-text="t('sheet.protection.save-rule', '保存规则')" :ok-button-props="{ disabled: !canApply }" :cancel-text="t('common.close', '关闭')" :confirm-loading="busy" :keyboard="!rangeComposing" :mask="{ closable: !busy && !rangeComposing }" :focus-trigger-after-close="false" :width="620" @ok="apply" @cancel="close()">
-    <div class="protection-panel">
-      <aside class="protection-list" :aria-label="t('sheet.protection.existing-rules', '现有保护规则')">
-        <Button type="text" block :disabled="busy || rangeComposing || createAllowed === false" :class="{ 'is-selected': !selectedRule }" @click="beginNewRule">{{ t('sheet.protection.current-selection', '保护当前选区') }}</Button>
-        <Button
-          v-for="rule in rules"
-          :key="rule.id"
-          type="text"
-          block
-          :class="{ 'is-selected': rule.id === selectedId }"
-          :aria-pressed="rule.id === selectedId"
-          :disabled="busy || rangeComposing"
-          @click="loadDraft(rule)"
-        >
-          <span>{{ rule.description || rule.ranges.map(formatProtectionRange).join(', ') }}</span>
-        </Button>
-        <p v-if="!rules.length" class="protection-empty">{{ t('sheet.protection.none', '当前工作表没有保护规则') }}</p>
-      </aside>
+  <Drawer :open="open" :title="t('sheet.protection.title', '范围保护')" placement="right" :size="330" :mask="false"
+    :keyboard="!busy && !rangeComposing" :closable="{ disabled: busy || rangeComposing }" :focusable="{ focusTriggerAfterClose: false }" @close="close()">
+    <aside v-if="!detail" class="protection-list" :aria-label="t('sheet.protection.existing-rules', '现有保护规则')">
+      <Segmented v-model:value="scope" block :options="[{ label: '当前工作表', value: 'current' }, { label: '全部工作表', value: 'all' }]" @change="clearPreview" />
+      <Button v-for="item in entries" :key="JSON.stringify([item.sheetId, item.kind, item.ruleId])" type="text" block
+        :disabled="busy" @mouseenter="hovered = item" @mouseleave="hovered = undefined" @focus="focused = item" @blur="focused = undefined" @click="openEntry(item)">
+        <span class="protection-rule"><strong>{{ item.label }}</strong><span v-if="item.description">{{ item.description }}</span><span>{{ item.owner }}</span></span>
+      </Button>
+      <p v-if="!entries.length" class="protection-empty">{{ scope === 'all' ? '没有可查看的保护规则' : t('sheet.protection.none', '当前工作表没有保护规则') }}</p>
+    </aside>
+    <div v-else class="protection-panel">
       <Form :model="{ range: rangeText, description, editState, allowedUsers, viewState }" layout="vertical" class="protection-form" :aria-label="t('sheet.protection.title', '保护规则设置')" @compositionstart="rangeComposing = true" @compositionend="rangeComposing = false">
         <FormItem name="range" :label="t('sheet.protection.range', '应用区域')">
           <Input v-model:value="rangeText" :disabled="busy || !canEditDraft" :aria-label="t('sheet.protection.range-aria', '保护应用区域')" @compositionstart="rangeComposing = true" @compositionend="rangeComposing = false" />
@@ -198,23 +235,30 @@ function removeRule() {
           <Select :id="controlId + '-view'" v-model:value="viewState" :options="viewStates" :aria-label="t('sheet.protection.view-permission', '保护查看权限')" :disabled="busy || !canEditDraft" />
         </FormItem>
         <p v-if="selectedRule && !isOwner" class="protection-readonly">{{ t('sheet.protection.created-by', `此规则由 ${selectedRule.ownerUserId} 创建，你只能查看。`).replace('{id}', selectedRule.ownerUserId) }}</p>
-        <p v-if="message" class="protection-error" role="alert">{{ message }}</p>
         <Button v-if="selectedRule" type="text" danger :disabled="!canApply" @click="removeRule">{{ t('sheet.protection.remove', '移除所选保护规则') }}</Button>
       </Form>
     </div>
-  </Modal>
+    <p v-if="message" class="protection-error" role="alert">{{ message }}</p>
+    <template #footer>
+      <div v-if="detail" class="protection-actions">
+        <Button :disabled="busy || rangeComposing" @click="showList">返回规则列表</Button>
+        <Button :disabled="busy || rangeComposing" @click="close()">取消</Button>
+        <Button type="primary" :loading="busy" :disabled="!canApply" @click="apply">{{ t('sheet.protection.save-rule', '保存规则') }}</Button>
+      </div>
+      <Button v-else type="primary" block :disabled="busy || createAllowed === false || !host?.current() || !!host?.sheet.worksheetProtection" @click="beginNewRule">{{ t('sheet.protection.current-selection', '保护当前选区') }}</Button>
+    </template>
+  </Drawer>
 </template>
 
 <style scoped>
-.protection-panel { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(260px, 1.2fr); gap: 16px; min-height: 310px; }
-.protection-list { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 4px; padding-inline-end: 10px; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); }
-.protection-list :deep(.ant-btn) { justify-content: flex-start; min-height: 32px; height: auto; padding: 5px 8px; text-align: start; white-space: normal; }
-.protection-list :deep(.ant-btn.is-selected) { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimary'); }
-.protection-list :deep(.ant-btn span) { overflow-wrap: anywhere; }
+.protection-list, .protection-rule { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 8px; }
+.protection-list :deep(.ant-btn) { justify-content: flex-start; height: auto; padding: 12px; text-align: start; white-space: normal; }
+.protection-rule { overflow-wrap: anywhere; color: v-bind('token.colorTextSecondary'); }
+.protection-rule strong { color: v-bind('token.colorText'); font-weight: 500; }
+.protection-actions { display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
 .protection-empty { margin: 8px 4px; color: v-bind('token.colorTextSecondary'); font-size: 12px; }
 .protection-form { display: flex; min-width: 0; flex-direction: column; gap: 12px; }
 .protection-form :deep(.ant-form-item) { margin-bottom: 0; }
 .protection-readonly { margin: 0; color: v-bind('token.colorTextSecondary'); font-size: 12px; }
 .protection-error { margin: 0; color: v-bind('token.colorError'); font-size: 12px; }
-@media (max-width: 560px) { .protection-panel { grid-template-columns: minmax(0, 1fr); } .protection-list { max-height: 130px; overflow: auto; padding: 0 0 10px; border-inline-end: 0; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); } }
 </style>

@@ -71,6 +71,8 @@ fn changed(current: &Value, baseline: Option<&Value>, group: &str, key: &str) ->
 fn unresolved(code: &str,layout: &Value,render: &Value,settings: Option<&Value>,baseline: Option<&Value>) -> bool {
     let local = |keys: &[&str]| keys.iter().any(|key| settings.and_then(|v| v.get(*key)) != baseline.and_then(|v| v.get(*key)));
     match code {
+        "SHEET_PRINT_NATIVE_BLACKANDWHITE" => settings.and_then(|v| v.get("blackAndWhite")).is_none(),
+        "SHEET_PRINT_NATIVE_DRAFT" => settings.and_then(|v| v.get("draft")).is_none(),
         "SHEET_PRINT_PAPER_SIZE_UNMAPPED" => !["paperSize","pageSizeCustom"].iter().any(|key| changed(layout,baseline,"layout",key)),
         "SHEET_PRINT_NATIVE_MULTI_PAGE_FIT" => !["scale","customScale","fitToPages"].iter().any(|key| changed(layout,baseline,"layout",key)),
         "SHEET_PRINT_NATIVE_DYNAMIC_AREA" => !local(&["printAreas"]),
@@ -124,6 +126,15 @@ fn project(source: &mut contract::NativePrint, layout: &Value, render: &Value, s
             setup.set_attr("scale", percent);
         }
         if scale == "Custom" && layout["customScale"].as_f64().unwrap() < 0.1 { warnings.push(ExportWarning::new("SHEET_PRINT_SCALE_NATIVE_LIMIT",format!("{name}: standard XLSX scale is limited to 10–400%; exact author scale remains in the print source"))); }
+    }
+    for key in ["blackAndWhite", "draft"] {
+        let flag = settings.and_then(|value| value.get(key));
+        if flag != baseline.and_then(|value| value.get(key)) {
+            match flag.and_then(Value::as_bool) {
+                Some(enabled) => setup.set_attr(key, if enabled { "1" } else { "0" }),
+                None => setup.remove_attr(key),
+            }
+        }
     }
     let errors = settings.and_then(|value| value.get("printErrors"));
     let previous_errors = baseline.and_then(|value| value.get("printErrors"));

@@ -10,13 +10,14 @@ const sheet = extra => ({ id: 'axes', name: 'Axes', cells: {}, merges: [], rowCo
   defaultRowHeight: 25, defaultColumnWidth: 80, ...extra })
 const view = extra => ({ width: 900, height: 600, scrollLeft: 0, scrollTop: 0, zoom: 1, ...extra })
 
-test('freeze handles are confined to headers, including at reduced zoom', () => {
+test('freeze handles follow the painted band across headers and main cells at reduced zoom', () => {
   const geometry = new SpreadsheetGeometry(sheet({ freeze: { rows: 2, columns: 1 } })), viewport = view({ zoom: .5 })
   const row = geometry.headerHeight + 25, column = geometry.headerWidth + 40
-  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 20, y: row + 1 }), 'row')
+  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 20, y: row + 1 }), undefined)
+  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 20, y: row - .5 }), 'row')
   assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: column - 1, y: 10 }), 'column')
-  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 300, y: row }), undefined)
-  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: column, y: 300 }), undefined)
+  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 300, y: row }), 'row')
+  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: column, y: 300 }), 'column')
 })
 
 test('dragging past a frozen pane extends its existing absolute boundary and preserves the other axis', () => {
@@ -28,10 +29,10 @@ test('dragging past a frozen pane extends its existing absolute boundary and pre
   assert.deepEqual(toSheetFreeze(canceled.freeze), { startRow: -1, startColumn: 3, ySplit: 0, xSplit: 3 })
 })
 
-test('scrolled freeze drag retains all preceding rows and supports existing nonzero API origins', () => {
+test('scrolled freeze drag starts at the visible row and supports existing nonzero API origins', () => {
   const geometry = new SpreadsheetGeometry(sheet()), viewport = view({ scrollTop: 250, zoom: 2 })
   const target = sheetFreezeDragTarget(geometry, viewport, 'row', { x: 20, y: geometry.headerHeight + 150 })
-  assert.equal(target.freeze.rows, 8); assert.equal(target.freeze.firstRow, 0)
+  assert.equal(target.freeze.rows, 3); assert.equal(target.freeze.firstRow, 5)
   const imported = new SpreadsheetGeometry(sheet({ freeze: { rows: 2, columns: 1, firstRow: 10, firstColumn: 2 } }))
   const next = sheetFreezeDragTarget(imported, view(), 'row', { x: 20, y: imported.headerHeight + 100 })
   assert.deepEqual(toSheetFreeze(next.freeze), { startRow: 14, startColumn: 3, ySplit: 4, xSplit: 1 })
@@ -74,4 +75,21 @@ test('owner guards reject revision reuse, changed users and invalid generation v
   }
   for (const value of [-1, NaN, Infinity, .5, '1']) assert.throws(() => sheetAxisCommandOwner({ expectedHistoryGeneration: value }))
   assert.throws(() => sheetAxisCommandOwner({ host: 'other' }))
+})
+
+test('dragging between frozen and scrolled columns uses the origin of the destination pane', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ freeze: { rows: 1, columns: 2, firstColumn: 3 } }))
+  const viewport = view({ scrollLeft: 320 })
+  const fixed = sheetFreezeDragTarget(geometry, viewport, 'column', { x: geometry.headerWidth + 80, y: 200 })
+  const main = sheetFreezeDragTarget(geometry, viewport, 'column', { x: geometry.headerWidth + 240, y: 200 })
+  assert.deepEqual(toSheetFreeze(fixed.freeze), { startColumn: 4, xSplit: 1, startRow: 1, ySplit: 1 })
+  assert.deepEqual(toSheetFreeze(main.freeze), { startColumn: 10, xSplit: 3, startRow: 1, ySplit: 1 })
+})
+
+test('the unfrozen auxiliary band and its hit area end at the grid, including at high zoom', () => {
+  const geometry = new SpreadsheetGeometry(sheet()), viewport = view({ zoom: 2 })
+  const row = geometry.headerHeight
+  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 310, y: row - 2.5 }), 'row')
+  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: 310, y: row + .5 }), undefined)
+  assert.equal(hitSheetFreezeGuide(geometry, viewport, { x: viewport.width, y: row }), undefined)
 })

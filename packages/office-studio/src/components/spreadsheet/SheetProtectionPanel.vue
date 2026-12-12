@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Select } from 'antdv-next'
+import { Alert, Button, Drawer, Form, FormItem, Input, Select } from 'antdv-next'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { SheetWorksheetProtectionRule } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -83,7 +83,10 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
     }
   })
   const disposed = studio.events.addEvent('WorkbookDisposed', event => { if (event.workbookId === host.value?.unitId) close(false) })
-  onCleanup(() => { changed.dispose(); disposed.dispose() })
+  const permission = studio.events.addEvent('ContentReadPermissionChanged', ({ unitId }) => {
+    if (unitId === host.value?.unitId) close(false)
+  })
+  onCleanup(() => { changed.dispose(); disposed.dispose(); permission.dispose() })
 }, { immediate: true })
 onUnmounted(() => host.value?.revoke())
 
@@ -94,7 +97,7 @@ function apply() {
   busy.value = true
   try {
     target.assertCurrent()
-    const allowedUserIds = formatProtectionUserIds(allowedUsers.value)
+    const allowedUserIds = editState.value === 'onlyMe' ? [] : formatProtectionUserIds(allowedUsers.value)
     const input = { description: description.value, editState: editState.value, viewState: viewState.value, allowedUserIds }
     const created = createWorksheetProtectionRule(input, target.userId)
     const rule = original.value ? { ...created, id: original.value.id, permissionId: original.value.permissionId } : created
@@ -131,7 +134,8 @@ function remove() {
 </script>
 
 <template>
-  <Modal :open="open" :title="editingExisting ? '工作表保护设置' : '保护工作表'" :ok-text="editingExisting ? '保存设置' : '启用保护'" :ok-button-props="{ disabled: !canApply }" cancel-text="取消" :confirm-loading="busy" :keyboard="!composing" :mask="{ closable: !busy && !composing }" :focus-trigger-after-close="false" :width="420" @ok="apply" @cancel="close()">
+  <Drawer :open="open" :title="editingExisting ? '工作表保护设置' : '保护工作表'" placement="right" :size="330" :mask="false"
+    :keyboard="!busy && !composing" :closable="{ disabled: busy || composing }" :focusable="{ focusTriggerAfterClose: false }" @close="close()">
     <Form :model="{ description, editState, viewState, allowedUsers }" layout="vertical" class="worksheet-protection-form" @finish="apply" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="说明">
         <Input v-model:value="description" :maxlength="255" :disabled="busy || !canManage" aria-label="工作表保护说明" />
@@ -149,10 +153,17 @@ function remove() {
       <Alert v-if="error" type="error" :message="error" role="alert" />
       <Button v-if="editingExisting" type="text" danger :disabled="busy || !canManage" @click="remove">移除工作表保护</Button>
     </Form>
-  </Modal>
+    <template #footer>
+      <div class="worksheet-protection-actions">
+        <Button :disabled="busy || composing" @click="close()">取消</Button>
+        <Button type="primary" :disabled="!canApply" :loading="busy" @click="apply">{{ editingExisting ? '保存设置' : '启用保护' }}</Button>
+      </div>
+    </template>
+  </Drawer>
 </template>
 
 <style scoped>
+.worksheet-protection-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .worksheet-protection-form { display: flex; flex-direction: column; gap: 10px; }
 .worksheet-protection-form :deep(.ant-form-item) { margin-bottom: 0; }
 </style>

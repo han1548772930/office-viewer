@@ -55,3 +55,16 @@ export function sheetOutlineCanvasCommandLevel(state: SheetOutlineState, axis: O
   if (!buttons.some(button => button.level === level)) return
   return state.groups.some(group => group.axis === axis && group.collapsed) ? buttons.length + 1 : level
 }
+
+/** A protected detail disables levels up to its depth. An atomic unfold also
+ * needs permission for every folded group, including ones hidden under a parent. */
+export function sheetOutlineBlockedDepth(state: SheetOutlineState, axis: OutlineAxis,
+  editable: (group: SheetOutlineTreeNode) => boolean): number {
+  let depth = 0
+  function visit(node: SheetOutlineTreeNode) {
+    if (!editable(node)) depth = node.collapsed ? Infinity : Math.max(depth, node.depth)
+    node.children.forEach(visit)
+  }
+  buildSheetOutlineTree(state, axis).forEach(visit)
+  return depth
+}

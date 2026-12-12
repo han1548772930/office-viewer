@@ -1,3 +1,5 @@
+import { normalizeAnnotation, validAnnotationId, visibleAnnotations, type NativePdfAnnotation, type PdfAuthoredAnnotation } from './pdf-annotation-model.ts'
+import type { PdfPage } from './pdf-page-plan.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationFrame, PdfAnnotationInput, PdfAnnotationQuad, PdfPoint } from './pdf-annotation-model.ts'
 
 function basis(frame: PdfAnnotationFrame, width: number, height: number) {
@@ -49,4 +51,37 @@ export function pdfAnnotationOutline(frame: PdfAnnotationFrame, width: number, h
   const { cx, cy, dx, dy, cos, sin } = basis(frame, width, height)
   return [[-.5, -.5], [.5, -.5], [.5, .5], [-.5, .5]].map(([x, y]) =>
     [cx + x! * dx * cos - y! * dy * sin, cy + x! * dx * sin + y! * dy * cos] as PdfPoint)
+}
+
+export interface PdfAnnotationTransformPreview {
+  readonly annotationId: string
+  /** Unrotated frame in displayed page fractions. Retains both reflection axes. */
+  readonly bounds: PdfAnnotationBounds
+  readonly angle: number
+}
+
+/** Replace in the source slot, retaining sibling order and the original native identity. */
+export function withAnnotationReplacement(page: PdfPage, native: readonly NativePdfAnnotation[], updated: PdfAuthoredAnnotation): PdfPage {
+  const removed = new Set(page.removedAnnotations)
+  if (native.some(item => item.id === updated.id)) removed.add(updated.id)
+  const annotations = [...(page.annotations ?? [])]
+  const index = annotations.findIndex(item => item.id === updated.id)
+  if (index < 0) annotations.push(updated)
+  else annotations[index] = updated
+  return { ...page, annotations: Object.freeze(annotations), removedAnnotations: Object.freeze([...removed]) }
+}
+
+export function previewAnnotationTransform(page: PdfPage, native: readonly NativePdfAnnotation[], preview: PdfAnnotationTransformPreview): PdfPage {
+  if (!preview || !validAnnotationId(preview.annotationId) || !Array.isArray(preview.bounds) || preview.bounds.length !== 4
+    || !Number.isFinite(preview.angle)) throw new TypeError('Invalid annotation transform preview.')
+  const previous = visibleAnnotations(page, native).find(item => item.id === preview.annotationId)
+  if (!previous || previous.parentId || previous.visible === false || previous.locked || previous.readOnly) {
+    throw new RangeError('PDF annotation is unavailable for transformation.')
+  }
+  const patch = transformPdfAnnotation(previous, { bounds: preview.bounds, angle: preview.angle % 360 || 0,
+    flipX: previous.frame?.flipX ?? false, flipY: previous.frame?.flipY ?? false },
+  page.rotation % 180 === 0 ? [page.width, page.height] : [page.height, page.width])
+  if (!patch.bounds) return page
+  return withAnnotationReplacement(page, native, Object.freeze({ ...normalizeAnnotation({ ...previous, ...patch }),
+    id: previous.id, rotation: page.rotation }))
 }

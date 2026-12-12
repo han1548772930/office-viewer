@@ -86,6 +86,7 @@ export interface SpreadsheetSceneOptions {
   formatPainterColor?: string
   /** Rule ranges are a transient preview; selection and authored styles remain unchanged. */
   conditionalFormatPreviewRanges?: readonly GridRange[]
+  protectionPreviewRanges?: readonly GridRange[]
   conditionalFormatPreviewColor?: string
   suppressFillHandle?: boolean
   searchMatchAt?: (key: string) => boolean
@@ -451,6 +452,11 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   appendBase(base.length)
   for (const pane of panes) {
     if (pane.clip.width <= 0 || pane.clip.height <= 0) continue
+    // A temporary permission mark has no primary cell or selection widgets.
+    for (const range of options.protectionPreviewRanges ?? []) {
+      const outline = sheetSelectionOutlineCommand(geometry, range, viewport, pane, '#49B811', 1)
+      if (outline) commands.push({ ...outline, fill: 'rgba(73, 184, 17, 0.05)' })
+    }
     for (const range of options.formulaReferenceRanges ?? []) {
       const outline = sheetSelectionOutlineCommand(geometry, range, viewport, pane, options.formulaReferenceColor ?? interaction.primary, SHEET_GUIDE_STROKE_WIDTH)
       if (outline) commands.push(outline)

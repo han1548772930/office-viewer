@@ -58,8 +58,25 @@ export function hitTestDocumentTableTouch(layout: DocumentLayout, point: Point, 
 export function documentTableTouchWindowAt(layout: DocumentLayout, point: Point, regions: Iterable<DocumentTableViewport>) {
   const page = documentPageAtPoint(layout.pages, point.x, point.y)
   if (page?.isParityBlank) return
+  const windows = new Map<string, DocumentTableViewport>()
   for (const region of regions) {
-    if (inside(region.visible ?? region, point) && layout.tableFragments?.some(fragment => ownsPoint(layout, fragment, point, page?.index)
-      && fragment.tableId === region.tableId && documentTableTouchKey(fragment) === region.key)) return region
+    if (inside(region.visible ?? region, point)) windows.set(region.key, region)
   }
+  if (!windows.size) return
+  // Region creation is ordered by depth. Mobile capture instead walks the
+  // actual layout, including unscrolled tables between projected windows.
+  for (const fragment of layout.tableFragments ?? []) {
+    if (!ownsPoint(layout, fragment, point, page?.index)) continue
+    const region = windows.get(documentTableTouchKey(fragment))
+    if (region) return region
+    if (inside(documentTableVisibleRect(fragment), point)) return
+  }
+}
+
+/** A captured touch can be followed by a synthetic mouse double-click.
+ * Leading/trailing window space belongs to the table even without a grid slot. */
+export function documentTableTouchDoubleClick(event: { pointerType?: string; sourceCapabilities?: { firesTouchEvents?: boolean } | null },
+  layout: DocumentLayout, point: Point, regions: Iterable<DocumentTableViewport>) {
+  if (event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents) return false
+  return !!documentTableTouchWindowAt(layout, point, regions) || !!hitTestDocumentTableTouch(layout, point)
 }

@@ -761,3 +761,107 @@ test('holding a wide-table selection at either edge keeps scrolling, release sto
   expect(after.undo).toBe(before.undo)
   expect((await position())?.offset).toBe(0)
 })
+
+test('desktop interior insertions use the source row and column and each create one history entry', async ({ page }) => {
+  await seed(page, 'grid')
+  const original = await snapshot(page)
+  const row = page.getByRole('button', { name: '在第 1 行下方插入', exact: true })
+  await row.hover()
+  expect((await row.boundingBox())!.width).toBeCloseTo(6)
+  await row.click()
+  await expect.poll(async () => table((await snapshot(page)).model).rows.length).toBe(3)
+  const column = page.getByRole('button', { name: '在第 1 列右侧插入', exact: true })
+  await column.click()
+  await expect.poll(async () => table((await snapshot(page)).model).rows[0]!.cells.length).toBe(4)
+  expect((await snapshot(page)).undo).toBe(original.undo + 2)
+})
+
+test('row header bottom seam inserts below once and leaves column count unchanged', async ({ page }) => {
+  await seed(page, 'classic')
+  const original = await snapshot(page)
+  const row = page.locator('.table-row-select').first(), box = (await row.boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height - 2)
+  await expect.poll(async () => table((await snapshot(page)).model).rows.length).toBe(3)
+  const after = await snapshot(page)
+  expect(table(after.model).rows[0]!.cells.length).toBe(3)
+  expect(after.undo).toBe(original.undo + 1)
+})
+
+test('resize hover feedback is transient and never writes to document history', async ({ page }) => {
+  await seed(page, 'grid')
+  const before = await snapshot(page)
+  const row = page.locator('.table-row-resize').first(), column = page.locator('.table-column-resize').first()
+  await row.hover()
+  await expect(row).toHaveCSS('cursor', 'ns-resize')
+  await column.hover()
+  await expect(column).toHaveCSS('cursor', 'ew-resize')
+  await expect(row).not.toHaveClass(/table-resize-ready/)
+  await page.mouse.move(1, 1)
+  await expect(page.locator('.table-resize-ready')).toHaveCount(0)
+  expect((await snapshot(page)).undo).toBe(before.undo)
+})
+
+test('structural bands track only the selected axis and keep labels accessible', async ({ page }) => {
+  await seed(page, 'grid')
+  const row = page.getByRole('button', { name: '选择第 1 行', exact: true })
+  const column = page.getByRole('button', { name: '选择第 2 列', exact: true })
+  await expect(row).toHaveAttribute('aria-pressed', 'false')
+  await row.click()
+  await expect(row).toHaveAttribute('aria-pressed', 'true')
+  await expect(column).toHaveAttribute('aria-pressed', 'false')
+  await column.click()
+  await expect(column).toHaveAttribute('aria-pressed', 'true')
+  await expect(row).toHaveAttribute('aria-pressed', 'false')
+  await page.getByRole('button', { name: '选择整个表格', exact: true }).click()
+  await expect(page.locator('.table-row-select[aria-pressed="true"], .table-column-select[aria-pressed="true"]')).toHaveCount(0)
+})
+
+test('resize release with original width, including orthogonal movement, preserves history', async ({ page }) => {
+  await seed(page, 'grid')
+  const before = await snapshot(page)
+  const box = (await page.locator('.table-column-resize').first().boundingBox())!
+  const x = box.x + box.width / 2, y = box.y + box.height / 4
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 14, y)
+  await page.mouse.move(x, y + 6)
+  await page.mouse.up()
+  const after = await snapshot(page)
+  expect(after.undo).toBe(before.undo)
+  expect(table(after.model)).toEqual(table(before.model))
+})
+
+
+test('one corner handle defers whole-table selection until release and accepts keyboard activation', async ({ page }) => {
+  await seed(page, 'classic')
+  const before = await snapshot(page), corner = page.getByRole('button', { name: '选择整个表格', exact: true })
+  await expect(page.locator('.table-move:not(.table-select)')).toHaveCount(0)
+  const box = (await corner.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await expect(corner).toHaveAttribute('aria-pressed', 'false')
+  await page.mouse.up()
+  await expect(corner).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: '选择第 1 列', exact: true }).click()
+  await expect(corner).toHaveAttribute('aria-pressed', 'false')
+  await corner.press('Enter')
+  await expect(corner).toHaveAttribute('aria-pressed', 'true')
+  expect((await snapshot(page)).undo).toBe(before.undo)
+})
+
+test('Escape cancels corner dragging before the offset command or click can change the table', async ({ page }) => {
+  await seed(page, 'grid')
+  const before = await snapshot(page), corner = page.locator('.table-select').first()
+  await corner.hover()
+  await page.keyboard.down('Control')
+  await page.mouse.down()
+  const box = (await corner.boundingBox())!
+  await page.mouse.move(box.x + 40, box.y + 32)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await page.keyboard.up('Control')
+  await expect(corner).toHaveAttribute('aria-pressed', 'false')
+  const after = await snapshot(page)
+  expect(after.undo).toBe(before.undo)
+  expect(table(after.model)).toEqual(table(before.model))
+})

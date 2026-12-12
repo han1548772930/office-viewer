@@ -2,7 +2,7 @@ import type { CellRange, CellScalar, CellStyle, SpreadsheetSheet, WorkbookModel 
 import { nativeSheetRestriction } from '../../domain/sheet-native-protection.ts'
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { parseCellKey } from '../../services/excelViewAdapter.ts'
-import { nativeFormulaHidden } from './sheet-native-capabilities.ts'
+import { canNativeRangeSelect, nativeFormulaHidden, nativeRangeHasLocked } from './sheet-native-capabilities.ts'
 import { validateSheetName } from '../sheet-workbench/sheet-workbench.ts'
 import { sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { sheetAxisStructureAffectedRange } from '../sheet-workbench/sheet-axis-structure-command.ts'
@@ -128,18 +128,32 @@ function axisRange(sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof 
 
 function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof workbookRevisionAxisEdit>>, access: WorkbookReviewAccess): boolean {
   if (!entry.canReject || sheet.metadata?.officeAxisIdentity || !access.canEdit(sheet, sheetAxisStructureAffectedRange(sheet, edit))) return false
+  const operation = edit.axis === 'row' ? edit.kind === 'insert' ? 'insertRows' : 'deleteRows'
+    : edit.kind === 'insert' ? 'insertColumns' : 'deleteColumns'
+  if (nativeSheetRestriction(sheet.nativeProtection, operation)) return false
   const limit = (edit.axis === 'row' ? sheet.rowCount : sheet.columnCount) ?? sheetAxisMaximum(edit.axis)
   if (edit.kind === 'insert') return edit.start <= limit && edit.start + edit.count <= sheetAxisMaximum(edit.axis)
     && !entry.rowColumn?.removedCells?.some(({ cell, styleId }) =>
       (cell.formula && sheet.nativeProtection?.flags.sheet)
       || (styleId !== undefined && (nativeSheetRestriction(sheet.nativeProtection, 'formatCells') || !restoredWorkbookRevisionStyle(workbook, styleId))))
   if (edit.count >= limit || edit.start + edit.count > limit) return false
+  const last = edit.start + edit.count - 1
+  const removed = edit.axis === 'row'
+    ? { startRow: edit.start, endRow: last, startCol: 0, endCol: sheetAxisMaximum('column') - 1 }
+    : { startRow: 0, endRow: sheetAxisMaximum('row') - 1, startCol: edit.start, endCol: last }
+  if (sheet.nativeProtection?.flags.sheet && nativeRangeHasLocked(workbook, sheet, removed)) return false
+  const overlaps = (start: number, end: number) => start <= last && end >= edit.start
+  const styles = edit.axis === 'row' ? sheet.rowStyles : sheet.columnStyles
+  const spans = edit.axis === 'row' ? sheet.rowStyleSpans : sheet.columnStyleSpans
+  if (Object.keys(styles ?? {}).some(key => overlaps(Number(key), Number(key))) || spans?.some(span => overlaps(span.start, span.end))
+    || sheet.mergedRanges.some(range => edit.axis === 'row' ? overlaps(range.startRow, range.endRow) : overlaps(range.startCol, range.endCol))) return false
   const inside = (row: number, col: number) => {
     const index = edit.axis === 'row' ? row : col
     return index >= edit.start && index < edit.start + edit.count
   }
   return !Object.values(sheet.cells).some(cell => inside(cell.row, cell.col)
-    && (cell.value !== null && cell.value !== undefined || cell.formula || cell.image || cell.richText?.length))
+    && (cell.value !== null && cell.value !== undefined || cell.formula || cell.image || cell.richText?.length
+      || cell.hyperlink || Object.keys(cell.authoredStyle ?? {}).length))
     && !sheet.cellNotes?.some(note => inside(note.row, note.col)) && !sheet.cellThreads?.some(thread => inside(thread.row, thread.col))
 }
 
@@ -212,8 +226,9 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
         removedCells: entry.rowColumn.removedCells?.map(value => ({ ...value, cell: redact(value.cell)! })) },
       cellMove: moved && { ...moved, source: { ...moved.source }, destination: { ...moved.destination } },
       sheetId: sheet?.id, sheetName: sheet?.name, sourceSheetName: movedSource?.name, moveTargets, reviewed, canAccept, liveRange,
-      canLocate: !!sheet && sheet.visible !== false && !!liveRange,
-      ...(moved ? { canLocateSource: !!moveTargets && !!movedSource && movedSource.visible !== false } : {}),
+      canLocate: !!sheet && sheet.visible !== false && !!liveRange && canNativeRangeSelect(workbook, sheet, liveRange),
+      ...(moved ? { canLocateSource: !!moveTargets && !!movedSource && movedSource.visible !== false
+        && canNativeRangeSelect(workbook, movedSource, moveTargets.source) } : {}),
       canReject: canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis ? canRestoreAxis(entry, workbook, sheet, axis, access) : !hideFormula && canRestoreCell(entry, workbook, sheet, target))) })
   }
   return rows.reverse()

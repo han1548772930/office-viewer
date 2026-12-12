@@ -284,3 +284,20 @@ describe('PDF workbench command ownership', () => {
     expect(() => third.assertCurrent()).toThrow(/context changed/)
   })
 })
+
+it('captures the annotation frame independently of caller changes and rejects mixed transform requests', () => {
+  const routing = new PdfWorkbenchHosts()
+  const host: PdfWorkbenchHost = { focused: () => true, current: () => true, capture: () => () => true, run: () => true }
+  routing.bind('doc', host)
+  const bounds: [number, number, number, number] = [.1, .2, .6, .7]
+  const input = { unitId: 'doc', pageId: 'page', objectId: 'ink', annotationPlacement: { angle: 32, bounds } }
+  const captured = routing.capture(input), request = routing.forHost(input, host)
+  bounds[0] = .3
+  expect(() => captured.assertCurrent()).toThrow(/changed/)
+  expect(request.annotationPlacement?.bounds[0]).toBe(.1)
+  expect(Object.isFrozen(request.annotationPlacement?.bounds)).toBe(true)
+  expect(() => routing.capture({ ...input, value: 'flip-horizontal' })).toThrow()
+  expect(() => routing.capture({ ...input, objectId: undefined })).toThrow()
+  bounds[3] = .1
+  expect(() => routing.capture(input)).toThrow()
+})

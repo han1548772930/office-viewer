@@ -131,6 +131,7 @@ function captureAfterClose() {
 }
 const readyFixture = { state, history: historyState, scene, mount, point, pixels, waitForPaint, captureCallback, captureAfterClose,
   async callback(id, value) { const callback = callbacks.get(id); if (!callback) throw new Error('No retained callback'); callback(value); await settled(); return state() },
+  async openGroupSettings(input) { const result = book().openSparklinePanel(input); await settled(); return result },
   async openPanel(ranges = ['G1']) { controlled.value = { open: true, workbookId: model().id, sheetId: model().activeSheetId, ranges: [...ranges] }; await settled(); return state() },
   async select(ranges) { sheet().setActiveRangeList(ranges.map(range => sheet().getRange(range))); await settled(); return state() },
   async selectAxis(kind) {

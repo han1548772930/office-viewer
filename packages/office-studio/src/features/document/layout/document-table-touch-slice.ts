@@ -95,8 +95,15 @@ export function documentTableTouchRange(model: DocumentModel, fragment: LayoutTa
 export function documentTableTouchSelection(model: DocumentModel, fragments: readonly LayoutTableFragment[],
   key: string, fallback: DocumentSelection): DocumentSelection | undefined {
   const active = documentTableTouchSlice(fragments, key)
-  const first = active?.rows[0], last = active?.rows.at(-1)
-  if (!active || !first || !last || !active.columnWidths.length) return
+  return active && documentTableSliceSelection(model, active, fallback)
+}
+
+/** The desktop corner and first mobile tap propose the same source range.
+ * Row and column headers use their own whole-axis selection path. */
+export function documentTableSliceSelection(model: DocumentModel, active: LayoutTableFragment,
+  fallback: DocumentSelection): DocumentSelection | undefined {
+  const first = active.rows[0], last = active.rows.at(-1)
+  if (!first || !last || !active.columnWidths.length) return
   return documentTableTouchRange(model, active, { startRow: first.row, endRow: last.row,
     startColumn: 0, endColumn: active.columnWidths.length - 1 }, fallback)
 }

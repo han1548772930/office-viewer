@@ -96,3 +96,13 @@ test('chart source receives a stable sheet id with its unqualified grid coordina
   assert.deepEqual(captured, [['host', "'Q 1'!B2:C4", 'src', area]])
   scope.stop()
 })
+
+test('single range input invalidates an earlier drag, but previews in the same drag stay live', () => {
+  const { picker, scope } = setup(), drag = picker.canvas.value
+  drag.onPreview(area); drag.onPreview({ ...area, endRow: 4 }); assert.match(picker.draft.value, /B2:C5$/)
+  picker.update('A4'); drag.onPreview(area); assert.equal(picker.draft.value, 'A4')
+  const next = picker.canvas.value
+  picker.composing.value = true; picker.composing.value = false
+  next.onPreview(area); assert.equal(picker.draft.value, 'A4')
+  scope.stop()
+})

@@ -58,16 +58,18 @@ import { documentInputLocation, sameDocumentInputLocation } from '../../features
 import type { DocumentStoryRange } from '../../features/document/model/document-story'
 import { useDocumentStoryInput } from './use-document-story-input'
 import { cloneDocumentSelection, sameDocumentTableViewSelection } from '../../features/document/model/document-table-selection'
-import { documentTableRangeBetweenHits, documentTableSelectionAtHit, documentTableSelectionFocusCell, documentTableVisibleRect, hitTestDocumentTable, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
+import { documentTableControlTarget } from '../../features/document/layout/document-table-controls'
+import { documentTableKeyboardDestination, documentTableContextContains, documentTableRangeBetweenHits, documentTableSelectionAtHit, documentTableSelectionFocusCell, documentTableVisibleRect, hitTestDocumentTable, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
+import { sameDocumentTableViewSelection as samePhysicalSelectionView } from '../../features/document/model/document-table-selection'
 import { navigateDocumentTableSelection, type DocumentTableKeyboardCursor } from '../../features/document/model/document-table-navigation'
 import { documentTableCommandState } from '../../features/document/commands/table-commands'
 import { assertDocumentTextSelectionEditable } from '../../features/document/services/document-text-formatting'
 import { permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import DocumentTableOverlay from './DocumentTableOverlay.vue'
 import { createDocumentTableTouchController } from './document-table-touch-controller'
-import { hitTestDocumentTableTouch, documentTableTouchWindowAt } from '../../features/document/layout/document-table-touch-hit'
+import { hitTestDocumentTableTouch, documentTableTouchWindowAt, documentTableTouchDoubleClick } from '../../features/document/layout/document-table-touch-hit'
 import { createDocumentTableScrollController } from './document-table-scroll-controller'
-import { documentTableViewports, projectDocumentStoryTableViewports, projectDocumentTableViewports, documentTableCaretOffsets, documentTableDragOffset, documentTableColumnOffsets, reconcileDocumentTableOffsets } from '../../features/document/layout/document-table-viewport'
+import { documentTableViewports, projectDocumentStoryTableViewports, projectDocumentTableViewports, documentTableCaretOffsets, documentTableDragOffset, documentTableColumnTarget, documentTableColumnOffsets, reconcileDocumentTableOffsets } from '../../features/document/layout/document-table-viewport'
 import { documentTableTouchKey, documentTableTouchSlice } from '../../features/document/layout/document-table-touch-slice'
 import { usesCompactTableTools } from '../../features/document/layout/document-table-touch'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
@@ -285,7 +287,16 @@ const inspectionActive = computed(() => !!props.inspectionHost && sameDocumentBl
 const tableOverlay = ref<{ cancelGesture: () => void; cancelInteraction: () => void; continueGesture: (pointer: DocumentTableDragPointer) => void }>()
 const contentControlOverlay = ref<{ cancelInteraction: () => void; openSelectedValue: () => boolean }>()
 const contentControlActive = ref(true)
-const hoverTable = shallowRef<DocumentTableHit>()
+const hoverTable = shallowRef<DocumentTableHit['fragment']>()
+function leaveTableSurface(event: PointerEvent) {
+  const next = event.relatedTarget as Element | null
+  if (next?.closest?.('.document-table-overlay') && viewportRootRef.value?.contains(next)) {
+    tableScroll.control(hoverTable.value && documentTableTouchKey(hoverTable.value))
+    return
+  }
+  tableScroll.leave()
+  hoverTable.value = undefined
+}
 const mobileFocusedTableId = ref<string>(), mobileTableSliceKey = ref<string>()
 const noteHover = shallowRef<{ source: DocumentModel; glyph: DocumentNoteGlyphHit; preview: DocumentNotePreview }>()
 let hyperlinkHoverTimer: ReturnType<typeof setTimeout> | undefined
@@ -924,6 +935,30 @@ const displaySelection = computed(() => compositionSelection.value ?? props.sele
 const mobileTableSlice = computed(() => mobileTableSliceKey.value && mobileFocusedTableId.value === displaySelection.value.tableSelection?.tableId
   ? documentTableTouchSlice(editingLayout.value.tableFragments ?? [], mobileTableSliceKey.value) : undefined)
 const contentControlGeometries = computed(() => documentContentControlGeometry(displayEditingModel.value, editingLayout.value))
+// A document selection carries only a page affinity. Keep the exact column
+// and segment local to this viewport and invalidate it with the selected range.
+const desktopSliceHint = shallowRef<{ model: DocumentModel; key: string; view: DocumentSelection['tableSelection'] }>()
+function rememberDesktopSlice(selection: DocumentSelection, fragment?: DocumentTableHit['fragment']) {
+  tableKeyboardCursor = undefined
+  const view = selection.tableSelection
+  desktopSliceHint.value = fragment && view && fragment.tableId === view.tableId && fragment.page === view.pageAffinity
+    ? { model: props.model, key: documentTableTouchKey(fragment), view } : undefined
+}
+function selectFromTableControls(selection: DocumentSelection, fragment?: DocumentTableHit['fragment']) {
+  rememberDesktopSlice(selection, fragment)
+  select(selection)
+}
+const desktopTableSlice = computed(() => {
+  const hint = desktopSliceHint.value
+  if (!hint || hint.model !== props.model || mobileTableSliceKey.value || props.tableInputCleared
+    || !samePhysicalSelectionView(hint.view, displaySelection.value.tableSelection)) return
+  const range = hint.view?.range
+  if (!range) return
+  return editingLayout.value.tableFragments?.find(item => documentTableTouchKey(item) === hint.key
+    && item.rows.some(row => row.row >= range.startRow && row.row <= range.endRow))
+})
+const desktopTableSliceKey = computed(() => desktopTableSlice.value && documentTableTouchKey(desktopTableSlice.value))
+watch(desktopTableSliceKey, () => requestDraw())
 const activeContentControl = computed(() => {
   return selectedDocumentContentControlForSelection(displayEditingModel.value, displaySelection.value, props.activeContentControlId)
 })
@@ -939,7 +974,7 @@ const contentControlHover = shallowRef<DocumentContentControlHighlightTarget>()
 const contentControlTableDrag = ref(false)
 const contentControlInteractionBlocked = computed(() => !contentControlActive.value || legacyStoryActive.value || composing.value || storyComposing.value
   || selectionPointerId.value !== undefined || !!drawingGesture.value || !!shapeGesture.value || !!imageGesture.value
-  || contentControlTableDrag.value || !!tablePreview.value)
+  || contentControlTableDrag.value || !!tablePreview.value && tablePreview.value.resize !== 'hover')
 const contentControlValueTarget = computed(() => contentControlInteractionBlocked.value ? undefined : selectedContentControlHighlight.value ?? contentControlHover.value)
 let contentControlHoverPointer: Pick<PointerEvent, 'clientX' | 'clientY'> | undefined
 let contentControlHoverTimer: ReturnType<typeof setTimeout> | undefined
@@ -1086,6 +1121,7 @@ function setTableScrollOffset(tableId: string, value: number) {
 }
 function selectedTableWindowKey() {
   if (mobileTableSliceKey.value) return mobileTableSliceKey.value
+  if (desktopTableSliceKey.value) return desktopTableSliceKey.value
   const view = displaySelection.value.tableSelection
   if (!view) return
   for (const region of tableWindows.value.values()) {
@@ -1119,6 +1155,11 @@ function reconcileTableScroll() {
   if (storyTableHost.value) storyTableOffsets.value = reconcileDocumentTableOffsets(storyTableOffsets.value, tableWindows.value.values())
 }
 watch([tableCanvasWidth, tableCanvasZoom, tableCanvasAlign, tableCanvasPadding, pagePresentationLayout], reconcileTableScroll)
+function columnRevealTarget(tableId: string) {
+  const view = displaySelection.value.tableSelection
+  return documentTableColumnTarget(tableSourceLayout.value.tableFragments ?? [], tableWindows.value, tableId,
+    mobileTableSliceKey.value ?? desktopTableSliceKey.value, view?.tableId === tableId ? view.pageAffinity : undefined)
+}
 function currentTableViewport(tableId: string) {
   if (!tableViewportEnabled() || layoutController || layoutSource !== props.model || preview.value) return
   const key = tableScroll.draggingKey ?? selectedTableWindowKey()
@@ -1129,11 +1170,16 @@ function currentTableViewport(tableId: string) {
   if (fragment) return { region, fragment }
 }
 function applyTablePosition(tableId: string, change: ReturnType<typeof documentTableViewportChange>) {
-  const current = currentTableViewport(tableId)
-  if (!current || tableScroll.dragging || !tableWindowViewAllowed(tableId)) return false
+  if (!tableViewportEnabled() || layoutController || layoutSource !== props.model || preview.value
+    || tableScroll.dragging || !tableWindowViewAllowed(tableId)) return false
   if (props.tableCommandLocked?.('scrollLeft' in change ? DOCUMENT_TABLE_VIEWPORT_COMMANDS.setScrollLeft : DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns)) return false
-  const { region, fragment } = current
-  if ('scrollLeft' in change) return applyTableOffsets([{ tableId, value: Math.max(0, Math.min(region.maxScroll, change.scrollLeft)) }])
+  if ('scrollLeft' in change) {
+    const current = currentTableViewport(tableId)
+    if (!current) return false
+    return applyTableOffsets([{ tableId, value: Math.max(0, Math.min(current.region.maxScroll, change.scrollLeft)) }])
+  }
+  const fragment = columnRevealTarget(tableId)
+  if (!fragment) return false
   const changes = documentTableColumnOffsets(fragment, tableWindows.value, change.startColumn, change.endColumn)
   return !!changes && applyTableOffsets(changes)
 }
@@ -1167,7 +1213,7 @@ const scrollbarTooltipLabel = computed(() => {
 const inputStyle = computed(() => {
   const caret = caretRect(editingLayout.value, displaySelection.value.focus)
   const view = displaySelection.value.tableSelection
-  const selectedCell = view && documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus, mobileTableSlice.value)
+  const selectedCell = view && documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus, mobileTableSlice.value ?? desktopTableSlice.value)
   const offset = sceneOffset(layout.value, viewport.value)
   return {
     left: `${offset.x + (selectedCell?.x ?? caret?.x ?? 0) * viewZoom.value / 100}px`,
@@ -1179,7 +1225,7 @@ const pasteOptionsPosition = computed(() => {
   if (!props.pasteOptionsMode || readOnly.value || composing.value || storyComposing.value) return
   const selection = displaySelection.value, view = viewport.value
   const rectangle = selection.tableSelection
-    ? documentTableSelectionFocusCell(editingLayout.value, selection, tableKeyboardCursor?.focus, mobileTableSlice.value)
+    ? documentTableSelectionFocusCell(editingLayout.value, selection, tableKeyboardCursor?.focus, mobileTableSlice.value ?? desktopTableSlice.value)
     : lineForPoint(editingLayout.value, selection.focus) && caretRect(editingLayout.value, selection.focus)
   if (!rectangle) return
   const offset = sceneOffset(layout.value, view), scale = viewZoom.value / 100
@@ -1214,12 +1260,13 @@ const chartContentHover = useDocumentChartHover({ model: () => props.model, owne
     || !!drawingGesture.value || !!shapeGesture.value || !!imageGesture.value || selectionPointerId.value !== undefined })
 const chartHover = chartContentHover.current
 watch([() => props.permissionContext, () => props.model.permissionRules, readOnly], chartContentHover.clear, { deep: true, flush: 'sync' })
-watch(() => props.model, () => { clearHyperlinkHover(); clearNoteHover(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(); if (!composing.value && !storyComposing.value) preview.value = null; relayout() }, { deep: false })
+watch(() => props.model, () => { desktopSliceHint.value = undefined; clearHyperlinkHover(); clearNoteHover(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(); if (!composing.value && !storyComposing.value) preview.value = null; relayout() }, { deep: false })
 watch(() => props.story, story => { if (story && composing.value) cancelBodyComposition(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; requestDraw() })
 watch(() => props.storySelection, requestDraw, { deep: true })
 watch([() => props.host, () => props.inspectionHost], ([nextHost, nextInspection], [previousHost, previousInspection]) => {
   if (sameDocumentBlockHost(nextHost, previousHost) && sameDocumentBlockHost(nextInspection, previousInspection)) return
   drawingControlOwner.clear()
+  desktopSliceHint.value = undefined
   clearNoteHover(); cancelInput(false); preview.value = null; hoverTable.value = undefined; relayout()
   const source = props.model, host = props.host && { ...props.host }, session = props.captureInputSession?.(), restoreVersion = viewportRestoreVersion
   void nextTick(() => {
@@ -1308,6 +1355,7 @@ watch([tableTouchEnabled, () => props.model.id, () => JSON.stringify(props.permi
 watch(editingModel, () => tableTouch.selectionChanged())
 watch(() => props.selection, () => {
   tableTouch.selectionChanged()
+  if (desktopSliceHint.value && !samePhysicalSelectionView(desktopSliceHint.value.view, props.selection.tableSelection)) desktopSliceHint.value = undefined
   clearNoteHover()
   const view = props.selection.tableSelection, range = tableKeyboardCursor?.range
   if (tableKeyboardCursor && (!view || view.tableId !== tableKeyboardCursor.tableId || view.range.startRow !== range!.startRow
@@ -1798,7 +1846,7 @@ function prepareScene() {
     searchMatches: props.searchMatches,
     spellingMatches: !preview.value && !composing.value && !storyComposing.value ? props.spellingMatches : undefined, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
     tableDeleteHeaders: tableDeleteHeaders.value, mobileFocusedTableId: tableTouchEnabled.value ? mobileFocusedTableId.value : undefined,
-    mobileTableSliceKey: tableTouchEnabled.value ? mobileTableSliceKey.value : undefined,
+    mobileTableSliceKey: tableTouchEnabled.value ? mobileTableSliceKey.value : undefined, desktopTableSliceKey: desktopTableSliceKey.value,
     host: props.host, selectionModel: displayEditingModel.value, selectionLayout: editingLayout.value,
     ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
   if (!legacyStoryActive.value) {
@@ -2116,14 +2164,14 @@ function pointerDown(event: PointerEvent) {
     return
   }
   const tableHit = coordinates && hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y)
-  hoverTable.value = tableHit
+  hoverTable.value = tableHit?.fragment
   tableDragStart = tableHit ? coordinates : undefined
   tableStructuralDrag = false
   const point = pointFromEvent(event)
   const line = point && lineForPoint(editingLayout.value, point)
   if (tableHit && (!point || line?.tableCellId !== tableHit.cell.cellId)) {
     event.preventDefault()
-    select(documentTableSelectionAtHit(editingModel.value, tableHit, props.selection))
+    selectFromTableControls(documentTableSelectionAtHit(editingModel.value, tableHit, props.selection), tableHit.fragment)
     tableDragAnchor = tableHit; selectionPointerId.value = event.pointerId
     dragSelectionSource = props.model
     scrollRef.value?.setPointerCapture(event.pointerId)
@@ -2164,11 +2212,12 @@ function pointerDown(event: PointerEvent) {
   }
 }
 
-function tableHeaderContextMenu(selection: DocumentSelection, event: MouseEvent) {
+function tableHeaderContextMenu(selection: DocumentSelection, event: MouseEvent, fragment: DocumentTableHit['fragment']) {
   if (!active || disposed || composing.value || storyComposing.value || legacyStoryActive.value || freehandMode.value) return
   const source = props.model, host = props.host
   clearObjectSelection()
   if (source !== props.model || !sameDocumentBlockHost(host, props.host)) return
+  rememberDesktopSlice(selection, fragment)
   if (selection !== props.selection) select(selection)
   if (source === props.model && sameDocumentBlockHost(host, props.host))
     emit('context-menu', { x: event.clientX, y: event.clientY, point: selection.focus, source, host })
@@ -2261,13 +2310,12 @@ function contextMenu(event: MouseEvent) {
   if(source!==props.model)return
   imageSelectionRequest++; cancelImageGesture(); emit('image-selection', undefined); imageContextPoint.value = undefined
   const tableHit = coordinates && hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y)
-  const point = pointFromEvent(event)
-  if (tableHit && (!point || lineForPoint(editingLayout.value, point)?.tableCellId !== tableHit.cell.cellId)) {
+  const keepTable = tableHit && documentTableContextContains(props.selection.tableSelection, tableHit)
+  const point = keepTable ? undefined : pointFromEvent(event)
+  if (tableHit && (keepTable || !point || lineForPoint(editingLayout.value, point)?.tableCellId !== tableHit.cell.cellId)) {
     event.preventDefault()
-    const selection = props.selection.tableSelection?.tableId === tableHit.fragment.tableId
-      && tableHit.cell.row! >= props.selection.tableSelection.range.startRow && tableHit.cell.row! <= props.selection.tableSelection.range.endRow
-      && tableHit.cell.columnIndex! >= props.selection.tableSelection.range.startColumn && tableHit.cell.columnIndex! <= props.selection.tableSelection.range.endColumn
-      ? props.selection : documentTableSelectionAtHit(editingModel.value, tableHit, props.selection)
+    const selection = keepTable ? props.selection : documentTableSelectionAtHit(editingModel.value, tableHit, props.selection)
+    rememberDesktopSlice(selection, tableHit.fragment)
     if (selection !== props.selection) select(selection)
     if (source === props.model) emit('context-menu', { x: event.clientX, y: event.clientY, point: selection.focus, source, host: props.host })
     return
@@ -2319,9 +2367,11 @@ function pointerMove(event: PointerEvent) {
   updateContentControlHover(event)
   updateHyperlinkHover(coordinates)
   updateNoteHover(coordinates)
-  const tableHit = coordinates && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y) : undefined
-  if (!composing.value && !storyComposing.value
-    && (hoverTable.value?.cell !== tableHit?.cell || hoverTable.value?.fragment !== tableHit?.fragment)) hoverTable.value = tableHit
+  if (!composing.value && !storyComposing.value) {
+    hoverTable.value = coordinates && !legacyStoryActive.value && event.pointerType !== 'touch'
+      ? documentTableControlTarget(editingLayout.value.tableFragments ?? [], coordinates, viewport.value.zoom / 100, hoverTable.value)
+      : undefined
+  }
 }
 function clearHyperlinkHover() {
   if (hyperlinkHoverTimer) clearTimeout(hyperlinkHoverTimer)
@@ -2380,7 +2430,9 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
       tableStructuralDrag = true
       dragAnchor = undefined
       latexDragSelection = undefined
-      select(crossedCell ? range : documentTableSelectionAtHit(editingModel.value, tableHit, props.selection), true, true)
+      const selection = crossedCell ? range : documentTableSelectionAtHit(editingModel.value, tableHit, props.selection)
+      rememberDesktopSlice(selection, tableHit.fragment)
+      select(selection, true, true)
     }
     return
   }
@@ -2506,15 +2558,14 @@ function pointerUp(event: PointerEvent) {
   focus()
 }
 
-function hitTableFromTouch(event: MouseEvent) {
+function hitTableFromTouch(event: MouseEvent & { pointerType?: string; sourceCapabilities?: { firesTouchEvents?: boolean } | null }) {
+  if (event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents) return false
   const point = coordinatesFromEvent(event, true)
-  return point && hitTestDocumentTableTouch(editingLayout.value, point)
+  return point && documentTableTouchDoubleClick(event, editingLayout.value, point,
+    !props.host || storyTableHost.value ? tableWindows.value.values() : [])
 }
 function doubleClick(event: MouseEvent) {
-  // Ignore the compatibility dblclick after a touch pair, including the tap
-  // that has just collapsed a structural selection into a text caret.
-  if (compactTableTools.value && (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities?.firesTouchEvents
-    && hitTableFromTouch(event)) { event.preventDefault(); return }
+  if (compactTableTools.value && hitTableFromTouch(event)) { event.preventDefault(); return }
   if (freehandMode.value) { event.preventDefault(); return }
   const initialPoint=coordinatesFromEvent(event)
   if (imageControlAt(initialPoint)) { event.preventDefault(); return }
@@ -2607,10 +2658,8 @@ function doubleClick(event: MouseEvent) {
 function revealTableColumns() {
   const view = displaySelection.value.tableSelection
   if (!view || !tableWindows.value.size || props.host && !storyTableHost.value || tableScroll.dragging) return
-  const key = selectedTableWindowKey()
-  const region = [...tableWindows.value.values()].find(item => item.key === key)
-  if (!region) return
-  const fragment = tableSourceLayout.value.tableFragments?.find(item => documentTableTouchKey(item) === key)
+  if (!tableWindowViewAllowed(view.tableId) || props.tableCommandLocked?.(DOCUMENT_TABLE_VIEWPORT_COMMANDS.ensureColumns)) return
+  const fragment = columnRevealTarget(view.tableId)
   if (!fragment) return
   const start = tableKeyboardCursor?.focus.column ?? view.range.startColumn
   const end = tableKeyboardCursor?.focus.column ?? view.range.endColumn
@@ -2631,7 +2680,9 @@ function ensureCaretVisible() {
     const code = documentCodeCaretScrollOffset(sourceEditingLayout.value, displaySelection.value.focus, codeScrollOffsets.value, sourceCodeScrollRegions.value)
     if (code && Math.abs(code.offset - (codeScrollOffsets.value[code.key] ?? 0)) > 1e-6) codeScrollOffsets.value = { ...codeScrollOffsets.value, [code.key]: code.offset }
   }
-  const cell = documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus, mobileTableSlice.value)
+  const cell = documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus, mobileTableSlice.value ?? desktopTableSlice.value)
+  // A structural focus hidden by a locked window has no text caret to reveal.
+  if (displaySelection.value.tableSelection && !cell) { pendingCaretReveal = false; return }
   const rectangle = cell && documentTableVisibleRect(cell)
   const caret = rectangle ? { ...rectangle, width: Math.min(30, rectangle.width), height: Math.min(30, rectangle.height) } : caretRect(editingLayout.value, displaySelection.value.focus)
   if (!caret) { pendingCaretReveal = true; return }
@@ -2822,12 +2873,19 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
   if (props.selection.tableSelection) {
     const result = navigateDocumentTableSelection(model, props.selection, direction, extend, byWord, tableKeyboardCursor)
     if (!result) return
-    tableKeyboardCursor = result.cursor
+    const context = props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }
+    if (!tableWindowViewAllowed(result.cursor.tableId) || !resolveDocumentPermission(props.model.permissionRules ?? [], context,
+      'view', permissionTargetsForSelection(model, result.selection)).allowed) return
     const affinitySelection = { ...result.selection, tableSelection: { ...result.selection.tableSelection!,
       ...(props.selection.tableSelection.pageAffinity === undefined ? {} : { pageAffinity: props.selection.tableSelection.pageAffinity }) } }
-    const cell = documentTableSelectionFocusCell(editingLayout.value, affinitySelection, result.cursor.focus)
+    // Resolve the physical page before the horizontal window clips its destination column.
+    const source = props.host && !storyTableHost.value ? editingLayout.value : tableSourceLayout.value
+    const destination = documentTableKeyboardDestination(source, affinitySelection, result.cursor.focus, desktopTableSlice.value)
+    const cell = destination?.cell
     const next = cell ? { ...result.selection, tableSelection: { ...result.selection.tableSelection!, pageAffinity: cell.page },
       anchor: { ...result.selection.anchor, pageAffinity: cell.page }, focus: { ...result.selection.focus, pageAffinity: cell.page } } : result.selection
+    rememberDesktopSlice(next, destination?.fragment)
+    tableKeyboardCursor = result.cursor
     select(next, false)
     return
   }
@@ -3095,9 +3153,9 @@ defineExpose({ positionTable, focus, focusStory, revealStory, storyRange, cancel
 
 <template>
   <div ref="viewportContainerRef" class="document-canvas-container" :style="viewportStyle">
-  <div ref="viewportRootRef" class="document-canvas-viewport" @wheel="onWheel">
+  <div ref="viewportRootRef" class="document-canvas-viewport" @wheel="onWheel" @pointerleave="hoverTable = undefined; tableScroll.leave()">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" :style="{ cursor: documentScrollbars.hover.value || documentScrollbars.dragging.value ? 'default' : freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { tableScroll.leave(); documentScrollbars.leave(); chartContentHover.clear(); if (!drawingGesture && !shapeGesture && !imageGesture) drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else doubleClick(event) }" @contextmenu="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else contextMenu(event) }">
+    <div ref="scrollRef" class="document-scroll" :style="{ cursor: documentScrollbars.hover.value || documentScrollbars.dragging.value ? 'default' : freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="event => { documentScrollbars.leave(); chartContentHover.clear(); if (!drawingGesture && !shapeGesture && !imageGesture) drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); leaveTableSurface(event); deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else doubleClick(event) }" @contextmenu="event => { if (documentScrollbars.contains(event)) event.preventDefault(); else contextMenu(event) }">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <Tooltip v-if="scrollbarTooltip" :open="true" :trigger="[]" :title="scrollbarTooltipLabel" :unique="false" placement="left" :arrow="false"
@@ -3137,10 +3195,10 @@ defineExpose({ positionTable, focus, focusStory, revealStory, storyRange, cancel
       :inactive="legacyStoryActive || !contentControlActive || !!imageGesture" :context-point="imageContextPoint" :target="imageToolbarTarget" :owner="accessibilityId" @close-context="closeImageContext" @focus="restoreDrawingUiFocus" @edit="imageOperation"
       @remove="removeCanvasImages" @reset="resetCanvasImage"
       @arrange="arrangeCanvasImages" @align="alignCanvasImages" />
-    <DocumentTableOverlay v-if="!tableInputCleared" ref="tableOverlay" @panel="value => tablePanel = value" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable" :mobile-focused="!!mobileFocusedTableId" :mobile-table-slice-key="mobileTableSliceKey"
+    <DocumentTableOverlay v-if="!tableInputCleared" ref="tableOverlay" @control-hover="fragment => tableScroll.control(documentTableTouchKey(fragment))" @panel="value => tablePanel = value" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable" :mobile-focused="!!mobileFocusedTableId" :mobile-table-slice-key="mobileTableSliceKey" :desktop-table-slice-key="desktopTableSliceKey"
       :font-list="tableFonts" :locale="locale" :translate="translate" :floating-toolbar="tableFloatingToolbar" :command-locked="tableCommandLocked"
       :disabled="!contentControlActive || !documentVisible || readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive"
-      @selection="select" @command="dispatchCommand" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @context-menu="tableHeaderContextMenu" @preview="value => tablePreview = value" @delete-preview="value => tableDeleteHeaders = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
+      @selection="selectFromTableControls" @command="dispatchCommand" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @context-menu="tableHeaderContextMenu" @preview="value => tablePreview = value" @delete-preview="value => tableDeleteHeaders = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
     <DocumentHeadingCollapseOverlay v-if="!host && !inspectionActive && !legacyStoryActive" :model="model" :layout="layout" :viewport="viewport"
       :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="readOnly || !contentControlActive || composing || storyComposing"
       @command="dispatchCommand" />

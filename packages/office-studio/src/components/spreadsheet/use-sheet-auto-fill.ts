@@ -1,4 +1,4 @@
-import { computed, nextTick } from 'vue'
+import { computed, nextTick, watch } from 'vue'
 import type { CellRange } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
@@ -18,6 +18,7 @@ import { ComputeError } from '../../compute/errors.ts'
 
 export interface SheetAutoFillUiContext extends SheetClipboardHostContext {
   userId(): string
+  zoom?(): number
   finishEdit(): boolean
   prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
@@ -52,6 +53,17 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
       || !sheetFillSessionIsCurrent(session, studio.editor.history)) return undefined
     return session
   })
+
+  // Leaving the fill context ends its refill session. Moving the selection alone only hides the button.
+  watch(() => ({ studio: context.studio(), unitId: context.workbook().id, sheetId: context.sheetId(),
+    userId: context.userId(), editing: context.editing(), zoom: context.zoom?.() }), (next, previous) => {
+    const { studio, unitId } = previous
+    if (!studio || !unitId || studio.isDisposed || !context.active()) return
+    if (next.studio === studio && next.unitId === unitId && next.sheetId === previous.sheetId && next.userId === previous.userId
+      && next.zoom === previous.zoom && (!next.editing || previous.editing)) return
+    const session = studio.sheetFill.getView(unitId)
+    if (session?.sheetId === previous.sheetId && session.userId === previous.userId) studio.sheetFill.clearSession(unitId)
+  }, { flush: 'sync' })
 
   function report(result: SheetAutoFillResult): void {
     const issue = result.issues.find(item => item.severity === 'stop') ?? result.issues[0]

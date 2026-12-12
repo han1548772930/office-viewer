@@ -4,7 +4,7 @@ import { bindImportedWorkbookRevisions } from '../src/parser/workbook-revisions-
 import { createBlankWorkbook, createCell, defaultCellStyle } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { applyWorkbookRevision } from '../src/api/workbook-revision-commands.ts'
-import { workbookReviewRows } from '../src/features/sheet-protection/workbook-revision-review.ts'
+import { workbookReviewRows, workbookRevisionLocation } from '../src/features/sheet-protection/workbook-revision-review.ts'
 import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 
@@ -184,4 +184,49 @@ test('a cross-sheet move uses original source permissions and carries references
   assert.equal(workbookReviewRows(candidate, read)[0].reviewed, 'reject')
   original.cells['0:0'] = createCell(0, 0, 'later edit')
   assert.equal(workbookReviewRows(workbook, read)[0].canReject, false)
+})
+
+test('move locations preserve both rectangles and enforce visibility, native selection and live identities', () => {
+  const book = createBlankWorkbook(), from = book.sheets[0], to = { ...cloneModel(from), id: 'to', name: 'To' }
+  book.sheets.push(to)
+  const source = { startRow: 2, endRow: 4, startCol: 2, endCol: 3 }
+  const destination = { startRow: 7, endRow: 9, startCol: 4, endCol: 5 }
+  const cellMove = { locationsCurrent: true, sourceNativeSheetId: 1, sourceAddress: 'C3:D5', source, destination }
+  book.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: from.id, nativeId: 1 }, { sheetKey: to.id, nativeId: 2 }],
+    entries: [{ logId: 'm', revisionId: 1, kind: 'rm', nativeSheetId: 2, canReject: false, cellMove }] } }
+  const access = { canView: () => true, canEdit: () => false }
+  const row = () => workbookReviewRows(book, access)[0]
+  assert.deepEqual(workbookRevisionLocation(row(), 'source'), { sheetId: from.id, range: source })
+  assert.deepEqual(workbookRevisionLocation(row()), { sheetId: to.id, range: destination })
+  from.visible = false
+  assert.equal(workbookRevisionLocation(row(), 'source'), undefined)
+  assert.equal(row().canLocate, true)
+  from.visible = true
+  to.nativeProtection = { version: 1, flags: { sheet: true, selectLockedCells: true } }
+  assert.equal(workbookRevisionLocation(row()), undefined)
+  assert.equal(row().canLocateSource, true)
+  cellMove.locationsCurrent = false
+  assert.equal(workbookRevisionLocation(row(), 'source'), undefined)
+  assert.equal(workbookRevisionLocation(row()), undefined)
+})
+test('decisions retain log identity and later non-value changes prevent rejecting an inserted row', () => {
+  const book = createBlankWorkbook(), sheet = book.sheets[0]
+  const source = { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 3 }],
+    entries: ['a', 'b'].map(logId => ({ logId, revisionId: 2, nativeSheetId: 3, kind: 'rrc', canReject: true,
+      rowColumn: { action: 'insertRow', start: 2, end: 3 } })),
+    decisions: [{ logId: 'a', revisionId: 2, action: 'accept' }, { logId: 'b', revisionId: 2, action: 'reject' }] }
+  book.metadata = { nativeWorkbookRevisions: source }
+  const rows = () => workbookReviewRows(book, { canView: () => true, canEdit: () => true })
+  assert.deepEqual(rows().map(entry => entry.reviewed), ['reject', 'accept'])
+  source.decisions = []
+  assert.equal(rows()[0].canReject, true)
+  sheet.cells['2:0'] = createCell(2, 0, null)
+  setSheetCellStyleProperties(sheet.cells['2:0'], { fill: '#c0ffee' })
+  assert.equal(rows()[0].canReject, false)
+  delete sheet.cells['2:0']
+  sheet.mergedRanges.push({ startRow: 1, endRow: 2, startCol: 1, endCol: 2 })
+  assert.equal(rows()[0].canReject, false)
+  sheet.mergedRanges = []
+  sheet.nativeProtection = { version: 1, flags: { sheet: true, deleteRows: false } }
+  assert.equal(rows()[0].canReject, false)
 })

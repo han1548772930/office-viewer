@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { connectionFixtureIds as ids, slicerConnectionsWorkbook } from './fixtures/slicer-connections-fixture.js'
-import { resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource } from '../src/features/sheet-workbench/sheet-slicer-insert-context.ts'
+import { resolveExplicitSlicerSource, slicerResolvedTarget, resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource } from '../src/features/sheet-workbench/sheet-slicer-insert-context.ts'
 import { readSlicerPanelSourceFields } from '../src/features/slicer/slicer-panel-state.ts'
 import { createSheetSlicerFromInfo } from '../src/features/slicer/slicer-public-control.ts'
 import { resolveSheetSlicerSource } from '../src/features/slicer/slicer-public-info.ts'
@@ -86,4 +86,24 @@ test('source identity distinguishes report kinds and sheets and retains missing-
   assert.equal(sameSheetSlicerInsertSource(first, { ...first, sheetId: 'two' }), false)
   assert.equal(sameSheetSlicerInsertSource(first, undefined), false)
   assert.equal(sameSheetSlicerInsertSource(undefined, undefined), true)
+})
+
+test('explicit targets resolve to readable source identities and normalize linked chart selections', () => {
+  const model = slicerConnectionsWorkbook(), host = { unitId: model.id, subUnitId: ids.host }
+  const table = { ...host, kind: 'table', tableId: 'connection-table' }
+  const pivot = { ...host, kind: 'pivotTable', pivotTableId: ids.primary }
+  const chart = { ...host, kind: 'pivotChart', pivotChartId: ids.owned }
+  const linked = { ...chart, pivotChartId: ids.linked }
+  const resolve = target => resolveExplicitSlicerSource(model, target, 'local-user')
+  for (const [target, normalized] of [[table, table], [pivot, pivot], [linked, pivot], [chart, { ...chart, kind: 'ownedPivotChart' }]]) {
+    assert.deepEqual(slicerResolvedTarget(model.id, resolve(target)), normalized)
+    assert.equal(resolve({ ...target, unitId: 'stale' }), undefined)
+    assert.equal(resolve({ ...target, subUnitId: ids.other }), undefined)
+  }
+  model.sheets.find(sheet => sheet.id === ids.source).worksheetProtection = {
+    id: 'hidden', permissionId: 'hidden', unitType: 'worksheet', ownerUserId: 'owner',
+    allowedUserIds: [], editState: 'onlyMe', viewState: 'noOneElseCanView',
+  }
+  for (const target of [pivot, linked, chart]) assert.equal(resolve(target), undefined)
+  assert.deepEqual(slicerResolvedTarget(model.id, resolve(table)), table)
 })

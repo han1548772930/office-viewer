@@ -3,6 +3,9 @@ import { Alert, Button, Checkbox, CheckboxGroup, Drawer, Form, FormItem, Input, 
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, Link } from 'lucide-vue-next'
 import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
+import { SHEET_SLICER_INSERT_DIALOG, type SheetSlicerUiInput } from '../../api/sheet-slicer-ui-commands.ts'
+import { resolveExplicitSlicerSource, sameSheetSlicerInsertSource, slicerResolvedTarget } from '../../features/sheet-workbench/sheet-slicer-insert-context.ts'
+import { SLICER_PUBLIC_COMMANDS } from '../../features/slicer/slicer-public-info.ts'
 import type { OfficeStudio } from '../../api/office-studio'
 import { readPivotTablePanelWorkbook, type PivotTablePanelHostContext, type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
 import type { CellRange, SlicerModel, SlicerType } from '../../domain/model'
@@ -36,7 +39,8 @@ const props = withDefaults(defineProps<{
   workbookId: string
   sheetId: string
   sourceRange?: CellRange
-  initialSource?: Pick<SlicerPanelPivot, 'kind' | 'id'>
+  initialSource?: Pick<SlicerPanelPivot, 'kind' | 'id'> & Partial<Pick<SlicerPanelPivot, 'sheetId'>>
+  insertOptions?: Readonly<SheetSlicerUiInput>
   initialKind?: SlicerType
   selectedSlicerId?: string
   memberData?: SlicerCanvasDataState
@@ -108,6 +112,7 @@ const arrangement = computed(() => {
 const selectedRangeSource = computed(() => {
   const initial = props.initialSource
   if (initial) return snapshot.value?.pivots.find(source => source.kind === initial.kind && source.id === initial.id
+    && (initial.sheetId === undefined || source.sheetId === initial.sheetId)
     && (props.initialKind !== 'timeline' || source.kind !== 'table'))
   const range = props.sourceRange
   if (!range) return undefined
@@ -116,14 +121,26 @@ const selectedRangeSource = computed(() => {
     && range.startCol >= source.range.startCol && range.endCol <= source.range.endCol
     && (props.initialKind !== 'timeline' || source.kind !== 'table'))
 })
-const insertionSource = computed(() => sourceId.value
-  ? snapshot.value?.pivots.find(source => slicerPanelSourceKey(source) === sourceId.value) : selectedRangeSource.value)
+const insertionSource = computed(() => props.insertOptions || !sourceId.value ? selectedRangeSource.value
+  : snapshot.value?.pivots.find(source => slicerPanelSourceKey(source) === sourceId.value))
 const sourceOptions = computed(() => snapshot.value?.pivots.filter(source => props.initialKind !== 'timeline' || source.kind !== 'table')
   .map(source => ({ label: source.label, value: slicerPanelSourceKey(source) })) ?? [])
-const fieldOptions = computed(() => insertionSource.value?.fields.flatMap(({ id, name, available, controls, reason }) => {
-  if (!available || !controls.includes(props.initialKind)) return []
-  return [{ label: name, value: id, title: reason }]
-}) ?? [])
+function insertControlAllowed(control: SlicerType): boolean {
+  const studio = props.studio
+  return !studio || !studio.isDisposed && [SHEET_SLICER_INSERT_DIALOG, `sheet.operation.open-${control}`,
+    control === 'slicer' ? SLICER_PUBLIC_COMMANDS.insert : SLICER_PUBLIC_COMMANDS.insertTimeline]
+    .every(command => !studio.getCommandDisabledReasons(command, props.workbookId).length)
+}
+const fieldOptions = computed(() => {
+  const requested = props.insertOptions ? props.insertOptions.control : props.initialKind
+  return insertionSource.value?.fields.flatMap(({ id, name, available, controls, reason }) => {
+    if (!available) return []
+    return controls.filter(control => (!requested || control === requested) && insertControlAllowed(control)).map(control => ({
+      label: requested ? name : `${name} — ${control === 'slicer' ? '切片器' : '时间线'}`,
+      value: requested ? id : JSON.stringify([id, control]), title: reason, name, fieldId: id, control,
+    }))
+  }) ?? []
+})
 const styleOptions = computed(() => {
   void snapshot.value?.revision
   const type = draft.value?.type === 'timeline' ? 'timeline' : 'slicer', model = workbook.value
@@ -236,7 +253,7 @@ watch(() => props.studio, (studio) => {
   unsubscribe = () => { subscriptions.forEach((subscription) => subscription.dispose()); stop() }
   refresh()
 }, { immediate: true })
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => JSON.stringify(props.initialSource), () => props.initialKind, () => props.initialSection, () => props.standalone, () => props.active], () => {
+watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => JSON.stringify(props.initialSource), () => props.insertOptions, () => props.initialKind, () => props.initialSection, () => props.standalone, () => props.active], () => {
   cancelPending()
   insertDrag.resetDrag(); connectionsDrag.resetDrag()
   requestGeneration += 1
@@ -297,11 +314,9 @@ watch(() => props.selectedSlicerId, (id) => {
   if (settingsId.value) refresh()
   if (connectionsOpen.value && settingsId.value) void loadConnections()
 })
-watch(insertionSource, (source) => {
-  if (!source?.fields.some(({ id, available, controls }) => id === fieldId.value && available && controls.includes(props.initialKind))) {
-    fieldId.value = source?.fields.find(({ available, controls }) => available && controls.includes(props.initialKind))?.id ?? ''
-  }
-})
+watch(fieldOptions, options => {
+  if (!options.some(option => option.value === fieldId.value)) fieldId.value = options[0]?.value ?? ''
+}, { immediate: true })
 watch(setting, (value) => {
   if (!value || !settingsId.value || settingsDirty.value || composing.value) return
   loadDraft(value.info)
@@ -345,15 +360,31 @@ async function perform(action: (owner: SlicerPanelOwner, signal: AbortSignal) =>
 }
 
 function insert(): void {
-  const source = insertionSource.value
-  if (!source || busy.value || !props.open || !props.active || settingsId.value || connectionsOpen.value
-    || !fieldOptions.value.some(option => option.value === fieldId.value)) return
-  const input = { ...(source.kind === 'pivot' ? { pivotTableId: source.id } : source.kind === 'ownedPivotChart' ? { ownedPivotChartId: source.id } : { tableId: source.id }), sourceFieldId: fieldId.value, type: props.initialKind }
+  const source = insertionSource.value, options = props.insertOptions
+  const field = fieldOptions.value.find(item => item.value === fieldId.value)
+  if (!source || !field || busy.value || !props.open || !props.active || settingsId.value || connectionsOpen.value
+    || !insertControlAllowed(field.control)) return
+  const input = { ...(source.kind === 'pivot' ? { pivotTableId: source.id } : source.kind === 'ownedPivotChart' ? { ownedPivotChartId: source.id } : { tableId: source.id }), sourceFieldId: field.fieldId, type: field.control }
   void perform(async (owner, signal) => {
-    const id = await insertPanelSlicer(owner.host, owner.target, input, { ...slicerPanelOwnerContext(owner), signal },
-      { owner, current: () => !disposed && props.open && executingOwner === owner })
-    return id
-  })
+    const current = () => !disposed && props.open && executingOwner === owner && props.insertOptions === options && !signal.aborted
+    if (!current() || !insertControlAllowed(field.control)) throw new Error('切片器窗口或权限已更改。')
+    if (options?.target && !sameSheetSlicerInsertSource(source, resolveExplicitSlicerSource(owner.getWorkbook(), options.target, owner.userId))) {
+      throw new Error('切片器来源已更改，请重新打开窗口。')
+    }
+    const live = readSlicerPanelState(owner.host, owner.target, { includeItems: false }).pivots
+      .find(item => sameSheetSlicerInsertSource(item, source))?.fields.find(item => item.id === field.fieldId)
+    if (!live?.available || live.name !== field.name || !live.controls.includes(field.control)) throw new Error('切片器字段已更改，请重新选择。')
+    owner.assertCurrent()
+    if (options?.onConfirm) {
+      const accepted = await options.onConfirm({ fieldId: live.id, name: live.name, control: field.control,
+        target: slicerResolvedTarget(props.workbookId, source) })
+      if (!current()) return
+      if (!accepted) throw new Error('未能插入，请重新确认。')
+      if (slicerPanelOwnerCurrent(owner, true) || slicerPanelOwnerCurrent(owner)) close()
+      return
+    }
+    return insertPanelSlicer(owner.host, owner.target, input, { ...slicerPanelOwnerContext(owner), signal }, { owner, current })
+  }, snapshot.value?.revision)
 }
 
 function saveSettings(): void {
@@ -563,7 +594,7 @@ async function saveConnections(): Promise<void> {
     :styles="{ wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'auto' } }" destroy-on-hidden @cancel="close">
     <template #title><span class="slicer-dialog-title" @pointerdown="insertDrag.startDrag">{{ initialKind === 'timeline' ? '插入时间线' : '插入切片器' }}</span></template>
     <Form class="slicer-insert" :style="panelStyle" layout="vertical" @submit.prevent="insert">
-      <FormItem label="切片器来源" name="slicer-source" :html-for="`${controlId}-source`"><Select :id="`${controlId}-source`" v-model:value="sourceId" :options="sourceOptions" aria-label="切片器来源" placeholder="选择报表或表格" :disabled="busy || !sourceOptions.length" /></FormItem>
+      <FormItem v-if="!insertOptions" label="切片器来源" name="slicer-source" :html-for="`${controlId}-source`"><Select :id="`${controlId}-source`" v-model:value="sourceId" :options="sourceOptions" aria-label="切片器来源" placeholder="选择报表或表格" :disabled="busy || !sourceOptions.length" /></FormItem>
       <FormItem label="字段" name="slicer-field" :html-for="`${controlId}-field`"><Select :id="`${controlId}-field`" v-model:value="fieldId" :options="fieldOptions" aria-label="字段" placeholder="选择字段" :disabled="busy || !insertionSource" /></FormItem>
       <p v-if="!insertionSource" class="slicer-muted">请选择数据透视表或表格中的单元格</p>
       <p v-else-if="!fieldOptions.length" class="slicer-muted">当前选区没有可用字段</p>

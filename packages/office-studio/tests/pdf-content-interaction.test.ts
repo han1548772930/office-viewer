@@ -55,31 +55,61 @@ test('PDF object outline and corner strokes scale with the render surface, not t
   }
 })
 
-test('all eight handles stay available on small objects and mouse overlap follows draw order', () => {
+test('exact handles take precedence and opposite padded hits leave the interior available for moving', () => {
   const controls = objectControlLayout([.49, .49, .5, .5], 0, 400, 400)
   expect(controls.resize.map(control => control.handle)).toEqual([
-    'top-left', 'top', 'top-right', 'left', 'right', 'bottom-left', 'bottom', 'bottom-right',
+    'top-left', 'top', 'top-right', 'right', 'bottom-right', 'bottom', 'bottom-left', 'left',
   ])
-  const corner = controls.resize[0]!
-  const point = { x: corner.x / 400, y: corner.y / 400 }
-  expect(objectControlAt(controls, point)).toBe('left')
-  expect(objectControlAt(controls, point, 'touch')).toBe('top-left')
+  for (const pointer of ['mouse', 'touch']) {
+    for (const grip of controls.resize) {
+      expect(objectControlAt(controls, { x: grip.x / 400, y: grip.y / 400 }, pointer)).toBe(grip.handle)
+    }
+    expect(objectControlAt(controls, { x: .495, y: .495 }, pointer)).toBeUndefined()
+  }
 })
 
-test('resize centers include the fixed half-stroke origin and mouse hits use the exact local rectangle', () => {
+test('PDF handles are centered on the outline with separate mouse and touch tolerances', () => {
   const controls = objectControlLayout([.2, .3, .8, .7], 0, 400, 300)
   const corner = controls.resize[0]!
-  expect(corner.x).toBeCloseTo(80 - 3 - .75)
-  expect(corner.y).toBeCloseTo(90 - 3 - .75)
-  expect(objectControlAt(controls, { x: (corner.x - 4.7) / 400, y: (corner.y - 4.7) / 300 })).toBe('top-left')
-  expect(objectControlAt(controls, { x: (corner.x - 4.76) / 400, y: corner.y / 300 })).toBeUndefined()
-  const side = controls.resize.find(control => control.handle === 'top')!
-  expect(objectControlAt(controls, { x: (side.x + 8.7) / 400, y: (side.y + 3.2) / 300 })).toBe('top')
-  expect(objectControlAt(controls, { x: side.x / 400, y: (side.y - 3.26) / 300 })).toBeUndefined()
+  expect(corner.x).toBeCloseTo(77)
+  expect(corner.y).toBeCloseTo(87)
+  const pick = (offset: number, pointer = 'mouse') => objectControlAt(controls,
+    { x: (corner.x - offset) / 400, y: (corner.y - offset) / 300 }, pointer)
+  expect(pick(7.99)).toBe('top-left')
+  expect(pick(8.01)).toBeUndefined()
+  expect(pick(15.99, 'touch')).toBe('top-left')
+  expect(pick(16.01, 'touch')).toBeUndefined()
   const rotation = controls.rotation!
-  expect(rotation.controlCenter).toEqual({ x: rotation.center.x - .5, y: rotation.center.y - .5 })
-  expect(rotation.iconCenter).toEqual({ x: rotation.center.x - .625, y: rotation.center.y - .625 })
-  expect(objectControlAt(controls, { x: (rotation.controlCenter.x + 9.4) / 400, y: (rotation.controlCenter.y + 9.4) / 300 })).toBe('rotate')
+  expect(rotation.controlCenter).toEqual(rotation.center)
+  expect(rotation.iconCenter).toEqual(rotation.center)
+  expect(rotation.center.y).toBeCloseTo(241)
+  expect(rotation.attachment.y).toBeCloseTo(213)
+  expect(pdfResizeCursor('rotate', 0)).toBe('grab')
+  expect(objectControlAt(controls, { x: (rotation.center.x + 10.9) / 400, y: (rotation.center.y + 10.9) / 300 })).toBe('rotate')
+  const commands = objectFrameCommands([.2, .3, .8, .7], 0, 400, 300, 'blue', 'white', 1, true, controls, 'top-left')
+  expect(commands[4]).toMatchObject({ kind: 'line', y1: expect.closeTo(213), y2: expect.closeTo(234) })
+  const polygons = commands.filter(command => command.kind === 'polygon')
+  expect(polygons[3]?.fill).toBe('blue')
+  expect(polygons[5]?.fill).toBe('white')
+})
+
+test('table, divider, fixed text and move-only controls restrict drawing and picking together', () => {
+  const bounds = [.2, .3, .8, .7] as const
+  const layout = (mode: 'table' | 'divider' | 'fixed-text' | 'move-only') => objectControlLayout(bounds, 0, 400, 300, undefined, undefined, mode)
+  expect(layout('table').resize).toHaveLength(8)
+  expect(layout('table').rotation).toBeUndefined()
+  expect(layout('divider').resize.map(item => item.handle)).toEqual(['right', 'left'])
+  expect(layout('divider').rotation).toBeUndefined()
+  expect(objectControlAt(layout('divider'), { x: .5, y: .3 })).toBeUndefined()
+  expect(layout('fixed-text').resize).toHaveLength(0)
+  expect(layout('fixed-text').rotation).toBeDefined()
+  expect(layout('move-only').outline[0]).toMatchObject({ x: expect.closeTo(80), y: expect.closeTo(90) })
+  expect(layout('move-only').resize).toHaveLength(0)
+  expect(layout('move-only').rotation).toBeUndefined()
+  const rotated = objectControlLayout(bounds, 90, 400, 300, undefined, undefined, 'divider')
+  const right = rotated.resize[0]!
+  expect(objectControlAt(rotated, { x: (right.x + 11) / 400, y: right.y / 300 })).toBe('right')
+  expect(objectControlAt(rotated, { x: right.x / 400, y: (right.y + 11) / 300 })).toBeUndefined()
 })
 
 test('rotation artwork and its complete touch target remain in the visible page region', () => {

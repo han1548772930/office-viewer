@@ -1,4 +1,4 @@
-﻿import { computed, onScopeDispose, ref, shallowRef } from 'vue'
+﻿import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { SheetHyperlinkWorkbook } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import { parseSheetHyperlinkTarget } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import { hyperlinkRangeTarget } from '../../features/sheet-workbench/sheet-hyperlink-editor.ts'
@@ -24,6 +24,7 @@ export function useSheetSingleRangePreview(host: LinkRangeHost, prefix = 'hyperl
   let sequence = 0, closing = false
   const tabEpoch = ref(0)
   const open = computed(() => !!session.value)
+  watch(composing, () => { tabEpoch.value++ }, { flush: 'sync' })
   function resolve() {
     const workbook = host.workbook(), text = draft.value.trim()
     if (!workbook || text.startsWith('#') || !/(?:^|!)\$?[A-Z]{1,3}\$?[1-9]\d*(?::\$?[A-Z]{1,3}\$?[1-9]\d*)?$/i.test(text)) return
@@ -70,13 +71,16 @@ export function useSheetSingleRangePreview(host: LinkRangeHost, prefix = 'hyperl
   }
   function update(value: string) {
     if (!session.value) return
-    draft.value = value; error.value = ''
+    tabEpoch.value++; draft.value = value; error.value = ''
   }
   function pick(id: string, range: GridRange): void {
     const current = canvas.value
     if (current?.owner !== id || !current.canSelect?.(range)) return
     const sheet = host.workbook()?.sheets.find(item => item.id === host.displayed())
-    if (sheet) update(sheetFormulaPickedAddress({ ...range, rangeType: 0 }, undefined, sheet.name))
+    if (sheet) {
+      // Preview events within one drag must keep the same owner until pointerup.
+      draft.value = sheetFormulaPickedAddress({ ...range, rangeType: 0 }, undefined, sheet.name); error.value = ''
+    }
   }
   const canvas = computed<SheetFormulaReferenceCanvasState | undefined>(() => {
     const picker = session.value, sheetId = host.displayed()

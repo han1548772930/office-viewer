@@ -54,6 +54,17 @@ export function createDocumentTableScrollController(host: ScrollHost) {
     hot = over
     host.draw()
   }
+  // DOM table controls are sibling surfaces of the document canvas. Moving
+  // onto one keeps its own physical window active, without a hot thumb.
+  function control(key?: string) {
+    if (drag) return
+    if (key && host.enabled()) {
+      for (const region of host.regions()) {
+        if (region.key === key && allowed(region)) { hoverRegion(key); return }
+      }
+    }
+    hoverRegion()
+  }
   function wheel(event: WheelEvent) {
     if (!host.enabled() || drag || event.defaultPrevented) return false
     const point = host.point(event), region = point && regionAt(point)
@@ -131,5 +142,5 @@ export function createDocumentTableScrollController(host: ScrollHost) {
     return { kind: 'line', x1: left, x2: left + Math.max(0, width * scale - 2 * radius), y1: center, y2: center,
       width: radius * 2, lineCap: 'round', color: `rgba(24, 28, 42, ${drag ? 0.4 : hot ? 0.3 : 0.2})` }
   }
-  return { wheel, down, move, end, cancel, command, leave() { if (!drag) hoverRegion() }, get dragging() { return !!drag }, get draggingKey() { return drag?.key } }
+  return { wheel, down, move, end, cancel, command, control, leave() { if (!drag) hoverRegion() }, get dragging() { return !!drag }, get draggingKey() { return drag?.key } }
 }

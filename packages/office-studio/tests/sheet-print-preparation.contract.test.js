@@ -177,3 +177,24 @@ test('authored error display works without retained XML and cannot suppress note
   addErrorSource(sheet, setupXml('cellComments="asDisplayed" errors="dash"'))
   await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_COMMENTS_ERRORS/)
 })
+
+test('legacy device options restore independently and an explicit false takes precedence on subsequent openings', async () => {
+  const { workbook, sheet, settings } = sample()
+  addErrorSource(sheet, setupXml('blackAndWhite="true" draft="1" errors="dash"'))
+  sheet.metadata.printOfficeSource.unresolved.push('SHEET_PRINT_NATIVE_BLACKANDWHITE', 'SHEET_PRINT_NATIVE_DRAFT')
+  const recovered = restoreLegacySheetPrintFit(settings, workbook.sheets)
+  assert.deepEqual(recovered.sheets.s, { blackAndWhite: true, draft: true, printErrors: 'dash' })
+  await assert.rejects(prepareSheetPrint(workbook, recovered), /SHEET_PRINT_NATIVE_BLACKANDWHITE/)
+  recovered.sheets.s.blackAndWhite = false
+  await assert.rejects(prepareSheetPrint(workbook, recovered), /SHEET_PRINT_NATIVE_DRAFT/)
+  recovered.sheets.s.draft = false
+  const reopened = restoreLegacySheetPrintFit(recovered, workbook.sheets)
+  const ready = await prepareSheetPrint(workbook, reopened)
+  try { assert.equal(ready.nativeErrorText.get('s'), '--') } finally { ready.dispose() }
+})
+
+test('a browser print cannot silently drop an authored device request without source metadata', async () => {
+  const { workbook, settings } = sample()
+  settings.sheets = { s: { draft: true } }
+  await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_DRAFT/)
+})

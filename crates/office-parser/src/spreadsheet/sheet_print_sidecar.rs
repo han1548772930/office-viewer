@@ -62,6 +62,16 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
                     unresolved.retain(|code| code != unsupported);
                 }
             }
+            for (key, code) in [("blackAndWhite", "SHEET_PRINT_NATIVE_BLACKANDWHITE"), ("draft", "SHEET_PRINT_NATIVE_DRAFT")] {
+                if unresolved.iter().any(|item| item == code) {
+                    if let Some(value) = inferred.get(key) {
+                        if settings["sheets"][&id].get(key).is_none() {
+                            settings["sheets"][&id][key] = value.clone();
+                        }
+                        unresolved.retain(|item| item != code);
+                    }
+                }
+            }
             if unresolved.iter().any(|code| code == "SHEET_PRINT_NATIVE_MULTI_PAGE_FIT") {
                 let layout = &mut settings["sheets"][&id]["layout"];
                 for key in ["scale", "fitToPages", "customScale"] {
@@ -186,7 +196,11 @@ pub(super) fn infer(source: &contract::NativePrint,owner: &str) -> Result<(Value
             }
         }
         if boolean(Some(setup),"useFirstPageNumber",false)? { if let Some(first) = number(setup,"firstPageNumber")? { settings["firstPageNumber"] = json!(first); } }
-        for key in ["blackAndWhite","draft"] { if boolean(Some(setup),key,false)? { unresolved.push(format!("SHEET_PRINT_NATIVE_{}",key.to_uppercase())); } }
+        for key in ["blackAndWhite", "draft"] {
+            if setup.attribute_ns("", key).is_some() {
+                settings[key] = json!(boolean(Some(setup), key, false)?);
+            }
+        }
         if boolean(Some(setup),"usePrinterDefaults",false)? { unresolved.push("SHEET_PRINT_NATIVE_PRINTER_DEFAULTS".into()); }
         let unsupported_error = match setup.attribute_ns("", "errors") {
             Some(mode @ ("displayed" | "blank" | "dash" | "NA")) => {

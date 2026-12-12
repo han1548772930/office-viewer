@@ -34,6 +34,14 @@ export function useSheetPrint(context: Context) {
   const open = ref(false), gridOpen = ref(false), gridVisible = ref(true), busy = ref(false), printing = ref(false), outputPreparing = ref(false), error = ref(''), pageIndex = ref(0),
     progress = ref<{ stage: string; completed: number; total: number }>(), settings = shallowRef<SheetPrintSettings>(createSheetPrintSettings()), prepared = shallowRef<PreparedSheetPrint>()
   const ignorePrintArea = ref(false)
+  const dialogDraft = ref(false), gridDraft = ref(false), dialogSession = ref(0), gridSession = ref(0)
+  const rangesPending = computed(() => dialogDraft.value || gridDraft.value)
+  function setRangePending(surface: 'dialog' | 'grid', value: boolean): void {
+    if (surface === 'dialog' && open.value) dialogDraft.value = value
+    if (surface === 'grid' && gridOpen.value) gridDraft.value = value
+  }
+  watch(open, value => { if (value) dialogSession.value++; else dialogDraft.value = false }, { flush: 'sync' })
+  watch(gridOpen, value => { if (value) gridSession.value++; else gridDraft.value = false }, { flush: 'sync' })
   let owner: Owner | undefined, controller: AbortController | undefined, disposed = false, generation = 0, requestGeneration = 0,
     debounce: ReturnType<typeof setTimeout> | undefined, closeCurrent: (() => boolean) | undefined
   const pending = computed(() => open.value || printing.value || outputPreparing.value), pages = computed(() => prepared.value?.plan.pages ?? []),
@@ -120,7 +128,7 @@ export function useSheetPrint(context: Context) {
           const workbook = new FWorkbook(studio, id), worksheet = workbook.getSheetBySheetId(state.host.sheetId)
           if (!worksheet) return false
           const event = { workbook, worksheet, cancel: false }; studio.events.emit('BeforeSheetPrintOpen', event); assertCurrent(state)
-          if (event.cancel) return false
+          if (event.cancel || rangesPending.value) return false
         }
       }
       if (!reuse) settings.value = studio && id ? getSheetPrintRuntimeSettings(studio, id) : normalizeSheetPrintSettings(context.workbook().printSettings ?? createSheetPrintSettings())
@@ -164,7 +172,7 @@ export function useSheetPrint(context: Context) {
   }
   function afterClose(): void { const restore = closeCurrent; closeCurrent = undefined; void nextTick(() => { if (restore?.() && !pending.value) context.focus() }) }
   async function confirmJob(): Promise<boolean> {
-    if (printing.value || disposed) return false
+    if (printing.value || disposed || rangesPending.value) return false
     if (!prepared.value) {
       if (!open.value && !gridOpen.value) {
         if (!context.active() || !context.finishEdit()) return false
@@ -176,7 +184,7 @@ export function useSheetPrint(context: Context) {
       else if (!await refresh()) return false
     }
     const state = owner, source = prepared.value
-    if (!state || !source) return false
+    if (!state || !source || rangesPending.value) return false
     const task = controller ??= new AbortController(), studio = state.host.studio
     let outputClosed = false, restoreGrid = false
     const restoreGridAfterPrint = () => {
@@ -188,6 +196,7 @@ export function useSheetPrint(context: Context) {
     try {
       assertPrint(state, source.plan.targets)
       if (studio) { const event = { ...eventConfig(), cancel: false }; studio.events.emit('BeforeSheetPrintConfirm', event); assertCurrent(state); if (event.cancel) return false }
+      if (rangesPending.value || owner !== state || source !== prepared.value || task.signal.aborted) return false
       printing.value = true; error.value = ''
       const done = await outputSheetPrint(source, { signal: task.signal, current: () => owner === state && current(state),
         beforePrint: () => assertPrint(state, source.plan.targets), onProgress: (stage, completed, total) => { progress.value = { stage, completed, total } },
@@ -210,7 +219,7 @@ export function useSheetPrint(context: Context) {
   }
   async function saveSettings(): Promise<boolean> {
     const state = owner
-    if (!state || busy.value || printing.value) return false
+    if (!state || busy.value || printing.value || rangesPending.value) return false
     try {
       assertCurrent(state)
       const studio = state.host.studio, id = state.host.view.id, wasOpen = open.value, wasGrid = gridOpen.value
@@ -266,6 +275,7 @@ export function useSheetPrint(context: Context) {
       return true
     }
     if (input.unitId !== (context.workbook().id ?? 'standalone-print')) return false
+    if (rangesPending.value) return false
     if (action === 'open') return show()
     if (action === 'openGrid') return show(true)
     if (action === 'confirm') return confirm()
@@ -307,9 +317,13 @@ export function useSheetPrint(context: Context) {
     const studio = context.studio(), id = context.workbook().id
     if (!context.active() || studio && (studio.isDisposed || !id || !studio.getWorkbookModel(id))) { reset(); return }
     if (open.value || printing.value || outputPreparing.value) { error.value = '打印来源或权限已改变，请重新打开打印。'; cancel(true) }
-    else if (gridOpen.value) void refresh()
+    else if (gridOpen.value) {
+      if (owner && (owner.userId !== context.userId() || owner.host.studio !== studio || owner.host.view.id !== id
+        || studio && id && owner.output !== studio.getWorkbookOutputPermissionGeneration(id))) reset()
+      else void refresh()
+    }
   }, { flush: 'sync' })
   onScopeDispose(() => { disposed = true; generation++; reset() })
   return { open, gridOpen, gridVisible, pending, busy, printing, error, progress, settings, prepared, pages, currentPage, pageIndex, ignorePrintArea,
-    setIgnorePrintArea, update, run, confirm, cancel, afterClose, saveSettings, refresh }
+    setRangePending, rangesPending, dialogSession, gridSession, setIgnorePrintArea, update, run, confirm, cancel, afterClose, saveSettings, refresh }
 }

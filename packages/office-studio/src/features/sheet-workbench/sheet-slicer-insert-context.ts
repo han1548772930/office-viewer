@@ -1,5 +1,6 @@
 import type { CellRange, PivotTableModel, WorkbookModel } from '../../domain/model.ts'
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
+import type { SheetSlicerInsertTarget, SheetSlicerResolvedTarget } from '../../api/sheet-slicer-ui-commands.ts'
 import type { SlicerPanelPivot } from '../slicer/slicer-panel-state.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 
@@ -48,4 +49,33 @@ export function resolveSheetSlicerInsertSource(model: WorkbookModel, sheetId: st
 export function sameSheetSlicerInsertSource(first: SheetSlicerInsertSource | undefined,
   second: SheetSlicerInsertSource | undefined): boolean {
   return first?.kind === second?.kind && first?.id === second?.id && first?.sheetId === second?.sheetId
+}
+
+
+/** Explicit targets use the source sheet, independently of the sheet receiving the drawing. */
+export function resolveExplicitSlicerSource(model: WorkbookModel, target: SheetSlicerInsertTarget, userId: string): SheetSlicerInsertSource | undefined {
+  const sheetId = target.subUnitId, sheet = model.sheets.find(item => item.id === sheetId)
+  if (target.unitId !== model.id || !sheet || !canViewWorksheetProtection(sheet, userId)) return
+  switch (target.kind) {
+    case 'table': {
+      const table = model.tables?.find(item => item.sheetId === sheetId && item.id === target.tableId)
+      if (table && canViewProtectedRanges(sheet, [table.range], userId)) return { kind: 'table', id: table.id, sheetId }
+      return
+    }
+    case 'pivotTable': {
+      const pivot = model.pivotTables?.find(item => item.id === target.pivotTableId && item.anchor.subUnitId === sheetId)
+      if (pivot && canReadPivot(model, pivot, userId)) return { kind: 'pivot', id: pivot.id, sheetId }
+      return
+    }
+    case 'pivotChart': return resolveSheetSlicerInsertSource(model, sheetId, [], [{ kind: 'chart', id: target.pivotChartId }], userId)
+  }
+}
+
+export function slicerResolvedTarget(unitId: string, source: SheetSlicerInsertSource): SheetSlicerResolvedTarget {
+  const subUnitId = source.sheetId
+  switch (source.kind) {
+    case 'table': return { kind: 'table', unitId, subUnitId, tableId: source.id }
+    case 'pivot': return { kind: 'pivotTable', unitId, subUnitId, pivotTableId: source.id }
+    case 'ownedPivotChart': return { kind: 'ownedPivotChart', unitId, subUnitId, pivotChartId: source.id }
+  }
 }

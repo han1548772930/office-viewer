@@ -72,6 +72,7 @@ export function usePdfPagePointer(options: {
   const inkPreview = shallowRef<readonly PdfPoint[]>()
   const annotationPreview = shallowRef<PdfAnnotationPlacement>()
   const stampPreview = shallowRef<PdfAnnotationBounds>()
+  const activeHandle = shallowRef<PdfObjectControl>()
   let gesture: Gesture | undefined, click: Press | undefined
 
   function same(before: Press): boolean {
@@ -92,6 +93,7 @@ export function usePdfPagePointer(options: {
     const before = gesture
     if (pointerId !== undefined && (!before || before.pointerId !== pointerId)) return
     gesture = undefined
+    activeHandle.value = undefined
     click = undefined
     draggedRegion.value = undefined
     inkPreview.value = undefined
@@ -126,6 +128,7 @@ export function usePdfPagePointer(options: {
     const lifetime = bindPdfPointerLifetime(element, cancel, event.pointerId)
     const points: PdfPoint[] = kind === 'ink' ? [[clamp(origin.x), clamp(origin.y)]] : []
     const owner: Gesture = { ...before, pointerId: event.pointerId, origin, point: origin, lifetime, kind, moved: false, points, stamp, annotationHit }
+    activeHandle.value = annotationHit?.handle
     gesture = owner
     if (!current(owner)) { cancel(); return true }
     if (kind !== 'click') {
@@ -225,7 +228,7 @@ export function usePdfPagePointer(options: {
   }, { flush: 'sync' })
   watch(options.selectedAnnotation, id => { if (gesture?.kind === 'stamp' && gesture.stamp?.id !== id || gesture?.annotationHit && gesture.annotationHit.item.id !== id) cancel() }, { flush: 'sync' })
   onScopeDispose(cancel)
-  return { draggedRegion, inkPreview, stampPreview, annotationPreview, start, move, end, cancel, leave, acceptClick }
+  return { activeHandle, draggedRegion, inkPreview, stampPreview, annotationPreview, start, move, end, cancel, leave, acceptClick }
 }
 
 function clamp(value: number): number { return Math.max(0, Math.min(1, value)) }

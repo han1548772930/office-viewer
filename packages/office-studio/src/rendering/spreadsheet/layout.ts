@@ -354,7 +354,7 @@ export class SpreadsheetGeometry {
         const row = line.axis === 'row'
         if (row ? line.x1 !== line.x2 : line.y1 !== line.y2) continue
         const distance = row ? x - line.x1 : y - line.y1, along = row ? y : x
-        if (Math.abs(distance) <= OUTLINE_LINE_HIT_SIZE / 2 && along >= (row ? line.y1 : line.x1) && along <= (row ? line.y2 : line.x2)) {
+        if (Math.abs(distance) <= OUTLINE_LINE_HIT_SIZE / 2 && along >= (row ? line.y1 : line.x1) && along <= (line.hitEnd ?? (row ? line.y2 : line.x2)) && (line.clipEnd === undefined || along < line.clipEnd)) {
           return { kind: 'outline-line', axis: line.axis, groupId: line.groupId }
         }
       }
@@ -430,8 +430,8 @@ export class SpreadsheetGeometry {
     }
     return rects
   }
-  outlineBracketLines(viewport: GridViewport): Array<{ axis: 'row' | 'column'; x1: number; y1: number; x2: number; y2: number; groupId: string }> {
-    const lines: Array<{ axis: 'row' | 'column'; x1: number; y1: number; x2: number; y2: number; groupId: string }> = []
+  outlineBracketLines(viewport: GridViewport): Array<{ axis: 'row' | 'column'; x1: number; y1: number; x2: number; y2: number; groupId: string; hitEnd?: number; clipEnd?: number }> {
+    const lines: Array<{ axis: 'row' | 'column'; x1: number; y1: number; x2: number; y2: number; groupId: string; hitEnd?: number; clipEnd?: number }> = []
     for (const axis of ['row', 'column'] as const) {
       const index = axis === 'row' ? this.rows : this.columns
       const header = axis === 'row' ? this.headerHeight : this.headerWidth
@@ -451,6 +451,7 @@ export class SpreadsheetGeometry {
           const first = Math.max(low, rawStart), last = Math.min(high, rawEnd)
           if (last <= first) return
           const line = (a: number, b: number, tick = false) => lines.push({ axis, groupId: view.id,
+            ...(!tick ? { hitEnd: Math.max(b, hitOrigin + SHEET_OUTLINE_CONTROL_SIZE), clipEnd: high } : {}),
             x1: axis === 'row' ? lane : a, y1: axis === 'row' ? a : lane,
             x2: axis === 'row' ? lane + (tick ? 8 : 0) : b, y2: axis === 'row' ? b : lane + (tick ? 8 : 0) })
           const summary = view.anchor
@@ -458,6 +459,9 @@ export class SpreadsheetGeometry {
             ? header + (index.offset(summary) - origin + index.size(summary) / 2) * viewport.zoom - offset : undefined
           const before = view.summaryAtStart && view.start === start && adjacent !== undefined ? Math.max(low, adjacent) : first
           const after = !view.summaryAtStart && view.end === end && adjacent !== undefined ? Math.min(high, adjacent) : last
+          // Measure before clipping. Scrolling a long line past the seam must
+          // not create a second minimum-length hit area at the seam.
+          const hitOrigin = view.summaryAtStart && view.start === start && adjacent !== undefined ? adjacent : rawStart
           line(before, after)
           if (!view.summaryAtStart && rawStart >= low && start === view.start) line(first, first, true)
           if (view.summaryAtStart && rawEnd <= high && end === view.end) line(last, last, true)

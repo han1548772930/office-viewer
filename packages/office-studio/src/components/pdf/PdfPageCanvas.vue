@@ -14,7 +14,7 @@ import { interactionTint } from '../../rendering/interaction-colors.ts'
 import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
-import { appendPdfInkPreview, appendPdfMarkerPreview } from './pdf-annotation-preview.ts'
+import { appendPdfInkPreview, appendPdfMarkerPreview, createPdfPreviewLayer, type PdfPreviewPath } from './pdf-annotation-preview.ts'
 import { hitPdfAnnotation, type PdfMarkerKind, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfPlacementBounds, pdfPlacementPreview, type PdfPlacement, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
@@ -22,7 +22,7 @@ import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
 import { usePdfObjectPointer } from './use-pdf-object-pointer.ts'
 import { usePdfPagePointer } from './use-pdf-page-pointer.ts'
-import { usePdfObjectPreview } from './use-pdf-object-preview.ts'
+import { usePdfAnnotationPreview, usePdfObjectPreview } from './use-pdf-object-preview.ts'
 import { usePdfPageRaster } from './use-pdf-page-raster.ts'
 import { createPdfPageActivation } from './pdf-page-activation.ts'
 import { bindPdfPointerLifetime, pdfPointerElement } from './pdf-pointer-lifetime.ts'
@@ -53,6 +53,9 @@ const props = defineProps<{
   followDisabled?: (target: PdfLinkTarget) => boolean
   editableLinks?: boolean
   updateLink?: boolean
+  linkMovable?: boolean
+  selectedLinkId?: string
+  pickLink?: (id: string) => boolean
   removeLink?: boolean
   textSelection?: readonly PdfRectangle[]
   replaceTextSelection?: boolean
@@ -98,6 +101,7 @@ const emit = defineEmits<{
   followLink: [linkId: string, event: MouseEvent]
   placeRegion: [region: PdfRectangle]
   editLink: [link: PdfPageLink]
+  moveLink: [id: string, at: PdfPagePoint, revision: number, owner: unknown]
   removeLink: [link: PdfPageLink]
   moveText: [point: PdfPagePoint]
   copyText: []
@@ -147,6 +151,7 @@ const objectCursor = computed(() => {
     if (handle) return pdfResizeCursor(handle, selected.angle)
   }
   const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
+  if (!object && props.linkMovable && pdfLinkAt(props.links, point)) return 'move'
   return object ? (props.paintingFormat ? 'copy' : props.transformLocked ? 'pointer' : 'move') : 'default'
 })
 const textPlacementHover = computed(() => props.placementSpec && !props.backgroundPage && !props.thumbnail && painted.value ? props.palettePoint ?? hoverPoint.value : undefined)
@@ -200,7 +205,19 @@ const objectPointer = usePdfObjectPointer({
     : { width: props.page.height, height: props.page.width },
   select: (id, openPanel, cell) => props.pickObject ? props.pickObject(id, openPanel, cell) : emit('selectObject', id, openPanel, cell),
   create: (input, revision) => emit('createObject', input, revision),
+  linkEnabled: () => !!props.linkMovable && !props.paintingFormat && !props.backgroundPage,
+  linkAt: point => pdfLinkAt(props.links, point),
+  selectedLink: () => props.selectedLinkId,
+  selectLink: id => props.pickLink?.(id) === true,
+  moveLink: (id, at, revision, owner) => emit('moveLink', id, at, revision, owner),
   transform: transformObject,
+})
+const linkFrame = computed(() => {
+  if (props.objectTool !== 'select-object' || props.selectedObject || !props.selectedLinkId || !props.linkMovable) return
+  const rect = objectPointer.linkPreview.value ?? props.links?.find(link => link.id === props.selectedLinkId)?.rectangle
+  if (!rect) return
+  const bounds = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height] as const
+  return { bounds, controls: objectControlLayout(bounds, 0, props.width, props.height, props.viewportRegion, undefined, 'move-only') }
 })
 const pagePointer = usePdfPagePointer({
   context: () => ({ owner: props.interactionOwner ?? props.pdf, page: props.page, revision: props.revision,
@@ -247,7 +264,8 @@ const rotationSide = shallowRef<'top' | 'bottom' | 'inset'>()
 const objectControls = computed(() => {
   const object = props.selectedObject, preview = objectPointer.preview.value
   if (!object || props.objectTool !== 'select-object') return undefined
-  return objectControlLayout(preview?.bounds ?? object.bounds, preview?.angle ?? object.angle, props.width, props.height, props.viewportRegion, rotationSide.value)
+  return objectControlLayout(preview?.bounds ?? object.bounds, preview?.angle ?? object.angle, props.width, props.height, props.viewportRegion, rotationSide.value,
+    object.kind === 'divider' ? 'divider' : object.kind === 'table' || object.body?.kind === 'table' ? 'table' : 'object')
 })
 watch(objectControls, controls => { rotationSide.value = controls?.rotation?.side }, { flush: 'sync', immediate: true })
 watch([() => props.interactionOwner, () => props.pdf, () => props.page.id, () => props.selectedObject?.id, () => props.objectTool], () => { rotationSide.value = undefined })
@@ -409,7 +427,10 @@ async function openPageMenu(event: MouseEvent): Promise<void> {
   if (props.drawingRegion || props.selectionRegion || props.annotationTool || props.filling) return
   if (point && props.objectTool === 'select-object') {
     const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
-    if (object || props.pasteObject || contextMenu.value.items.length) { event.preventDefault(); event.stopPropagation(); pageMenu.value = { current, point, object } }
+    const link = !object && props.editableLinks ? pdfLinkAt(props.links, point) : undefined
+    if (object || link || props.pasteObject || contextMenu.value.items.length) {
+      event.preventDefault(); event.stopPropagation(); pageMenu.value = { current, point, object, link }
+    }
     return
   }
   if (props.objectTool) return
@@ -542,13 +563,23 @@ const raster = usePdfPageRaster({
 })
 const painted = computed(() => !!raster.frame.value)
 const loading = raster.loading
-const objectRaster = usePdfObjectPreview({
+const previewContext = {
   pdf: () => props.pdf, page: () => props.page, owner: () => props.interactionOwner ?? props.pdf,
   revision: () => props.revision, dpi: () => geometry.value.dpi, width: () => props.width, height: () => props.height,
-  includeAnnotations: () => props.includeAnnotations ?? true,
-  enabled: () => !props.thumbnail && props.objectTool === 'select-object' && !props.transformLocked && !props.paintingFormat,
-  ready: () => painted.value, selected: () => props.selectedObject, preview: () => objectPointer.preview.value,
+  includeAnnotations: () => props.includeAnnotations ?? true, ready: () => painted.value,
   queue: () => props.queue, ownerDocument: () => host.value?.ownerDocument,
+}
+const objectRaster = usePdfObjectPreview({
+  ...previewContext,
+  enabled: () => !props.thumbnail && props.objectTool === 'select-object' && !props.transformLocked && !props.paintingFormat,
+  selected: () => props.selectedObject, preview: () => objectPointer.preview.value,
+})
+const annotationRaster = usePdfAnnotationPreview({
+  ...previewContext,
+  enabled: () => !props.thumbnail && !props.backgroundPage && !props.objectTool && !props.filling &&
+    (props.selectedAnnotation?.kind === 'stamp' ? !!props.stampMovable : !!props.annotationTransformable),
+  selected: () => props.selectedAnnotation,
+  preview: () => stampPreview.value ? { bounds: stampPreview.value, angle: 0 } : pagePointer.annotationPreview.value,
 })
 
 function transformObject(id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown): void {
@@ -558,7 +589,9 @@ function transformObject(id: string, bounds: PdfObjectBounds, revision: number, 
   try {
     if (!props.applyObjectTransform) { emit('transformObject', id, bounds, revision, angle, owner); return }
     const changed = props.applyObjectTransform(id, bounds, revision, angle, owner)
-    if (changed && completed && active && props.pdf === pdf && props.page.id === page.id
+    if (changed && completed && 'objectId' in completed.transform && completed.transform.objectId === id
+      && completed.transform.angle === angle && completed.transform.bounds.every((value, index) => value === bounds[index])
+      && active && props.pdf === pdf && props.page.id === page.id
       && (props.interactionOwner ?? props.pdf) === owner && props.width === width && props.height === height
       && geometry.value.dpi === dpi && props.selectedObject?.id === id) {
       retained = raster.retain(completed, revision + 1)
@@ -571,16 +604,18 @@ function transformObject(id: string, bounds: PdfObjectBounds, revision: number, 
 watch(textPlacementHover, point => emit('placementHover', props.page.id, point))
 watch(painted, ready => { if (!ready) { clearHover(); cancelPointer() } }, { flush: 'sync' })
 
+const annotationLayer = createPdfPreviewLayer()
 function paint(current: RenderSurface): void {
   const base = raster.frame.value
   if (!base) {
+    annotationLayer.clear()
     current.resize(1, 1, 1)
     current.render({ width: 1, height: 1, background: '#fff', commands: [] })
     return
   }
   const { width, height } = geometry.value
   current.resize(width, height, 1)
-  const previewRaster = objectRaster.frame.value
+  const previewRaster = objectRaster.frame.value ?? annotationRaster.frame.value
   const commands: DrawCommand[] = [{
     kind: 'image', source: previewRaster?.canvas ?? base.canvas, sourceVersion: previewRaster?.version ?? base.version, x: 0, y: 0, width, height,
   }]
@@ -597,9 +632,11 @@ function paint(current: RenderSurface): void {
     commands.push({ kind: 'rect', x: rectangle.x * width, y: rectangle.y * height,
       width: rectangle.width * width, height: rectangle.height * height, fill, clip: { x: 0, y: 0, width, height } })
   }
+  const paths: PdfPreviewPath[] = []
+  const collect = (path: PdfPreviewPath) => { paths.push(path) }
   const marker = props.markingText ? props.annotationStyle : undefined
   if (marker && props.markerKind) {
-    appendPdfMarkerPreview(commands, props.markerKind, props.textSelection ?? [], marker, props.page, width, height, props.width)
+    appendPdfMarkerPreview(commands, props.markerKind, props.textSelection ?? [], marker, props.page, width, height, props.width, collect)
   } else {
     const selectionFill = interactionTint(token.value.colorPrimary, .29)
     for (const rectangle of props.textSelection ?? []) {
@@ -631,7 +668,8 @@ function paint(current: RenderSurface): void {
       fill: 'transparent', stroke: token.value.colorPrimary, strokeWidth: 2, clip: { x: 0, y: 0, width, height } })
   }
   const ink = inkPreview.value, style = props.annotationStyle
-  if (ink && style) appendPdfInkPreview(commands, ink, style, props.page, width, height)
+  if (ink && style) appendPdfInkPreview(commands, ink, style, props.page, width, height, props.width, collect)
+  if (host.value) annotationLayer.append(commands, paths, host.value.ownerDocument, width, height)
   if (props.filling) {
     for (const field of props.formFields ?? []) {
       const [left, top, right, bottom] = field.bounds, focused = field.id === props.activeFieldId
@@ -670,7 +708,7 @@ watch([() => geometry.value.width, () => geometry.value.height, () => props.high
   draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationTransformable, () => props.markerKind, () => props.markingText, () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
-  raster.frame, () => props.placementSpec, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
+  raster.frame, () => props.placementSpec, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, annotationRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
   if (surface.value) paint(surface.value)
 }, { flush: 'post' })
 
@@ -692,6 +730,7 @@ onBeforeUnmount(() => {
   pageActivation.cancel()
   releasePageActivation?.()
   cancelPointer()
+  annotationLayer.clear()
   surface.value?.dispose()
 })
 </script>
@@ -701,8 +740,10 @@ onBeforeUnmount(() => {
     'is-pending-placement': !!placementSpec, 'is-object-tool': !!objectTool, 'is-object-drawing': objectTool && objectTool !== 'select-object' }" :aria-busy="loading"
     :data-pdf-find-highlights="highlights?.length || undefined" :data-pdf-text-selection="textSelection?.length || undefined" :data-pdf-annotation-tool="annotationTool"
     :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id"
+    :data-pdf-selected-link="linkFrame && selectedLinkId" :data-pdf-link-frame="linkFrame && JSON.stringify(linkFrame.bounds)"
     :data-pdf-annotation-controls="annotationControls ? JSON.stringify(annotationControls) : undefined"
     :data-pdf-object-controls="objectControls ? JSON.stringify(objectControls) : undefined"
+    :data-pdf-annotation-preview="annotationRaster.frame.value ? JSON.stringify(annotationRaster.frame.value.transform) : undefined"
     :data-pdf-object-preview="objectRaster.frame.value ? JSON.stringify(objectRaster.frame.value.transform) : undefined"
     :data-pdf-viewport-region="viewportRegion ? JSON.stringify(viewportRegion) : undefined"
     :data-pdf-redaction-marks="redactionMarks?.length || undefined"
@@ -712,7 +753,7 @@ onBeforeUnmount(() => {
     @click="onPageClick" @dblclick="editTextObject" @contextmenu="openPageMenu">
     <div ref="host" class="pdf-raster" :style="canvasStyle" />
     <div v-if="loading && !painted && !thumbnail" class="pdf-raster-state" role="status" aria-label="正在绘制 PDF 页面"><Spin /></div>
-    <Alert v-if="(error || raster.error.value || objectRaster.error.value) && !thumbnail" class="pdf-raster-error" type="error" :title="error || raster.error.value || objectRaster.error.value" show-icon />
+    <Alert v-if="(error || raster.error.value || objectRaster.error.value || annotationRaster.error.value) && !thumbnail" class="pdf-raster-error" type="error" :title="error || raster.error.value || objectRaster.error.value || annotationRaster.error.value" show-icon />
     <PdfPageLinkFocus v-if="painted && links?.length && !drawingRegion && !selectionRegion && !annotationTool && !markingText && !filling && !objectTool" :links="links" :page-number="pageNumber" :editable="editableLinks" :follow-disabled="followDisabled" :interaction-owner="interactionOwner" :revision="revision"
       @follow="(id, event) => emit('followLink', id, event)" @menu="openLinkMenu" />
     <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || pasteObject || contextMenu.items.length" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
@@ -720,10 +761,12 @@ onBeforeUnmount(() => {
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>
     <slot :text-backdrop-id="raster.frame.value?.editingContentObjectId ?? raster.frame.value?.editingTextBoxId" />
-    <PdfTransformControls v-if="painted && annotationControls && annotationPlacement" :controls="annotationControls" :dpr="displayDpr"
+    <PdfTransformControls v-if="painted && linkFrame" :controls="linkFrame.controls" :dpr="displayDpr"
+      :region="viewportRegion" :bounds="linkFrame.bounds" :angle="0" :handles="false" :color="token.colorPrimary" :paper="token.colorBgContainer" />
+    <PdfTransformControls v-if="painted && annotationControls && annotationPlacement" :controls="annotationControls" :active="pagePointer.activeHandle.value" :dpr="displayDpr"
       :region="viewportRegion" :bounds="annotationPlacement.bounds" :angle="annotationPlacement.angle"
       :color="token.colorPrimary" :paper="token.colorBgContainer" :handles="true" />
-    <PdfTransformControls v-if="painted && objectControls && (!objectPointer.preview.value || objectPointer.preview.value.moving)" :controls="objectControls" :dpr="displayDpr"
+    <PdfTransformControls v-if="painted && objectControls && (!objectPointer.preview.value || objectPointer.preview.value.moving)" :controls="objectControls" :active="objectPointer.activeHandle.value" :dpr="displayDpr"
       :region="viewportRegion" :bounds="objectPointer.preview.value?.bounds ?? selectedObject!.bounds" :angle="objectPointer.preview.value?.angle ?? selectedObject!.angle"
       :color="token.colorPrimary" :paper="token.colorBgContainer" :handles="!transformLocked && !paintingFormat" />
   </div>

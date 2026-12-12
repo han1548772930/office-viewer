@@ -44,7 +44,10 @@ export { sheetThreadPanelRows, type SheetThreadRow, type SheetThreadScope, type 
 export { sheetHyperlinkTargetIncludesSelection, SHEET_HYPERLINK_OPERATIONS, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND,
   type SheetHyperlinkRequest, type SheetHyperlinkHit, type SheetHyperlinkAccess, type SheetHyperlinkDraft,
   type SheetHyperlinkAddress, type RemoveSheetHyperlinkInput } from './features/sheet-workbench/sheet-hyperlink.ts'
-export { SHEET_SLICER_INSERT_DIALOG, bindSheetSlicerUiHost, type SheetSlicerUiHost, type SheetSlicerUiInput } from './api/sheet-slicer-ui-commands.ts'
+export { SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR, bindSheetSparklineUiHost,
+  type SheetSparklineUiHost, type SheetSparklineUiInput, type SheetSparklineUiCommand, type SheetSparklinePrimary } from './api/sheet-sparkline-ui-commands.ts'
+export { SHEET_SLICER_INSERT_DIALOG, bindSheetSlicerUiHost, type SheetSlicerUiHost, type SheetSlicerUiInput,
+  type SheetSlicerInsertTarget, type SheetSlicerResolvedTarget, type SheetSlicerInsertSelection } from './api/sheet-slicer-ui-commands.ts'
 export { bindSheetHyperlinkUiHost, type SheetHyperlinkUiHost, type SheetHyperlinkUiInput,
   type SheetHyperlinkUiCommand } from './api/sheet-hyperlink-ui-commands.ts'
 export { FPdf, FPdfPage, PDF_COMMANDS, type FPdfPageElement } from './api/pdf-facade.ts'
@@ -106,7 +109,7 @@ export type { PdfFormAction, PdfFormSubmissionDiagnosticCode, PdfFormSubmissionF
   PdfFormSubmissionRequest, PdfFormSubmissionResult, PdfFormSubmissionService } from './features/pdf/pdf-form-submission.ts'
 export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browser-form-submission.ts'
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from './api/pdf-facade.ts'
-export type { PdfContentObjectTransformPreview } from './api/pdf-facade.ts'
+export type { PdfAnnotationTransformPreview, PdfContentObjectTransformPreview } from './api/pdf-facade.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from './api/pdf-facade.ts'
 export { PDF_CONTENT_IMAGE_FORMATS } from './features/pdf/pdf-content-object-model.ts'
 export { PDF_IMAGE_FILE_ACCEPT, PDF_IMAGE_MIME_TYPES } from './features/pdf/pdf-image-bytes.ts'
@@ -276,8 +279,8 @@ export { COPY_WORKSHEET_COMMAND, planWorksheetCopy, createWorksheetCopyName, rem
 export { WORKSHEET_LIFECYCLE_COMMANDS, planWorksheetLifecycle, worksheetHiddenState,
   type WorksheetHiddenState, type WorksheetLifecycleCommandId, type WorksheetLifecycleCommandInput,
   type WorksheetLifecyclePlan } from './features/sheet-workbench/sheet-worksheet-lifecycle.ts'
-export { SHEET_TAB_UI_COMMANDS, bindSheetTabUiHost, isSheetTabUiCommand } from './api/sheet-tab-ui-commands.ts'
-export type { SheetTabUiCommandId, SheetTabUiInput, SheetTabUiRequest, SheetTabUiHostOptions } from './api/sheet-tab-ui-commands.ts'
+export { SHEET_PERMISSION_OPEN_PANEL, SHEET_TAB_UI_COMMANDS, bindSheetTabUiHost, isSheetTabUiCommand } from './api/sheet-tab-ui-commands.ts'
+export type { SheetPermissionPanelInput, SheetPermissionPanelRequest, SheetPermissionRuleRef, SheetTabUiCommandId, SheetTabUiInput, SheetTabUiRequest, SheetTabUiHostOptions } from './api/sheet-tab-ui-commands.ts'
 export { SHEET_PIVOT_CHART_UI_COMMANDS, bindSheetPivotChartUiHost, isSheetPivotChartUiCommand,
   sheetPivotChartUiInput } from './api/sheet-pivot-chart-ui-commands.ts'
 export type { SheetPivotChartUiCommandId, SheetPivotChartUiInput, SheetPivotChartUiRequest,

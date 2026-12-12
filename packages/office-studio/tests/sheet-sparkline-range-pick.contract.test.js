@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { sparklinePickAddress, sparklinePickedText, sparklinePickGuides } from '../src/features/sparkline/sheet-sparkline-range-pick.ts'
+import { sparklinePickAddress, sparklinePickedText, sparklinePickGuides, sparklineRangeRows, setSparklineRangeRow, sparklineRangeRowsText } from '../src/features/sparkline/sheet-sparkline-range-pick.ts'
 
 function setup() {
   const sheet = { id: 'data', name: 'Sales', mergedRanges: [] }
@@ -35,4 +35,26 @@ test('sparkline guides skip other sheets, names, invalid bounds and unreadable m
   assert.equal(sparklinePickAddress(owner, 'sourceText', hit, false), 'B2:G2')
   studio.assertCanViewRange = (_unit, _sheet, range) => { if (range.endCol > 4) throw Error('hidden') }
   assert.deepEqual(sparklinePickGuides(owner, 'sourceText', source), [])
+})
+
+test('range rows preserve quoted commas, replace only the active area and deduplicate additive picks', () => {
+  const editor = sparklineRangeRows('sourceText', "'Data, O''Neil'!$B$1:$E$1; B2:E2", false)
+  assert.deepEqual(editor.rows, ["'Data, O''Neil'!$B$1:$E$1", 'B2:E2'])
+  const changed = setSparklineRangeRow({ ...editor, active: 1 }, 'B3:E3', false)
+  assert.equal(sparklineRangeRowsText(changed), "'Data, O''Neil'!$B$1:$E$1; B3:E3")
+  const more = setSparklineRangeRow(changed, 'B4:E4', true)
+  assert.equal(more.active, 2)
+  assert.deepEqual(setSparklineRangeRow(more, 'B3:E3', true), { ...more, active: 1 })
+  assert.equal(editor.rows[1], 'B2:E2')
+  const broken = sparklineRangeRows('sourceText', "'Data, O", false)
+  assert.deepEqual(broken.rows, ["'Data, O"]); assert.throws(() => sparklineRangeRowsText(broken))
+})
+
+test('single item selectors reject matrices, multiple sources and non-cell destinations before writeback', () => {
+  assert.throws(() => sparklineRangeRowsText(sparklineRangeRows('sourceText', 'A1:C2', true)))
+  assert.throws(() => sparklineRangeRowsText(sparklineRangeRows('sourceText', 'A1:C1; A2:C2', true)))
+  assert.throws(() => sparklineRangeRowsText(sparklineRangeRows('targetText', 'I1:I2', true)))
+  const target = sparklineRangeRows('targetText', 'I1', true)
+  assert.equal(sparklineRangeRowsText(setSparklineRangeRow(target, 'I2', true)), 'I2')
+  assert.equal(sparklineRangeRowsText({ ...target, item: false, rows: ['I1', '', 'I3'] }), 'I1; I3')
 })

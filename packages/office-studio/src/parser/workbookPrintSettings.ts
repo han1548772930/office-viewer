@@ -79,7 +79,7 @@ function nativeSource(raw: unknown): WorkbookNativePrintSource {
   return cloneModel(raw) as unknown as WorkbookNativePrintSource
 }
 function sourceBaseline(raw: unknown): Record<string, unknown> {
-  plain(raw, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber', 'printErrors'])
+  plain(raw, ['layout', 'render', 'printAreas', 'repeatRows', 'repeatColumns', 'rowBreaks', 'columnBreaks', 'firstPageNumber', 'printErrors', 'blackAndWhite', 'draft'])
   const { layout, render, ...sheet } = raw
   const checked = normalizeSheetPrintSettings({ version: 1, layout, render, sheets: { source: sheet } })
   return { ...checked.sheets?.source, layout: checked.layout, render: checked.render }
@@ -105,11 +105,32 @@ export function readLegacyPrintErrors(source: unknown): 'blank' | 'dash' | 'NA' 
   return mode === 'blank' || mode === 'dash' || mode === 'NA' ? mode : undefined
 }
 
-/** Older snapshots retained native page counts and error modes only in XML. */
+/** Recover only the flags diagnosed by the older importer. A metadata-only
+ * diagnostic cannot prove what the original printer requested. */
+export function readLegacyPrintFlags(source: unknown): { blackAndWhite?: boolean; draft?: boolean } {
+  if (!object(source) || !object(source.native) || !object(source.native.nodes) || !Array.isArray(source.unresolved)) return {}
+  const flags = [['blackAndWhite', 'SHEET_PRINT_NATIVE_BLACKANDWHITE'], ['draft', 'SHEET_PRINT_NATIVE_DRAFT']] as const
+  const codes = source.unresolved
+  if (!flags.some(([, code]) => codes.includes(code))) return {}
+  const setup = retainedPrintNode(source.native.nodes.pageSetup, 'pageSetup')
+  const result: { blackAndWhite?: boolean; draft?: boolean } = {}
+  for (const [key, code] of flags) {
+    if (codes.includes(code) && ['true', '1'].includes(setup?.getAttribute(key) ?? '')) result[key] = true
+  }
+  return result
+}
+
+/** Older snapshots retained native page counts, output flags and error modes only in XML. */
 export function restoreLegacySheetPrintFit(settings: SheetPrintSettings, sheets: WorkbookModel['sheets']): SheetPrintSettings {
   let migrated = false
   for (const sheet of sheets) {
     const source = sheet.metadata?.printOfficeSource
+    const flags = readLegacyPrintFlags(source)
+    if (flags.blackAndWhite || flags.draft) {
+      settings.sheets ??= Object.create(null) as NonNullable<SheetPrintSettings['sheets']>
+      settings.sheets[sheet.id] = { ...flags, ...settings.sheets[sheet.id] }
+      migrated = true
+    }
     const printErrors = settings.sheets?.[sheet.id]?.printErrors === undefined ? readLegacyPrintErrors(source) : undefined
     if (printErrors) {
       settings.sheets ??= Object.create(null) as NonNullable<SheetPrintSettings['sheets']>

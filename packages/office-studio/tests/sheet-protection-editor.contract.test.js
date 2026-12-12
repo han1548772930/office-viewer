@@ -6,6 +6,7 @@ import { assertProtectionRangesAvailable, assertRangeProtectionChanges, canEditP
   createSheetRangeProtectionRule, createWorksheetProtectionRule, normalizeProtectionRanges, parseProtectionRanges,
   setSheetRangeProtectionRule, validateSheetRangeProtectionRule } from '../src/features/sheet-protection/range-protection.ts'
 import { protectionRangesConflict } from '../src/features/sheet-protection/sheet-protection-range-conflicts.ts'
+import { isWholeSheetProtection, sheetProtectionList } from '../src/features/sheet-protection/sheet-protection-list.ts'
 import { captureSheetProtectionUiHost } from '../src/components/spreadsheet/sheet-protection-ui-host.ts'
 
 // Deferred contract drafts: these do not claim browser/IME/server or native Office acceptance.
@@ -137,4 +138,29 @@ test('standalone whole-sheet protection and removal share the same owner and no-
   assert.equal(h.history.length, 1); assert.equal(next.execute('sheet.command.delete-worksheet-protection', {}), true)
   assert.equal(h.history.length, 2); assert.equal(h.view().sheets[0].worksheetProtection, null)
   assert.equal(next.getModel().sheets[0].worksheetProtection, undefined)
+})
+
+test('protection sidebar filters by active sheet, visibility and readable scope, retaining stable rule identities', () => {
+  const sheet = createBlankWorkbook().sheets[0]
+  sheet.rangeProtectionRules = [rule('shared', [range(0), range(2, 3)]), { ...rule('private', [range(3)], 'other'), viewState: 'noOneElseCanView' }]
+  const peer = { ...structuredClone(sheet), id: 'peer', name: 'Peer', rangeProtectionRules: [rule('shared', [range(1, 1)])] }
+  const hidden = { ...peer, id: 'hidden', visible: false }
+  const list = (all, read = () => true) => sheetProtectionList([sheet, peer, hidden], sheet.id, all, 'owner', read)
+  assert.deepEqual(list(false).map(row => row.ruleId), ['shared'])
+  assert.deepEqual(list(true).map(row => row.sheetId), [sheet.id, peer.id])
+  const [item] = list(true, id => id === peer.id)
+  assert.equal(item.label, 'Peer(B2)')
+  item.ranges[0].startRow = 99
+  assert.equal(peer.rangeProtectionRules[0].ranges[0].startRow, 1)
+})
+test('whole-sheet protection is a single exact rectangle, including the last visible model row and column', () => {
+  const sheet = { ...createBlankWorkbook().sheets[0], rowCount: 20, columnCount: 5 }
+  sheet.worksheetProtection = createWorksheetProtectionRule({ editState: 'onlyMe', viewState: 'othersCanView', allowedUserIds: [] }, 'owner')
+  const [item] = sheetProtectionList([sheet], sheet.id, false, 'owner', () => true)
+  assert.equal(item.kind, 'worksheet')
+  assert.deepEqual(item.ranges, [range(0, 0, 19, 4)])
+  assert.equal(isWholeSheetProtection(item.ranges, sheet), true)
+  assert.equal(isWholeSheetProtection([range(0, 0, 18, 4)], sheet), false)
+  assert.equal(isWholeSheetProtection([range(0, 0, 9, 4), range(10, 0, 19, 4)], sheet), false)
+  assert.deepEqual(sheetProtectionList([sheet], sheet.id, true, 'owner', () => false), [])
 })

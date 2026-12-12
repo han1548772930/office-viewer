@@ -1,3 +1,4 @@
+import { sheetProtectionList } from '../features/sheet-protection/sheet-protection-list.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import type { WorkbookModel } from '../domain/model.ts'
@@ -34,7 +35,29 @@ export interface SheetTabUiRequest {
   userId: string
   assertCurrent(): void
 }
+export const SHEET_PERMISSION_OPEN_PANEL = 'sheet-permission.operation.openPanel' as const
+export interface SheetPermissionRuleRef {
+  id: string
+  permissionId: string
+  unitId?: string
+  subUnitId?: string
+}
+export interface SheetPermissionPanelInput extends SheetTabUiInput {
+  showDetail?: boolean
+  fromSheetBar?: boolean
+  /** Existing rules are resolved from the workbook, including their ranges and principals. */
+  rule?: SheetPermissionRuleRef
+  oldRule?: SheetPermissionRuleRef
+}
+export interface SheetPermissionPanelRequest {
+  sheetId: string
+  mode: 'list' | 'worksheet' | 'range'
+  ruleId?: string
+  assertCurrent(): void
+}
 export interface SheetTabUiHostOptions {
+  permissionSelectionKey?(): string
+  openPermissionPanel?(request: SheetPermissionPanelRequest): boolean
   id: string
   active(): boolean
   focused(): boolean
@@ -120,8 +143,74 @@ function captureTarget(api: OfficeStudio, commandId: string, raw: unknown) {
       || resolveHost(api, unitId, latest) !== owner || workbookCommandParamsSignature(raw) !== signature) throw new RangeError('页签界面命令的参数、内容、用户或工作台已更改。')
   } }
 }
+export function sheetPermissionPanelInput(raw: unknown): SheetPermissionPanelInput {
+  const input = sheetTabUiInput(raw) as SheetPermissionPanelInput
+  for (const key of ['showDetail', 'fromSheetBar'] as const) {
+    if (input[key] !== undefined && typeof input[key] !== 'boolean') throw new TypeError('保护侧栏显示参数无效。')
+  }
+  for (const rule of [input.rule, input.oldRule]) {
+    if (rule === undefined) continue
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule) || ![Object.prototype, null].includes(Object.getPrototypeOf(rule))
+      || Object.values(Object.getOwnPropertyDescriptors(rule)).some(field => !('value' in field) || !field.enumerable)
+      || [rule.id, rule.permissionId].some(id => typeof id !== 'string' || !id.trim())
+      || [rule.unitId, rule.subUnitId].some(id => id !== undefined && (typeof id !== 'string' || !id.trim()))) {
+      throw new TypeError('保护侧栏需要有效的规则与权限标识。')
+    }
+  }
+  if (input.oldRule && (!input.rule || input.oldRule.id !== input.rule.id || input.oldRule.permissionId !== input.rule.permissionId)) {
+    throw new TypeError('保护侧栏的原规则与目标不一致。')
+  }
+  return input
+}
+
+function capturePermissionPanel(api: OfficeStudio, raw: unknown) {
+  const input = sheetPermissionPanelInput(raw)
+  const target = captureTarget(api, SHEET_TAB_UI_COMMANDS.viewProtection, raw)
+  const key = target?.owner?.permissionSelectionKey?.(), signature = workbookCommandParamsSignature(raw)
+  const resolve = (): Omit<SheetPermissionPanelRequest, 'assertCurrent'> | undefined => {
+    if (!target?.owner?.openPermissionPanel || api.activeWorkbookId !== target.unitId || api.editor.state.activeKind !== 'workbook'
+      || target.sheetId !== target.source.activeSheetId) return
+    const { unitId, sheetId, source, userId } = target
+    const sheet = source.sheets.find(candidate => candidate.id === sheetId)
+    const locked = (id: string) => api.getCommandDisabledReasons(id, unitId).length > 0
+    if (!sheet || sheet.visible === false || !canViewWorksheetProtection(sheet, userId)
+      || locked(SHEET_PERMISSION_OPEN_PANEL) || locked('sheet.operation.open-range-protection')) return
+    for (const rule of [input.rule, input.oldRule]) {
+      if (rule && (rule.unitId !== undefined && rule.unitId !== unitId || rule.subUnitId !== undefined && rule.subUnitId !== sheetId)) return
+    }
+    try { api.assertCanViewWorksheet(unitId, sheetId) } catch { return }
+    if (input.showDetail === false) return { sheetId, mode: 'list' }
+    if (input.rule) {
+      const entry = sheetProtectionList([sheet], sheetId, false, userId, (id, ranges) => {
+        try { for (const range of ranges) api.assertCanViewRange(unitId, id, range); return true } catch { return false }
+      }).find(item => item.ruleId === input.rule!.id && item.permissionId === input.rule!.permissionId)
+      if (!entry) return
+      return { sheetId, mode: entry.kind, ruleId: entry.ruleId }
+    }
+    if (api.isReadOnly || !api.getWorkbookProtectionPermissions(unitId).createProtect || !canEditWorksheetProtection(sheet, userId)) return
+    try { api.assertCanCreateProtection(unitId, sheetId) } catch { return }
+    if (input.fromSheetBar) {
+      if (sheet.worksheetProtection || locked('sheet.command.add-worksheet-protection')) return
+      return { sheetId, mode: 'worksheet' }
+    }
+    if (!locked('sheet.command.set-range-protection')) return { sheetId, mode: 'range' }
+  }
+  const panel = resolve()
+  return { unitId: target?.unitId, owner: target?.owner, panel, assertCurrent() {
+    sheetPermissionPanelInput(raw)
+    target?.assertCurrent()
+    if (workbookCommandParamsSignature(raw) !== signature || target?.owner?.permissionSelectionKey?.() !== key
+      || !target && captureTarget(api, SHEET_TAB_UI_COMMANDS.viewProtection, raw)
+      || workbookCommandParamsSignature(resolve()) !== workbookCommandParamsSignature(panel)) {
+      throw new RangeError('保护侧栏的目标、权限或选区已更改。')
+    }
+    target?.assertCurrent()
+  } }
+}
 export function captureSheetTabUiCommandTarget(api: OfficeStudio, commandId: string, raw: unknown):
-  { unitId: string; assertCurrent(): void } | undefined { return captureTarget(api, commandId, raw) }
+  { unitId: string | undefined; assertCurrent(): void } | undefined {
+    return commandId === SHEET_PERMISSION_OPEN_PANEL ? capturePermissionPanel(api, raw) : captureTarget(api, commandId, raw)
+  }
 export function registerSheetTabUiCommands(api: OfficeStudio): Disposable {
   const registrations = Object.values(SHEET_TAB_UI_COMMANDS).map(commandId => api.registerCommand<SheetTabUiInput | undefined, boolean>(commandId, raw => {
     const target = captureTarget(api, commandId, raw)
@@ -148,5 +237,11 @@ export function registerSheetTabUiCommands(api: OfficeStudio): Disposable {
     return target.owner.run({ commandId, unitId: target.unitId, sheetId: target.sheetId, source: target.source, revision: target.revision,
       historyGeneration: target.historyGeneration, userId: target.userId, assertCurrent: target.assertCurrent })
   }))
+  registrations.push(api.registerCommand<SheetPermissionPanelInput | undefined, boolean>(SHEET_PERMISSION_OPEN_PANEL, raw => {
+    const target = capturePermissionPanel(api, raw)
+    if (!target.owner?.openPermissionPanel || !target.panel) return false
+    target.assertCurrent()
+    return target.owner.openPermissionPanel({ ...target.panel, assertCurrent: target.assertCurrent })
+  }, { asynchronous: false }))
   return { dispose() { registrations.forEach(registration => registration.dispose()); clearSheetTabUiHosts(api) } }
 }

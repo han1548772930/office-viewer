@@ -132,6 +132,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   copyPage: 'pdf.ui.copy-page',
   insertLink: 'pdf.ui.insert-link',
   editLink: 'pdf.ui.edit-link',
+  moveLink: 'pdf.ui.move-link',
   removeLink: 'pdf.ui.remove-link',
   appendPdf: 'pdf.ui.append-pdf',
   appendBefore: 'pdf.ui.append-before',

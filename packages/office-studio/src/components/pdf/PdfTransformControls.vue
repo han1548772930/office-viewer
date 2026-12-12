@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { objectFrameCommands, type PdfObjectControls } from './pdf-object-controls.ts'
+import { objectFrameCommands, type PdfObjectControl, type PdfObjectControls } from './pdf-object-controls.ts'
 import type { PdfObjectBounds } from './pdf-content-interaction.ts'
 import type { PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.ts'
 
-const props = defineProps<{ controls: PdfObjectControls; dpr: number; bounds: PdfObjectBounds; angle: number; color: string; paper: string; handles: boolean; region?: PdfVisiblePageRegion }>()
+const props = defineProps<{ controls: PdfObjectControls; dpr: number; bounds: PdfObjectBounds; angle: number; color: string; paper: string; handles: boolean; active?: PdfObjectControl; region?: PdfVisiblePageRegion }>()
 const canvas = ref<HTMLCanvasElement>()
 const frame = computed(() => {
   const { width, height } = props.controls
-  const cmds = objectFrameCommands(props.bounds, props.angle, width, height, props.color, props.paper, 1, props.handles, props.controls)
+  const cmds = objectFrameCommands(props.bounds, props.angle, width, height, props.color, props.paper, 1, props.handles, props.controls, props.active)
   const points = cmds.flatMap(c => c.kind === 'polygon' ? c.points : c.kind === 'line' ? [{ x: c.x1, y: c.y1 }, { x: c.x2, y: c.y2 }] : [])
   const region = props.region ?? { x: 0, y: 0, width: 1, height: 1 }
   const left = Math.floor(Math.max(region.x * width, Math.min(...points.map(p => p.x)) - 2))

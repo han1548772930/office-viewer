@@ -14,7 +14,7 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-function fixture() {
+function fixture(links = false) {
   const object = shallowRef<PdfContentObject>({ ...normalizeContentObject({ kind: 'rectangle', bounds: [.25, .25, .75, .75] }), id: 'object', basisRotation: 0 })
   const selected = ref('object'), revision = ref(3), pageId = ref('page'), rotation = ref(0), locked = ref(false)
   const width = ref(400), height = ref(500), owner = shallowRef<unknown>({ unitId: 'pdf', userId: 'author' })
@@ -27,7 +27,11 @@ function fixture() {
   const create = vi.fn()
   const scope = effectScope()
   const valid = vi.fn(() => true)
+  const moveLink = vi.fn(), selectedLink = ref<string>(), linkEnabled = ref(links)
   const pointer = scope.run(() => usePdfObjectPointer({
+    linkEnabled: () => linkEnabled.value, selectedLink: () => selectedLink.value, moveLink,
+    selectLink: id => { selected.value = ''; selectedLink.value = id; return true },
+    linkAt: () => ({ id: 'url', rectangle: { x: 0, y: 0, width: .2, height: .2 }, target: { kind: 'uri', url: 'https://example.test/' } }),
     tool: () => tool.value, transformLocked: () => locked.value, objects: () => [object.value],
     selected: () => selected.value === object.value.id ? object.value : undefined,
     controls: () => objectControlLayout(object.value.bounds, object.value.angle, width.value, height.value),
@@ -40,10 +44,22 @@ function fixture() {
   const start = (x: number, y: number) => pointer.start(event(x, y), element, { x, y })
   const flush = () => { const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(0) }
   return { scope, pointer, object, selected, revision, pageId, rotation, locked, width, height, pageSize, owner, tool, native,
-    element, select, transform, create, event, start, flush, valid }
+    element, select, transform, create, event, start, flush, valid, moveLink, selectedLink, linkEnabled }
 }
 
 describe('PDF object pointer transactions', () => {
+  it('clears active grip feedback when the owner loses edit permission', () => {
+    const h = fixture()
+    try {
+      h.start(97 / 400, 122 / 500)
+      expect(h.pointer.activeHandle.value).toBe('top-left')
+      h.locked.value = true
+      expect(h.pointer.activeHandle.value).toBeUndefined()
+      expect(h.pointer.end(h.event(.6, .6))).toBe(false)
+      expect(h.transform).not.toHaveBeenCalled()
+    } finally { h.scope.stop() }
+  })
+
   it('locks the native corner ratio and submits one final resize without mutating the object during preview', () => {
     const h = fixture(), before = h.object.value
     try {
@@ -251,4 +267,39 @@ describe('PDF object pointer transactions', () => {
       } finally { h.scope.stop() }
     },
   )
+})
+
+
+describe('PDF move-only link pointer', () => {
+  it('keeps the touch threshold separate from mouse and uses the release point once', () => {
+    const h = fixture(true)
+    try {
+      const touch = Object.assign(h.event(.1, .1), { pointerType: 'touch' })
+      h.pointer.start(touch, h.element, { x: .1, y: .1 })
+      h.pointer.move(h.event(.11, .1)); h.flush()
+      expect(h.pointer.linkPreview.value).toBeUndefined()
+      h.pointer.move(h.event(.2, .3)); h.flush()
+      expect(h.pointer.linkPreview.value?.x).toBeCloseTo(.1)
+      expect(h.moveLink).not.toHaveBeenCalled()
+      h.pointer.end(h.event(1.2, -.2))
+      expect(h.moveLink).toHaveBeenCalledExactlyOnceWith('url', expect.objectContaining({ x: .8, y: 0 }), 3, h.owner.value)
+      expect(h.pointer.linkPreview.value).toBeUndefined()
+      h.start(.1, .1); h.pointer.end(h.event(.101, .1))
+      expect(h.moveLink).toHaveBeenCalledTimes(2)
+    } finally { h.scope.stop() }
+  })
+  it.each(['permission', 'revision', 'selection', 'owner', 'lost'] as const)('cancels a queued link move on %s change', reason => {
+    const h = fixture(true)
+    try {
+      h.start(.1, .1); h.pointer.move(h.event(.4, .5))
+      if (reason === 'permission') h.linkEnabled.value = false
+      if (reason === 'selection') h.selectedLink.value = 'another'
+      if (reason === 'revision') h.revision.value++
+      if (reason === 'owner') h.owner.value = {}
+      if (reason === 'lost') h.pointer.lost(h.event(.4, .5))
+      h.flush(); h.pointer.end(h.event(.4, .5))
+      expect(h.moveLink).not.toHaveBeenCalled()
+      expect(h.pointer.linkPreview.value).toBeUndefined()
+    } finally { h.scope.stop() }
+  })
 })

@@ -1309,3 +1309,21 @@ test('uniform-run values preserve target fonts and formula cleanup through recen
     assert.deepEqual(h.owner.value.getWorkbookModel(reopened.getId()).sheets[0].cells['4:4'], pasted)
   }
 })
+
+test('optional paste is bound to the displayed clipboard and the original target sheet', async t => {
+  for (const standalone of [false, true]) {
+    const h = host(t, { standalone })
+    const copied = await h.ui.runClipboardCommand('sheet.command.copy')
+    h.select(range(4, 4))
+    await h.ui.runClipboardCommand('sheet.command.paste', { clipboardId: copied.clipboard.id })
+    const menu = h.ui.pasteOptions.value
+    assert.equal(menu.clipboardId, copied.clipboard.id)
+    h.select(range(0, 0), h.current().sheets[1].id)
+    assert.equal(h.ui.pasteOptions.value, undefined)
+    assert.equal(h.ui.pasteOptionsCapabilities.value, undefined)
+    const depth = h.history(), before = copy(h.current())
+    const result = await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values', clipboardId: menu.clipboardId })
+    assert.equal(result.reason, 'stale-paste')
+    snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth)
+  }
+})

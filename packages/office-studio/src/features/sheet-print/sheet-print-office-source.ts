@@ -14,8 +14,16 @@ function same(left: unknown, right: unknown): boolean {
  * the user supplies a different supported setting for that same field. */
 export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings, nativeHeaderReady = false, usesPrintArea = true, legacyErrorsResolved = false): string[] {
   const sheet = workbook.sheets.find(sheet => sheet.id === sheetId), source = sheet?.metadata?.printOfficeSource
-  if (!record(source) || !Array.isArray(source.unresolved)) return []
-  const rawBaseline = source.diagnosticBaseline ?? source.baseline
+  const local = settings.sheets?.[sheetId]
+  const metadata = record(source) ? source : {}
+  const codes = new Set<unknown>(Array.isArray(metadata.unresolved) ? metadata.unresolved : [])
+  // Until device rendering is supported, avoid silently printing a colour/full
+  // quality substitute. Only an explicit reset may clear a native request.
+  for (const [key, code] of [['blackAndWhite', 'SHEET_PRINT_NATIVE_BLACKANDWHITE'], ['draft', 'SHEET_PRINT_NATIVE_DRAFT']] as const) {
+    if (local?.[key] === true) codes.add(code)
+    if (local?.[key] === false) codes.delete(code)
+  }
+  const rawBaseline = metadata.diagnosticBaseline ?? metadata.baseline
   const baseline = record(rawBaseline) ? rawBaseline : {}, perSheet = settings.sheets?.[sheetId]
   const layout = { ...settings.layout, ...perSheet?.layout }, render = { ...settings.render, ...perSheet?.render }
   const changed = (group: 'layout' | 'render', keys: readonly string[]): boolean => {
@@ -24,7 +32,7 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
     return keys.some(key => !same(before[key], after[key]))
   }
   const localChanged = (keys: readonly string[]): boolean => keys.some(key => !same(baseline[key], perSheet?.[key as keyof NonNullable<typeof perSheet>]))
-  return source.unresolved.filter((code): code is string => typeof code === 'string').filter(code => {
+  return [...codes].filter((code): code is string => typeof code === 'string').filter(code => {
     if (code === 'SHEET_PRINT_NATIVE_COMMENTS_ERRORS') return !legacyErrorsResolved
     if (code === 'SHEET_PRINT_PAPER_SIZE_UNMAPPED') return !changed('layout', ['paperSize', 'pageSizeCustom'])
     if (code === 'SHEET_PRINT_NATIVE_MULTI_PAGE_FIT') return !changed('layout', ['scale', 'customScale', 'fitToPages'])

@@ -43,3 +43,47 @@ export function sparklinePickGuides(owner: SparklinePanelOwner, field: Sparkline
     })
   } catch { return [] } // A partially typed reference has no drawable footprint yet.
 }
+
+export interface SparklineRangeRows {
+  field: SparklineRangeField
+  item: boolean
+  rows: string[]
+  active: number
+}
+
+export function sparklineRangeRows(field: SparklineRangeField, text: string, item: boolean): SparklineRangeRows {
+  const state = { field, item, rows: [text], active: 0 }
+  if (!item && text.trim()) {
+    try { state.rows = field === 'sourceText' ? parseSparklineSourceList(text) : parseSparklineRangeList(text) }
+    catch { /* Preserve unfinished expressions verbatim for correction. */ }
+  }
+  return state
+}
+
+export function setSparklineRangeRow(state: SparklineRangeRows, address: string, append: boolean): SparklineRangeRows {
+  const rows = [...state.rows]
+  if (append && !state.item) {
+    const index = rows.findIndex(row => row.trim().toUpperCase() === address.toUpperCase())
+    if (index >= 0) return { ...state, active: index }
+    if (rows[state.active]?.trim()) return { ...state, rows: [...rows, address], active: rows.length }
+  }
+  rows[state.active] = address
+  return { ...state, rows }
+}
+
+export function sparklineRangeRowsText({ field, item, rows }: SparklineRangeRows): string {
+  const values = rows.map(row => row.trim()).filter(Boolean)
+  if (!values.length) throw new Error('请填写区域。')
+  if (item && values.length !== 1) throw new Error('修改当前迷你图时只能选择一个区域。')
+  for (const text of values) {
+    const parsed = field === 'sourceText' ? parseSparklineSourceList(text) : parseSparklineRangeList(text)
+    if (parsed.length !== 1) throw new Error('每行只能填写一个区域或数据来源。')
+    const range = item && parseSparklineReference(text)?.range
+    if (range) {
+      const tall = range.startRow !== range.endRow, wide = range.startCol !== range.endCol
+      if (field === 'targetText' && (tall || wide)) throw new Error('当前位置必须是单个单元格。')
+      if (field === 'sourceText' && tall && wide) throw new Error('当前迷你图来源必须位于同一行或同一列。')
+    }
+  }
+  return values.join('; ')
+}

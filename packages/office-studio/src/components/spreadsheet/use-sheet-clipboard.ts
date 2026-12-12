@@ -214,6 +214,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
   const recentPaste = () => context.studio() && context.workbook().id ? clipboardStore().recentPaste : standaloneRecent.value
   const pasteOptionsCapabilities = computed(() => {
     const recent = recentPaste()
+    if (!recent || recent.target.unitId !== (context.workbook().id ?? standaloneUnitId) || recent.target.sheetId !== context.sheetId()) return undefined
     return recent ? sheetClipboardCapabilities(capabilityInput(recent.clipboard, false, recent.target, recent.originalSheets, recent.mode)) : undefined
   })
   const copyRange = computed(() => {
@@ -238,7 +239,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (!actual || actual.view !== context.workbook() || actual.signature !== JSON.stringify(context.workbook())) return undefined
     }
     const range = recent.ranges.at(-1)
-    return range ? { range: cloneModel(range), mode: recent.mode } : undefined
+    return range ? { range: cloneModel(range), mode: recent.mode, clipboardId: recent.clipboard.id } : undefined
   })
 
   function begin(): SheetClipboardHost | undefined {
@@ -676,6 +677,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     if (!action) return undefined
     if (action.action === 'cancel-copy') return cancelCopyMark()
     cancelImageRead()
+    const requestedPaste = action.action === 'optional-paste' ? recentPaste() : undefined
     const task = ++requestNumber, host = begin()
     if (!host) return undefined
     try {
@@ -705,17 +707,23 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         if (context.cellClipboardEnabled?.() === false) return drawingOnlyPaste()
         let result: SheetClipboardPasteResult
         const recent = recentPaste()
-        if (recent && context.permission) {
+        if (!recent || recent !== requestedPaste || recent.target.unitId !== host.unitId || recent.target.sheetId !== host.sheetId
+          || input.clipboardId !== undefined && input.clipboardId !== recent.clipboard.id) {
+          const stale: SheetClipboardPasteResult = { accepted: false, changed: false, ranges: [], issues: [], reason: 'stale-paste' }
+          if (host.sameTarget()) report(stale)
+          return stale
+        }
+        if (context.permission) {
           // The same prediction used by the menu checks both new writes and the previous mode's restoration.
           assertUiPermission(host, 'sheet.command.paste', recent.clipboard, mode, recent.target, recent.originalSheets, recent.mode)
-          if (!host.current() || task !== requestNumber) return stalePaste()
+          if (!host.current() || task !== requestNumber || recentPaste() !== recent) return stalePaste()
         }
         if (host.studio) {
           const request: SheetClipboardCommandInput = {
             ...host.request, mode, ...(input.value ? { value: input.value } : {}), ...(type ? { type } : {}),
-            ...(input.clipboardId ? { clipboardId: input.clipboardId } : {}),
+            clipboardId: recent.clipboard.id,
           }
-          const large = recent && sheetPasteWorkArea(recent.target.range, recent.clipboard.rows.length, recent.clipboard.columns.length) > SHEET_RANGE_WORKER_THRESHOLD
+          const large = sheetPasteWorkArea(recent.target.range, recent.clipboard.rows.length, recent.clipboard.columns.length) > SHEET_RANGE_WORKER_THRESHOLD
           result = large ? await rangeTask.run('切换粘贴方式', options => host.studio!.executeCommand('sheet.command.optional-paste-async', { ...request, ...options }))
             : host.studio.executeCommandSync<SheetClipboardCommandInput, SheetClipboardPasteResult>('sheet.command.optional-paste', request)
           publishStudio(host, result, task)

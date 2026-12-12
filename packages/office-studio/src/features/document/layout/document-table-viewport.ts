@@ -99,6 +99,20 @@ function tableWindowsFor(source: Owner, regions: ReadonlyMap<string, DocumentTab
   return chain
 }
 
+/** Narrow nested tables may still need one or more ancestors to scroll.
+ * Keep direct scrollbar ownership separate from a column-reveal target. */
+export function documentTableColumnTarget(fragments: readonly LayoutTableFragment[], regions: ReadonlyMap<string, DocumentTableViewport>,
+  tableId: string, preferredKey?: string, page?: number) {
+  let fallback: LayoutTableFragment | undefined, onPage: LayoutTableFragment | undefined
+  for (const fragment of fragments) {
+    if (fragment.tableId !== tableId || !tableWindowsFor(fragment, regions).length) continue
+    if (preferredKey && documentTableTouchKey(fragment) === preferredKey) return fragment
+    if (fragment.page === page) onPage ??= fragment
+    fallback ??= fragment
+  }
+  return onPage ?? fallback
+}
+
 export function documentTableWheelOffset(region: DocumentTableViewport, event: Pick<WheelEvent, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'deltaX' | 'deltaY'>, scale: number) {
   if (event.ctrlKey || event.metaKey || !(scale > 0)) return
   const delta = event.shiftKey ? event.deltaX || event.deltaY : Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : 0

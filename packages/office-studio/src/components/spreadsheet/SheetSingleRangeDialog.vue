@@ -17,7 +17,10 @@ function confirm() { if (!blocked.value) emit('confirm') }
 function cancel() { if (!composing.value) emit('cancel') }
 function compose(value: boolean) { composing.value = value; emit('composition', value) }
 function keydown(event: KeyboardEvent) {
-  if ((event.isComposing || event.keyCode === 229 || composing.value) && ['Enter', 'Escape'].includes(event.key)) event.stopPropagation()
+  if (event.key !== 'Enter' && event.key !== 'Escape') return
+  if (event.isComposing || event.keyCode === 229 || composing.value) { event.stopPropagation(); return }
+  // Consume the helper's Escape before the document-level preview can see its parent.
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel() }
 }
 </script>
 
