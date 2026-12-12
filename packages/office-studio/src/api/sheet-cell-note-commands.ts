@@ -1,7 +1,7 @@
 import type { HistorySavepoint } from '../platform/history/history-types'
 import type { OfficeStudio } from './office-studio'
 import type { CellRange, SpreadsheetSheet } from '../domain/model'
-import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteCell, type SheetCellNote } from '../domain/sheet-cell-notes'
+import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteAnchor, validSheetNoteCell, type SheetCellNote } from '../domain/sheet-cell-notes'
 import { cloneModel } from '../domain/serialization'
 import { sheetCellCommentAt } from '../domain/sheet-cell-threads'
 import { assertNativeSheetOperation } from '../features/sheet-protection/sheet-native-capabilities'
@@ -26,6 +26,7 @@ const noteWrites = new WeakMap<SheetCellNoteTarget, NoteWriteOwner>()
 export function executeSheetCellNoteEdit(api: OfficeStudio, target: SheetCellNoteTarget, change: SheetCellNoteChange | undefined,
   current: () => boolean): 'saved' | 'stale' | 'rejected' {
   if (!current()) return 'stale'
+  if (change?.anchor !== undefined && !validSheetNoteAnchor(change.anchor)) throw new TypeError('批注锚点无效。')
   const input = Object.freeze({ ...target, ...(change ? { change: Object.freeze({ ...change, ...(change.anchor ? { anchor: Object.freeze([...change.anchor]) } : {}) }) } : {}) })
   const owner: NoteWriteOwner = { current, started: false }
   noteWrites.set(input, owner)
@@ -34,10 +35,24 @@ export function executeSheetCellNoteEdit(api: OfficeStudio, target: SheetCellNot
     if (api.executeCommandSync<typeof input, boolean>(command, input) !== true) return 'rejected'
     const { receipt } = owner
     if (!receipt || api.isDisposed || api.currentUserId !== target.expectedUserId || receipt.unitId !== target.unitId
-      || target.expectedRevision === undefined || api.getWorkbookRevision(target.unitId) !== target.expectedRevision + 1) return 'stale'
+      || !api.getWorkbookModel(target.unitId) || target.expectedRevision === undefined || api.getWorkbookRevision(target.unitId) !== target.expectedRevision + 1) return 'stale'
     const live = api.editor.history.captureSavepoint(target.unitId)
     return live.generation === receipt.generation && live.revision === receipt.revision ? 'saved' : 'stale'
   } finally { noteWrites.delete(input) }
+}
+
+// A cancelled command and a successful read of an empty cell have different
+// outcomes. Discard even a valid clone when a synchronous observer navigated.
+export function readSheetCellNoteForEditor(api: OfficeStudio, target: SheetCellNoteTarget): SheetCellNote | undefined | false {
+  const book = api.getWorkbookModel(target.unitId), user = api.currentUserId
+  if (!book || api.isDisposed || user !== target.expectedUserId) return false
+  const navigation = api.workbenchNavigationGeneration
+  const selection = () => JSON.stringify(api.getSelectionState(target.unitId, target.sheetId))
+  const before = selection()
+  const result = api.executeCommandSync<SheetCellNoteTarget, SheetCellNote | undefined | false>(SHEET_CELL_NOTE_COMMANDS.read, target)
+  if (result === false || api.isDisposed || user !== api.currentUserId || book !== api.getWorkbookModel(target.unitId)
+    || navigation !== api.workbenchNavigationGeneration || before !== selection()) return false
+  return result
 }
 
 type NoteOwner = (target: SheetCellNoteTarget) => boolean
@@ -70,7 +85,7 @@ export function changeSheetCellNote(sheet: SpreadsheetSheet, range: CellRange, a
   if (change && (typeof change.text !== 'string' || change.text.length > SHEET_CELL_NOTE_TEXT_LIMIT && change.text !== prior?.text
     || change.visible !== undefined && typeof change.visible !== 'boolean')) throw new TypeError('批注文字或显示状态无效。')
   const anchor = change?.anchor === undefined ? prior?.anchor : change.anchor
-  if (change?.anchor !== undefined && !Array.isArray(change.anchor)) throw new TypeError('批注锚点无效。')
+  if (change?.anchor !== undefined && !validSheetNoteAnchor(change.anchor)) throw new TypeError('批注锚点无效。')
   if (!change && !prior || change && prior && prior.text === change.text && prior.visible === (change.visible ?? prior.visible)
     && (prior.anchor === anchor || (anchor?.length === 8 && anchor.every((part, i) => part === prior.anchor?.[i])))) return false
   const records = (sheet.cellNotes ?? []).filter(note => note !== prior)

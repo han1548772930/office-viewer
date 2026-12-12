@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { selectDocumentListMarker, type DocumentListMarkerSelection } from '../../features/document/commands/document-commands'
+import type { DocumentListMarkerMode, DocumentListRangeRequest } from '../../features/document/commands/document-list-marker' 
+import { hitDocumentListMarker } from '../../features/document/layout/document-list-marker-hit' 
 import { attachDocumentTablePanel, type DocumentTablePanelSurface } from './document-table-panel-viewport'
 import { documentTablePanelScroll } from '../../features/document/layout/document-table-panel'
 import type { DocumentSpellingMatch } from '../../features/document/spelling/document-spelling-model'
@@ -143,7 +146,7 @@ import type { OfficeTranslator } from '../../i18n/office-i18n'
 import type { WorkbenchMenuOverride } from '../../platform/ribbon/workbench-menu-registry'
 import { useDocumentScrollbar } from './use-document-scrollbar'
 
-const props = defineProps<{ tableInputCleared?: boolean; studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; tableFonts?: OfficeFontList; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean;
+const props = defineProps<{ listRangeRequest?: DocumentListRangeRequest; listTextRanges?: readonly DocumentSelection[]; tableInputCleared?: boolean; studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; scrollbarConfig?: DocumentScrollbarConfig; pageLayoutType?: DocumentPageLayoutType; pageMarginLeft?: number; pageMarginTop?: number; fitToWidth?: DocumentFitToWidthOptions; container?: HTMLElement | string; locale?: string; region?: string; translate?: OfficeTranslator; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; tableCommandLocked?: (id: string) => boolean; tableFonts?: OfficeFontList; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; pasteOptionsBusy?: boolean; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle; chartCommandDisabled?: boolean;
   tableBlockMenuOverride?: (id: string, commandId?: string) => WorkbenchMenuOverride | undefined }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
@@ -188,7 +191,7 @@ const emit = defineEmits<{
   'navigate-to-heading': [headingId: string, offset?: number]
   'note-navigation': [request: DocumentNoteCanvasNavigationRequest]
   'open-embedding': [blockId: string, host?: DocumentAuxiliaryBlockHost]
-  'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string }]
+  'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string; listMarker?: DocumentListMarkerMode }]
   layout: [layout: DocumentLayout, source: DocumentModel, canvasOwner?: object]
   'layout-state': [publication: DocumentTocLayoutPublication, canvasOwner?: object]
   'active-page': [page: number]
@@ -1374,6 +1377,10 @@ watch([composing, storyComposing], ([body, story]) => {
   requestDraw()
 }, { flush: 'sync' })
 watch(() => props.searchMatches, requestDraw, { deep: true })
+watch(() => props.listTextRanges, ranges => {
+  if (ranges?.length) clearListMarker()
+  requestDraw()
+})
 watch(() => props.spellingMatches, requestDraw)
 watch(revisionMarkers, requestDraw)
 watch(() => props.remotePresence, requestDraw)
@@ -1821,6 +1828,8 @@ function scheduleDraw() {
 function prepareScene() {
   const caretCommands: DrawCommand[] = []
   const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: true, caretCommands, composing: composing.value || storyComposing.value, images,
+    listTextRanges: composing.value || storyComposing.value ? undefined : props.listTextRanges,
+    listMarkerSelection: selectedListMarker.value?.members,
     interactionTheme: interactionTheme.value,
     revisionMarkers: revisionMarkers.value,
     glyphRaster,
@@ -1969,6 +1978,7 @@ function startFreehand(event: PointerEvent, coordinates: { x: number; y: number 
 }
 
 function select(selection: DocumentSelection, activateControl = true, skipUnchangedDrag = false) {
+  clearListMarker()
   if (!props.host && !legacyStoryActive.value) selection = normalizeDocumentHeadingSelection(editingModel.value, selection, headingVisibility.value)
   if (skipUnchangedDrag && sameDocumentInputLocation({ kind: 'body', selection },
     { kind: 'body', selection: lastDragSelection ?? props.selection })) return
@@ -2053,6 +2063,20 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
   if (pos.y >= page.content.y + page.content.height || entry.footerLayoutLines.some(line => pos.y >= line.y && pos.y < line.y + line.height)) return { page: page.index, area: 'footer' }
 }
 
+const selectedListMarker = shallowRef<DocumentListMarkerSelection>()
+function setMarkerMode(point: DocumentPoint, gesture: 'click' | 'context' | DocumentListMarkerMode) {
+  try {
+    selectedListMarker.value = selectDocumentListMarker(editingModel.value, point, gesture, selectedListMarker.value)
+    requestDraw()
+    return selectedListMarker.value.mode
+  } catch { clearListMarker() }
+}
+function clearListMarker() {
+  if (selectedListMarker.value) { selectedListMarker.value = undefined; requestDraw() }
+}
+watch([() => props.model, () => props.host, () => props.selection, () => props.permissionContext?.userId, composing, storyComposing], clearListMarker)
+onDeactivated(clearListMarker)
+
 function pointerDown(event: PointerEvent) {
   tableTouch.stopInertia()
   if (tableTouch.pending || event.pointerType === 'touch' && !event.isPrimary) {
@@ -2080,6 +2104,9 @@ function pointerDown(event: PointerEvent) {
   nextPasteMode = 'source'
   tableKeyboardCursor = undefined
   const coordinates = coordinatesFromEvent(event)
+  const markerLine = coordinates && !freehandMode.value && !legacyStoryActive.value && event.pointerType !== 'touch'
+    ? hitDocumentListMarker(editingLayout.value, coordinates.x, coordinates.y) : undefined
+  if (!markerLine) clearListMarker()
   if (startFreehand(event, coordinates)) return
   const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
   if (noteGlyph) {
@@ -2157,6 +2184,11 @@ function pointerDown(event: PointerEvent) {
     requestDraw(); return
   }
   imageSelectionRequest++; emit('image-selection', undefined); imageContextPoint.value = undefined
+  if (markerLine && setMarkerMode({ ...markerLine.target, offset: markerLine.start }, 'click')) {
+    event.preventDefault()
+    cancelSelectionDrag()
+    return
+  }
   const touchHit = coordinates && event.pointerType === 'touch' && tableTouchEnabled.value
     ? hitTestDocumentTableTouch(editingLayout.value, coordinates) : undefined
   if (coordinates && tableTouch.begin(event, coordinates, touchHit)) {
@@ -2309,6 +2341,15 @@ function contextMenu(event: MouseEvent) {
   emit('drawing-selection',[]);emit('shape-selection',undefined)
   if(source!==props.model)return
   imageSelectionRequest++; cancelImageGesture(); emit('image-selection', undefined); imageContextPoint.value = undefined
+  const marker = coordinates && hitDocumentListMarker(editingLayout.value, coordinates.x, coordinates.y)
+  if (marker) {
+    event.preventDefault()
+    const point = { ...marker.target, offset: marker.start }
+    const listMarker = setMarkerMode(point, 'context')
+    if (listMarker && source === props.model) emit('context-menu', { x: event.clientX, y: event.clientY, point, listMarker, source, host: props.host })
+    requestDraw()
+    return
+  }
   const tableHit = coordinates && hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y)
   const keepTable = tableHit && documentTableContextContains(props.selection.tableSelection, tableHit)
   const point = keepTable ? undefined : pointFromEvent(event)
@@ -2824,6 +2865,8 @@ function compositionUpdate(event: CompositionEvent) {
   try {
     const selection = applyDocumentEditorCommand(model, { unitId: props.model.id ?? '', selection: compositionRange,
       command: { id: 'doc.command.insert-text', text: pendingText, marks: compositionMarks,
+        ...(props.listRangeRequest && (props.listTextRanges?.length ?? 0) > 1 ? { listSelection: {
+          markerBlockId: props.listRangeRequest.markerBlockId, mode: props.listRangeRequest.mode } } : {}),
         host: props.host, activeContentControlId: compositionControlId } }, props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' })
     preview.value = model
     compositionSelection.value = selection
@@ -2928,6 +2971,7 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
 
 function keydown(event: KeyboardEvent) {
   if(event.defaultPrevented||!bodyEventIsCurrent(event)||!inputElement()?.matches(':focus'))return
+  if (!['Control', 'Meta', 'Shift', 'Alt'].includes(event.key)) clearListMarker()
   if (props.pasteOptionsMode && !['Control', 'Meta', 'Shift', 'Alt'].includes(event.key)) emit('dismiss-paste-options')
   if (event.isComposing || composing.value || storyComposing.value || event.keyCode === 229) return
   const command = event.ctrlKey || event.metaKey
@@ -3067,7 +3111,7 @@ function keydown(event: KeyboardEvent) {
 }
 
 function copy(event: ClipboardEvent, cut = false) {
-  if (!bodyEventIsCurrent(event) || composing.value || !selectedImage.value && !canvasShape.value && !selectedDrawings.value.length && selectionCollapsed(props.selection)) return
+  if (!bodyEventIsCurrent(event) || composing.value || !selectedImage.value && !canvasShape.value && !selectedDrawings.value.length && !props.listTextRanges?.length && selectionCollapsed(props.selection)) return
   event.preventDefault()
   if (cut && readOnly.value) return
   if (event.clipboardData) emit('clipboard-copy', event.clipboardData, cut)
@@ -3148,7 +3192,12 @@ function revealStory(target: StoryLocation) {
 /** SDT navigation closes value UI without canceling the document's text/IME session. */
 function cancelContentControlPopup() { pendingContentControlFocus = undefined; contentControlOverlay.value?.cancelInteraction() }
 function cancelInput(refocus = true) { tableScroll.cancel(); tableTouch.cancel(true); clearHyperlinkHover(); clearContentControlHover(); cancelDrawingGesture(); cancelShapeGesture(); freehand.cancel(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
-defineExpose({ positionTable, focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, getLayoutOwner: () => canvasOwner, isBodyComposing: () => composing.value })
+function canReplaceListSelection() {
+  return active && !disposed && !legacyStoryActive.value && !composing.value && !storyComposing.value
+    && selectionPointerId.value === undefined && !drawingGesture.value && !shapeGesture.value && !imageGesture.value
+    && !contentControlTableDrag.value && (!tablePreview.value || tablePreview.value.resize === 'hover')
+}
+defineExpose({ canReplaceListSelection, setMarkerMode, positionTable, focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, getLayoutOwner: () => canvasOwner, isBodyComposing: () => composing.value })
 </script>
 
 <template>

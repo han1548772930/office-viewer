@@ -227,7 +227,11 @@ pub(super) fn write_sheet(input: &SheetInput, index: usize, source: &shapes::Sou
     if !input.cell_notes.is_empty() || !placeholders.is_empty() {
         let max_shape_id = source.projections.iter().filter(|item| item.office_sheet_id == (index + 1) as u32)
             .map(|item| item.native_id).max().unwrap_or_default();
-        super::cell_notes::append_vml(&input.cell_notes, placeholders, &mut legacy, &mut legacy_blocks, max_shape_id)?;
+        let axes = match plan {
+            Some(axes) => axes,
+            None => dimensions::prepare(input)?,
+        };
+        super::cell_notes::append_vml(input, &axes, placeholders, &mut legacy, &mut legacy_blocks, max_shape_id)?;
     }
     if root.children.is_empty() && legacy.children.is_empty() { return Ok(None); }
     let legacy_drawing = if legacy.children.is_empty() { None } else {

@@ -2005,6 +2005,84 @@ mod tests {
         }
     }
 
+    #[test]
+    fn layer_cleanup_preserves_locks_hierarchy_and_alternate_presentations() {
+        use crate::security::sanitize::{self, PdfSanitizeOptions};
+        let selected = PdfSanitizeOptions { hidden_layers: true, ..Default::default() };
+        let mut input = fixture(b"/OC /Private BDC q 2 2 4 4 re f Q EMC");
+        let doc = &mut input.document;
+        let [a, b, hidden, other] = ["A", "B", "Private", "Secret"].map(|name| {
+            doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal(name) })
+        });
+        let reference = Object::Reference;
+        let usage = |state: &str| dictionary! { "Print" => dictionary! { "PrintState" => state } };
+        doc.get_dictionary_mut(hidden).unwrap().set("Usage", usage("OFF"));
+        doc.get_dictionary_mut(a).unwrap().set("Usage", usage("ON"));
+        doc.get_dictionary_mut(input.first).unwrap().set("Resources", dictionary! {
+            "Properties" => dictionary! { "Private" => hidden },
+        });
+        let alternate = doc.add_object(dictionary! {
+            "Name" => Object::string_literal("Slide"), "BaseState" => "OFF", "ON" => vec![reference(b)],
+            "RBGroups" => vec![Object::Array(vec![reference(a), reference(b), reference(hidden)])],
+        });
+        let mut settings = dictionary! {
+            "OFF" => vec![reference(hidden), reference(other)],
+            "Intent" => vec![Object::Name(b"View".to_vec())], "ListMode" => "VisiblePages",
+            "Locked" => vec![reference(hidden), reference(a)],
+            "Order" => vec![
+                Object::Array(vec![Object::string_literal("Visible"), reference(a), reference(hidden)]),
+                Object::Array(vec![Object::string_literal("Empty"), reference(other)]), reference(b),
+            ],
+            "RBGroups" => vec![Object::Array(vec![reference(a), reference(hidden)])],
+            "AS" => vec![Object::Dictionary(dictionary! {
+                "Event" => "Export", "Category" => vec![Object::Name(b"Print".to_vec())],
+                "OCGs" => vec![reference(a), reference(hidden)],
+            })],
+        };
+        let cleanup = |doc: &mut Document, settings: &Dictionary| {
+            doc.catalog_mut().unwrap().set("OCProperties", dictionary! {
+                "OCGs" => vec![reference(a), reference(b), reference(hidden), reference(other)],
+                "D" => settings.clone(), "Configs" => vec![reference(alternate)],
+            });
+            sanitize::sanitize_pdf(&serialize(doc), selected, WORKING_BYTES, OUTPUT_BYTES)
+        };
+        let clean = Document::load_mem(&cleanup(doc, &settings).unwrap()).unwrap();
+        for id in [hidden, other, alternate] { assert!(!clean.objects.contains_key(&id)); }
+        let props = clean.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap();
+        let default = props.get(b"D").unwrap().as_dict().unwrap();
+        assert_eq!(default.get(b"Locked").unwrap().as_array().unwrap(), &vec![reference(a)]);
+        assert_eq!(default.get(b"Order").unwrap().as_array().unwrap(), &vec![
+            Object::Array(vec![Object::string_literal("Visible"), reference(a)]), reference(b),
+        ]);
+        let rule = default.get(b"AS").unwrap().as_array().unwrap()[0].as_dict().unwrap();
+        assert_eq!(rule.get(b"OCGs").unwrap().as_array().unwrap(), &vec![reference(a)]);
+        let slide = props.get(b"Configs").unwrap().as_array().unwrap()[0].as_dict().unwrap();
+        assert_eq!(slide.get(b"RBGroups").unwrap().as_array().unwrap(),
+            &vec![Object::Array(vec![reference(a), reference(b)])]);
+        doc.get_dictionary_mut(hidden).unwrap().set("Usage", usage("ON"));
+        assert!(cleanup(doc, &settings).is_err());
+        doc.get_dictionary_mut(hidden).unwrap().set("Usage", usage("OFF"));
+        doc.get_dictionary_mut(alternate).unwrap().set("BaseState", "Unchanged");
+        assert!(cleanup(doc, &settings).is_err());
+        doc.get_dictionary_mut(alternate).unwrap().set("BaseState", "OFF");
+        doc.get_dictionary_mut(input.first).unwrap().set("Alternate", alternate);
+        assert!(cleanup(doc, &settings).is_err());
+        doc.get_dictionary_mut(input.first).unwrap().remove(b"Alternate");
+        for (key, invalid) in [
+            ("RBGroups", vec![Object::Array(vec![reference(a), reference(b)])]),
+            ("Order", vec![reference(hidden), Object::Array(vec![reference(a)])]),
+            ("Locked", vec![reference(input.first)]),
+            ("AS", vec![Object::Dictionary(dictionary! {
+                "Event" => "View", "Category" => vec![Object::Name(b"Zoom".to_vec())], "OCGs" => vec![reference(hidden)],
+            })]),
+        ] {
+            let original = settings.remove(key.as_bytes()).unwrap();
+            settings.set(key, invalid);
+            assert!(cleanup(doc, &settings).is_err(), "{key}");
+            settings.set(key, original);
+        }
+    }
+
     fn rotated_region() -> PdfRedactionPage {
         // On the rotated CropBox this is x=101..192 and y=159..188 in PDF user space.
         PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.58, 0.17, 0.12, 0.30)])

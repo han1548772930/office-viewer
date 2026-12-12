@@ -1,16 +1,21 @@
+import type { DocumentDrawingRef } from '../../../domain/document-shapes'
+import { documentPrintDrawings } from './document-print-drawings'
+import { resolveSectionHeaderFooter } from '../services/section-header-footer'
 import type { DocumentModel } from '../../../domain/model'
-import type { DocumentLayout, LayoutLine, LayoutPageContent } from '../layout/document-layout-types'
-import { clampPoint, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets,
+import type { DocumentLayout, LayoutLine, LayoutPageContent, LayoutAuxiliaryContent } from '../layout/document-layout-types'
+import { blockAtPoint, runText, clampPoint, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets,
   type DocumentSelection, type TextTarget } from '../model/document-model'
 import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
 import { documentTableSelectedBlockIds, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentModelForBlockHost } from '../services/document-block-host'
+import { documentStoryDisplayToInputOffset, projectDocumentStoryBlocks } from '../model/document-story-blocks'
+import { documentTextFieldParagraphs } from '../model/document-text-fields'
+import { documentModelForBlockHost, resolveDocumentBlockHost } from '../services/document-block-host'
 import type { DocumentShapeLayoutGroup } from '../layout/document-shape-layout'
 import { DocumentPrintError } from './document-print-task'
 
 function invalid(): never {
-  throw new DocumentPrintError('DOC_PRINT_INVALID_SELECTION', '请选择有效的正文文字或表格单元格后再打印。')
+  throw new DocumentPrintError('DOC_PRINT_INVALID_SELECTION', '请选择有效的文字、表格单元格或绘图后再打印。')
 }
 
 interface PrintSpan { start: number; end: number }
@@ -19,12 +24,29 @@ const projected = new WeakSet<DocumentLayout>()
 export function isDocumentPrintSelectionLayout(layout: DocumentLayout): boolean { return projected.has(layout) }
 
 /** Resolve against the source snapshot, without the editor's nearest-point recovery. */
-export function documentPrintSelectionPlan(source: DocumentModel, selection?: DocumentSelection, host?: DocumentAuxiliaryBlockHost, currentPage?: number) {
+export function documentPrintSelectionPlan(source: DocumentModel, selection?: DocumentSelection, host?: DocumentAuxiliaryBlockHost, currentPage?: number, drawingSelection?: readonly DocumentDrawingRef[], listSelectionRanges?: readonly DocumentSelection[]) {
   const model = host ? documentModelForBlockHost(source, host) : source
   if (host && host.kind !== 'note' && (currentPage === undefined || !Number.isSafeInteger(currentPage) || currentPage < 1)) invalid()
-  if (!selection || !selection.anchor || !selection.focus || selectionCollapsed(selection)) invalid()
+  const drawings = drawingSelection === undefined ? undefined : documentPrintDrawings(source, drawingSelection, host)
+  let legacy: { range: PrintSpan; sourceHost: DocumentAuxiliaryBlockHost; target: TextTarget } | undefined
   const cells = new Set<string>(), blocks = new Set<string>(), ranges = new Map<string, PrintSpan>()
-  if (selection.tableSelection) {
+  if (listSelectionRanges !== undefined) {
+    if (drawings || selection !== undefined || !Array.isArray(listSelectionRanges) || !listSelectionRanges.length
+      || host?.kind === 'story' && !resolveSectionHeaderFooter(source, host.sectionId).storyContent?.[host.story]?.blocks) invalid()
+    const targets = textTargets(model)
+    let cursor = 0
+    for (const member of listSelectionRanges) {
+      if (!member?.anchor || !member.focus || member.tableSelection || member.anchor.offset !== 0 || !sameTarget(member.anchor, member.focus)) invalid()
+      while (cursor < targets.length && !sameTarget(targets[cursor]!, member.anchor)) cursor++
+      const target = targets[cursor++]
+      const block = target && blockAtPoint(model, target)
+      if (!block || !target || member.focus.offset !== runText(block.runs).length) invalid()
+      ranges.set(targetKey(target), { start: 0, end: member.focus.offset })
+    }
+  } else if (drawings) {
+    if (selection !== undefined) invalid()
+  } else if (!selection || !selection.anchor || !selection.focus || selectionCollapsed(selection)) invalid()
+  else if (selection.tableSelection) {
     const view = resolveDocumentTableViewSelection(model, selection.tableSelection)
     const table = tableForBlock(findDocumentBlock(model, view.tableId)!)!
     const grid = documentTableGrid(table)
@@ -45,13 +67,27 @@ export function documentPrintSelectionPlan(source: DocumentModel, selection?: Do
     const { start, end } = orderedSelection(model, selection), targets = textTargets(model)
     const first = targets.findIndex(target => sameTarget(target, start)), last = targets.findIndex(target => sameTarget(target, end))
     if (first < 0 || last < first) invalid()
+    if (host?.kind === 'story' && !resolveSectionHeaderFooter(source, host.sectionId).storyContent?.[host.story]?.blocks) {
+      const view = resolveDocumentBlockHost(source, host)
+      const paragraphs = documentTextFieldParagraphs(model)
+      const firstParagraph = paragraphs.find(item => item.block.id === (start.cellBlockId ?? start.blockId))
+      const lastParagraph = paragraphs.find(item => item.block.id === (end.cellBlockId ?? end.blockId))
+      if (firstParagraph && lastParagraph) {
+        const projection = projectDocumentStoryBlocks(view.content)
+        const from = firstParagraph.absoluteStart + start.offset, to = lastParagraph.absoluteStart + end.offset
+        // Field results can be wider than the input placeholder. A boundary at
+        // the beginning of the next field must not include that field.
+        const range = { start: documentStoryDisplayToInputOffset(projection, from), end: documentStoryDisplayToInputOffset(projection, to) }
+        legacy = { range, sourceHost: view.sourceHost, target: targets[first]! }
+      }
+    }
     for (let i = first; i <= last; i++) {
       ranges.set(targetKey(targets[i]!), { start: i === first ? start.offset : 0, end: i === last ? end.offset : Infinity })
     }
   }
   const whole = { start: 0, end: Infinity }
   const span = (target: TextTarget) => blocks.has(target.cellBlockId ?? target.blockId) ? whole : ranges.get(targetKey(target))
-  return { cells, blocks, span, model, host: host && { ...host }, currentPage }
+  return { cells, blocks, span, model, legacy, drawings, host: host && { ...host }, currentPage }
 
 }
 
@@ -60,6 +96,18 @@ export function documentPrintSelectionPlan(source: DocumentModel, selection?: Do
 export function projectDocumentPrintSelection(layout: DocumentLayout, plan: ReturnType<typeof documentPrintSelectionPlan>): DocumentLayout {
   const selectedGroups = new Map<string, { group: DocumentShapeLayoutGroup; members: Set<string> }>()
   const projectLine = (line: LayoutLine): LayoutLine[] => {
+    if (plan.drawings) {
+      const glyphs = line.glyphs.filter(plan.drawings.glyph)
+      if (!glyphs.length) return []
+      const result = { ...line, glyphs }
+      delete result.marker
+      delete result.markerStyle
+      delete result.checklist
+      delete result.tabBars
+      delete result.codeBlock
+      delete result.paragraphBorderFrame
+      return [result]
+    }
     const range = plan.span(line.target)
     if (!range) return []
     const glyphs = line.glyphs.filter(glyph => {
@@ -98,6 +146,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
         || group.primaryRef.kind === 'chart' && group.primaryId === glyph.chartAtom?.chartId)) groups.add(group.id)
     }
     const images = content.images.filter(image => {
+      if (plan.drawings) return plan.drawings.image(image.blockId, image.drawingGroupId)
       if (image.drawingGroupId) return groups.has(image.drawingGroupId)
       if (plan.blocks.has(image.blockId)) return true
       if (!image.anchor) return false
@@ -110,11 +159,30 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   const pageContent = layout.pageContent.map(content => projectContent(plan.host ? { lines: [], cells: [], images: [] } : content))
   const matches = (page: number, host: DocumentAuxiliaryBlockHost) => sameDocumentBlockHost(plan.host, host)
     && (host.kind === 'note' || page + 1 === plan.currentPage)
-  const auxiliaryContent = (layout.auxiliaryContent ?? []).flatMap(item => {
+  const auxiliaryContent: LayoutAuxiliaryContent[] = (layout.auxiliaryContent ?? []).flatMap(item => {
     if (!matches(item.page, item.host)) return []
     const selected = projectContent(item)
     return selected.lines.length || selected.images.length || selected.cells.length ? [{ ...item, ...selected }] : []
   })
+  if (plan.host?.kind === 'story' && plan.legacy && !auxiliaryContent.length) {
+    const host = plan.host, story = layout.pageHeaderFooters[plan.currentPage! - 1]
+    const { sourceHost, target, range } = plan.legacy
+    if (story && story.sectionId === host.sectionId && !story.isParityBlank) {
+      const original = story.headerStory === host.story && !story.headerBlockLayout ? story.headerLayoutLines
+        : story.footerStory === host.story && !story.footerBlockLayout ? story.footerLayoutLines : []
+      const lines: LayoutLine[] = original.flatMap(line => {
+        const glyphs = line.glyphs.filter(glyph => {
+          if (glyph.end <= range.start || glyph.offset >= range.end || glyph.end <= glyph.offset) return false
+          if (glyph.offset < range.start || glyph.end > range.end) throw new DocumentPrintError('DOC_PRINT_PARTIAL_GLYPH', '请选择完整的页眉页脚字形或字段。')
+          return true
+        })
+        return glyphs.length ? [{ ...line, page: story.page, host, target, glyphs,
+          start: Math.max(line.start, range.start), end: Math.min(line.end, range.end) }] : []
+      })
+      if (lines.length) auxiliaryContent.push({ x: story.x, y: story.y, width: story.width, height: story.height,
+        page: story.page, host, sourceHost, lines, cells: [], images: [], dividers: [], tableFragments: [] })
+    }
+  }
   const noteDecorations = (layout.noteDecorations ?? []).flatMap(item => {
     if (!matches(item.page, { kind: 'noteDecoration', noteKind: item.noteKind, decoration: item.kind })) return []
     const selected = projectContent(item)
@@ -129,6 +197,7 @@ export function projectDocumentPrintSelection(layout: DocumentLayout, plan: Retu
   const output: DocumentLayout = { ...layout, pageContent, lines: pageContent.flatMap(content => content.lines), images: pageContent.flatMap(content => content.images),
     cells: pageContent.flatMap(content => content.cells), auxiliaryContent, noteDecorations, pageHeaderFooters: [],
     dividers: [], columnSeparators: [], headings: [], containers: [], tableFragments: [], sourceBreaks: [], structureFragments: [] }
+  plan.drawings?.assertPlaced(output)
   projected.add(output)
   return output
 }

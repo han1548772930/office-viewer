@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
+mod configuration;
+
 use super::redaction;
 use crate::document::page_tree::{self, PdfError};
 use crate::navigation::link_write;
@@ -18,17 +20,17 @@ const MAX_PAGE_BYTES: usize = 512 * 1024;
 struct Layers {
     hidden: BTreeSet<ObjectId>,
     visible: Vec<ObjectId>,
-    order: Option<Vec<Object>>,
+    retired_configs: BTreeSet<ObjectId>,
+    settings: Dictionary,
+    alternatives: Vec<Object>,
 }
 
 impl Layers {
-    fn read(document: &Document, properties: &Dictionary) -> Result<Self, PdfError> {
-        let config = properties.get_deref(b"D", document)?.as_dict()?;
-        if properties.has(b"Configs") || config.has(b"AS") || config.has(b"Intent")
-            || config.has(b"RBGroups") || config.has(b"Locked")
-        {
-            return Err(PdfError::Invalid("Unsupported PDF layer configuration"));
-        }
+    fn read(document: &Document, properties: &Dictionary, remaining: &mut usize) -> Result<Self, PdfError> {
+        let mut retired_configs = BTreeSet::new();
+        let (default_id, value) = document.dereference(properties.get(b"D")?)?;
+        retired_configs.extend(default_id);
+        let config = value.as_dict()?;
         let default_on = if config.has(b"BaseState") {
             match config.get_deref(b"BaseState", document)?.as_name()? {
                 b"ON" => true,
@@ -46,7 +48,7 @@ impl Layers {
         for group in groups {
             let id = group.as_reference()?;
             let dict = document.get_dictionary(id)?;
-            if !dict.has_type(b"OCG") || dict.has(b"Usage") || dict.has(b"Intent")
+            if !dict.has_type(b"OCG") || !configuration::view_intent(document, dict)?
                 || states.insert(id, default_on).is_some()
             {
                 return Err(PdfError::Invalid("Unsupported PDF layer group"));
@@ -69,43 +71,40 @@ impl Layers {
         let mut visible = Vec::new();
         for group in groups {
             let id = group.as_reference()?;
+            let group = document.get_dictionary(id)?;
+            if group.has(b"Usage") && group.get_deref(b"Usage", document)?.as_dict()?.is_empty() {
+                return Err(PdfError::Invalid("Empty PDF layer usage"));
+            }
             if states[&id] {
                 visible.push(id);
             } else {
                 hidden.insert(id);
             }
         }
-        let order = if config.has(b"Order") {
-            let mut order = Vec::new();
-            let mut seen = BTreeSet::new();
-            for value in config.get_deref(b"Order", document)?.as_array()? {
-                // A nested group can be attached to a removed parent. Do not
-                // silently move its children into another heading.
-                let id = value.as_reference().map_err(|_| PdfError::Invalid("Nested PDF layer order"))?;
-                if !seen.insert(id) {
-                    return Err(PdfError::Invalid("Duplicate PDF layer order entry"));
-                }
-                if *states.get(&id).ok_or(PdfError::Invalid("Unknown PDF layer order entry"))? {
-                    order.push(Object::Reference(id));
-                }
+        let settings = configuration::project(document, config, &states, remaining, false)?;
+        let mut alternatives = Vec::new();
+        if properties.has(b"Configs") {
+            let configs = properties.get_deref(b"Configs", document)?.as_array()?;
+            if configs.len() > MAX_GROUPS { return Err(PdfError::Limit); }
+            for value in configs {
+                let (id, config) = document.dereference(value)?;
+                retired_configs.extend(id);
+                alternatives.push(Object::Dictionary(configuration::project(
+                    document, config.as_dict()?, &states, remaining, true,
+                )?));
             }
-            Some(order)
-        } else {
-            None
-        };
-        Ok(Self { hidden, visible, order })
+        }
+        Ok(Self { hidden, visible, settings, alternatives, retired_configs })
     }
 
-    fn install(&self, document: &mut Document) -> Result<(), PdfError> {
+    fn install(self, document: &mut Document) -> Result<(), PdfError> {
         let catalog = document.catalog_mut()?;
         catalog.remove(b"OCProperties");
         if !self.visible.is_empty() {
-            let groups = self.visible.iter().copied().map(Object::Reference).collect::<Vec<_>>();
-            let mut settings = dictionary! { "BaseState" => "ON" };
-            if let Some(order) = &self.order {
-                settings.set("Order", order.clone());
-            }
-            catalog.set("OCProperties", dictionary! { "OCGs" => groups, "D" => settings });
+            let groups = self.visible.into_iter().map(Object::Reference).collect::<Vec<_>>();
+            let mut properties = dictionary! { "OCGs" => groups, "D" => self.settings };
+            if !self.alternatives.is_empty() { properties.set("Configs", self.alternatives); }
+            catalog.set("OCProperties", properties);
         }
         Ok(())
     }
@@ -368,7 +367,8 @@ pub(super) fn remove(
     if !catalog.has(b"OCProperties") {
         return Ok(());
     }
-    let layers = Layers::read(document, catalog.get_deref(b"OCProperties", document)?.as_dict()?)?;
+    let mut copy = working_bytes / 32;
+    let layers = Layers::read(document, catalog.get_deref(b"OCProperties", document)?.as_dict()?, &mut copy)?;
     for (&id, value) in &document.objects {
         let dictionary = match value {
             Object::Dictionary(dict) => dict,
@@ -394,10 +394,10 @@ pub(super) fn remove(
         return Err(PdfError::Invalid("Cannot verify alternate PDF layer data"));
     }
     let mut budget = Budget {
-        copy: working_bytes / 32,
+        copy,
         output: output_limit,
         page: MAX_PAGE_BYTES.min(working_bytes / 256),
-        retired: layers.hidden.clone(),
+        retired: layers.hidden.union(&layers.retired_configs).copied().collect(),
     };
     let pages = page_tree::source_pages(document, page_tree::page_root(document)?)?;
     for &id in &pages {

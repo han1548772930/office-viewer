@@ -29,6 +29,7 @@ import { prepareSheetWatermarkRasterTile, type SheetWatermarkRasterTile } from '
 import { normalizeSheetWatermarkUser } from '../sheet-watermark/sheet-watermark-model.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
 import { prepareSheetPrintComments, type SheetPrintCommentPages } from './sheet-print-comments.ts'
+import { normalizeDefaultNoteSize } from '../sheet-workbench/sheet-note-options.ts'
 import { planSheetPrint, assertSheetPrintTask, yieldSheetPrint, waitSheetPrint as wait, type SheetPrintPage, type SheetPrintPlan, type SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
 import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
@@ -65,7 +66,7 @@ const resourceKey = sheetImageRenderResourceKey
 export async function prepareSheetPrint(workbook: WorkbookModel, settings: SheetPrintSettings, options: SheetPrintPreparationOptions = {}): Promise<PreparedSheetPrint> {
   const chartThemeRevision = options.chartThemes?.revision.value
   const sourceCurrent = options.current
-  options = { ...options, current: () => (!sourceCurrent || sourceCurrent()) && options.chartThemes?.revision.value === chartThemeRevision }
+  options = { ...options, defaultNoteSize: normalizeDefaultNoteSize(options.defaultNoteSize), current: () => (!sourceCurrent || sourceCurrent()) && options.chartThemes?.revision.value === chartThemeRevision }
   assertSheetPrintTask(options)
   const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
   if (!Number.isSafeInteger(maximum) || maximum < 1024 * 1024) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印工作内存预算无效或过小。')

@@ -432,3 +432,22 @@ for (const layer of ['content', 'annotation'] as const) {
     deny.dispose()
   })
 }
+
+
+test('note mention offsets follow UTF-16 edits, retain identity in history and reject invalid ranges', context => {
+  const { pdf, page } = fixture(context.onTestFinished)
+  const mentions = [{ start: 3, label: '@张', userId: 'u42' }]
+  page.addAnnotation({ kind: 'text', content: '😀 @张 审核', mentions, bounds: [.1, .2, .3, .4] }, { id: 'tagged' })
+  const note = new FPdfAnnotation(page, 'tagged')
+  expect(note.getData().mentions).toEqual(mentions)
+  expect(page.updateAnnotation('tagged', { content: '请 😀 @张 审核' })).toBe(true)
+  expect(note.getData().mentions).toEqual([{ ...mentions[0], start: 5 }])
+  const revision = pdf.getRevision()
+  expect(() => page.updateAnnotation('tagged', { mentions })).toThrow()
+  expect(() => page.updateAnnotation('tagged', { mentions: [5, 5].map(start => ({ start, label: '@张' })) })).toThrow()
+  expect(pdf.getRevision()).toBe(revision)
+  expect(page.updateAnnotation('tagged', { content: '请 😀 @林 审核' })).toBe(true)
+  expect(note.getData().mentions).toBeUndefined()
+  expect(pdf.undo()).toBe(true)
+  expect(note.getData().mentions?.[0]?.userId).toBe('u42')
+})

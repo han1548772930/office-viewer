@@ -2613,3 +2613,39 @@ test('the IME accepting enter cannot commit a table resize in the range editor o
   await expect(parent).toBeHidden()
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
 })
+
+
+test('table rename rejects invalid references before dispatch and ignores the Enter ending composition', async ({ page }) => {
+  await seedStructuredTable(page)
+  const before = await historyState(page)
+  await tableTitleMenu(page, '重命名表格')
+  const dialog = page.getByRole('dialog', { name: '重命名表格', exact: true })
+  const input = dialog.getByRole('textbox', { name: '表格名称' })
+  await evaluateWorkbench(page, ({ studio }) => {
+    const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id !== 'sheet.command.set-table-config') return
+      document.body.dataset.renameDispatched = String((event.params as { name?: string }).name)
+      listener.dispose()
+    })
+  })
+  for (const invalid of ['A1', 'R1C1', '  ']) {
+    await input.fill(invalid)
+    await input.press('Enter')
+    await expect(dialog.getByRole('alert')).toBeVisible()
+  }
+  await input.fill(' 年度订单 ')
+  await input.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '订单' }))
+    el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', cancelable: true }))
+  })
+  await expect(dialog).toBeVisible()
+  expect(await page.locator('body').getAttribute('data-rename-dispatched')).toBeNull()
+  expect(await historyState(page)).toEqual(before)
+  await expect(dialog.getByRole('button', { name: /^确\s*认$/ })).toBeEnabled()
+  await input.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(page.locator('body')).toHaveAttribute('data-rename-dispatched', '年度订单')
+  expect((await snapshot(page)).tables![0]!.name).toBe('年度订单')
+  expect((await historyState(page)).undo).toBe(before.undo + 1)
+})

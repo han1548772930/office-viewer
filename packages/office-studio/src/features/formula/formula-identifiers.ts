@@ -143,13 +143,20 @@ export function formulaFreeIdentifierPositions(formula: string): ReadonlySet<num
   return new Set(identifierSpans(formula).map(span => span.qualifierStart))
 }
 
+/** A deleted definition retires the entire qualified token. Keep this option
+ * explicit so ordinary identifier transforms still reject malformed names. */
+export const DELETED_FORMULA_NAME = Symbol('deleted-formula-name')
 export function mapFormulaIdentifiers(formula: string,
-  transform: (identifier: Readonly<FormulaIdentifier>) => string | FormulaIdentifierReplacement | undefined): string {
+  transform: (identifier: Readonly<FormulaIdentifier>) => string | FormulaIdentifierReplacement | typeof DELETED_FORMULA_NAME | undefined): string {
   if (typeof formula !== 'string') throw new TypeError('公式必须是字符串。')
   let result = formula
   for (const span of identifierSpans(formula).reverse()) {
     const replacement = transform({ ...span.identifier })
     if (replacement === undefined || replacement === span.identifier.name) continue
+    if (replacement === DELETED_FORMULA_NAME) {
+      result = result.slice(0, span.qualifierStart) + '#REF!' + result.slice(span.end)
+      continue
+    }
     const name = typeof replacement === 'string' ? replacement : replacement.name
     if (!/^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*$/u.test(name)) throw new TypeError('变换后的公式标识无效。')
     const qualified = typeof replacement !== 'string'

@@ -4,9 +4,10 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { bindWorkbookCommandGuard, workbookCommandParamsSignature } from '../../api/workbook-command-guards.ts'
 import type { SheetRangeThemeStyle, SheetTableModel, WorkbookModel } from '../../domain/model.ts'
-import { SHEET_TABLE_CONFIG_COMMAND, DELETE_SHEET_TABLE_COMMAND, type SheetTableConfigInput, type SheetTableConfigPublication } from '../../features/sheet-tables/sheet-table-config.ts'
+import { assertSheetTableRename, SHEET_TABLE_CONFIG_COMMAND, DELETE_SHEET_TABLE_COMMAND, type SheetTableConfigInput, type SheetTableConfigPublication } from '../../features/sheet-tables/sheet-table-config.ts'
 import { SHEET_TABLE_THEME_COMMANDS } from '../../features/sheet-tables/sheet-table-theme.ts'
 import { sheetTableDataRows } from '../../features/sheet-tables/sheet-table-filter.ts'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import { useSheetDialogDrag } from './use-sheet-dialog-drag.ts'
 import SheetTableThemeFields from './SheetTableThemeFields.vue'
 import SheetTableDesignFields from './SheetTableDesignFields.vue'
@@ -21,7 +22,8 @@ type Mode = 'rename' | 'range' | 'theme' | 'settings' | 'delete'
 const props = defineProps<{ studio: OfficeStudio; unitId: string; sheetId: string; table: SheetTableModel; revision: number; column: number;
   standaloneAction?: Mode; hostOpen: boolean; disabled: boolean; blocked: boolean; assertCurrent(revision?: number): void }>()
 const emit = defineEmits<{ changed: [publication: SheetTableConfigPublication]; completed: []; calculated: [table: SheetTableModel, revision: number]; closed: []; error: [message: string] }>()
-const mode = ref<Mode>(), error = ref(''), composing = ref(false), name = ref(''), address = ref(''), theme = ref('')
+const composition = useSheetMenuComposition(), { composing } = composition
+const mode = ref<Mode>(), error = ref(''), name = ref(''), address = ref(''), theme = ref('')
 const themeDefinition = ref<SheetRangeThemeStyle>(), removeTheme = ref(false)
 const showHeader = ref(true), showFilter = ref(true), columnButtons = ref<Record<string, boolean>>({})
 const editCalculated = ref(false), columnId = ref(''), formula = ref(''), array = ref(false), input = ref<InputRef>()
@@ -55,7 +57,7 @@ watch([() => props.studio, () => props.unitId, () => props.sheetId, () => props.
   if (captured && props.hostOpen && captured.studio === props.studio && captured.unitId === props.unitId && captured.sheetId === props.sheetId
     && captured.tableId === props.table.id && captured.revision === props.revision && captured.model === props.studio.getWorkbookModel(props.unitId)
     && captured.history === props.studio.editor.history.captureSavepoint(props.unitId).generation) return
-  generation++; composing.value = false
+  generation++; composition.reset()
   if (captured) close()
 })
 watch(() => props.studio, (studio, _previous, cleanup) => {
@@ -113,7 +115,7 @@ function designInputData() {
 function enter(event: KeyboardEvent): void {
   if (event.key !== 'Enter' || (mode.value !== 'range' && mode.value !== 'rename')) return
   event.stopPropagation()
-  if (composing.value || event.isComposing || event.keyCode === 229) return
+  if (composition.blocked(event)) return
   event.preventDefault()
   if (!event.repeat) submit()
 }
@@ -121,6 +123,7 @@ function submit(formulaAction?: 'apply' | 'stop'): void {
   const captured = owner.value, action = mode.value
   if (!captured || !action || controlsDisabled.value) return
   const field = columnId.value, draft = formula.value, asArray = array.value
+  const enteredName = name.value, enteredAddress = address.value
   if (formulaAction) {
     if (action !== 'settings' || !props.standaloneAction || !field || (formulaAction === 'stop' ? !savedColumn.value?.formula : !draft.trim())) return
     savingFormula.value = true; formulaResult.value = undefined; error.value = ''
@@ -133,6 +136,7 @@ function submit(formulaAction?: 'apply' | 'stop'): void {
       && studio.getWorkbookModel(unitId)?.activeSheetId === sheetId && studio.editor.history.captureSavepoint(unitId).generation === history
     const current = () => {
       if (!sameHost() || props.disabled || props.blocked || composing.value || studio.getWorkbookModel(unitId) !== captured.model || studio.getWorkbookRevision(unitId) !== revision
+        || action === 'rename' && enteredName !== name.value || action === 'range' && enteredAddress !== address.value
         || formulaAction && (field !== columnId.value || draft !== formula.value || asArray !== array.value)
         || action === 'settings' && workbookCommandParamsSignature(designInputData()) !== designSignature
         || workbookCommandParamsSignature(studio.getSelectionState(unitId, sheetId)) !== workbookCommandParamsSignature(captured.selection)) throw new Error('表格、选区或内容版本已更改，请重新打开设置。')
@@ -159,12 +163,13 @@ function submit(formulaAction?: 'apply' | 'stop'): void {
     }
     const config: Partial<SheetTableConfigInput> = {}
     if (action === 'rename') {
-      const next = name.value.trim()
+      const next = enteredName.trim()
       if (next === props.table.name) { close(); return }
+      assertSheetTableRename(captured.model, props.table, next)
       config.name = next
     }
     if (action === 'range') {
-      const draft = sheetTableResizeDraft(captured.model, props.table, address.value)
+      const draft = sheetTableResizeDraft(captured.model, props.table, enteredAddress)
       if (!draft.range) throw new RangeError(draft.error)
       config.updateRange = { newRange: draft.range }
     }
@@ -212,7 +217,10 @@ function submit(formulaAction?: 'apply' | 'stop'): void {
       : themeCommand ? removeTheme.value ? SHEET_TABLE_THEME_COMMANDS.remove : SHEET_TABLE_THEME_COMMANDS.add : SHEET_TABLE_CONFIG_COMMAND,
       bindWorkbookCommandGuard({ ...(themeCommand ? removeTheme.value ? { themeName: theme.value } : { themeStyleJson: themeDefinition.value } : config), ...target }, current))
     complete(changed === true)
-  } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
+  } catch (failure) {
+    if (owner.value === captured && mode.value === action && (action !== 'rename' || name.value === enteredName)
+      && (action !== 'range' || address.value === enteredAddress)) error.value = failure instanceof Error ? failure.message : String(failure)
+  }
   finally { if (formulaAction) savingFormula.value = false }
 }
 watch(() => props.standaloneAction, action => { if (action) open(action) }, { immediate: true })
@@ -222,7 +230,7 @@ watch(() => props.standaloneAction, action => { if (action) open(action) }, { im
   <Modal :open="!!mode" :footer="null" :width="mode === 'rename' ? 360 : mode === 'settings' ? 400 : 520"
     :modal-render="renderDialog" :keyboard="!composing && !designPending" @cancel="close">
     <template #title><span class="table-config-title" @pointerdown="startDrag">{{ title }}</span></template>
-    <Form layout="vertical" :disabled="disabled || blocked || !!designPending" @submit.prevent @keydown.capture="enter" @compositionstart="composing = true" @compositionend="composing = false">
+    <Form layout="vertical" :disabled="disabled || blocked || !!designPending" @submit.prevent @keydown.capture="enter" @compositionstart.capture="composition.start" @compositionend.capture="composition.end">
       <FormItem v-if="mode === 'rename'" label="表格名称"><Input ref="input" v-model:value="name" :maxlength="255" aria-label="表格名称" placeholder="输入表格名称" /></FormItem>
       <FormItem v-if="mode === 'range'" label="新表格范围"><Input ref="input" v-model:value="address" aria-label="新表格范围" placeholder="A1:D20" /></FormItem>
       <SheetTableThemeFields v-if="mode === 'theme' && workbook" :workbook="workbook" :theme="theme" :definition="themeDefinition" :remove="removeTheme" :disabled="controlsDisabled"

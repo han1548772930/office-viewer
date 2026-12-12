@@ -149,6 +149,17 @@ pub(super) fn prepare(sheet: &SheetInput) -> Result<WorksheetAxisPlan, ExportErr
 }
 
 impl WorksheetAxisPlan {
+    /// Expose just the prepared sheet runs needed to position legacy note shapes.
+    pub(super) fn note_axis_runs(&self, horizontal: bool) -> impl Iterator<Item = (u32, u32, f64)> + '_ {
+        let rows = self.rows.iter().map(|run| (run.start, run.end, run.size.height));
+        let columns = self.columns.iter().map(|run| {
+            let width = if run.size.hidden { 0.0 } else { run.size.width };
+            (run.start, run.end, width)
+        });
+        rows.take(if horizontal { 0 } else { self.rows.len() })
+            .chain(columns.take(if horizontal { self.columns.len() } else { 0 }))
+    }
+
     /// Integrate compact author runs; no row-by-column grid is materialized.
     pub(super) fn pixel_extent(&self, sheet: &SheetInput, row_count: u32, column_count: u32) -> Result<(f64, f64), ExportError> {
         fn visible_sum(runs: &[(u32, u32, f64)], mut hidden: Vec<(u32, u32)>) -> f64 {

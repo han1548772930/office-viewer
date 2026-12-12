@@ -1,3 +1,5 @@
+import { documentListMarkerHighlight } from '../layout/document-list-marker-hit'
+import { sameDocumentBlockHost as sameMarkerHost } from '../model/document-block-host'
 import { logicalTableLine } from '../layout/document-table-vertical'
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect, RenderScene } from '../../../rendering/contracts'
@@ -60,7 +62,7 @@ export interface DocumentSceneInteractionTheme {
   selection: string; inactiveSelection: string; caret: string; search: string; composing: string; error: string
   placeholderBackground: string; placeholderBorder: string; placeholderText: string; fontFamily: string
 }
-export interface DocumentSceneOptions { interactionTheme?: DocumentSceneInteractionTheme; revisionMarkers?: DocumentRevisionMarkerIndex; spellingMatches?: readonly DocumentSpellingMatch[] }
+export interface DocumentSceneOptions { listTextRanges?: readonly DocumentSelection[]; listMarkerSelection?: ReadonlyMap<string, 'numbered' | 'bullet'>; interactionTheme?: DocumentSceneInteractionTheme; revisionMarkers?: DocumentRevisionMarkerIndex; spellingMatches?: readonly DocumentSpellingMatch[] }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources;chartHover?:{key:string;commands:readonly DrawCommand[]}}
@@ -314,7 +316,11 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visiblePages.has(range.page) || !visible(range)) continue
     commands.push({ kind: 'rect', ...rect(range), fill: `rgba(${primary}, 0.08)`, clip: rect(layout.pages[range.page]!) })
   }
-  const ordered = editor && !editor.drawingSelection?.length && !story && !tableView && !selectionCollapsed(editor.selection) ? orderedSelection(selectionModel, editor.selection) : undefined
+  // List ranges are local to individual paragraphs. A flat first..last selection
+  // would also paint intervening body text and other lists.
+  const listRanges = editor?.listTextRanges?.length && !story && !tableView && !editor.drawingSelection?.length
+    ? new Map(editor.listTextRanges.map(range => [targetKey(range.anchor), range] as const)) : undefined
+  const ordered = editor && !listRanges && !editor.drawingSelection?.length && !story && !tableView && !selectionCollapsed(editor.selection) ? orderedSelection(selectionModel, editor.selection) : undefined
   const targetOrder = ordered ? new Map(textTargets(selectionModel).map((target, index) => [targetKey(target), index])) : undefined
   const first = ordered ? targetOrder!.get(targetKey(ordered.start)) : undefined
   const last = ordered ? targetOrder!.get(targetKey(ordered.end)) : undefined
@@ -363,13 +369,14 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
     const commandStart = commands.length
     const lineTargetIndex = targetOrder?.get(targetKey(line.target))
-    const hasSelection = lineTargetIndex !== undefined && first !== undefined && last !== undefined && first <= lineTargetIndex && lineTargetIndex <= last
+    const listRange = listRanges && sameMarkerHost(line.host, editor?.host) ? listRanges.get(targetKey(line.target)) : undefined
+    const hasSelection = !!listRange || lineTargetIndex !== undefined && first !== undefined && last !== undefined && first <= lineTargetIndex && lineTargetIndex <= last
     const lineMatchKey = searchTargetKey(line.target, line.host)
     const lineMatches = lineMatchKey === undefined ? [] : matchesByTarget.get(lineMatchKey) ?? []
     const lineSpelling = lineMatchKey === undefined ? [] : spellingByTarget.get(lineMatchKey) ?? []
     const spellingPieces: DocumentSpellingLinePiece[] = []
-    const start = ordered && sameTarget(line.target, ordered.start) ? ordered.start.offset : 0
-    const end = ordered && sameTarget(line.target, ordered.end) ? ordered.end.offset : Number.POSITIVE_INFINITY
+    const start = listRange?.anchor.offset ?? (ordered && sameTarget(line.target, ordered.start) ? ordered.start.offset : 0)
+    const end = listRange?.focus.offset ?? (ordered && sameTarget(line.target, ordered.end) ? ordered.end.offset : Number.POSITIVE_INFINITY)
     const codeKey = line.codeBlock && (line.codeBlock.containerId ?? line.target.cellBlockId ?? line.target.blockId)
     if (codeKey && !visibleCode.has(codeKey)) {
       const block = findDocumentBlock(selectionModel, codeKey), data = block && codeBlockData(block)
@@ -385,6 +392,12 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       x: x((line.codeBlock.gutterX ?? line.x) - 10), y: y(line.baseline), text: String(line.codeBlock.lineNumber), font: `${10 * scale}px Consolas, monospace`, color: '#8a96a5', align: 'right', baseline: 'alphabetic',
       clip: line.codeBlock.gutterClip ? intersectRect(rect(documentTablePageBounds(layout.pages[line.page]!, line)), rect(line.codeBlock.gutterClip)) : clip })
     if (line.marker) {
+      const markerKind = editor?.listMarkerSelection?.get(line.target.cellBlockId ?? line.target.blockId)
+      if (markerKind && sameMarkerHost(editor?.host, line.host)) {
+        const highlight = documentListMarkerHighlight(line, markerKind, scale)
+        if (highlight) commands.push({ kind: 'rect', x: x(highlight.x), y: y(highlight.y), width: highlight.width * scale,
+          height: highlight.height * scale, fill: 'rgba(138,180,248,0.45)', clip })
+      }
       const font = line.markerStyle?.font.replace(/([\d.]+)px/, (_whole, fontSize: string) => `${Number(fontSize) * scale}px`) ?? `${14 * scale}px Arial`
       commands.push({ kind: 'text', x: x(line.markerStyle?.x ?? line.x - 6), y: y(line.baseline), text: line.marker, font,
         color: line.markerStyle ? documentTextColor(line.markerStyle.color) : '#445166', align: line.markerStyle ? 'left' : 'right', baseline: 'alphabetic', clip })
@@ -528,7 +541,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       }
     }
   }
-  if (editor?.focused && editor.caretVisible && !story && !tableView && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
+  if (editor?.focused && editor.caretVisible && !listRanges && !story && !tableView && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
     const caret = caretRect(selectionLayout, editor.selection.focus)
     if (caret && visible(caret)) {
       const vertical = lineForPoint(selectionLayout, editor.selection.focus)?.verticalBaseline != null

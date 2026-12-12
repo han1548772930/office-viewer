@@ -1,78 +1,116 @@
-// Note menu labels from the Apache-2.0 Univer 1.6.3 sheets-note-ui locales.
+// Note editor and menu labels from the Apache-2.0 Univer 1.6.3 sheets-note-ui locales.
 export const sheetNoteContextLocales: Record<string, Record<string, string>> = {
   'ar-SA': {
+    'sheets-note-ui.note.placeholder': "اكتب هنا",
+    'sheets-note-ui.rightClick.addNote': "إضافة ملاحظة",
     'sheet.context-menu.delete-cell-note': "حذف الملاحظة",
     'sheet.context-menu.toggle-cell-note': "إظهار/إخفاء الملاحظة",
   },
   'ca-ES': {
+    'sheets-note-ui.note.placeholder': "Escriu aquí",
+    'sheets-note-ui.rightClick.addNote': "Afegeix nota",
     'sheet.context-menu.delete-cell-note': "Elimina nota",
     'sheet.context-menu.toggle-cell-note': "Mostra/Amaga nota",
   },
   'de-DE': {
+    'sheets-note-ui.note.placeholder': "Hier eingeben",
+    'sheets-note-ui.rightClick.addNote': "Notiz hinzufügen",
     'sheet.context-menu.delete-cell-note': "Notiz löschen",
     'sheet.context-menu.toggle-cell-note': "Notiz anzeigen/ausblenden",
   },
   'en-US': {
+    'sheets-note-ui.note.placeholder': "Type here",
+    'sheets-note-ui.rightClick.addNote': "Add Note",
     'sheet.context-menu.delete-cell-note': "Delete Note",
     'sheet.context-menu.toggle-cell-note': "Show/Hide Note",
   },
   'es-ES': {
+    'sheets-note-ui.note.placeholder': "Escribe aquí",
+    'sheets-note-ui.rightClick.addNote': "Agregar nota",
     'sheet.context-menu.delete-cell-note': "Eliminar nota",
     'sheet.context-menu.toggle-cell-note': "Mostrar/Ocultar nota",
   },
   'fa-IR': {
+    'sheets-note-ui.note.placeholder': "اینجا تایپ کنید",
+    'sheets-note-ui.rightClick.addNote': "افزودن یادداشت",
     'sheet.context-menu.delete-cell-note': "حذف یادداشت",
     'sheet.context-menu.toggle-cell-note': "نمایش/پنهان کردن یادداشت",
   },
   'fr-FR': {
+    'sheets-note-ui.note.placeholder': "Écrivez ici",
+    'sheets-note-ui.rightClick.addNote': "Ajouter une note",
     'sheet.context-menu.delete-cell-note': "Supprimer la note",
     'sheet.context-menu.toggle-cell-note': "Afficher/Masquer la note",
   },
   'id-ID': {
+    'sheets-note-ui.note.placeholder': "Ketik di sini",
+    'sheets-note-ui.rightClick.addNote': "Tambah Catatan",
     'sheet.context-menu.delete-cell-note': "Hapus Catatan",
     'sheet.context-menu.toggle-cell-note': "Tampilkan/Sembunyikan Catatan",
   },
   'it-IT': {
+    'sheets-note-ui.note.placeholder': "Scrivi qui",
+    'sheets-note-ui.rightClick.addNote': "Aggiungi nota",
     'sheet.context-menu.delete-cell-note': "Elimina nota",
     'sheet.context-menu.toggle-cell-note': "Mostra/Nascondi nota",
   },
   'ja-JP': {
+    'sheets-note-ui.note.placeholder': "ここに入力",
+    'sheets-note-ui.rightClick.addNote': "コメントを追加",
     'sheet.context-menu.delete-cell-note': "コメントを削除",
     'sheet.context-menu.toggle-cell-note': "コメントの表示/非表示",
   },
   'ko-KR': {
+    'sheets-note-ui.note.placeholder': "여기에 입력",
+    'sheets-note-ui.rightClick.addNote': "노트 추가",
     'sheet.context-menu.delete-cell-note': "노트 삭제",
     'sheet.context-menu.toggle-cell-note': "노트 표시/숨기기",
   },
   'pl-PL': {
+    'sheets-note-ui.note.placeholder': "Wpisz tutaj",
+    'sheets-note-ui.rightClick.addNote': "Dodaj notatkę",
     'sheet.context-menu.delete-cell-note': "Usuń notatkę",
     'sheet.context-menu.toggle-cell-note': "Pokaż/Ukryj notatkę",
   },
   'pt-BR': {
+    'sheets-note-ui.note.placeholder': "Digite aqui",
+    'sheets-note-ui.rightClick.addNote': "Adicionar Nota",
     'sheet.context-menu.delete-cell-note': "Excluir Nota",
     'sheet.context-menu.toggle-cell-note': "Exibir/Ocultar Nota",
   },
   'ru-RU': {
+    'sheets-note-ui.note.placeholder': "Введите текст здесь",
+    'sheets-note-ui.rightClick.addNote': "Добавить примечание",
     'sheet.context-menu.delete-cell-note': "Удалить примечание",
     'sheet.context-menu.toggle-cell-note': "Показать/Скрыть примечание",
   },
   'sk-SK': {
+    'sheets-note-ui.note.placeholder': "Píšte sem",
+    'sheets-note-ui.rightClick.addNote': "Pridať poznámku",
     'sheet.context-menu.delete-cell-note': "Odstrániť poznámku",
     'sheet.context-menu.toggle-cell-note': "Zobraziť/Skryť poznámku",
   },
   'vi-VN': {
+    'sheets-note-ui.note.placeholder': "Nhập tại đây",
+    'sheets-note-ui.rightClick.addNote': "Thêm ghi chú",
     'sheet.context-menu.delete-cell-note': "Xóa ghi chú",
     'sheet.context-menu.toggle-cell-note': "Hiện/Ẩn ghi chú",
   },
   'zh-CN': {
+    'sheets-note-ui.note.placeholder': "在此输入",
+    'sheets-note-ui.rightClick.addNote': "添加批注",
     'sheet.context-menu.delete-cell-note': "删除批注",
     'sheet.context-menu.toggle-cell-note': "显示/隐藏批注",
   },
   'zh-HK': {
+    'sheets-note-ui.note.placeholder': "在此輸入",
+    'sheets-note-ui.rightClick.addNote': "新增批註",
     'sheet.context-menu.delete-cell-note': "刪除批註",
     'sheet.context-menu.toggle-cell-note': "顯示/隱藏批註",
   },
   'zh-TW': {
+    'sheets-note-ui.note.placeholder': "在此輸入",
+    'sheets-note-ui.rightClick.addNote': "新增批註",
     'sheet.context-menu.delete-cell-note': "刪除批註",
     'sheet.context-menu.toggle-cell-note': "顯示/隱藏批註",
   },

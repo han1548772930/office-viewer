@@ -253,6 +253,7 @@ import { registerSheetWatermarkCommands } from './sheet-watermark-commands.ts'
 import { clearSheetWatermarkEditors } from './sheet-watermark-editors.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import type { SheetWatermarkModel } from '../domain/sheet-watermark.ts'
+import { normalizeDefaultNoteSize, type SheetNoteSize, type SheetNoteUiOptions } from '../features/sheet-workbench/sheet-note-options.ts'
 import { SHEET_INSTANCE_WATERMARK_COMMANDS, sheetInstanceWatermarkCommandInput, useSheetWatermarkInstance, type SheetWatermarkInstanceOptions } from '../features/sheet-watermark/sheet-watermark-instance.ts'
 import { SHEET_WATERMARK_COMMANDS, sheetWatermarkCommandInput } from '../features/sheet-watermark/sheet-watermark-commands.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
@@ -386,6 +387,7 @@ import { assertDocumentCustomXmlBindings, validateDocumentCustomXmlParts } from 
 export type ResolveDocumentFormRoles = (documentId: string, userId: string) => readonly string[] | undefined
 
 export interface OfficeStudioOptions {
+  sheetsNoteUi?: SheetNoteUiOptions
   theme?: WorkbenchTheme
   darkMode?: boolean
   ole?: OfficeOleConfig
@@ -523,6 +525,10 @@ export class OfficeStudio {
   readonly signatureTrustedCertificates: readonly Uint8Array[]
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
   private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
+  private readonly instanceNoteSize: SheetNoteSize
+  get defaultNoteSize(): SheetNoteSize {
+    return this.authority === this ? this.instanceNoteSize : this.authority.defaultNoteSize
+  }
   private readonly instanceThumbnailWorker?: string | Worker
   get pdfThumbnailWorkerURL(): string | Worker | undefined {
     return this.authority === this ? this.instanceThumbnailWorker : this.authority.pdfThumbnailWorkerURL
@@ -637,6 +643,7 @@ export class OfficeStudio {
     const refreshInterval = options.workbookExternalLinkRefreshIntervalMs ?? WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL
     if (!Number.isSafeInteger(refreshInterval) || refreshInterval < 0 || refreshInterval > 2_147_483_647) throw new TypeError('外部链接刷新间隔无效。')
     this.workbookExternalLinkRefreshIntervalMs = refreshInterval
+    this.instanceNoteSize = normalizeDefaultNoteSize(options.sheetsNoteUi?.defaultNoteSize)
     const pdfEditorEnabled = options.pdfEditor?.enabled
     if (pdfEditorEnabled !== undefined && typeof pdfEditorEnabled !== 'boolean') throw new TypeError('Invalid PDF editor configuration.')
     this.instancePdfEditorEnabled = pdfEditorEnabled ?? true

@@ -1,3 +1,4 @@
+import { normalizeDefaultNoteSize, type SheetNoteSize as NoteSize } from '../../features/sheet-workbench/sheet-note-options.ts'
 import type { SheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { GridRange, GridViewport, SpreadsheetGeometry } from './layout.ts'
 import { cellAddress, parseAddress } from './layout.ts'
@@ -19,8 +20,7 @@ export function sheetNoteSelectionKey(geometry: SpreadsheetGeometry, key: string
 }
 
 type NoteAnchor = NonNullable<SheetCellNote['anchor']>
-type NoteSize = { width: number; height: number }
-const defaultSize: NoteSize = { width: 160, height: 72 }
+const defaultSize = normalizeDefaultNoteSize()
 
 /** VML x:Anchor uses whole pixel offsets into the unzoomed sparse axes. */
 export function sheetNoteSize(geometry: Pick<SpreadsheetGeometry, 'rows' | 'columns'>, anchor?: NoteAnchor,

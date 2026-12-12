@@ -3,11 +3,11 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 import { createBlankWorkbook } from '../src/domain/model.ts'
 
-let vite, OfficeStudio, executeSheetCellNoteEdit, commands
+let vite, OfficeStudio, executeSheetCellNoteEdit, readSheetCellNoteForEditor, commands
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-  ;({ executeSheetCellNoteEdit, SHEET_CELL_NOTE_COMMANDS: commands } = await vite.ssrLoadModule('/packages/office-studio/src/api/sheet-cell-note-commands.ts'))
+  ;({ executeSheetCellNoteEdit, readSheetCellNoteForEditor, SHEET_CELL_NOTE_COMMANDS: commands } = await vite.ssrLoadModule('/packages/office-studio/src/api/sheet-cell-note-commands.ts'))
 })
 afterAll(async () => { await vite?.close() })
 function fixture() {
@@ -73,5 +73,48 @@ test('a listener appending another edit cannot turn its newer savepoint into a n
     assert.equal(h.save('saved'), 'stale')
     assert.equal(h.count(), before + 2)
     assert.deepEqual(h.notes().map(n => [n.text, n.visible]), [['first', false], ['saved', false]])
+  } finally { h.api.dispose() }
+})
+
+
+test('size-only writes use the original note command, reject malformed anchors and preserve note content', () => {
+  const h = fixture()
+  try {
+    const anchor = [2, 4, 1, 0, 5, 12, 6, 17], initial = h.count()
+    const edit = value => executeSheetCellNoteEdit(h.api, h.target(), { text: 'second', anchor: value }, () => true)
+    assert.equal(edit(anchor), 'saved')
+    assert.deepEqual(h.notes()[1].anchor, anchor)
+    assert.equal(h.notes()[1].text, 'second')
+    assert.equal(h.notes()[1].author, 'B')
+    assert.throws(() => edit([2, 4, 1, 0, 1, 12, 6, 17]))
+    assert.equal(h.count(), initial + 1)
+    assert.deepEqual(h.notes()[1].anchor, anchor)
+  } finally { h.api.dispose() }
+})
+
+test('editor read discards the previous identity’s payload, including an empty cell, after CommandExecuted', () => {
+  for (const point of [{ row: 0, col: 0 }, { row: 3, col: 3 }]) {
+    const h = fixture()
+    try {
+      const target = Object.freeze({ ...h.target(), ...point })
+      assert.equal(readSheetCellNoteForEditor(h.api, target)?.text, point.row ? undefined : 'first')
+      const listener = h.api.events.addEvent('CommandExecuted', event => {
+        if (event.id === commands.read) { listener.dispose(); h.api.bindAuthenticatedServerIdentity('successor') }
+      })
+      assert.equal(readSheetCellNoteForEditor(h.api, target), false)
+      assert.equal(h.api.currentUserId, 'successor')
+    } finally { h.api.dispose() }
+  }
+})
+
+test('sparse anchors are rejected before equality with the existing note or assignment to a blank cell', () => {
+  const h = fixture(), before = h.count()
+  try {
+    const anchor = h.notes()[1].anchor.slice()
+    delete anchor[1]
+    for (const point of [{ row: 1, col: 1 }, { row: 5, col: 5 }]) {
+      assert.throws(() => h.api.executeCommandSync(commands.set, { ...h.target(), ...point, change: { text: 'second', anchor } }))
+    }
+    assert.equal(h.count(), before)
   } finally { h.api.dispose() }
 })

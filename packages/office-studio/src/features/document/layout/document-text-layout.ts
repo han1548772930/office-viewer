@@ -301,7 +301,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     const advance = stop ? stop.positionPx - origin - position - anchor : documentCodeTabAdvance(grid, position, origin)
     return { advance, leader: stop?.leader ?? 'none', aligned: anchor > 0,
       positionPx: stop?.positionPx ?? position + origin + advance,
-      alignment: stop?.alignment ?? 'left' as NonNullable<LayoutTabGlyph['alignment']> }
+      alignment: stop?.alignment ?? (rtl ? 'right' : 'left') as NonNullable<LayoutTabGlyph['alignment']> }
   }
   const repositionParagraphTabs = (input: RawGlyph[]): RawGlyph[] => {
     if (!options.paragraphTabGrid || options.codeTabGrid) return input

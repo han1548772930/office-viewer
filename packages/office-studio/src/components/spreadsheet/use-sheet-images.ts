@@ -1,4 +1,8 @@
-import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { applySheetImageAnchorUpdates, sheetImageAnchorTargets, sheetImageAnchorUpdates } from '../../features/sheet-images/sheet-image-anchor-selection.ts'
+import { SheetImageOpacityKey } from './sheet-image-opacity-key.ts'
+import { bindSheetImageOpacityPreview, type SheetImageOpacityPreview } from '../../features/sheet-images/sheet-image-opacity-preview.ts'
+import { SheetImageSavePreviewKey } from './sheet-image-save-preview.ts'
+import { computed, nextTick, provide, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { bindSheetImagePicker } from '../../api/sheet-image-pickers.ts'
 import { bindSheetImageEditor } from '../../api/sheet-image-editors.ts'
@@ -14,7 +18,7 @@ import { applyExcelWorkbookView, cellKey, parseCellKey, toExcelWorkbookView, typ
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
 import { assertSheetRangeChangedValuesValid } from '../../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { prepareSheetImageFiles, prepareSheetImageResources, prepareSheetImageUrl } from '../../features/sheet-images/sheet-image-io.ts'
-import { collectSheetCellImages, createSheetImageSaveRequest, sheetImageSaveConfig, sheetImageSaveReadRanges, validateSheetImageSaveConfig,
+import { collectSheetCellImages, createSheetImageSaveRequest, sheetImageNameColumnRange, sheetImageSaveConfig, sheetImageSaveReadRanges, validateSheetImageSaveConfig,
   type SheetImageSaveConfig, type SheetImageSaveRequest } from '../../features/sheet-images/sheet-image-save.ts'
 import { saveSheetImageFiles } from '../../features/sheet-images/sheet-image-save-platform.ts'
 import type { CellRange } from '../../domain/model.ts'
@@ -62,7 +66,7 @@ interface PendingImagePicker extends CapturedImageHost {
   resolve(resources: readonly SheetImageResource[] | null): void
   controller?: AbortController
 }
-export interface SheetImageEditorRequest { image: SheetCellImage | SheetFloatingImage; row?: number; column?: number; axes?: SheetImageAxes }
+export interface SheetImageEditorRequest { anchorIds?: readonly string[]; image: SheetCellImage | SheetFloatingImage; row?: number; column?: number; axes?: SheetImageAxes }
 interface PendingImageEditor extends CapturedImageHost { request: SheetImageEditorRequest; controller?: AbortController }
 interface PendingImageSave extends CapturedImageHost { request: SheetImageSaveRequest; save: SheetImageSaveAction; resolve(saved: boolean): void; controller?: AbortController }
 
@@ -72,6 +76,75 @@ export function useSheetImages(context: SheetImageUiContext) {
   let generation = 0, dialogGeneration = 0, closeCurrent: (() => boolean) | undefined
   const pickerRequest = computed(() => pending.value?.request ?? null), editorRequest = computed(() => editor.value?.request ?? null)
   const saveRequest = computed(() => saving.value?.request ?? null)
+  const opacity = shallowRef<{ drawingId: string; opacity: number; current: () => boolean }>()
+  function currentVersion(state: CapturedImageHost): boolean {
+    const { studio } = state.host, unit = state.input.unitId
+    return !state.input.signal?.aborted && state.generation === generation && state.host.sameTarget() && state.userId === context.userId()
+      && (studio && unit ? studio.getWorkbookModel(unit) === state.model && studio.getWorkbookRevision(unit) === state.input.expectedRevision
+        && studio.editor.history.captureSavepoint(unit).generation === state.input.expectedHistoryGeneration
+        : context.revision?.() === state.input.expectedRevision && context.historyGeneration?.() === state.input.expectedHistoryGeneration)
+  }
+  function externalPreview(input: SheetImageOpacityPreview): boolean {
+    const host = captureSheetAxisCommandHost(context), { studio } = host
+    if (!studio || !host.sameTarget() || input.unitId !== host.view.id || input.subUnitId !== host.sheetId
+      || editor.value || pending.value || saving.value) return false
+    const model = studio.getWorkbookModel(input.unitId), sheet = model?.sheets.find(item => item.id === input.subUnitId)
+    const image = sheet?.images?.find(item => item.id === input.drawingId), user = context.userId()
+    if (!model || !sheet || !image || image.visible === false || !canViewWorksheetProtection(sheet, user)) return false
+    const range = sheetClipboardObjectRange(model, sheet.id, sheetImageClipboardBounds(model, sheet, image))
+    if (!canViewProtectedRanges(sheet, [range], user)) return false
+    const revision = studio.getWorkbookRevision(input.unitId), owner = generation
+    opacity.value = image.opacity === input.opacity ? undefined : { drawingId: image.id, opacity: input.opacity,
+      current: () => owner === generation && host.sameTarget() && context.userId() === user && studio.getWorkbookModel(input.unitId) === model
+        && studio.getWorkbookRevision(input.unitId) === revision }
+    return true
+  }
+  provide(SheetImageOpacityKey, {
+    preview(request, value) {
+      const state = editor.value
+      if (!state || request !== state.request || busy.value || !('anchor' in request.image) || !Number.isFinite(value) || !currentVersion(state)) return
+      opacity.value = { drawingId: request.image.id, opacity: Math.max(0, Math.min(1, value)), current: () => editor.value === state && currentVersion(state) }
+    },
+    current(sheetId, userId) {
+      const value = opacity.value
+      return value && sheetId === context.sheetId() && userId === context.userId() && value.current() ? value : undefined
+    },
+  })
+  watch(editor, (state, _previous, onCleanup) => {
+    opacity.value = undefined
+    const signal = state?.input.signal
+    if (!signal) return
+    const cancel = () => { if (editor.value === state) cancelEditor() }
+    signal.addEventListener('abort', cancel, { once: true })
+    onCleanup(() => signal.removeEventListener('abort', cancel))
+    if (signal.aborted) cancel()
+  }, { flush: 'sync' })
+  watch(() => { const state = editor.value; return !!state && !busy.value && !currentVersion(state) }, stale => {
+    if (stale) cancelEditor()
+  }, { flush: 'sync' })
+  watch(() => opacity.value?.current(), current => { if (current === false) opacity.value = undefined }, { flush: 'sync' })
+  const nameColumn = ref<number>()
+  provide(SheetImageSavePreviewKey, {
+    set(request, column) {
+      if (request === saving.value?.request) nameColumn.value = column
+    },
+    range(sheetId, userId) {
+      const state = saving.value, column = nameColumn.value
+      if (!state || column === undefined || state.userId !== userId || state.host.sheetId !== sheetId || !context.active()) return
+      return sheetImageNameColumnRange(state.request, column)
+    },
+  })
+  watch(saving, () => { nameColumn.value = undefined }, { flush: 'sync' })
+  // A save dialog contains permission-filtered filenames. Do not keep the
+  // snapshot visible while a replacement model or another revision is active.
+  watch(() => {
+    const state = saving.value
+    if (!state) return
+    const { studio } = state.host, unit = state.input.unitId
+    if (studio && unit) return studio.isDisposed || studio.getWorkbookModel(unit) !== state.model
+      || studio.getWorkbookRevision(unit) !== state.input.expectedRevision
+    return context.revision?.() !== state.input.expectedRevision || context.historyGeneration?.() !== state.input.expectedHistoryGeneration
+  }, stale => { if (stale) cancelSave() }, { flush: 'sync' })
   function finishEdit(): boolean {
     const ownerGeneration = generation
     return finishSheetDrawingHostEdit(context) && ownerGeneration === generation
@@ -188,6 +261,7 @@ export function useSheetImages(context: SheetImageUiContext) {
     if (view.id === undefined) delete next.id
     else next.id = view.id
     assertCurrent(state)
+    if (input.signal?.aborted) return false
     if (!host.sourceCurrent()) throw new Error('图片工作簿宿主已替换。')
     const signature = JSON.stringify(next)
     context.applyView(next)
@@ -205,7 +279,7 @@ export function useSheetImages(context: SheetImageUiContext) {
       let input = state.input
       if (sheetImageAlignTypeForOperation(id, input.alignType) !== undefined && input.imageIds === undefined && input.drawingIds === undefined && input.drawings === undefined)
         input = { ...input, imageIds: [...selectedImageIds.value] }
-      if (id === SHEET_IMAGE_COMMANDS.edit) { if (!input.imageId) return false; openImageEditor(input.imageId, input.row, input.column, input); return Boolean(editor.value) }
+      if (id === SHEET_IMAGE_COMMANDS.edit) { if (!input.imageId || editor.value) return false; openImageEditor(input.imageId, input.row, input.column, input); return Boolean(editor.value) }
       if (readOnly) return await runSave(state, id, input)
       const standalone = !state.host.studio || !state.input.unitId
       if ((Object.values(SHEET_IMAGE_CROP_OPERATIONS) as readonly string[]).includes(id)) {
@@ -257,8 +331,16 @@ export function useSheetImages(context: SheetImageUiContext) {
       const sourceSheet = workbook?.sheets.find(sheet => sheet.id === state.input.sheetId)
       const axes = workbook && sourceSheet ? sheetClipboardObjectAxes(workbook, sourceSheet) : undefined
       if ('anchor' in image && workbook && sourceSheet && !canViewProtectedRanges(sourceSheet, [sheetClipboardObjectRange(workbook, sourceSheet.id, sheetImageClipboardBounds(workbook, sourceSheet, image))], state.userId)) throw new Error('没有读取目标图片范围的权限。')
+      const anchorIds = state.input.imageIds && state.input.imageIds.length > 1 ? state.input.imageIds : undefined
+      if (anchorIds) {
+        if (!anchorIds.includes(imageId) || !workbook || !sourceSheet || !axes || !('anchor' in image)) throw new Error('图片选区已更改。')
+        const targets = sheetImageAnchorTargets(sourceSheet.images ?? [], anchorIds)
+        const ranges = targets.map(target => sheetClipboardObjectRange(workbook, sourceSheet.id, sheetImageClipboardBounds(workbook, sourceSheet, target)))
+        if (!canViewProtectedRanges(sourceSheet, ranges, state.userId) || !canEditProtectedRanges(sourceSheet, ranges, state.userId)) throw new Error('没有操作选区全部图片的权限。')
+        image = targets[0]!
+      }
       dialogGeneration++; closeCurrent = undefined
-      editor.value = { ...state, request: { image: cloneModel(image), axes, row: 'anchor' in image ? undefined : state.input.row, column: 'anchor' in image ? undefined : state.input.column } }
+      editor.value = { ...state, request: { anchorIds, image: cloneModel(image), axes, row: 'anchor' in image ? undefined : state.input.row, column: 'anchor' in image ? undefined : state.input.column } }
       imageError.value = ''; busy.value = false
     } catch (reason: unknown) { context.notify(reason instanceof Error ? reason.message : '无法打开图片属性。') }
   }
@@ -268,15 +350,36 @@ export function useSheetImages(context: SheetImageUiContext) {
     const controller = new AbortController(); state.controller = controller; busy.value = true; imageError.value = ''
     try {
       assertCurrent(state)
+      const { anchorIds, axes } = state.request
+      if (anchorIds) {
+        if (replaceFiles.length || !axes) throw new Error('批量锚点不支持替换图片。')
+        if (patch?.anchorType !== undefined) {
+          const images = state.host.view.sheets.find(sheet => sheet.id === state.host.sheetId)?.images ?? []
+          const targets = sheetImageAnchorTargets(images, anchorIds)
+          const updates = sheetImageAnchorUpdates(targets, patch.anchorType, axes)
+          const next = applySheetImageAnchorUpdates(images, updates, axes).filter((image, index) => image !== targets[index])
+          if (next.length && !await runCaptured(state, SHEET_IMAGE_COMMANDS.updateBatch, { ...state.input, signal: controller.signal, images: next })) {
+            throw new Error('未能应用选区图片锚点。')
+          }
+        }
+        if (editor.value === state) { editor.value = undefined; closeCurrent ??= publishedImageCurrent(state) }
+        return
+      }
       if (replaceFiles.length > 1) throw new Error('替换图片一次只能选择一个文件。')
       const replacement = replaceFiles.length ? (await prepareSheetImageFiles(replaceFiles, { signal: controller.signal,
         current: () => { assertCurrent(state); return true } }))[0] : undefined
       assertCurrent(state)
-      await runCaptured(state, SHEET_IMAGE_COMMANDS.update, { ...state.input, imageId: state.request.image.id,
+      const changed = await runCaptured(state, SHEET_IMAGE_COMMANDS.update, { ...state.input, signal: controller.signal, imageId: state.request.image.id,
         patch: { ...patch, ...(replacement ? { resource: replacement } : {}) } })
+      if (editor.value !== state) return
+      if (!changed && (replacement || Object.entries(patch ?? {}).some(([key, value]) =>
+        JSON.stringify(Reflect.get(state.request.image, key)) !== JSON.stringify(value)))) throw new Error('图片修改未生效，请重试。')
       if (editor.value === state) { editor.value = undefined; closeCurrent ??= publishedImageCurrent(state) }
     } catch (reason: unknown) { if (editor.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法修改图片。' }
-    finally { if (editor.value === state || !editor.value) busy.value = false }
+    finally {
+      if (editor.value === state) opacity.value = undefined
+      if (editor.value === state || !editor.value) busy.value = false
+    }
   }
   async function requestSaver(request: SheetImageSaveRequest, input: SheetImageCommandInput, save: SheetImageSaveAction): Promise<boolean> {
     if (!context.active() || !finishEdit() || pending.value || editor.value || saving.value) return false
@@ -323,20 +426,21 @@ export function useSheetImages(context: SheetImageUiContext) {
     if (!studio || !unitId || studio.isDisposed || !studio.getWorkbookModel(unitId)) return
     const owner = bindSheetImagePicker(studio, unitId, requestPicker)
     const saver = bindSheetImageSaver(studio, unitId, requestSaver)
-    const imageEditor = bindSheetImageEditor(studio, unitId, input => { if (!input.imageId) return false; openImageEditor(input.imageId, input.row, input.column, input); return Boolean(editor.value) })
+    const imageEditor = bindSheetImageEditor(studio, unitId, input => { if (!input.imageId || editor.value) return false; openImageEditor(input.imageId, input.row, input.column, input); return Boolean(editor.value) })
+    const preview = bindSheetImageOpacityPreview(studio, unitId, externalPreview)
     const cropper = bindSheetImageCropper(studio, unitId, (id, input) => {
       if (!context.active() || pending.value || editor.value || saving.value || !finishEdit()) return { handled: false }
       const state = capture(input); assertCurrent(state)
       return context.crop?.(id, state.input) ?? { handled: false }
     })
     const selection = bindSheetImageSelection(studio, unitId, () => ({ sheetId: context.sheetId(), imageIds: context.active() ? selectedImageIds.value : [] }))
-    onCleanup(() => { owner.dispose(); saver.dispose(); imageEditor.dispose(); cropper.dispose(); selection.dispose(); cancelPicker(); cancelEditor(); cancelSave() })
+    onCleanup(() => { owner.dispose(); saver.dispose(); imageEditor.dispose(); preview.dispose(); cropper.dispose(); selection.dispose(); cancelPicker(); cancelEditor(); cancelSave() })
   }, { immediate: true, flush: 'sync' })
   watch([() => context.studio(), () => context.active(), () => context.workbook().id, () => context.sheetId(), () => context.userId(), () => {
     const studio = context.studio(), unitId = context.workbook().id
     return studio && unitId && !studio.isDisposed && studio.getWorkbookModel(unitId) ? studio.editor.history.captureSavepoint(unitId).generation : undefined
   }], () => {
-    generation++; selectedImageId.value = undefined; cancelPicker(); cancelEditor(); cancelSave()
+    generation++; opacity.value = undefined; selectedImageId.value = undefined; cancelPicker(); cancelEditor(); cancelSave()
   }, { flush: 'sync' })
   onScopeDispose(() => { generation++; cancelPicker(); cancelEditor(); cancelSave() })
   watch(() => context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.images?.map(image => image.id).join('\u0000'), () => {

@@ -113,7 +113,7 @@ export function sheetTableConfigInput(raw: unknown): NormalizedSheetTableConfigI
   return input
 }
 
-function validateName(workbook: WorkbookModel, table: SheetTableModel, name: string): void {
+export function assertSheetTableRename(workbook: WorkbookModel, table: SheetTableModel, name: string): void {
   const lower = name.toLowerCase()
   if (!name || name.length > 255 || !isSheetTableName(name) || /^[A-Za-z]{1,3}\d+$|^R\d+C\d+$/i.test(name)
     || workbook.sheets.some(sheet => sheet.name.toLowerCase() === lower) || workbook.tables?.some(peer => peer.id !== table.id && peer.name.toLowerCase() === lower)
@@ -138,7 +138,7 @@ export function prepareSheetTableConfigMetadata(workbook: WorkbookModel, raw: Sh
   if (candidate.id !== input.unitId) throw new RangeError('表格配置工作簿不一致。')
   const table = requireSheetTable(candidate, input.tableId, input.sheetId ?? input.subUnitId), before = cloneModel(table)
   const sheet = candidate.sheets.find(sheet => sheet.id === table.sheetId)!
-  if (input.name !== undefined) { validateName(candidate, table, input.name); table.name = input.name }
+  if (input.name !== undefined) { assertSheetTableRename(candidate, table, input.name); table.name = input.name }
   if (input.rowColOperation) {
     const op = input.rowColOperation
     if (op.rowColType === 'row') {

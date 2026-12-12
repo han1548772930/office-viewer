@@ -11,6 +11,7 @@ mod platform;
 mod rendering;
 mod security;
 
+pub use annotations::mentions::PdfAnnotationMention;
 pub use annotations::annotation::{
     PdfAnnotationFrame, PdfAnnotationKind, PdfAnnotationPaint, PdfAnnotationReviewState, PdfAnnotationSpec, PdfNativeAnnotation,
 };

@@ -64,7 +64,7 @@ export function appendListMarker(line: LayoutLine, block: DocumentBlock, list: P
     images.push({ blockId: block.id, src: list.picture.src, alt: '项目符号', x: left + geometry.markerIndent,
       y: line.y + (line.height - geometry.markerHeight) / 2, width: geometry.markerWidth, height: geometry.markerHeight, page: line.page,
       sectionId: line.sectionId, sectionFragment: line.sectionFragment, column: line.column })
-  } else if (geometry.markerFont) line.markerStyle = { x: left + geometry.markerIndent, font: geometry.markerFont, color: list.color }
+  } else if (geometry.markerFont) line.markerStyle = { x: left + geometry.markerIndent, width: geometry.markerWidth, font: geometry.markerFont, color: list.color }
 }
 
 export interface DocumentParagraphLineMeasurement {
@@ -146,7 +146,14 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
   const paragraphTabs = code ? undefined : documentParagraphTextTabs(block, display)
   if (paragraphTabs && tabFrame && (!Number.isFinite(tabFrame.offsetPx) || !Number.isFinite(tabFrame.widthPx) || tabFrame.widthPx <= 0))
     throw new RangeError('段落制表网格缺少有效的物理段落坐标。')
-  const tabOrigin = (index: number) => (index + lineIndex === 0 ? geometry.firstIndent : geometry.indent) + (paragraphTabs ? tabFrame?.offsetPx ?? 0 : 0)
+  // A floating object can cut away either edge. Measure the occupied part of
+  // the physical line from the same edge as its tab grid, within this column.
+  const tabOrigin = (index: number) => {
+    if ((paragraphTabs?.grid ?? codeTabGrid)?.direction === 'rtl') {
+      return geometry.rightIndent + (tabFrame ? tabFrame.widthPx - tabFrame.offsetPx - available : 0)
+    }
+    return (index + lineIndex === 0 ? geometry.firstIndent : geometry.indent) + (paragraphTabs ? tabFrame?.offsetPx ?? 0 : 0)
+  }
   const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize,
     codeTabGrid } : {}), ...(paragraphTabs ? { paragraphTabGrid: paragraphTabs.grid,
     paragraphTabOffsets: new Set([...paragraphTabs.offsets].filter(offset => offset >= baseOffset).map(offset => offset - baseOffset)) } : {}),

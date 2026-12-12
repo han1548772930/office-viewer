@@ -5,7 +5,7 @@ import { runText } from '../model/document-model'
 import { documentParagraphDirection } from './document-bidi-line'
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-const publicAlignments = ['left', 'left', 'center', 'right']
+const publicAlignments = ['start', 'start', 'center', 'end']
 const publicLeaders = ['none', 'none', 'dot', 'hyphen', 'underscore', 'heavy', 'middleDot']
 
 export interface DocumentParagraphTabs {
@@ -25,7 +25,7 @@ export interface DocumentParagraphTabOptions {
 /** Native and ordinary tabs share the physical column/cell grid and the existing
  * text engine. Unsupported active declarations remain unresolved author data. */
 export function documentParagraphTabs(block: DocumentBlock, options: DocumentParagraphTabOptions = {}): DocumentParagraphTabs | undefined {
-  if (documentParagraphDirection(block) === 'rtl') return undefined
+  const rtl = documentParagraphDirection(block) === 'rtl'
   const offsets = new Set([...runText(block.runs).matchAll(/\t/g)].map(match => match.index)
     .filter(offset => !options.excludedOffsets?.has(offset)))
   if (!offsets.size) return undefined
@@ -65,7 +65,8 @@ export function documentParagraphTabs(block: DocumentBlock, options: DocumentPar
   for (const [positionPx, stop] of declarations) {
     if (stop.clear === true || stop.alignment === 'clear') continue
     if (stop.alignment === 'bar') { bars.add(positionPx); continue }
-    const alignment = stop.alignment === undefined || stop.alignment === 'start' ? 'left' : stop.alignment === 'end' ? 'right' : stop.alignment
+    const alignment = stop.alignment === undefined || stop.alignment === 'start' ? (rtl ? 'right' : 'left')
+      : stop.alignment === 'end' ? (rtl ? 'left' : 'right') : stop.alignment
     const leader = stop.leader === undefined || stop.leader === 'none' ? 'none' : stop.leader === 'dot' ? 'dots'
       : stop.leader === 'hyphen' ? 'dashes' : stop.leader === 'underscore' ? 'underline' : stop.leader === 'heavy' ? 'heavy' : stop.leader === 'middleDot' ? 'middleDots' : undefined
     if (!['left', 'center', 'right', 'decimal'].includes(String(alignment)) || leader === undefined) return undefined
@@ -74,9 +75,9 @@ export function documentParagraphTabs(block: DocumentBlock, options: DocumentPar
   const start = block.style.indentStart ?? block.style.indent * 24
   // Fixed getParagraphTabStops adds a hanging stop without changing the model.
   if ((block.style.hanging ?? 0) > 0 && options.noTabHangIndent !== true && !stops.has(start))
-    stops.set(start, { positionPx: start, alignment: 'left', leader: 'none' })
+    stops.set(start, { positionPx: start, alignment: rtl ? 'right' : 'left', leader: 'none' })
   const nativeStops = [...stops.values()].sort((a, b) => a.positionPx - b.positionPx)
-  return { offsets, grid: { stepPx: defaultStepPx, defaultStepPx, direction: 'ltr', nativeStops,
+  return { offsets, grid: { stepPx: defaultStepPx, defaultStepPx, direction: rtl ? 'rtl' : 'ltr', nativeStops,
     ...(bars.size ? { barsPx: [...bars].sort((a, b) => a - b) } : {}),
     ...(nativeStops.some(stop => stop.alignment === 'decimal') ? { decimal: documentCodeDecimalFormat(options.locale) } : {}) } }
 }

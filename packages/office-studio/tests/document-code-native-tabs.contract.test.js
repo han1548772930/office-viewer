@@ -152,7 +152,13 @@ describe('code native direction', () => {
   test('source direction is based on resolved native paragraph properties and survives the baseline capture', () => {
     const p = paragraph('rtl')
     assert.equal(documentCodeNativeDirection(p), 'rtl'); assert.equal(documentCodeNativeTabSource(p, 4).direction, 'rtl')
-    assert.deepEqual(documentCodeTabGrid(p, 4, 32), { stepPx: 32 })
+    const grid = documentCodeTabGrid(p, 4, 32)
+    assert.equal(grid.direction, 'rtl')
+    assert.deepEqual(grid.nativeStops.map(stop => stop.alignment), ['right', 'left'])
+    const line = measureDocumentParagraphLines(p, undefined, 500, { measure }, undefined, code).lines[0]
+    assert.equal(line.tabDirection, 'rtl')
+    assert.equal(line.width, 160)
+    assert.deepEqual(p.metadata.officeCodeTabSource.stops.map(stop => stop.alignment), ['start', 'end'])
   })
 
   test('changing the current native direction invalidates a previously captured grid', () => {

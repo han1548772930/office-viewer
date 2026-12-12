@@ -3,6 +3,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import { expect, test, vi } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
+import { PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../src/features/pdf/pdf-stamps.ts'
 import { usePdfAnnotations } from '../src/components/pdf/use-pdf-annotations.ts'
 
 function fixture(cleanup: (callback: () => void) => void) {
@@ -97,4 +98,42 @@ test('scope disposal cancels queued focus and further authoring without undoing 
   expect(f.annotation.placeStamp([.5, .5], 'D_Approved')).toBe(false)
   expect(f.pdf.getRevision()).toBe(revision)
   expect(f.pdf.getAnnotations(f.page.value.id)).toHaveLength(1)
+})
+
+
+test('custom stamps recheck both command locks and edit the label through native history', context => {
+  const { annotation, pdf, page, studio } = fixture(context.onTestFinished)
+  const pageId = page.value.id
+  expect(annotation.placeStamp([.4, .5], PDF_CUSTOM_TEXT_STAMP)).toBe(true)
+  const style = annotation.dialog.value!.style
+  for (const command of ['pdf.ui.annotation-stamp', PDF_COMMANDS.addAnnotation]) {
+    const lock = studio.acquireCommandLock([command], { id: 'pending-stamp', message: 'Locked' }, { unitId: pdf.getId() })
+    expect(annotation.submitLocked.value).toBe(true)
+    annotation.submit(style, '审批 A')
+    expect(pdf.canUndo()).toBe(false)
+    expect(annotation.dialog.value?.input?.stampName).toBe(PDF_CUSTOM_TEXT_STAMP)
+    lock.dispose()
+  }
+  annotation.submit(style, '审批 A')
+  const stamp = pdf.getAnnotations(pageId)[0]!
+  expect(stamp).toMatchObject({ content: '审批 A', stampName: PDF_CUSTOM_TEXT_STAMP })
+  expect(annotation.edit(stamp)).toBe(true)
+  annotation.submit(style, '审批 B')
+  expect(pdf.getAnnotations(pageId)[0]?.content).toBe('审批 B')
+  expect(pdf.undo()).toBe(true)
+  expect(pdf.getAnnotations(pageId)).toEqual([stamp])
+  expect(pdf.redo()).toBe(true)
+  expect(pdf.getAnnotations(pageId)[0]?.content).toBe('审批 B')
+})
+
+test('custom stamp labels count scalar values and reject invalid facade writes atomically', context => {
+  const { pdf, page } = fixture(context.onTestFinished)
+  const revision = pdf.getRevision()
+  expect(validPdfStampText('😀'.repeat(127))).toBe(true)
+  for (const content of [' ', 'a\nb', 'a\u2028b', '\ud800', '😀'.repeat(128)]) {
+    expect(() => pdf.addAnnotation(page.value.id, { kind: 'stamp', stampName: PDF_CUSTOM_TEXT_STAMP,
+      bounds: [.1, .2, .5, .3], content })).toThrow()
+  }
+  expect(pdf.getRevision()).toBe(revision)
+  expect(pdf.getAnnotations(page.value.id)).toHaveLength(0)
 })

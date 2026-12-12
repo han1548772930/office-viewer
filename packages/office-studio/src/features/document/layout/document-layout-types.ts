@@ -112,7 +112,7 @@ export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   tabBars?: number[]
   /** A physical input line shares this image's bounds while retaining paragraph markers outside them. */
   pictureInputAnchorImageId?: string
-  marker?: string; markerStyle?: { x: number; font: string; color: string }
+  marker?: string; markerStyle?: { x: number; width?: number; font: string; color: string }
   checklist?: { blockId: string; checked: boolean }; codeBlock?: { language: string; lineNumber: number; containerId?: string; sourceOffset?: number; showLineNumbers?: boolean; numberVisible?: boolean; gutterX?: number; gutterClip?: LayoutRect }
 }
 export interface LayoutColumn extends LayoutRect { index: number; usedHeight: number; full: boolean }

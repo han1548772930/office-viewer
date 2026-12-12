@@ -96,8 +96,13 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
     const context = requested.permission ?? { documentId: input.id ?? '', userId: 'local-user' }
     assertDocumentPermission(input.permissionRules ?? [], context, outputAction)
     const settings = normalizeDocumentPrintSettings(requested.settings), model = cloneDocument(input)
-    const selectionPlan = settings.scope === 'selection' ? documentPrintSelectionPlan(model, requested.selection, requested.selectionHost, settings.currentPage) : undefined
-    if (selectionPlan) assertDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForSelection(selectionPlan.model, requested.selection!))
+    const selectionPlan = settings.scope === 'selection' ? documentPrintSelectionPlan(model, requested.selection, requested.selectionHost, settings.currentPage, requested.drawingSelection, requested.listSelectionRanges) : undefined
+    if (selectionPlan && requested.listSelectionRanges) {
+      const targets = requested.listSelectionRanges.flatMap(range => permissionTargetsForSelection(selectionPlan.model, range))
+      assertDocumentPermission(model.permissionRules ?? [], context, 'view', targets)
+      assertDocumentPermission(model.permissionRules ?? [], context, outputAction, targets)
+    }
+    if (selectionPlan && requested.selection) assertDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForSelection(selectionPlan.model, requested.selection))
     const host = requested.hostDocument ?? document
     fontsRegistry = new DocumentFontRegistry(host)
     const fonts = await fontsRegistry.prepare(model, { signal: options.signal, isCurrent: options.isCurrent, deadline, maximumBytes: options.maxWorkingBytes })

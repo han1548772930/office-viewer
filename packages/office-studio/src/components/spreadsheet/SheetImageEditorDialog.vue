@@ -1,20 +1,29 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select, Slider, Upload, type UploadFile } from 'antdv-next'
+import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, RadioGroup, Select, Upload, type UploadFile } from 'antdv-next'
 import { ImagePlus } from 'lucide-vue-next'
 import type { SheetImageEditorRequest } from './use-sheet-images.ts'
 import type { SheetImageCommandInput } from '../../features/sheet-images/sheet-image-commands.ts'
 import { applySheetImageEditorCropRatio, createSheetImageEditorDraft, resizeSheetImageEditorDraft, sheetImagePatchFromDraft, type SheetImageEditorDraft } from '../../features/sheet-images/sheet-image-editor-state.ts'
 import { SHEET_IMAGE_ACCEPT } from '../../features/sheet-images/sheet-image-model.ts'
 import { SHEET_IMAGE_CROP_PRESETS, type SheetImageCropType } from '../../features/sheet-images/sheet-image-crop.ts'
+import SheetImageTransparency from './SheetImageTransparency.vue'
+import { useSheetMenuComposition } from './use-sheet-menu-composition.ts'
 import SheetImagePreview from './SheetImagePreview.vue'
 const props = defineProps<{ request: SheetImageEditorRequest | null; busy: boolean; error: string }>()
 const emit = defineEmits<{ confirm: [patch: SheetImageCommandInput['patch'], files: File[]]; cancel: []; closed: [] }>()
 const draft = ref<SheetImageEditorDraft>(), fileList = ref<UploadFile[]>([]), draftError = ref('')
+const composition = useSheetMenuComposition()
 const cropPreset = ref<SheetImageCropType>('0')
-const anchorOptions = [{ value: '0', label: '随单元格移动，保持大小' }, { value: '1', label: '随单元格移动和缩放' }, { value: '2', label: '固定位置和大小' }]
+const anchorOptions = [
+  { value: '1', label: '与单元格一起移动和调整大小' },
+  { value: '0', label: '移动但不调整大小与单元格' },
+  { value: '2', label: '不要移动或调整大小与单元格' },
+]
+const anchorChanged = ref(false)
 const files = computed(() => fileList.value.flatMap(item => item instanceof File ? [item] : item.originFileObj ? [item.originFileObj] : []))
 watch(() => props.request, request => {
+  composition.reset(); anchorChanged.value = false
   draft.value = request ? createSheetImageEditorDraft(request.image, request.row, request.column, request.axes) : undefined
   fileList.value = []; draftError.value = ''; cropPreset.value = '0'
 }, { immediate: true, flush: 'sync' })
@@ -30,18 +39,26 @@ function applyCropPreset(): void {
   catch (reason: unknown) { draftError.value = reason instanceof Error ? reason.message : '无法应用裁剪比例。' }
 }
 function confirm(): void {
-  if (!draft.value || props.busy) return
+  if (!draft.value || props.busy || composition.blocked()) return
+  if (props.request?.anchorIds) {
+    emit('confirm', anchorChanged.value ? { anchorType: draft.value.anchorType } : {}, [])
+    return
+  }
   try { const patch = sheetImagePatchFromDraft(draft.value); draftError.value = ''; emit('confirm', patch, files.value) }
   catch (reason: unknown) { draftError.value = reason instanceof Error ? reason.message : '图片属性无效。' }
 }
 </script>
 <template>
   <Modal :closable="{ afterClose: () => emit('closed') }" :open="Boolean(request)" title="图片属性" :width="560" :confirm-loading="busy" :focus-trigger-after-close="false"
-    :mask="{ closable: false }" ok-text="应用" cancel-text="取消" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')" >
-    <Form v-if="draft && request" layout="vertical" :model="draft" :preserve="false" :disabled="busy" @submit.prevent="confirm">
+    :mask="{ closable: false }" ok-text="应用" cancel-text="取消" destroy-on-hidden @ok="confirm" :keyboard="!composition.composing.value" @cancel="emit('cancel')" >
+    <Form v-if="draft && request" layout="vertical" :model="draft" :preserve="false" :disabled="busy" @submit.prevent="confirm"
+      @compositionstart.capture="composition.start" @compositionend.capture="composition.end">
+      <FormItem v-if="draft.floating" :label="request.anchorIds ? `锚点属性（${request.anchorIds.length} 张图片）` : '锚点属性'">
+        <RadioGroup v-model:value="draft.anchorType" :options="anchorOptions" orientation="vertical" aria-label="图片锚点类型" @change="anchorChanged = true" />
+      </FormItem>
+      <template v-if="!request.anchorIds">
       <SheetImagePreview :resource="request.image.resource" :frame="draft.floating ? { width: draft.width, height: draft.height } : undefined"
         :crop="draft.floating ? draft.crop : undefined" :rotation="draft.rotation" :flip-x="draft.flipX" :flip-y="draft.flipY" :opacity="draft.opacity / 100" />
-      <FormItem v-if="draft.floating" label="单元格锚点"><Select v-model:value="draft.anchorType" :options="anchorOptions" aria-label="图片锚点类型" /></FormItem>
       <div v-if="draft.floating" class="image-fields">
         <template v-if="draft.anchorType !== '2'">
           <FormItem label="锚点行号"><InputNumber v-model:value="draft.row" :min="1" :max="1048576" :precision="0" aria-label="图片锚点行号" /></FormItem>
@@ -57,7 +74,9 @@ function confirm(): void {
         <FormItem label="高度（像素）"><InputNumber :value="draft.height" :min="1" :max="100000" :precision="2" aria-label="图片高度" @change="resize('height', $event)" /></FormItem>
       </div>
       <FormItem v-if="draft.floating" label="缩放"><Checkbox v-model:checked="draft.keepRatio" @change="draft.ratio = draft.width / draft.height">锁定纵横比</Checkbox></FormItem>
-      <FormItem v-if="draft.floating" label="不透明度"><Slider v-model:value="draft.opacity" :min="0" :max="100" aria-label="图片不透明度" /></FormItem>
+      <FormItem v-if="draft.floating" label="透明度">
+        <SheetImageTransparency :request="request" :opacity="draft.opacity" :disabled="busy" @change="draft.opacity = $event" />
+      </FormItem>
       <div v-if="draft.floating" class="image-fields">
         <FormItem label="旋转（度）"><InputNumber v-model:value="draft.rotation" :step="15" aria-label="图片旋转角度" /></FormItem>
         <FormItem label="翻转"><Checkbox v-model:checked="draft.flipX">水平翻转</Checkbox><Checkbox v-model:checked="draft.flipY">垂直翻转</Checkbox></FormItem>
@@ -81,6 +100,7 @@ function confirm(): void {
           <Button :disabled="busy"><ImagePlus :size="16" />选择替换图片</Button>
         </Upload>
       </FormItem>
+      </template>
       <Alert v-if="draftError || error" type="error" :title="draftError || error" show-icon />
     </Form>
   </Modal>

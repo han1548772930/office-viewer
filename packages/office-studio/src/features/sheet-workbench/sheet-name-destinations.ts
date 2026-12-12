@@ -1,6 +1,6 @@
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { formulaDefinedNameIdentity, readFormulaDefinedNames, type FormulaDefinedName } from '../formula/formula-defined-names.ts'
-import { parseFormula } from '../formula/formula-parser.ts'
+import { parseFormula, readFormulaLexicalTokens } from '../formula/formula-parser.ts'
 
 interface NameWorkbook {
   activeSheetId?: string
@@ -17,9 +17,28 @@ export interface SheetNameDestination {
   sheetId: string
   sheetName: string
   range: CellRange
+  ranges: CellRange[]
 }
 
-type Location = Pick<SheetNameDestination, 'sheetId' | 'sheetName' | 'range'>
+type Location = Pick<SheetNameDestination, 'sheetId' | 'sheetName' | 'range' | 'ranges'>
+
+/** Token positions exclude the leading equals sign. Commas inside quoted sheet
+ * names, function calls, structured references and arrays are not area breaks. */
+export function parseSheetNameAreas(expression: string) {
+  const source = expression.trim().replace(/^=/, '')
+  const parts: string[] = []
+  let start = 0, depth = 0
+  for (const token of readFormulaLexicalTokens(source)) {
+    if (token.kind === 'leftParen' || token.kind === 'leftBrace') depth++
+    if (token.kind === 'rightParen' || token.kind === 'rightBrace') depth--
+    if (depth === 0 && token.kind === 'separator' && token.text === ',') {
+      parts.push(source.slice(start, token.position))
+      start = token.endPosition
+    }
+  }
+  parts.push(source.slice(start))
+  return parts.map(part => parseFormula(part))
+}
 
 /** A local declaration shadows the workbook declaration even when inaccessible,
  * cyclic or broken. IDs from native metadata and typed names are distinct. */
@@ -48,26 +67,35 @@ export function sheetNameDestinations(book: NameWorkbook, active = book.activeSh
       memo.set(entry.identity, undefined)
       chain.push(entry.identity)
       if (byScope.get(entry.identity) !== entry || entry.owner && (!sheets.has(entry.owner) || !allowed(entry.owner))) break
-      let node: ReturnType<typeof parseFormula>
-      try { node = parseFormula(entry.expression) } catch { break }
-      if (node.kind === 'name') {
+      let nodes: ReturnType<typeof parseSheetNameAreas>
+      try { nodes = parseSheetNameAreas(entry.expression) } catch { break }
+      const node = nodes[0]
+      if (nodes.length === 1 && node?.kind === 'name') {
         const scope: string | undefined = node.sheetName ? ids.get(node.sheetName.toLowerCase()) : entry.defaultOwner
         if (!scope || !sheets.has(scope) || !allowed(scope)) break
         entry = named(node.name, scope)
         continue
       }
-      if (node.kind !== 'reference' && node.kind !== 'range') break
-      const qualifier = node.reference.sheetName
-      const id = qualifier ? ids.get(qualifier.toLowerCase()) : entry.defaultOwner
-      const sheet = id && sheets.get(id)
-      if (!sheet) break
-      const a = node.kind === 'reference' ? node.reference : node.reference.start
-      const b = node.kind === 'reference' ? node.reference : node.reference.end
-      const range = { startRow: Math.min(a.row, b.row), endRow: Math.max(a.row, b.row),
-        startCol: Math.min(a.column, b.column), endCol: Math.max(a.column, b.column) }
-      if (range.startRow < 0 || range.startCol < 0 || range.endRow >= (sheet.rowCount ?? 1_048_576)
-        || range.endCol >= (sheet.columnCount ?? 16_384) || !allowed(sheet.id, range)) break
-      location = { sheetId: sheet.id, sheetName: sheet.name, range }
+      let owner: NameWorkbook['sheets'][number] | undefined
+      const ranges: CellRange[] = []
+      for (const area of nodes) {
+        if (area.kind !== 'reference' && area.kind !== 'range') break
+        const qualifier = area.reference.sheetName
+        const id = qualifier ? ids.get(qualifier.toLowerCase()) : entry.defaultOwner
+        const sheet = id && sheets.get(id)
+        if (!sheet || owner && owner.id !== sheet.id) break
+        const a = area.kind === 'reference' ? area.reference : area.reference.start
+        const b = area.kind === 'reference' ? area.reference : area.reference.end
+        const range = { startRow: Math.min(a.row, b.row), endRow: Math.max(a.row, b.row),
+          startCol: Math.min(a.column, b.column), endCol: Math.max(a.column, b.column) }
+        if (range.startRow < 0 || range.startCol < 0 || range.endRow >= (sheet.rowCount ?? 1_048_576)
+          || range.endCol >= (sheet.columnCount ?? 16_384) || !allowed(sheet.id, range)) break
+        ranges.push(range)
+        owner = sheet
+      }
+      if (owner && ranges[0] && ranges.length === nodes.length) {
+        location = { sheetId: owner.id, sheetName: owner.name, range: ranges[0], ranges }
+      }
       break
     }
     for (const identity of chain) memo.set(identity, location)
@@ -83,11 +111,14 @@ export function sheetNameDestinations(book: NameWorkbook, active = book.activeSh
     if (!location) return
     const id = typeof entry.record.id === 'string' ? entry.record.id : undefined
     if (id && byId.get(id) !== entry) return
-    const key = JSON.stringify([entry.identity, id, entry.expression, location.sheetId, location.range])
+    const key = JSON.stringify([entry.identity, id, entry.expression, location.sheetId, location.ranges])
     return { key, id, name: entry.name, scope: entry.owner, expression: entry.expression, ...location }
   }
   return {
-    hyperlink: (id: string, sheet?: string) => resolve(byId.has(id) ? byId.get(id) : named(id, sheet)),
+    hyperlink: (id: string, sheet?: string) => {
+      const target = resolve(byId.has(id) ? byId.get(id) : named(id, sheet))
+      return target?.ranges.length === 1 ? target : undefined
+    },
     byIdentity: (key: string) => {
       let identity: unknown
       try { [identity] = JSON.parse(key) } catch { return undefined }

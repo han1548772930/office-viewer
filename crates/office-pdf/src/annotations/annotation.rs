@@ -9,6 +9,7 @@ use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 use crate::navigation::link_write;
 use crate::PdfDividerStrokeStyle;
 
+use super::mentions::{self, PdfAnnotationMention};
 use super::{stamp, stamp_transform};
 
 const MAX_PAGE_ANNOTATIONS: usize = 1_024;
@@ -262,6 +263,8 @@ pub struct PdfNativeAnnotation {
     pub quads: Vec<[[f64; 2]; 4]>,
     pub strokes: Vec<Vec<[f64; 2]>>,
     pub content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<PdfAnnotationMention>,
     pub author: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stamp_name: Option<String>,
@@ -294,6 +297,8 @@ pub struct PdfAnnotationSpec {
     pub bounds: [f64; 4],
     pub quads: Vec<[[f64; 2]; 4]>,
     pub strokes: Vec<Vec<[f64; 2]>>,
+    #[serde(default)]
+    pub mentions: Vec<PdfAnnotationMention>,
     pub content: String,
     pub author: String,
     /// Preset ID for new stamps or the original PDF stamp name on an imported update.
@@ -413,7 +418,7 @@ fn array<'doc>(
         .map(Vec::as_slice)
 }
 
-fn read_string(
+pub(super) fn read_string(
     document: &Document,
     annotation: &Dictionary,
     key: &[u8],
@@ -703,6 +708,9 @@ pub(crate) fn read_annotations(
             charge(&mut points, point_count)?;
             let content = read_string(document, annotation, b"Contents", MAX_CONTENT_BYTES)?;
             let author = read_string(document, annotation, b"T", MAX_AUTHOR_BYTES)?;
+            let mentions = if kind == PdfAnnotationKind::Text {
+                mentions::read(document, annotation, &content).unwrap_or_default()
+            } else { Vec::new() };
             let (stamp_name, stamp_date) = if kind == PdfAnnotationKind::Stamp {
                 (
                     Some(
@@ -718,6 +726,7 @@ pub(crate) fn read_annotations(
             charge(
                 &mut text,
                 content.len()
+                    + mentions::cost(&mentions)
                     + author.len()
                     + id.len()
                     + stamp_name.as_ref().map_or(0, String::len)
@@ -757,6 +766,7 @@ pub(crate) fn read_annotations(
                 quads,
                 strokes,
                 content,
+                mentions,
                 author,
                 stamp_name,
                 stamp_date,
@@ -1148,6 +1158,7 @@ fn set_annotation(
             .collect::<Vec<_>>(),
     );
     annotation.set("Contents", lopdf::text_string(&spec.content));
+    mentions::write(&mut annotation, &spec.mentions);
     annotation.set("T", lopdf::text_string(&spec.author));
     if let Some(appearance) = appearance {
         annotation.set(
@@ -1444,6 +1455,11 @@ impl WriteBudget {
         {
             return Err(PdfError::Invalid("Invalid PDF annotation identity or text"));
         }
+        if !spec.mentions.is_empty() && (spec.kind != PdfAnnotationKind::Text || spec.review_state.is_some()
+            || !mentions::valid(&spec.content, &spec.mentions))
+        {
+            return Err(PdfError::Invalid("Invalid PDF annotation mentions"));
+        }
         if spec.kind != PdfAnnotationKind::Stamp
             && (spec.stamp_name.is_some() || spec.stamp_date.is_some())
             || spec
@@ -1461,6 +1477,7 @@ impl WriteBudget {
             &mut self.text_bytes,
             spec.id.len()
                 + spec.content.len()
+                + mentions::cost(&spec.mentions)
                 + spec.author.len()
                 + spec.parent_id.as_ref().map_or(0, String::len)
                 + spec.stamp_name.as_ref().map_or(0, String::len)
@@ -1759,7 +1776,16 @@ fn plan_page(
                     spec.opacity,
                     &spec.author,
                     date.as_deref(),
+                    &spec.content,
+                    &mut budget.ap_bytes,
                 )?;
+                let fonts = normal.dict.get_mut(b"Resources")?.as_dict_mut()?.get_mut(b"Font")?;
+                crate::content::content_objects::externalize_font(fonts, 0, &mut |stream| {
+                    // Font subsetting already charged the appearance byte budget.
+                    let id = budget.object_id()?;
+                    objects.insert(id, Object::Stream(stream));
+                    Ok(id)
+                })?;
                 if let Some(placement) = placement {
                     placement.preset(&mut normal)?;
                 }
@@ -2087,6 +2113,7 @@ mod tests {
                 Vec::new()
             },
             content: "notes".into(),
+            mentions: Vec::new(),
             author: "author".into(),
             stamp_name: None,
             stamp_date: None,
@@ -2245,6 +2272,84 @@ mod tests {
         let child = annotations.iter().find(|item| item.id == "reply").expect("reply");
         assert_eq!(child.parent_ordinal, Some(3));
         assert_eq!(child.ordinal, 1);
+    }
+
+    #[test]
+    fn native_reply_mentions_survive_reopening_with_plain_contents() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let source = pdf_bytes(&mut document);
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.annotations.push(spec("root-note", PdfAnnotationKind::Text));
+        let mut reply = spec("tagged-reply", PdfAnnotationKind::Text);
+        reply.parent_id = Some("root-note".into());
+        reply.content = "😀 @张 已处理".into();
+        reply.mentions.push(crate::annotations::mentions::PdfAnnotationMention {
+            start: 3, label: "@张".into(), user_id: Some("reviewer-1".into()),
+        });
+        first.annotations.push(reply.clone());
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        let saved = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES)
+            .expect("write a reply with a mention");
+        let reopened = Document::load_mem(&saved).expect("open native file");
+        let notes = read_annotations(&reopened, &pages).expect("read native notes");
+        let parent = notes.iter().find(|note| note.id == "root-note").expect("root");
+        let item = notes.iter().find(|note| note.id == reply.id).expect("reply");
+        assert_eq!(item.parent_ordinal, Some(parent.ordinal));
+        assert_eq!(item.content, reply.content);
+        assert_eq!(item.mentions, reply.mentions);
+    }
+
+    #[test]
+    fn custom_stamp_embeds_unicode_and_replaces_the_native_label() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let mut source = pdf_bytes(&mut document);
+        let mut stamp = spec("custom", PdfAnnotationKind::Stamp);
+        stamp.stamp_name = Some("OfficeViewerCustomText".into());
+        for label in ["复核 A", "审批 B"] {
+            stamp.content = label.into();
+            let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+            first.annotations.push(stamp.clone());
+            let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+            source = page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, WORKING_BYTES)
+                .expect("write the custom stamp and all embedded font streams");
+            let reopened = Document::load_mem(&source).expect("reopen the native PDF");
+            let annotations = read_annotations(&reopened, &pages).expect("read native stamps");
+            let mut matches = annotations.iter().filter(|item| item.id == stamp.id);
+            let item = matches.next().expect("retain the custom stamp");
+            assert!(matches.next().is_none(), "editing must replace the same annotation");
+            assert_eq!(item.content, label);
+            assert_eq!(item.stamp_name, stamp.stamp_name);
+            stamp.replace_ordinal = Some(item.ordinal);
+            let annot = reopened.get_dictionary(native_ids(&reopened, pages[0])[item.ordinal]).expect("stamp dictionary");
+            let normal = annot.get(b"AP").and_then(Object::as_dict).expect("appearance dictionary")
+                .get_deref(b"N", &reopened).and_then(Object::as_stream).expect("normal appearance");
+            let ops = std::str::from_utf8(&normal.content).expect("ASCII operators");
+            let hex: String = label.encode_utf16().map(|unit| format!("{unit:04X}")).collect();
+            assert!(ops.contains(&format!("/ActualText <FEFF{hex}>")), "update the appearance label");
+            let fonts = normal.dict.get(b"Resources").and_then(Object::as_dict).expect("resources")
+                .get(b"Font").and_then(Object::as_dict).expect("embedded font resources");
+            for name in [b"OF0".as_slice(), b"OF0F1"] {
+                let font = fonts.get(name).and_then(Object::as_dict).expect("Latin and CJK font");
+                let id = font.get(b"ToUnicode").and_then(Object::as_reference).expect("indirect cmap");
+                reopened.get_object(id).and_then(Object::as_stream).expect("resolvable cmap");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_custom_stamp_does_not_publish_native_edits() {
+        let Fixture { mut document, pages, .. } = fixture();
+        let mut stamp = spec("invalid", PdfAnnotationKind::Stamp);
+        stamp.stamp_name = Some("OfficeViewerCustomText".into());
+        let before = document.max_id;
+        for label in [" ".to_owned(), "one\ntwo".into(), "a".repeat(128)] {
+            stamp.content = label;
+            let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+            first.annotations.push(stamp.clone());
+            let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+            assert!(write_annotations(&mut document, &pages, &[first, second]).is_err(), "reject malformed stamp");
+            assert_eq!(document.max_id, before);
+        }
     }
 
     #[test]

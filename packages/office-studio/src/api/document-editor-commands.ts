@@ -2,7 +2,7 @@ import type { DocumentModel } from '../domain/model.ts'
 import { assertDocumentParagraphSpacingPosition } from '../features/document/model/document-paragraph-spacing'
 import type { DocumentFieldCacheState } from '../features/document/services/document-field-open-refresh.ts'
 import { editCodeBlockText } from '../features/document/code-blocks/code-blocks.ts'
-import { executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands.ts'
+import { documentListSelectionRanges, documentCommandSupportsListSelection, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands.ts'
 import { clampPoint, runText, runsForTarget, sameTarget, textTargets, type DocumentPoint, type DocumentSelection } from '../features/document/model/document-model.ts'
 import { assertDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../features/document/permissions/document-permissions.ts'
 import { assertDocumentTableViewSelectionShape, cloneDocumentSelection, resolveDocumentTableViewSelection } from '../features/document/model/document-table-selection.ts'
@@ -82,6 +82,12 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.change-list-type': '设置列表样式',
   'doc.command.change-list-nesting-level': '调整列表级别',
   'doc.command.set-list-nesting-level': '更改列表级别',
+  'docs-list.command.set-start-number': '设置列表起始编号',
+  'docs-list.command.promote': '提升列表级别',
+  'docs-list.command.demote': '降低列表级别',
+  'docs-list.command.set-glyph-type': '设置编号格式',
+  'docs-list.command.set-glyph-symbol': '设置项目符号',
+  'docs-list.command.set-prefix-suffix': '设置编号前后缀',
   'doc.command.restart-list-numbering': '重新开始编号',
   'doc.command.continue-list-numbering': '继续编号',
   'doc.command.toggle-checklist-item': '切换清单状态',
@@ -294,8 +300,44 @@ function tableTextInputCommand(command: DocumentCommand, selection: DocumentSele
     ...(command.id === 'doc.command.insert-text' ? { text: command.text, marks: command.marks } : {}) }
 }
 
+/** One editor transaction. Resolve membership once before replacements can change
+ * numbering, then work backwards so later paste fragments do not move earlier targets. */
+function applyListRangeEdit(model: DocumentModel, request: DocumentEditorCommandRequest, context: DocumentPermissionContext): DocumentSelection {
+  const { listSelection, activeContentControlId, ...single } = request.command
+  if (!listSelection || typeof listSelection.markerBlockId !== 'string' || !documentCommandSupportsListSelection(request.command)
+    || request.selection.tableSelection || request.command.preserveInputSelection || effectiveNativeDocumentProtectionMode(model) === 'forms') {
+    throw new RangeError('当前命令或内容区不能处理列表多选区。')
+  }
+  const scoped = single.host ? documentModelForBlockHost(model, single.host) : model
+  const ranges = documentListSelectionRanges(scoped, listSelection, context)
+  const primary = ranges[ranges.length - 1]
+  if (!primary || !sameTarget(primary.anchor, request.selection.anchor) || !sameTarget(primary.focus, request.selection.focus)
+    || primary.anchor.offset !== request.selection.anchor.offset || primary.focus.offset !== request.selection.focus.offset) {
+    throw new RangeError('活动列表选区已变化。')
+  }
+  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', ranges.flatMap(range => permissionTargetsForSelection(scoped, range)))
+  const candidate = cloneModel(model)
+  inheritDocumentRevisionTracking(model, candidate)
+  let next = cloneDocumentSelection(primary)
+  for (let index = ranges.length - 1; index >= 0; index--) {
+    const selection = ranges[index]!
+    // A zero-length paragraph member has no selected character. Backspace and
+    // Delete must not consume its list marker or merge its neighbours.
+    if (selection.focus.offset === 0 && (single.id === 'doc.command.delete' || single.id === 'doc.command.insert-text' && !single.text)) continue
+    const command: DocumentCommand = { ...single, ...(selection === primary && activeContentControlId ? { activeContentControlId } : {}) }
+    const changed = applyDocumentEditorCommand(candidate, { ...request, command, selection }, context)
+    if (selection === primary) next = changed
+  }
+  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
+  const result = resolveDocumentEditorSelection(candidate, next, single.host)
+  Object.assign(model, candidate)
+  transferDocumentRevisionTextEdits(candidate, model)
+  return result
+}
+
 /** Both UI and facade commands edit a transaction draft with the same logical selection. */
 export function applyDocumentEditorCommand(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
+  if (request.command.listSelection !== undefined) return applyListRangeEdit(model, request, permissionContext)
   if (effectiveNativeDocumentProtectionMode(model) === 'forms' && (request.command.id === 'doc.command.insert-text' || request.command.id === 'doc.command.delete')) {
     const { host } = request.command
     return applyDocumentProtectedFormTextInput(model, resolveDocumentEditorSelection(model, request.selection, host), request.command, permissionContext, host)

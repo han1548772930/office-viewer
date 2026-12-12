@@ -6,7 +6,7 @@ import { FOffice } from '../src/api/facade.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph } from '../src/features/document/model/document-model.ts'
-import { DOCUMENT_WORKBENCH_UI_COMMANDS as UI, clearDocumentWorkbenchUiEditors } from '../src/api/document-workbench-ui-commands.ts'
+import { DOCUMENT_WORKBENCH_UI_COMMANDS as UI, getActiveDocumentListSelection, clearDocumentWorkbenchUiEditors } from '../src/api/document-workbench-ui-commands.ts'
 import { DOCUMENT_REVIEW_PANEL_ACTIONS, documentReviewActionRequiresWrite } from '../src/api/document-revision-commands.ts'
 import { bindWorkbookCommandGuard } from '../src/api/workbook-command-guards.ts'
 
@@ -299,4 +299,25 @@ for (const id of [UI.pageSettings, UI.legacyPageSettings]) test(`${id} also resp
   const lock = state.studio.acquireCommandLock([alias], { id: 'page-ui-alias-lock', message: 'Page settings locked' }, { unitId: state.document.id })
   onTestFinished(() => lock.dispose())
   assert.equal(state.invoke(id), false); assert.equal(bound.requests.length, 0); assert.equal(state.history(), 0)
+})
+
+
+test('list select uses the document editor owner, validates modes and isolates published copies', () => {
+  const state = fixture(), requests = []
+  const snapshot = { unitId: state.document.id, markerBlockId: 'view-paragraph', mode: 'level', activeIndex: 0,
+    ranges: [{ anchor: { blockId: 'view-paragraph', offset: 0 }, focus: { blockId: 'view-paragraph', offset: 4 } }] }
+  const handle = state.document.bindWorkbenchUiEditor({ getListSelection: () => snapshot,
+    execute(request) { request.assertCurrent(); requests.push(request); return true } })
+  assert.equal(state.invoke(UI.selectList, { markerBlockId: snapshot.markerBlockId }), true)
+  assert.equal(requests[0].mode, 'item')
+  assert.equal(state.invoke(UI.selectList, { markerBlockId: snapshot.markerBlockId, mode: 'level' }), true)
+  assert.equal(requests[1].mode, 'level')
+  assert.throws(() => state.invoke(UI.selectList, { markerBlockId: 'x', mode: 'all' }))
+  assert.throws(() => state.invoke(UI.selectList, { markerBlockId: 'x', value: true }))
+  assert.throws(() => state.invoke(UI.focus, { markerBlockId: 'x' }))
+  getActiveDocumentListSelection(state.studio).ranges[0].focus.offset = 9
+  assert.equal(getActiveDocumentListSelection(state.studio).ranges[0].focus.offset, 4)
+  assert.equal(state.history(), 0)
+  handle.dispose()
+  assert.equal(getActiveDocumentListSelection(state.studio), undefined)
 })

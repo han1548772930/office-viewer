@@ -85,6 +85,31 @@ export function documentSelectionClipboardData(model: DocumentModel, selection: 
       ...(sameTarget(target, end) ? {} : { endNoteReferenceCount: documentNoteReferenceOffsets(block.runs).length }) })
     return copied
   })
+  return documentClipboardTextSlices(model, slices, selected)
+}
+
+/** Keep a single rich payload so projected bookmark and embedding IDs stay unique. */
+export function documentListClipboardData(model: DocumentModel, ranges: readonly DocumentSelection[], context: DocumentPermissionContext): DocumentClipboardData {
+  if (!ranges.length) throw new RangeError('请选择列表文本。')
+  const targets = textTargets(model)
+  let cursor = 0
+  const slices = ranges.map(({ anchor, focus, tableSelection }) => {
+    while (cursor < targets.length && !sameTarget(targets[cursor]!, anchor)) cursor++
+    const target = targets[cursor++]
+    const source = target && findDocumentBlock(model, target.cellBlockId ?? target.blockId)
+    if (tableSelection || !source || !sameTarget(anchor, focus) || anchor.offset !== 0 || focus.offset !== runText(source.runs).length)
+      throw new RangeError('列表复制范围已失效。')
+    const permissions = permissionTargetsForSelection(model, { anchor, focus })
+    for (const action of ['view', 'copy'] as const) {
+      if (!resolveDocumentPermission(model.permissionRules ?? [], context, action, permissions).allowed) throw new RangeError('此列表选区不允许复制。')
+    }
+    const copy = cloneModel(source)
+    delete copy.metadata.html
+    return { source, copy, start: 0, end: focus.offset }
+  })
+  return documentClipboardTextSlices(model, slices, slices.map(slice => slice.copy))
+}
+function documentClipboardTextSlices(model: DocumentModel, slices: DocumentClipboardTextSlice[], selected: DocumentBlock[]): DocumentClipboardData {
   const bookmarks = projectDocumentClipboardTextRanges(model, slices)
   projectDocumentClipboardTokenSources(model, slices)
   projectDocumentClipboardEmbeds(model, selected)

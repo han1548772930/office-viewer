@@ -29,6 +29,7 @@ export interface ExportOptions {
   sheetId?: string
   oleAttachmentSource?: 'original' | 'online'
   attachmentIo?: OfficeOleAttachmentIo
+  defaultNoteSize?: import('../features/sheet-workbench/sheet-note-options.ts').SheetNoteSize
   chartThemes?: ChartThemeRegistry
   onProgress?: (progress: ExportProgress) => void
   timeoutMs?: number

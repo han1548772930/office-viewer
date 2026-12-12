@@ -1,3 +1,4 @@
+import { documentListMarkerCommand, documentListStartCommand } from '../../features/document/commands/document-list-marker'
 import type { Component } from 'vue'
 import { OPEN_OFFICE_SIGNATURES } from '../../platform/ribbon/workbench-operations.ts'
 import { DOCUMENT_REVIEW_COMMANDS, documentReviewActionRequiresWrite, type DocumentReviewPanelAction } from '../../api/document-revision-commands'
@@ -756,6 +757,8 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
   if (id === 'doc.command.set-list-nesting-level') {
     return record(params) && isDocumentListNestingLevel(params.level) ? { id, level: params.level } : undefined
   }
+  if (id === 'docs-list.command.set-start-number') return documentListStartCommand(params)
+  if (id.startsWith('docs-list.command.')) return documentListMarkerCommand(id, params)
   if (id === 'doc.command.restart-list-numbering') {
     if (params === undefined) return { id }
     if (!record(params)) return undefined

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
 import { effectScope, nextTick, ref } from 'vue'
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
-import { sheetNotePreviewRect, sheetNoteSelectionKey } from '../../src/rendering/spreadsheet/note-layout.ts'
+import { sheetNotePreviewRect, sheetNoteResizeAnchor, sheetNoteSelectionKey, sheetNoteSize } from '../../src/rendering/spreadsheet/note-layout.ts'
 import { useSheetNotePreview } from '../../src/components/spreadsheet/use-sheet-note-preview.ts'
 
 const geometry = new SpreadsheetGeometry({ id: 'grid', name: 'Grid', cells: {}, rowCount: 100, columnCount: 20,
@@ -60,4 +60,22 @@ test('hover discards stale timers, revoked access and disposed scopes without re
     scope.stop()
     vi.useRealTimers()
   }
+})
+
+
+test('note resize preserves native origin, ignores sheet zoom and extends across hidden or unallocated axes', () => {
+  const anchor = sheetNoteResizeAnchor(geometry, 'C3', { width: 201, height: 97 })
+  assert.deepEqual(anchor, [4, 0, 1, 0, 6, 41, 5, 1])
+  assert.deepEqual(sheetNoteSize(geometry, anchor), { width: 201, height: 97 })
+  assert.equal(sheetNotePreviewRect(geometry, { ...viewport, zoom: 2 }, 'B2', sheetNoteSize(geometry, anchor)).width, 201)
+  const sparse = new SpreadsheetGeometry({ id: 's', name: 's', cells: {}, rowCount: 5, columnCount: 5,
+    defaultRowHeight: 20, defaultColumnWidth: 60, hiddenColumns: [2], hiddenRows: [1], columnWidths: { 3: 90 } })
+  const prior = [1, 12, 0, 4, 3, 15, 3, 7]
+  const resized = sheetNoteResizeAnchor(sparse, 'A1', { width: 230, height: 120 }, prior)
+  assert.deepEqual(resized.slice(0, 4), prior.slice(0, 4))
+  assert.deepEqual(sheetNoteSize(sparse, resized), { width: 230, height: 120 })
+  assert.deepEqual(sheetNoteSize(sparse, undefined), { width: 160, height: 72 })
+  for (const width of [0, NaN, Infinity, -1]) assert.equal(sheetNoteResizeAnchor(sparse, 'A1', { width, height: 80 }), undefined)
+  const last = sheetNoteResizeAnchor(sparse, 'XFD1048576', { width: 180, height: 72 })
+  assert.deepEqual(last, [16383, 0, 1048575, 0, 16383, 180, 1048575, 72])
 })

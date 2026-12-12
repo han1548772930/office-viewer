@@ -23,6 +23,7 @@ const VIOLET: [u8; 3] = [128, 0, 133];
 #[derive(Clone, Copy)]
 enum Style {
     Static,
+    CustomText,
     Dated,
     Signing,
 }
@@ -45,12 +46,14 @@ impl Preset {
 
     fn field_size(&self) -> (f64, f64) {
         match self.style {
-            Style::Static => (240.0, 52.0),
+            Style::Static | Style::CustomText => (240.0, 52.0),
             Style::Dated => (250.0, 65.0),
             Style::Signing => (210.0, 52.0),
         }
     }
 }
+
+const CUSTOM_TEXT: Preset = preset("OfficeViewerCustomText", "", GREEN, Style::CustomText);
 
 const PRESETS: &[Preset] = &[
     preset("D_Approved", "APPROVED", GREEN, Style::Dated),
@@ -106,7 +109,7 @@ const fn preset(name: &'static str, label: &'static str, color: [u8; 3], style: 
 }
 
 pub(super) fn find(name: &str) -> Option<&'static Preset> {
-    PRESETS.iter().find(|preset| preset.name == name)
+    PRESETS.iter().chain([&CUSTOM_TEXT]).find(|preset| preset.name == name)
 }
 
 pub(super) fn fallback_color(name: &str) -> [f64; 3] {
@@ -217,6 +220,8 @@ pub(super) fn appearance(
     opacity: f64,
     author: &str,
     date: Option<&str>,
+    content: &str,
+    budget: &mut usize,
 ) -> Result<Stream, PdfError> {
     if date.is_some() && !preset.dated() {
         return Err(PdfError::Invalid(
@@ -250,7 +255,18 @@ pub(super) fn appearance(
         design_w - 6.0,
         design_h - 6.0,
     );
+    let mut embedded = None;
     match preset.style {
+        Style::CustomText => {
+            if content.trim().is_empty() || content.chars().count() > 127
+                || content.chars().any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(PdfError::Invalid("Invalid custom PDF stamp text"));
+            }
+            embedded = Some(crate::content::content_objects::stamp_label(
+                &mut body, content, design_w, design_h, budget,
+            )?);
+        }
         Style::Static => label(
             &mut body,
             preset.label,
@@ -311,7 +327,7 @@ pub(super) fn appearance(
             "Matrix" => matrix.into_iter().map(Object::Real).collect::<Vec<_>>(),
             "Resources" => dictionary! {
                 "ExtGState" => dictionary! { "GS0" => state },
-                "Font" => dictionary! { "FB" => font("Courier-Bold"), "FR" => font("Courier") },
+                "Font" => embedded.unwrap_or_else(|| dictionary! { "FB" => font("Courier-Bold"), "FR" => font("Courier") }),
             },
         },
         body.into_bytes(),

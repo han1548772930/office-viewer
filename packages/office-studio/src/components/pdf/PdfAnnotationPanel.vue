@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pdfMentionRuns } from '../../features/pdf/pdf-annotation-mentions.ts'
 import type { PdfElementSlot } from '../../features/pdf/pdf-element-stack.ts'
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Dropdown, Empty, Form, FormItem, Pagination, Select, Tooltip, theme } from 'antdv-next'
@@ -136,7 +137,8 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
         </Button>
         <div v-if="annotation.stampDate || annotation.content" class="pdf-annotation-content">
           <time v-if="annotation.stampDate" :datetime="annotation.stampDate">{{ annotation.stampDate }}</time>
-          <div v-if="annotation.content">{{ annotation.content }}</div>
+          <div v-if="annotation.mentions?.length"><span v-for="(run, index) in pdfMentionRuns(annotation.content, annotation.mentions)" :key="index" :class="{ 'pdf-annotation-mention': run.mention }">{{ run.text }}</span></div>
+          <div v-else-if="annotation.content">{{ annotation.content }}</div>
         </div>
         <div v-if="editable" class="pdf-annotation-actions">
           <Dropdown v-if="!annotation.parentId" :trigger="['click']"
@@ -193,6 +195,7 @@ watch([() => props.selected, () => props.pageId, () => props.interactionOwner, v
 .pdf-annotation-swatch { display: inline-block; width: 12px; height: 12px; flex: none; border-radius: 2px; border: 1px solid v-bind('token.colorBorder'); }
 .pdf-annotation-author { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: end; color: v-bind('token.colorTextSecondary'); font-size: 11px; }
 .pdf-annotation-resolved { color: v-bind('token.colorSuccessText'); font-size: 11px; }
+.pdf-annotation-mention { color: v-bind('token.colorPrimaryText'); font-weight: 600; }
 .pdf-annotation-content { padding: 6px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pdf-annotation-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 1px; padding-inline: 4px; }
 </style>

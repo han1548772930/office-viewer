@@ -21,6 +21,23 @@ function workbook() {
   return book
 }
 
+test('openCellNote delegates only to the live workbook editor and respects command locks', async t => {
+  const { bindSheetCellNoteEditor } = await vite.ssrLoadModule('/packages/office-studio/src/api/sheet-cell-note-commands.ts')
+  const model = workbook(), unitId = model.id, studio = new sdk.OfficeStudio({ workbook: model })
+  t.onTestFinished(() => studio.dispose())
+  const sheet = sdk.FOffice.newAPI(studio).getActiveWorkbook().getActiveSheet()
+  const calls = [], revision = studio.getWorkbookRevision(unitId)
+  assert.equal(sheet.openCellNote(1, 2), false)
+  const release = bindSheetCellNoteEditor(studio, unitId, target => { calls.push(target); return true })
+  assert.equal(sheet.openCellNote(1, 2), true)
+  const lock = studio.acquireCommandLock([sdk.SHEET_CELL_NOTE_COMMANDS.open], { id: 'note-host', message: 'Unavailable' }, { unitId })
+  try { assert.throws(() => sheet.openCellNote(1, 2), /Unavailable/) } finally { lock.dispose() }
+  release()
+  assert.equal(sheet.openCellNote(1, 2), false)
+  assert.deepEqual(calls, [{ unitId, sheetId: model.sheets[0].id, row: 1, col: 2 }])
+  assert.equal(studio.getWorkbookRevision(unitId), revision)
+})
+
 test('the legacy note visibility command preserves native content and shares worksheet history', t => {
   const model = workbook(), unitId = model.id, source = model.sheets[0], sheetId = source.id
   source.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
@@ -105,4 +122,20 @@ test('comments-only paste duplicates thread identities, cut preserves them, and 
   assert.equal(applySheetClearCommand(book.sheets[0], [range(2, 2)], 'comments', 'author'), true)
   assert.equal(book.sheets[0].cells['2:2'].value, 'source value')
   assert.deepEqual(book.sheets[0].cellThreads.map(item => item.root.id), [thread.root.id])
+})
+
+
+test('note size defaults belong to a studio, survive context binding and yield to native dimensions', async t => {
+  const { sheetNoteSize } = await vite.ssrLoadModule('/packages/office-studio/src/rendering/spreadsheet/note-layout.ts')
+  const model = workbook(), size = { width: 202, height: 96 }
+  const studio = new sdk.OfficeStudio({ workbook: model, sheetsNoteUi: { defaultNoteSize: size } })
+  const view = studio.createWorkbenchContext(model.id)
+  t.onTestFinished(() => { view.dispose(); studio.dispose() })
+  size.width = 42
+  const axis = { offset: index => index * 25 }, geometry = { columns: axis, rows: axis }
+  assert.deepEqual(sheetNoteSize(geometry), { width: 160, height: 72 })
+  assert.deepEqual(sheetNoteSize(geometry, undefined, view.defaultNoteSize), { width: 202, height: 96 })
+  assert.deepEqual(sheetNoteSize(geometry, [1, 0, 0, 0, 4, 2, 3, 1], view.defaultNoteSize), { width: 77, height: 76 })
+  assert.ok(Object.isFrozen(view.defaultNoteSize))
+  assert.throws(() => new sdk.OfficeStudio({ sheetsNoteUi: { defaultNoteSize: { width: NaN, height: 24 } } }), RangeError)
 })

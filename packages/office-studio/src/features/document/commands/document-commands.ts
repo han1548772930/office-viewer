@@ -1,3 +1,4 @@
+import { documentListMarkerCommand, documentListMarkerDefinition, documentListStartCommand, type DocumentListStartCommand, type DocumentListRangeRequest, type DocumentListMarkerCommand, type DocumentListMarkerMode } from './document-list-marker'
 import { documentRunProofingMetadata, validatedDocumentProofingLanguage, type DocumentProofingLanguage } from '../spelling/document-proofing-language'
 import type { DocumentBlock, DocumentModel, DocumentPageField, DocumentPermissionRule, DocumentSectionBreakType } from '../../../domain/model'
 import { getDocumentContentControls, transformContentControlsForBlockEdit, validateDocumentContentControlRanges, type ContentControlRangeEditOptions } from '../services/content-controls'
@@ -93,6 +94,8 @@ import {
 } from '../model/document-model'
 
 export type DocumentBodyCommand =
+  | DocumentListMarkerCommand
+  | DocumentListStartCommand
   | DocumentTableCommand
   | DocumentStructureCommand
   | DocumentLatexCommand
@@ -120,8 +123,8 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.change-list-type'; listType: ListPreset }
   | { id: 'doc.command.change-list-nesting-level'; direction: -1 | 1 }
   | { id: 'doc.command.set-list-nesting-level'; level: number }
-  | { id: 'doc.command.restart-list-numbering'; start?: number }
-  | { id: 'doc.command.continue-list-numbering' }
+  | { id: 'doc.command.restart-list-numbering'; start?: number; markerBlockId?: string }
+  | { id: 'doc.command.continue-list-numbering'; markerBlockId?: string }
   | { id: 'doc.command.toggle-checklist-item'; blockId: string; checked?: boolean }
   | ({ id: 'doc.command.insert-paragraph'; text: string } & DocumentParagraphInsertion)
   | { id: 'doc.command.remove-paragraph'; paragraphId: string; preserveTerminator: boolean }
@@ -154,6 +157,8 @@ export type DocumentBodyCommand =
 
 /** Menus, Canvas, keyboard and API carry the same explicit auxiliary-content address. */
 export type DocumentCommand = DocumentBodyCommand & {
+  /** The editor resolves each member again in the same draft before editing. */
+  listSelection?: DocumentListRangeRequest
   host?: DocumentAuxiliaryBlockHost
   /** Public model edits preserve the interactive caret; UI commands omit this. */
   preserveInputSelection?: boolean
@@ -161,6 +166,14 @@ export type DocumentCommand = DocumentBodyCommand & {
   activeContentControlId?: string
 }
 
+export function documentCommandSupportsListSelection(command: DocumentCommand): boolean {
+  return !('story' in command && command.story) && !('tableScope' in command && command.tableScope)
+    && ['doc.command.insert-text', 'doc.command.delete', 'doc.command.paste-blocks', 'doc.command.format-text',
+      'doc.command.clear-formatting', 'doc.command.change-font-size', 'doc.command.format-paragraph',
+      'doc.command.set-proofing-language', 'doc.command.change-text-case', 'doc.command.apply-format-painter',
+      'doc.command.change-paragraph-indent', 'doc.command.toggle-paragraph-spacing', 'doc.command.set-paragraph-named-style',
+      'doc.command.change-list-nesting-level', 'doc.command.set-list-nesting-level', 'doc.command.set-block-type'].includes(command.id)
+}
 export function documentCommandSupportsBlockHost(command: Pick<DocumentCommand, 'id'>): boolean {
   return !['doc.command.set-document-permission-rules', 'doc.command.set-section-header-footer', 'doc.command.set-section-setup', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND,
     'doc.command.set-font-asset', 'doc.command.remove-font-asset',
@@ -401,7 +414,94 @@ function supportsNestingLevel(paragraph: ReturnType<typeof listNestingTargets>[n
   return level <= paragraph.maximum && (paragraph.definition?.levels.some(entry => entry.ilvl === level) ?? true)
 }
 
+function markerSelectionForCommand(model: DocumentModel, selection: DocumentSelection, id?: string): DocumentSelection {
+  if (id === undefined) return selection
+  const target = textTargets(model).find(item => (item.cellBlockId ?? item.blockId) === id)
+  if (!target) throw new RangeError('列表标记目标已失效。')
+  return { anchor: { ...target, offset: 0 }, focus: { ...target, offset: 0 } }
+}
+
+/** A list may span unrelated paragraphs. Never expand disjoint ranges to their hull. */
+export function documentListSelectionRanges(model: DocumentModel, request: DocumentListRangeRequest, context: DocumentPermissionContext): DocumentSelection[] {
+  const { markerBlockId, mode = 'item' } = request
+  if (!markerBlockId || !['item', 'level', 'list'].includes(mode)) throw new RangeError('列表选区参数无效。')
+  const target = textTargets(model).find(entry => (entry.cellBlockId ?? entry.blockId) === markerBlockId)
+  if (!target) throw new RangeError('列表标记目标已失效。')
+  const point = { ...target, offset: 0 }
+  const { paragraphs } = markerParagraphs(model, { anchor: point, focus: point }, mode)
+  const ranges = paragraphs.map(({ target, block }) => ({ anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } }))
+  assertDocumentPermission(model.permissionRules ?? [], context, 'view', ranges.flatMap(range => permissionTargetsForSelection(model, range)))
+  return ranges
+}
+
+export interface DocumentListMarkerSelection {
+  blockId: string
+  mode: DocumentListMarkerMode
+  level: number
+  members: ReadonlyMap<string, ListKind>
+  listIds: ReadonlySet<string>
+}
+
+/** Marker interaction is independent from the text range and never changes its offsets. */
+export function selectDocumentListMarker(model: DocumentModel, point: DocumentPoint, gesture: 'click' | 'context' | DocumentListMarkerMode,
+  previous?: DocumentListMarkerSelection): DocumentListMarkerSelection {
+  const selection = { anchor: point, focus: point }, blockId = point.cellBlockId ?? point.blockId
+  const { index, paragraphs } = markerParagraphs(model, selection, 'list')
+  const sameList = previous?.listIds.has(blockId), sameLevel = sameList && previous.level === index
+  const mode = gesture === 'click' ? sameLevel ? 'item' : 'level'
+    : gesture === 'context' ? previous && (sameLevel || sameList && previous.mode === 'list') ? previous.mode : 'level' : gesture
+  const members = new Map<string, ListKind>(), listIds = new Set<string>()
+  for (const item of paragraphs) {
+    listIds.add(item.block.id)
+    if (mode === 'level' && item.index !== index || mode === 'item' && item.block.id !== blockId) continue
+    members.set(item.block.id, orderedNumberingParagraph(item.block) ? 'numbered' : 'bullet')
+  }
+  if (!members.has(blockId)) throw new RangeError('列表标记不在当前内容区。')
+  return { mode, blockId, level: index, members, listIds }
+}
+
+function markerParagraphs(model: DocumentModel, selection: DocumentSelection, mode: DocumentListMarkerMode) {
+  const first = selectedTargets(model, selection)[0], active = first && blockAtPoint(model, first)
+  if (!first || !active || !blockHasNumbering(active) || active.type === 'checklist' || !blockListLevel(active).level) throw new RangeError('请先选择列表项。')
+  const id = blockNumberingId(active), index = blockListLevel(active).index
+  const candidates = mode === 'item' ? [first] : id ? textTargets(model) : legacyNumberingTargets(model, active)
+  const paragraphs = candidates.flatMap(target => {
+    const block = blockAtPoint(model, target)
+    if (!block || block.type === 'checklist' || id && blockNumberingId(block) !== id) return []
+    const current = blockListLevel(block)
+    if (mode === 'level' && current.index !== index) return []
+    if (!current.level) throw new RangeError('列表级别缺少定义。')
+    return [{ target, block, index: current.index }]
+  })
+  return { active, index, paragraphs }
+}
+
+function editListMarkers(model: DocumentModel, selection: DocumentSelection, input: DocumentListMarkerCommand, context: DocumentPermissionContext) {
+  const command = documentListMarkerCommand(input.id, input)
+  if (!command) throw new RangeError('列表标记参数无效。')
+  const { active, index, paragraphs } = markerParagraphs(model, markerSelectionForCommand(model, selection, command.markerBlockId), command.mode ?? 'list')
+  const targets = paragraphs.map(item => item.target)
+  assertParagraphTargetsEditable(model, targets, context)
+  if (command.id === 'docs-list.command.promote' || command.id === 'docs-list.command.demote') {
+    const delta = command.id === 'docs-list.command.promote' ? -1 : 1
+    const changes = paragraphs.flatMap(item => {
+      const level = adjacentListLevel(item.block, delta)
+      return level === undefined ? [] : [{ ...item, level }]
+    })
+    const next = replaceImportedNumberingMarkers(model, changes.map(item => item.target), selection, context)
+    for (const { block, level } of changes) applyListNestingLevel(block, level)
+    return next
+  }
+  if (command.id === 'docs-list.command.set-prefix-suffix' && !orderedNumberingParagraph(active)) throw new RangeError('前后缀只适用于编号列表。')
+  const levels = new Set(command.id === 'docs-list.command.set-prefix-suffix' && command.mode === 'list' ? paragraphs.map(item => item.index) : [index])
+  const updates = paragraphs.map(({ block }) => ({ block, definition: documentListMarkerDefinition(block, command, levels) }))
+  const next = replaceImportedNumberingMarkers(model, targets, selection, context)
+  for (const { block, definition } of updates) block.metadata.numberingDefinition = definition
+  return next
+}
+
 export interface DocumentListNestingMenuState {
+  markerModes?: DocumentListMarkerMode[]
   kind: ListKind
   level?: number
   options: Array<{ value: number; preview?: string; disabled: boolean }>
@@ -414,7 +514,13 @@ export function documentListNestingMenuState(model: DocumentModel, selection: Do
   const first = targets[0]
   if (!first || targets.some(paragraph => paragraph.kind !== first.kind)) return undefined
   const levels = first.definition?.levels
-  return { kind: first.kind, level: targets.every(paragraph => paragraph.index === first.index) ? first.index : undefined,
+  const markerModes = (['item', 'level', 'list'] as const).filter(mode => {
+    try {
+      const { paragraphs } = markerParagraphs(model, selection, mode)
+      return paragraphs.length > 0 && numberingPermissionsAllowed(model, paragraphs.map(item => item.target), context)
+    } catch { return false }
+  })
+  return { markerModes, kind: first.kind, level: targets.every(paragraph => paragraph.index === first.index) ? first.index : undefined,
     options: Array.from({ length: 9 }, (_, value) => ({ value,
       preview: levels?.find(level => level.ilvl === value)?.text?.replace(/%([1-9])/g, (_, slot: string) => {
         const source = levels?.find(level => level.ilvl === Number(slot) - 1)
@@ -516,6 +622,7 @@ export function executeDocumentCommand(
   permissionContext?: DocumentPermissionContext,
   sourceModel: DocumentModel = model,
 ): DocumentSelection {
+  if (command.listSelection !== undefined) throw new RangeError('列表多范围命令需要编辑器事务。')
   if (isDocumentFontCommand(command)) {
     if (command.host) throw new RangeError('字体资源作用于完整文档。')
     return executeDocumentFontCommand(model, selection, command, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
@@ -821,9 +928,22 @@ function executeDocumentCommandMutation(
       for (const { block } of changes) applyListNestingLevel(block, command.level)
       return selection
     }
+    case 'docs-list.command.promote':
+    case 'docs-list.command.demote':
+    case 'docs-list.command.set-glyph-type':
+    case 'docs-list.command.set-glyph-symbol':
+    case 'docs-list.command.set-prefix-suffix':
+      return editListMarkers(model, selection, command, context)
+    case 'docs-list.command.set-start-number': {
+      const request = documentListStartCommand(command)
+      if (!request) throw new RangeError('起始编号参数无效。')
+      return executeDocumentCommandMutation(model, selection, request.restartFromPrevious
+        ? { id: 'doc.command.continue-list-numbering', markerBlockId: request.markerBlockId, host: command.host }
+        : { id: 'doc.command.restart-list-numbering', start: request.startNumber, markerBlockId: request.markerBlockId, host: command.host }, permissionContext, sourceModel)
+    }
     case 'doc.command.restart-list-numbering':
     case 'doc.command.continue-list-numbering': {
-      const plan = numberingCommandPlan(model, selection)
+      const plan = numberingCommandPlan(model, markerSelectionForCommand(model, selection, command.markerBlockId))
       if (!plan) throw new RangeError('Numbering changes require a numbered paragraph')
       if (command.id === 'doc.command.continue-list-numbering') {
         const previous = precedingCompatibleNumbering(model, plan.block)

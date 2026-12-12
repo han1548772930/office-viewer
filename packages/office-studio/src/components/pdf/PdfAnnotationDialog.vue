@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
 import { computed, ref, watch } from 'vue'
 import { Alert, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Checkbox, Select } from 'antdv-next'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from '../../features/pdf/pdf-content-object-model.ts'
@@ -7,13 +8,17 @@ import { PDF_CUSTOM_TEXT_STAMP, validPdfStampText } from '../../features/pdf/pdf
 import type { PdfAnnotationDialogRequest } from './use-pdf-annotations.ts'
 
 const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string; locked?: boolean }>()
-const emit = defineEmits<{ submit: [style: PdfAnnotationStyle, content: string]; cancel: []; closed: [] }>()
+const emit = defineEmits<{ submit: [style: PdfAnnotationStyle, content: string, mentions?: readonly PdfAnnotationMention[]]; cancel: []; closed: [] }>()
 const draft = ref({ color: '#ffcc00', opacity: 100 as number | null, lineWidth: 1.5 as number | null, content: '' })
 const stroke = ref({ enabled: false, color: '', inheritColor: true, inheritOpacity: true, opacity: 100 as number | null,
   dash: '', phase: 0 as number | null, miter: 10 as number | null, cap: 'round' as PdfDividerStrokeStyle['lineCap'], join: 'round' as PdfDividerStrokeStyle['lineJoin'] })
 const supportsStroke = computed(() => props.request && !['text', 'stamp'].includes(props.request.kind))
 const independent = computed(() => supportsStroke.value && props.request?.kind !== 'ink')
 const composing = ref(false)
+const mentions = ref<readonly PdfAnnotationMention[]>([])
+watch(() => draft.value.content, (content, previous) => {
+  mentions.value = retainPdfMentions(previous, content, mentions.value) ?? []
+}, { flush: 'sync' })
 const validation = ref('')
 const customStamp = computed(() => (props.request?.annotation ?? props.request?.input)?.stampName === PDF_CUSTOM_TEXT_STAMP)
 const title = computed(() => {
@@ -39,6 +44,7 @@ watch(() => props.request, request => {
     miter: paint?.style.miterLimit ?? 10, cap: paint?.style.lineCap ?? 'round', join: paint?.style.lineJoin ?? 'round' }
   draft.value = { color: annotationHex(request.style.color), opacity: Math.round(request.style.opacity * 100),
     lineWidth: request.style.lineWidth, content: request.annotation?.content ?? request.input?.content ?? '' }
+  mentions.value = (request.annotation ?? request.input)?.mentions ?? []
 }, { immediate: true })
 
 function confirm(): void {
@@ -54,7 +60,8 @@ function confirm(): void {
     validation.value = '请输入有效的批注颜色、透明度和线宽。'
     return
   }
-  if (props.request.kind === 'text' && editableContent.value && !content.trim()) {
+  if (props.request.kind === 'text' && editableContent.value && (!content.trim()
+    || props.request.input?.parentId && mentions.value.length === 1 && content.trim() === mentions.value[0]?.label)) {
     validation.value = '请输入便签内容。'
     return
   }
@@ -81,7 +88,7 @@ function confirm(): void {
       }
     }
   }
-  emit('submit', appearance, content)
+  emit('submit', appearance, content, mentions.value)
 }
 </script>
 

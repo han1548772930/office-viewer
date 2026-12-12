@@ -114,7 +114,7 @@ export async function prepareSheetPrintComments(workbook: WorkbookModel, plan: S
             // Repeat headers are separate visible fragments. A split cell owns just one upper-right anchor.
             const x = rect.x + (right - sourceX) * page.scale, rowY = rect.y + (top - sourceY) * page.scale
             if (x <= rect.x || x > rect.x + rect.width + 1e-6 || rowY < rect.y || rowY >= rect.y + rect.height) continue
-            const size = sheetNoteSize(geometry, item.anchor)
+            const size = sheetNoteSize(geometry, item.anchor, task.defaultNoteSize)
             const width = Math.min(size.width, body.width), height = Math.min(size.height, body.height)
             if (body.width <= 16 || body.height < lineHeight + 16) throw new SheetPrintError('SHEET_PRINT_PAGE_SIZE', '页边距没有留下批注预览空间。')
             const box = { x: Math.min(x, body.x + body.width - width), y: Math.min(rowY, body.y + body.height - height), width, height }

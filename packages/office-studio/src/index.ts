@@ -96,6 +96,7 @@ export type { PdfDestination } from './features/pdf/pdf-destination.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
 export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions, PdfLinkQuad, PdfLinkTarget, PdfPageLink, PdfPermissionProvider, PdfRectangle, PdfRenderOptions, PdfSearchOptions, PdfSnapshot, PdfUnitOptions } from './api/pdf-facade.ts'
 export type { PdfAnnotationFrame, PdfAnnotationPaint } from './features/pdf/pdf-annotation-model.ts'
+export type { PdfAnnotationMention } from './features/pdf/pdf-annotation-mentions.ts'
 export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from './api/pdf-facade.ts'
 export { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP, validPdfStampText, type PdfBuiltinStamp } from './features/pdf/pdf-stamps.ts'
 export type { PdfVisualSignatureMethod } from './features/pdf/pdf-content-object-model.ts'
@@ -185,6 +186,8 @@ export { useOfficePresence, useOfficeServerViewBlocked } from './features/collab
 export type { OfficePresenceMember, OfficePresencePosition, OfficePresenceValue } from './features/collaboration/office-presence-value'
 export type { DocumentOutputPermissions } from './api/office-studio'
 export type { DocumentPrintEditor, DocumentPrintEditorHandle } from './api/document-print-editors'
+export { documentListSelectionRanges, selectDocumentListMarker, type DocumentListMarkerSelection } from './features/document/commands/document-commands.ts'
+export { DOCUMENT_LIST_SELECT_COMMAND, type DocumentListRangeRequest, type DocumentListStartCommand, type DocumentListMarkerCommand, type DocumentListMarkerMode, type DocumentListGlyphType } from './features/document/commands/document-list-marker.ts'
 export { DOCUMENT_PRINT_COMMAND, normalizeDocumentPrintSettings } from './features/document/printing/document-print-task'
 export type { DocumentPrintSettings, DocumentPrintOptions } from './features/document/printing/document-print-task'
 export { createOfficeStudioAsync } from './api/office-studio-async'
@@ -321,7 +324,7 @@ export type { DocumentContentControlUiRequest, DocumentContentControlUiCommandId
 export { DOCUMENT_TABLE_UI_COMMANDS, DOCUMENT_TABLE_VIEWPORT_COMMANDS, getDocumentTableHorizontalViewport, bindDocumentTableEditor, isDocumentTableUiCommand } from './api/document-table-ui-commands.ts'
 export type { DocumentTableUiRequest, DocumentTableUiCommandId, DocumentTableUiInput,
   DocumentTableUiPropertiesKind, DocumentTableViewportCommandId, DocumentTableHorizontalViewport } from './api/document-table-ui-commands.ts'
-export { DOCUMENT_WORKBENCH_UI_COMMANDS, bindDocumentWorkbenchUiEditor, isDocumentWorkbenchUiCommand } from './api/document-workbench-ui-commands.ts'
+export { getActiveDocumentListSelection, type DocumentListSelectionSnapshot, DOCUMENT_WORKBENCH_UI_COMMANDS, bindDocumentWorkbenchUiEditor, isDocumentWorkbenchUiCommand } from './api/document-workbench-ui-commands.ts'
 export type { DocumentWorkbenchUiInput, DocumentWorkbenchUiRequest, DocumentWorkbenchUiEditor,
   DocumentWorkbenchUiCommandId } from './api/document-workbench-ui-commands.ts'
 export { DOCUMENT_CHART_UI_COMMANDS, bindDocumentChartUiEditor, isDocumentChartUiCommand,
@@ -912,6 +915,8 @@ export type { SheetOutlineCommandInput, SheetOutlineCommandContext, SheetOutline
 
 export { SHEET_FILTER_PANEL_COMMANDS, registerSheetFilterPanelEditor, disposeSheetFilterPanelEditors,
   type SheetFilterPanelRequest, type SheetFilterPanelTarget, type SheetFilterPanelEditor } from './api/sheet-filter-panel-commands.ts'
+export { FDefinedName, FDefinedNameBuilder } from './api/sheet-defined-name-facade.ts'
+export { SHEET_DEFINED_NAME_COMMANDS, SHEET_NAME_WORKBOOK_SCOPE, type SheetDefinedName, type SheetNameAction } from './features/sheet-workbench/sheet-defined-names.ts'
 export { SHEET_INSERT_FUNCTION_OPERATION, SHEET_MORE_FUNCTIONS_OPERATION, INSERT_SHEET_FUNCTION_COMMAND, registerSheetFunctionEditor, disposeSheetFunctionEditors,
   type SheetFunctionTargetInput, type SheetFunctionOperationInput, type SheetFunctionInsertCommandInput, type SheetFunctionCommandInsertion,
   type SheetFunctionEditTarget, type SheetFunctionEditor } from './api/sheet-function-commands.ts'
@@ -964,6 +969,7 @@ export type { SheetXmlImportEditor } from './api/sheet-xml-import-editors.ts'
 export type { SheetXmlDateOrder, SheetXmlImportResult } from './features/sheet-workbench/sheet-xml-import.ts'
 
 export { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from './api/sheet-native-protection-commands'
+export type { SheetNoteSize, SheetNoteUiOptions } from './features/sheet-workbench/sheet-note-options.ts'
 export { SHEET_CELL_NOTE_COMMANDS, type SheetCellNoteChange, type SheetCellNoteTarget } from './api/sheet-cell-note-commands'
 export type { SheetCellNote } from './domain/sheet-cell-notes'
 export { SHEET_CELL_THREAD_COMMANDS, type SheetCellThreadTarget } from './api/sheet-cell-thread-commands'

@@ -101,7 +101,7 @@ export function useSheetPrint(context: Context) {
       const base = state.model ?? applyExcelWorkbookView(createBlankWorkbook(), context.workbook()), snapshot = cloneModel(base),
         studio = state.host.studio, source = studio ? studio.applyInstanceSheetWatermark(snapshot) : snapshot
       source.id ??= state.host.view.id ?? 'standalone-print'
-      const result = await prepareSheetPrint(source, settings.value, { signal: task.signal, current: valid, activeSheetId: state.host.sheetId,
+      const result = await prepareSheetPrint(source, settings.value, { defaultNoteSize: studio?.defaultNoteSize, signal: task.signal, current: valid, activeSheetId: state.host.sheetId,
         formulaWorkerFactory: studio && (() => studio.createAuxiliaryWorker('formulaExpressions', source.id)),
         computeClientFactory: studio && (() => studio.createComputeClient()),
         mathWorkerFactory: studio && (() => studio.createAuxiliaryWorker('documentMath', source.id)),

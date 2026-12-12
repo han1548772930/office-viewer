@@ -7,7 +7,9 @@ use std::fmt::Write;
 use office_io_common::conditional_format_xml::Element;
 use office_io_common::sheet_cell_notes::{self as notes, CellNote};
 
-use super::{MAIN_NS, WorkbookInput, cell_ref};
+use office_io_common::pixels_to_points;
+use super::dimensions::WorksheetAxisPlan;
+use super::{MAIN_NS, SheetInput, WorkbookInput, cell_ref, format_number};
 use crate::{ExportError, opc::Package};
 
 const VML: &str = "urn:schemas-microsoft-com:vml";
@@ -75,16 +77,110 @@ fn excel_value(name: &str, value: Option<String>) -> Element {
     node
 }
 
-fn default_anchor(note: &CellNote) -> [u32; 8] {
-    let col = u32::from(note.col);
-    let (left, right) = if col <= 16_379 { (col + 1, col + 4) } else { (col - 4, col - 1) };
-    let (top, bottom) = if note.row <= 1_048_571 { (note.row, note.row + 4) } else { (note.row - 4, note.row) };
-    [left, 15, top, 2, right, 15, bottom, 4]
+/// Integrate each sparse axis once. Entries store the prefix and visible size at
+/// a transition. Filter, outline and manual hiding may cover the same cells.
+struct NoteAxis(Vec<(u32, f64, f64)>);
+
+impl NoteAxis {
+    fn new(
+        default_size: f64,
+        runs: impl Iterator<Item = (u32, u32, f64)>,
+        hidden: impl Iterator<Item = (u32, u32)>,
+    ) -> Self {
+        let mut changes = BTreeMap::<u32, (Option<f64>, i64)>::new();
+        changes.insert(0, (Some(default_size), 0));
+        for (start, end, size) in runs {
+            changes.entry(start).or_default().0 = Some(size);
+            changes.entry(end + 1).or_default().0 = Some(default_size);
+        }
+        for (start, end) in hidden {
+            changes.entry(start).or_default().1 += 1;
+            changes.entry(end.saturating_add(1)).or_default().1 -= 1;
+        }
+        let mut spans = Vec::with_capacity(changes.len());
+        let (mut position, mut offset, mut size, mut depth) = (0, 0.0, default_size, 0);
+        for (start, (next, delta)) in changes {
+            if depth == 0 {
+                offset += f64::from(start - position) * size;
+            }
+            position = start;
+            depth += delta;
+            size = next.unwrap_or(size);
+            spans.push((start, offset, if depth == 0 { size } else { 0.0 }));
+        }
+        Self(spans)
+    }
+
+    fn end_marker(&self, start: u32, size: u32, limit: u32) -> (u32, u32) {
+        let target = self.coordinate(start, size);
+        let (mut low, mut high) = (start, limit);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.coordinate(middle + 1, 0) <= target {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let offset = (target - self.coordinate(low, 0)).round() as u32;
+        if low == start && offset == 0 { (start, size) } else { (low, offset) }
+    }
+
+    fn coordinate(&self, index: u32, delta: u32) -> f64 {
+        let position = self.0.partition_point(|span| span.0 <= index);
+        let (start, prefix, size) = self.0[position - 1];
+        prefix + f64::from(index - start) * size + f64::from(delta)
+    }
+}
+
+fn note_style(anchor: [u32; 8], columns: &NoteAxis, rows: &NoteAxis, visible: bool) -> String {
+    let left = columns.coordinate(anchor[0], anchor[1]);
+    let top = rows.coordinate(anchor[2], anchor[3]);
+    let width = columns.coordinate(anchor[4], anchor[5]) - left;
+    let height = rows.coordinate(anchor[6], anchor[7]) - top;
+    let visibility = if visible { "visible" } else { "hidden" };
+    // A fully hidden span can collapse the two edges. Preserve the native
+    // anchor while keeping the pre-existing point-size fallback for that axis.
+    let points = |pixels: f64, fallback: f64| {
+        format_number(if pixels.is_finite() && pixels > 0.0 { pixels_to_points(pixels) } else { fallback })
+    };
+    format!(
+        "position:absolute;margin-left:{}pt;margin-top:{}pt;width:{}pt;height:{}pt;z-index:1;visibility:{visibility}",
+        points(left, 0.0), points(top, 0.0), points(width, 144.0), points(height, 72.0),
+    )
+}
+
+fn default_anchor(note: &CellNote, columns: &NoteAxis, rows: &NoteAxis) -> [u32; 8] {
+    let left = (u32::from(note.col) + 1).min(16_383);
+    let (right, dx) = columns.end_marker(left, 160, 16_383);
+    let (bottom, dy) = rows.end_marker(note.row, 72, 1_048_575);
+    [left, 0, note.row, 0, right, dx, bottom, dy]
 }
 
 /// Add the note shapes to the worksheet's single VML drawing. Native OLE
 /// fallback shapes and their IDs must remain in the same legacyDrawing part.
-pub(super) fn append_vml(records: &[CellNote], placeholders: &[CellNote], root: &mut Element, blocks: &mut BTreeSet<u32>, max_shape_id: u32) -> Result<(), ExportError> {
+pub(super) fn append_vml(
+    input: &SheetInput,
+    axes: &WorksheetAxisPlan,
+    placeholders: &[CellNote],
+    root: &mut Element,
+    blocks: &mut BTreeSet<u32>,
+    max_shape_id: u32,
+) -> Result<(), ExportError> {
+    let records = &input.cell_notes;
+    let outline = super::outline::prepare(input)?;
+    let rows = NoteAxis::new(
+        axes.default_row_height,
+        axes.note_axis_runs(false),
+        input.row_hidden_spans.iter().filter(|span| span.value).map(|span| (span.start, span.end))
+            .chain(super::auto_filter::hidden_rows(input).into_iter().map(|index| (index, index)))
+            .chain(outline.hidden_ranges("row")),
+    );
+    let columns = NoteAxis::new(
+        axes.default_column_width,
+        axes.note_axis_runs(true),
+        outline.hidden_ranges("column"),
+    );
     if records.is_empty() && placeholders.is_empty() { return Ok(()); }
     let mut shape_type = Element::prefixed(VML, "v", "shapetype");
     shape_type.set_attr("id", TYPE_ID);
@@ -106,8 +202,8 @@ pub(super) fn append_vml(records: &[CellNote], placeholders: &[CellNote], root: 
         let mut shape = Element::prefixed(VML, "v", "shape");
         shape.set_attr("id", format!("_x0000_s{shape_id}"));
         shape.set_attr("type", format!("#{TYPE_ID}"));
-        let visibility = if note.visible { "visible" } else { "hidden" };
-        shape.set_attr("style", format!("position:absolute;width:144pt;height:72pt;z-index:1;visibility:{visibility}"));
+        let anchor = note.anchor.unwrap_or_else(|| default_anchor(note, &columns, &rows));
+        shape.set_attr("style", note_style(anchor, &columns, &rows, note.visible));
         shape.set_attr("fillcolor", "#ffffe1");
         let mut fill = Element::prefixed(VML, "v", "fill");
         fill.set_attr("color2", "#ffffe1");
@@ -125,7 +221,7 @@ pub(super) fn append_vml(records: &[CellNote], placeholders: &[CellNote], root: 
         data.set_attr("ObjectType", "Note");
         data.push(excel_value("MoveWithCells", None));
         data.push(excel_value("SizeWithCells", None));
-        data.push(excel_value("Anchor", Some(note.anchor.unwrap_or_else(|| default_anchor(note)).iter().map(u32::to_string).collect::<Vec<_>>().join(", "))));
+        data.push(excel_value("Anchor", Some(anchor.iter().map(u32::to_string).collect::<Vec<_>>().join(", "))));
         data.push(excel_value("AutoFill", Some("False".into())));
         data.push(excel_value("Row", Some(note.row.to_string())));
         data.push(excel_value("Column", Some(note.col.to_string())));
@@ -134,4 +230,54 @@ pub(super) fn append_vml(records: &[CellNote], placeholders: &[CellNote], root: 
         root.push(shape);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod note_geometry_tests {
+    use super::NoteAxis;
+    use super::note_style;
+
+    #[test]
+    fn package_keeps_default_and_resized_native_note_geometry_together() {
+        use std::io::Cursor;
+        use std::io::Read;
+
+        let snapshot = serde_json::json!({
+            "kind": "workbook", "activeSheetId": "data",
+            "sheets": [{"id": "data", "name": "Data", "cells": {},
+                "defaultColumnWidth": 80, "defaultRowHeight": 24,
+                "cellNotes": [
+                    {"row": 0, "col": 0, "author": "A", "visible": false, "text": "default"},
+                    {"row": 1, "col": 1, "author": "B", "visible": true, "text": "resized",
+                     "anchor": [2, 4, 1, 2, 5, 8, 5, 6]}
+                ]
+            }]
+        });
+        let (bytes, _) = crate::export_xlsx_bytes(&snapshot.to_string()).expect("write notes");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("XLSX container");
+        let mut xml = String::new();
+        archive.by_name("xl/drawings/oleLegacy1.vml").expect("native VML")
+            .read_to_string(&mut xml).expect("read VML");
+        assert!(xml.contains("1, 0, 0, 0, 3, 0, 3, 0"));
+        assert!(xml.contains("width:120pt;height:54pt"));
+        assert!(xml.contains("2, 4, 1, 2, 5, 8, 5, 6"));
+        assert!(xml.contains("width:183pt;height:75pt"));
+    }
+
+    #[test]
+    fn resized_geometry_matches_vml_point_style_across_hidden_ranges() {
+        let columns = NoteAxis::new(80.0, [(1, 1, 48.0), (2, 2, 64.0)].into_iter(), [(2, 2)].into_iter());
+        let rows = NoteAxis::new(20.0, [(0, 4, 24.0)].into_iter(), [(1, 2), (2, 3)].into_iter());
+        let style = note_style([1, 8, 0, 4, 4, 8, 5, 4], &columns, &rows, true);
+        assert!(style.contains("margin-left:66pt;margin-top:3pt;width:96pt;height:36pt"));
+        assert!(style.ends_with("visibility:visible"));
+    }
+
+    #[test]
+    fn terminal_cell_offsets_preserve_size_without_expanding_the_entire_axis() {
+        let axis = NoteAxis::new(20.0, std::iter::empty(), std::iter::empty());
+        let style = note_style([16383, 0, 1048575, 0, 16383, 160, 1048575, 72], &axis, &axis, false);
+        assert!(style.contains("width:120pt;height:54pt"));
+        assert!(style.ends_with("visibility:hidden"));
+    }
 }

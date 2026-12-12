@@ -183,7 +183,7 @@ interface PivotCanvasProps {
   pivotControlDisabled?: (pivotTableId: string, kind: SheetPivotTableCanvasControl['kind']) => boolean
 }
 const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & PivotCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; sort?: SheetContextMenuContext['sort']; cellNoteLocks?: SheetCellNoteMenuLocks;
-  cellNoteEditorKey?: string; openNotePreview?: (key: string) => void;
+  defaultNoteSize?: { readonly width: number; readonly height: number }; cellNoteEditorKey?: string; openNotePreview?: (key: string) => void;
   threadPanelMark?: { row: number; column: number };
   hyperlinkEditor?: SheetLinkAnchor; hyperlinkLabels?: SheetHyperlinkLabels; hyperlinkAccess?: (key: string, target?: string) => SheetHyperlinkAccess | undefined;
   activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; protectionPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
@@ -516,20 +516,12 @@ const cellPaintOptions = computed<Parameters<typeof createSpreadsheetCellPaint>[
     validationInvalid: (row, column) => !!validationFeedbackCells.value.get(cellAddress(row, column))?.issues.length,
     validationInvalidColor: token.value.colorError,
     cellNoteAt: (row, column) => !!props.sheet.cellNotes?.length && cellNotesByAddress.value.has(cellAddress(row, column)),
-    cellNoteColor: token.value.colorError,
     cellThreadStateAt: (row, column) => {
       const threads = props.sheet.cellThreads?.length ? cellThreadsByAddress.value.get(cellAddress(row, column)) : undefined
       return threads?.length ? threads.some(thread => !thread.resolved) ? 'active' : 'resolved' : undefined
     },
-    cellThreadColor: token.value.colorPrimary,
-    cellThreadResolvedColor: token.value.colorTextTertiary,
-    canViewCell: (row, column) => {
-      const merge = geometry.value.mergeAt(row, column)
-      const range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
-        : { startRow: row, endRow: row, startCol: column, endCol: column }
-      return canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
-        && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user')
-    },
+    // Use the same whole-merge view permission for content, markers and popups.
+    canViewCell: canViewCellNote,
     searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview, sparklineContext: sparklineRenderContext.value,
     imageSource, imageStatus, imageVisible, backgroundImageSource, backgroundImageVersion,
   }
@@ -823,7 +815,7 @@ function cellNotePlacement(sheetId: string, key: string) {
   const layout = geometry.value, anchorKey = sheetNoteSelectionKey(layout, key)
   const note = anchorKey && cellNotesByAddress.value.get(anchorKey)?.find(item => item.row === point.row && item.col === point.column)
   const anchor = note ? note.anchor : undefined
-  const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor))
+  const rect = sheetNotePreviewRect(layout, viewport.value, key, sheetNoteSize(layout, anchor, props.defaultNoteSize))
   if (rect) return { host, rect, resize: (width: number, height: number) => sheetNoteResizeAnchor(layout, key, { width, height }, anchor) }
 }
 const editingNoteAnchor = computed(() => props.cellNoteEditorKey && sheetNoteSelectionKey(geometry.value, props.cellNoteEditorKey))
@@ -842,7 +834,7 @@ const notePreviews = computed(() => {
     const key = cellAddress(row, column), notes = cellNotesByAddress.value.get(key)
     const note = notes?.find(item => item.visible) ?? (activeKey === key ? notes?.[0] : undefined)
     if (editingNoteAnchor.value === key || !note || !canViewCellNote(row, column)) return []
-    const rect = sheetNotePreviewRect(geometry.value, viewport.value, key, sheetNoteSize(geometry.value, note.anchor))
+    const rect = sheetNotePreviewRect(geometry.value, viewport.value, key, sheetNoteSize(geometry.value, note.anchor, props.defaultNoteSize))
       ?? sheetNotePreviewRect(geometry.value, viewport.value, key)
     return rect ? [{ key, note, style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } }] : []
   })
@@ -1307,8 +1299,8 @@ function openOleEditor(shapeId: string): void {
 }
 const drawingContextMenu = computed(() => { const session = drawingUiSession.value; return { selectable: false, items: [
   ...(drawingMenuImages.value ? [
-    ...(!multipleImagesSelected.value ? [{ key: 'image:properties', label: translate('sheet.image.properties', '图片属性'), disabled: !imageCanvas.selectedEditable.value },
-      { key: 'image:save', label: translate('sheet.image.save', '保存图片') },
+    { key: 'image:properties', label: translate('sheet.image.properties', '图片属性'), disabled: !imageCanvas.selectedEditable.value },
+    ...(!multipleImagesSelected.value ? [{ key: 'image:save', label: translate('sheet.image.save', '保存图片') },
       { key: 'image:crop', label: '裁剪', disabled: !imageCanvas.selectedEditable.value,
         children: SHEET_IMAGE_CROP_PRESETS.map(preset => ({ key: 'image:crop:' + preset.value, label: preset.label, disabled: !imageCanvas.selectedEditable.value })) }] : []),
   ] : []),
@@ -1329,7 +1321,7 @@ function chooseDrawingMenu(key: string, session = captureDrawingUi()): void {
   if (!session.current()) return
   closeDrawingContextMenu()
   drawingFloatingMenu.value = undefined
-  if (key === 'image:properties' && session.imageIds.length === 1) imageAction(SHEET_IMAGE_COMMANDS.edit, {}, session)
+  if (key === 'image:properties' && session.imageIds.length > 0) imageAction(SHEET_IMAGE_COMMANDS.edit, {}, session)
   else if (key === 'image:save' && session.imageIds.length === 1) imageAction(SHEET_IMAGE_COMMANDS.save, {}, session)
   else if (key.startsWith('image:crop:') && session.imageIds.length === 1) {
     const preset = SHEET_IMAGE_CROP_PRESETS.find(preset => 'image:crop:' + preset.value === key)
@@ -3734,7 +3726,7 @@ onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste']
     <div v-if="!readOnly&&imageCanvas.menuPosition.value && selectedImageId" ref="imageToolbarHost" class="sheet-image-float-menu" role="toolbar" aria-label="图片工具"
       :style="{ left: `${imageCanvas.menuPosition.value.left}px`, top: `${imageCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerenter="resetDrawingHover" @pointermove.stop @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
-      <Tooltip v-if="!imageCanvas.isCropping.value && !multipleImagesSelected" :title="translate('sheet.image.properties', '图片属性')"><Button size="small" :disabled="!imageCanvas.selectedEditable.value" @click="imageAction(SHEET_IMAGE_COMMANDS.edit)">{{ translate('sheet.image.properties', '图片属性') }}</Button></Tooltip>
+      <Tooltip v-if="!imageCanvas.isCropping.value && drawingMenuImages" :title="translate('sheet.image.properties', '图片属性')"><Button size="small" :disabled="!imageCanvas.selectedEditable.value" @click="imageAction(SHEET_IMAGE_COMMANDS.edit)">{{ translate('sheet.image.properties', '图片属性') }}</Button></Tooltip>
       <Tooltip v-if="!imageCanvas.isCropping.value && !multipleImagesSelected" :title="translate('sheet.image.save', '保存图片')"><Button size="small" @click="imageAction(SHEET_IMAGE_COMMANDS.save)">{{ translate('sheet.image.save', '保存图片') }}</Button></Tooltip>
       <Dropdown v-if="!multipleImagesSelected" :trigger="['click']" :open="drawingFloatingMenu === 'image-crop'" :menu="imageCropMenu" :classes="{ root: 'office-command-menu' }" :disabled="!imageCanvas.selectedEditable.value" :auto-focus="false" :destroy-on-hidden="true" @update:open="open => onDrawingFloatingOpen('image-crop', open)">
         <Button size="small" :disabled="!imageCanvas.selectedEditable.value" aria-label="裁剪图片">裁剪</Button>

@@ -1,3 +1,4 @@
+import { pdfReplyPrefix, retainPdfMentions, type PdfAnnotationMention } from '../../features/pdf/pdf-annotation-mentions.ts'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -7,6 +8,7 @@ import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { PDF_BUILTIN_STAMPS, PDF_CUSTOM_TEXT_STAMP, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
 import { annotationRgb, isPdfMarker, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import { transformPdfAnnotation } from '../../features/pdf/pdf-annotation-transform.ts'
+import { PDF_WORKBENCH_ACTIONS } from '../../features/pdf/pdf-workbench-actions.ts'
 import { pdfStampBounds, pdfStampDate } from './pdf-stamp-tools.ts'
 
 interface Context { pdf: FPdf; studio: OfficeStudio; userId: string; page: PdfPage; revision: number }
@@ -164,6 +166,7 @@ export function usePdfAnnotations(options: {
     const owner = capture()
     if (requested === PDF_CUSTOM_TEXT_STAMP) {
       if (!owner || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
+      if (request.value || owner.studio.getCommandDisabledReasons(PDF_WORKBENCH_ACTIONS.annotationStamp, owner.pdf.getId()).length) return false
       const bounds = pdfStampBounds('SB_Approved', point, owner.page)
       if (!bounds) return false
       mode.value = null
@@ -225,9 +228,11 @@ export function usePdfAnnotations(options: {
   function reply(annotation: PdfAnnotation): boolean {
     const owner = capture()
     if (!owner || annotation.kind !== 'text' || !annotations.value.some(item => item.id === annotation.id && item.visible !== false && !item.locked && !item.readOnly)) return false
-    const { bounds } = annotation
+    const current = annotations.value.find(item => item.id === annotation.id)
+    if (!current || current.kind !== 'text' || request.value) return false
     mode.value = null
-    return open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds, parentId: annotation.id, author: owner.userId } })
+    return open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds: current.bounds,
+      parentId: current.id, author: owner.userId, ...pdfReplyPrefix(current.author) } })
   }
 
   function resolve(annotation: PdfAnnotation): boolean {
@@ -242,21 +247,29 @@ export function usePdfAnnotations(options: {
     const before = request.value
     if (!before) return false
     const native = before.value.annotation ? PDF_COMMANDS.updateAnnotation : before.value.input ? PDF_COMMANDS.addAnnotation : undefined
-    return !!native && !!before.owner.studio.getCommandDisabledReasons(native, before.owner.pdf.getId()).length
+    const { studio, pdf } = before.owner
+    if (before.value.input?.parentId && studio.getCommandDisabledReasons(PDF_WORKBENCH_ACTIONS.replyAnnotation, pdf.getId()).length) return true
+    if (before.value.annotation && studio.getCommandDisabledReasons(PDF_WORKBENCH_ACTIONS.editAnnotation, pdf.getId()).length) return true
+    if (before.value.input?.stampName === PDF_CUSTOM_TEXT_STAMP
+      && studio.getCommandDisabledReasons(PDF_WORKBENCH_ACTIONS.annotationStamp, pdf.getId()).length) return true
+    return !!native && !!studio.getCommandDisabledReasons(native, pdf.getId()).length
   })
 
-  function submit(appearance: PdfAnnotationStyle, content: string): void {
+  function submit(appearance: PdfAnnotationStyle, content: string, editedMentions?: readonly PdfAnnotationMention[]): void {
     const before = request.value
     if (!before || !owns(before.owner)) { close(false); return }
     if (submitLocked.value) return
     const { owner, value } = before
+    const source = value.annotation ?? value.input
+    const mentions = editedMentions ?? retainPdfMentions(source?.content ?? '', content, source?.mentions)
+    const patch = { ...appearance, content, ...(source?.mentions && { mentions }) }
     try {
       if (value.annotation) {
-        const changed = owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, { ...appearance, content })
+        const changed = owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, patch)
         if (request.value !== before) return
         if (!changed) { error.value = '批注未修改。'; return }
       } else if (value.input) {
-        const id = owner.pdf.addAnnotation(owner.page.id, { ...value.input, ...appearance, content })
+        const id = owner.pdf.addAnnotation(owner.page.id, { ...value.input, ...patch })
         if (request.value !== before) return
         if (!id) { error.value = '批注命令未提交。'; return }
         if (sameView(owner)) select(id)

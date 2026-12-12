@@ -64,7 +64,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
       // A conversion without a sheet selector exports the workbook's physical
       // pages; an explicit selector exports that sheet through the same plan.
       if (!requested.sheetSettings) settings.layout = { ...settings.layout, area: options.sheetId === undefined ? 'Workbook' : 'CurrentSheet', subUnitIds: [] }
-      sheets = await prepareSheetPrint(model, settings, { ...common, activeSheetId: options.sheetId ?? model.activeSheetId,
+      sheets = await prepareSheetPrint(model, settings, { ...common, defaultNoteSize: options.defaultNoteSize, activeSheetId: options.sheetId ?? model.activeSheetId,
         formulaWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('formulaExpressions')),
         selections: requested.selections, userId, user: options.watermarkUser, locale: options.locale, modelRevision: context.baseRevision,
         chartThemes: options.chartThemes, onProgress: (stage, completed, total) => {
@@ -94,6 +94,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         computeClientFactory: options.computeClientFactory,
         mathWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentMath')),
         paginationWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentPagination')),
+        selection: requested.documentSelection, drawingSelection: requested.drawingSelection, selectionHost: requested.selectionHost,
         settings: { ...requested.documentSettings, dpr }, permission: { documentId: model.id ?? context.unitId, userId },
         user: options.watermarkUser, instanceWatermark: options.instanceDocumentWatermark, chartThemes: options.chartThemes,
         onProgress: (stage, completed, total) => { check(); options.onProgress?.({ stage: 'loading', message: `正在准备 PDF ${stage}（${completed}/${total}）` }); check() } }, 'export')

@@ -72,7 +72,9 @@ export function sheetImagePatchFromDraft(draft: SheetImageEditorDraft): NonNulla
     if (!initial || draft.rotation !== initial.rotation) patch.rotation = sheetImageNumber(draft.rotation, '图片旋转角度', -Number.MAX_SAFE_INTEGER)
     if (!initial || draft.flipX !== initial.flipX) patch.flipX = draft.flipX
     if (!initial || draft.flipY !== initial.flipY) patch.flipY = draft.flipY
-    patch.keepRatio = draft.keepRatio; patch.opacity = sheetImageNumber(draft.opacity, '不透明度', 0, 100) / 100
+    patch.keepRatio = draft.keepRatio
+    patch.opacity = draft.originalImage && draft.originalImage.opacity * 100 === draft.opacity
+      ? draft.originalImage.opacity : sheetImageNumber(draft.opacity, '不透明度', 0, 100) / 100
   }
   return patch
 }

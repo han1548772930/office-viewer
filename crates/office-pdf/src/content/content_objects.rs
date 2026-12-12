@@ -1589,6 +1589,62 @@ pub(super) fn visual_line(text: &str, direction: PdfContentDirection) -> String 
     reordered.as_deref().unwrap_or(text).chars().filter(|ch| !matches!(ch, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
 }
 
+// Streams (font programs, CID maps and ToUnicode) must be indirect in a
+// serialized PDF. Stage them alongside the appearance so an error rolls
+// back the complete edit, including its object-number allocation.
+pub(crate) fn externalize_font(
+    object: &mut Object,
+    depth: usize,
+    add_stream: &mut impl FnMut(Stream) -> Result<ObjectId, PdfError>,
+) -> Result<(), PdfError> {
+    if depth > 32 {
+        return Err(PdfError::Limit);
+    }
+    match object {
+        Object::Stream(_) => {
+            let Object::Stream(stream) = std::mem::replace(object, Object::Null) else {
+                unreachable!()
+            };
+            *object = Object::Reference(add_stream(stream)?);
+        }
+        Object::Dictionary(dict) => {
+            for (_, value) in dict.iter_mut() {
+                externalize_font(value, depth + 1, add_stream)?;
+            }
+        }
+        Object::Array(values) => {
+            for value in values {
+                externalize_font(value, depth + 1, add_stream)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Draw a single-line stamp with the same embedded glyphs and advances as page text.
+pub(crate) fn stamp_label(
+    output: &mut String,
+    text: &str,
+    width: f64,
+    height: f64,
+    budget: &mut usize,
+) -> Result<Dictionary, PdfError> {
+    let visual = visual_line(text, PdfContentDirection::Ltr);
+    let mut advance = 0.0;
+    let font = super::authored_fonts::plan_measured(&[visual], true, false, budget, Some(&mut advance))?;
+    if advance <= 0.0 {
+        return Err(PdfError::Invalid("PDF stamp needs visible text"));
+    }
+    let size = ((width - 24.0) / advance).min(24.0);
+    let x = (width - advance * size) / 2.0;
+    let baseline = height / 2.0 - size * 0.375;
+    actual_text(output, text);
+    show_text(output, &font.encoded[0], x, baseline, size, &font, "OF0", 0.0);
+    output.push_str("EMC\n");
+    Ok(font.resources())
+}
+
 pub(super) fn actual_text(output: &mut String, actual: &str) {
     output.push_str("/Span << /ActualText <FEFF");
     for unit in actual.encode_utf16() {
@@ -1883,35 +1939,6 @@ impl LayerChanges {
         Ok(id)
     }
 
-    // Streams (font programs, CID maps and ToUnicode) must be indirect in a
-    // serialized PDF. Stage them alongside the appearance so an error rolls
-    // back the complete edit, including its object-number allocation.
-    fn externalize_font(&mut self, object: &mut Object, depth: usize) -> Result<(), PdfError> {
-        if depth > 32 {
-            return Err(PdfError::Limit);
-        }
-        match object {
-            Object::Stream(_) => {
-                let Object::Stream(stream) = std::mem::replace(object, Object::Null) else {
-                    unreachable!()
-                };
-                *object = Object::Reference(self.add_stream(stream)?);
-            }
-            Object::Dictionary(dict) => {
-                for (_, value) in dict.iter_mut() {
-                    self.externalize_font(value, depth + 1)?;
-                }
-            }
-            Object::Array(values) => {
-                for value in values {
-                    self.externalize_font(value, depth + 1)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     pub(super) fn copy_dictionary(
         &mut self,
         original: &Dictionary,
@@ -2086,7 +2113,7 @@ fn build_layer(
             .get_mut(b"Font")
         {
             for (_, font) in fonts.as_dict_mut()?.iter_mut() {
-                changes.externalize_font(font, 0)?;
+                externalize_font(font, 0, &mut |stream| changes.add_stream(stream))?;
             }
         }
         let id = changes.add_stream(form)?;
@@ -3216,7 +3243,7 @@ mod tests {
         page.annotations.push(PdfAnnotationSpec {
             id: "memo".into(), kind: PdfAnnotationKind::Text, bounds: [0.1, 0.1, 0.2, 0.2],
             color: [1.0, 0.7, 0.0], opacity: 1.0, line_width: 1.0,
-            content: "review".into(), author: "A".into(), paint: None, frame: None,
+            content: "review".into(), mentions: vec![], author: "A".into(), paint: None, frame: None,
             visible: None, locked: None, state_only: false, quads: vec![], strokes: vec![],
             stamp_name: None, stamp_date: None, replace_ordinal: None, parent_id: None, review_state: None,
         });

@@ -1,3 +1,4 @@
+import type { DocumentDrawingRef } from '../../../domain/document-shapes'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../../domain/sheet-watermark'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import type { DocumentSelection } from '../model/document-model'
@@ -19,6 +20,10 @@ export interface DocumentPrintOptions extends DocumentTextWorkerFactories {
   signal?: AbortSignal; deadline?: number; isCurrent?: () => boolean; maxWorkingBytes?: number
   /** Required only for selection output. Source coordinates belong to this model snapshot. */
   selection?: DocumentSelection
+  /** Disjoint full list paragraphs in document order, exclusive with a single range or drawings. */
+  listSelectionRanges?: readonly DocumentSelection[]
+  /** Mutually exclusive with selection. Use top-level drawing references. */
+  drawingSelection?: readonly DocumentDrawingRef[]
   selectionHost?: DocumentAuxiliaryBlockHost
   permission?: DocumentPermissionContext; user?: SheetWatermarkUser; instanceWatermark?: SheetWatermarkModel | null
   hostDocument?: Document; settings?: Partial<DocumentPrintSettings>; chartThemes?: ChartThemeRegistry

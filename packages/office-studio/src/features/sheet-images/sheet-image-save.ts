@@ -43,7 +43,7 @@ export function createSheetImageSaveRequest(sheet: SpreadsheetSheet, ranges: rea
   const columnValues: Record<string, string> = {}, columns = new Set<number>()
   for (const cell of Object.values(sheet.cells)) {
     if (cell.row < minRow || cell.row > maxRow || !visible(cell.row, cell.col)) continue
-    const value = cell.richText?.map(run => run.text).join('') || (cell.value === null ? '' : String(cell.value))
+    const value = String(cell.value ?? '') || cell.richText?.map(run => run.text).join('').trim() || ''
     if (!value.trim()) continue
     if (!ranges.some(range => cell.col >= range.startCol && cell.col <= range.endCol)) columns.add(cell.col)
     columnValues[`${cell.row}:${cell.col}`] = value
@@ -52,6 +52,17 @@ export function createSheetImageSaveRequest(sheet: SpreadsheetSheet, ranges: rea
     columns: [...columns].sort((a, b) => a - b).map(index => ({ index, label: formatProtectionRange(rangeAt(0, index)).replace(/1$/, '') })),
     target: ranges.map(formatProtectionRange).join(', ') }
 }
+/** The picker uses the bounding row span of all source selections, even for disjoint ranges. */
+export function sheetImageNameColumnRange(request: SheetImageSaveRequest, column: number): CellRange | undefined {
+  if (!request.ranges.length || !request.columns.some(item => item.index === column)) return
+  let startRow = Infinity, endRow = -Infinity
+  for (const range of request.ranges) {
+    startRow = Math.min(startRow, range.startRow)
+    endRow = Math.max(endRow, range.endRow)
+  }
+  return { startRow, endRow, startCol: column, endCol: column }
+}
+
 export function sheetImageSaveReadRanges(request: SheetImageSaveRequest, config: SheetImageSaveConfig): CellRange[] {
   return request.entries.flatMap(entry => [rangeAt(entry.row, entry.column), ...(config.fileNameParts.includes('columnValue') ? [rangeAt(entry.row, config.columnIndex!)] : [])])
 }

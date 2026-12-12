@@ -126,3 +126,56 @@ test('offscreen command falls back to the dialog and a disappearing anchor keeps
   await dialog.getByRole('button', { name: '删除批注', exact: true }).click()
   await expect.poll(async () => (await snapshot(page)).notes).toEqual([])
 })
+
+
+test('resizing an editable note follows the text receipt path and survives reopening the popup', async ({ page }) => {
+  const before = await snapshot(page)
+  await open(page)
+  await expect(area(page)).toBeFocused()
+  await expect(area(page)).toHaveCSS('resize', 'both')
+  await area(page).evaluate(el => { el.style.width = '249px'; el.style.height = '103px' })
+  await expect.poll(async () => (await snapshot(page)).undo).toBe(before.undo + 1)
+  await area(page).press('Escape')
+  const preview = page.locator('.cell-note-preview[data-sheet-note="A1"]')
+  await expect(preview).toHaveCSS('width', '249px')
+  await expect(preview).toHaveCSS('height', '103px')
+  await open(page)
+  await expect(popup(page)).toHaveCSS('width', '249px')
+  await expect(area(page)).toHaveValue('initial')
+  await page.waitForTimeout(400)
+  expect((await snapshot(page)).undo).toBe(before.undo + 1)
+})
+
+test('an outside pointer cannot discard IME input before its final composition event', async ({ page }) => {
+  await open(page)
+  const editor = area(page), before = await snapshot(page)
+  await expect(editor).toBeFocused()
+  await editor.dispatchEvent('compositionstart')
+  await editor.fill('候选')
+  const cancelled = await page.evaluate(() => !document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })))
+  expect(cancelled).toBe(true)
+  await expect(editor).toBeFocused()
+  await page.waitForTimeout(400)
+  expect(await snapshot(page)).toEqual(before)
+  await editor.fill('候选完成')
+  await editor.dispatchEvent('compositionend', { data: '候选完成' })
+  await expect.poll(async () => (await snapshot(page)).notes).toEqual([[0, 0, '候选完成', true]])
+  expect((await snapshot(page)).undo).toBe(before.undo + 1)
+})
+
+test('a rejected resize with text restores both values without requeueing a write', async ({ page }) => {
+  await open(page)
+  await expect(area(page)).toBeFocused()
+  const before = await snapshot(page), size = await popup(page).boundingBox()
+  await evaluateWorkbench(page, ({ studio }) => {
+    const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'sheet.command.set-cell-note') { event.cancel = true; listener.dispose() }
+    })
+  })
+  await area(page).evaluate(el => { el.style.width = '230px'; el.style.height = '111px' })
+  await area(page).fill('edit with size')
+  await expect(area(page)).toHaveValue('initial')
+  await expect(popup(page)).toHaveCSS('width', `${size!.width}px`)
+  await page.waitForTimeout(400)
+  expect(await snapshot(page)).toEqual(before)
+})

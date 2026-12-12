@@ -81,6 +81,8 @@ function schedule() {
     draft.text = props.note.text
     draft.visible = props.note.visible
     resetSize()
+    // The synchronous text watcher may have seen a rejected resize as dirty.
+    cancelTimer()
   }, 300)
 }
 function keydown(event: KeyboardEvent) {
@@ -95,8 +97,20 @@ function outside(event: Event) {
   if (!inline.value || closed.value || !popup.value || event.composedPath().includes(popup.value)) return
   // Never leave a timer pointing at the previous cell after a pointer gesture.
   cancelTimer()
-  if (!busy.value && writable.value && dirty.value && (props.note || draft.text)) {
-    if (!send({ ...draft }, true)) { details.value = true; return }
+  if (busy.value) {
+    // An outside pointerdown precedes blur/compositionend. Keep the focus
+    // until IME has supplied the final input and the same-task latch clears.
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  if (writable.value && dirty.value && (props.note || draft.text)) {
+    if (!send({ ...draft }, true)) {
+      event.preventDefault()
+      event.stopPropagation()
+      details.value = true
+      return
+    }
   }
   close(false)
 }
@@ -187,7 +201,7 @@ onDeactivated(dispose)
       <FormItem v-if="note?.author" label="作者">{{ note.author }}</FormItem>
       <div ref="field" @compositionstart.capture="input.start" @compositionend.capture="input.end" @keydown="keydown">
         <FormItem name="text" label="批注">
-          <Input.TextArea aria-label="批注" v-model:value="draft.text" :read-only="!writable" :rows="6" :maxlength="Math.max(SHEET_CELL_NOTE_TEXT_LIMIT, note?.text.length ?? 0)" />
+          <Input.TextArea aria-label="批注" v-model:value="draft.text" :placeholder="writable ? placeholder : undefined" :read-only="!writable" :rows="6" :maxlength="Math.max(SHEET_CELL_NOTE_TEXT_LIMIT, note?.text.length ?? 0)" />
         </FormItem>
       </div>
       <FormItem name="visible" label="始终显示在工作表上">

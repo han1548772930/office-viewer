@@ -1,3 +1,6 @@
+import { DOCUMENT_LIST_SELECT_COMMAND, type DocumentListRangeRequest } from '../features/document/commands/document-list-marker.ts'
+import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
+import type { DocumentSelection } from '../features/document/model/document-model.ts'
 import type { DocumentModel } from '../domain/model.ts'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
@@ -13,6 +16,7 @@ import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook
 /** Existing Docs view extensions follow Univer's unit-owned operation contract.
  * Fullscreen uses the root/ownerDocument behavior of 1.6.3 ToggleFullscreenOperation. */
 export const DOCUMENT_WORKBENCH_UI_COMMANDS = Object.freeze({
+  selectList: DOCUMENT_LIST_SELECT_COMMAND,
   outline: 'doc.operation.toggle-outline',
   focus: 'doc.operation.toggle-focus',
   fullscreen: 'doc.operation.toggle-fullscreen',
@@ -26,7 +30,13 @@ export const DOCUMENT_WORKBENCH_UI_COMMANDS = Object.freeze({
   review: DOCUMENT_REVIEW_COMMANDS.open,
 })
 export type DocumentWorkbenchUiCommandId = typeof DOCUMENT_WORKBENCH_UI_COMMANDS[keyof typeof DOCUMENT_WORKBENCH_UI_COMMANDS]
-export interface DocumentWorkbenchUiInput {
+export interface DocumentListSelectionSnapshot extends DocumentListRangeRequest {
+  unitId: string
+  host?: DocumentAuxiliaryBlockHost
+  ranges: DocumentSelection[]
+  activeIndex: number
+}
+export interface DocumentWorkbenchUiInput extends Partial<DocumentListRangeRequest> {
   unitId?: string
   value?: boolean
   action?: DocumentReviewPanelAction
@@ -35,7 +45,7 @@ export interface DocumentWorkbenchUiInput {
   inputGeneration?: number
   expectedUserId?: string
 }
-export interface DocumentWorkbenchUiRequest {
+export interface DocumentWorkbenchUiRequest extends Partial<DocumentListRangeRequest> {
   commandId: DocumentWorkbenchUiCommandId
   unitId: string
   value?: boolean
@@ -48,6 +58,7 @@ export interface DocumentWorkbenchUiRequest {
   assertCurrent(): void
 }
 export interface DocumentWorkbenchUiEditor {
+  getListSelection?(): DocumentListSelectionSnapshot | undefined
   execute(request: DocumentWorkbenchUiRequest): boolean
   fullscreen?(request: DocumentWorkbenchUiRequest): boolean | Promise<boolean>
 }
@@ -55,17 +66,25 @@ export interface DocumentWorkbenchUiEditor {
 // Each registration owns a separate entry, even if a host reuses its callbacks.
 const editors = new WeakMap<OfficeStudio, Map<string, DocumentWorkbenchUiEditor>>()
 export function bindDocumentWorkbenchUiEditor(api: OfficeStudio, unitId: string, editor: DocumentWorkbenchUiEditor): Disposable {
-  const execute = editor?.execute, fullscreen = editor?.fullscreen
-  if (typeof execute !== 'function' || fullscreen !== undefined && typeof fullscreen !== 'function') {
+  const execute = editor?.execute, fullscreen = editor?.fullscreen, getListSelection = editor?.getListSelection
+  if (typeof execute !== 'function' || getListSelection !== undefined && typeof getListSelection !== 'function' || fullscreen !== undefined && typeof fullscreen !== 'function') {
     throw new TypeError('文档工作台需要有效的界面宿主。')
   }
   const units = editors.get(api) ?? new Map<string, DocumentWorkbenchUiEditor>()
-  const owner: DocumentWorkbenchUiEditor = { execute: execute.bind(editor), ...(fullscreen ? { fullscreen: fullscreen.bind(editor) } : {}) }
+  const owner: DocumentWorkbenchUiEditor = { execute: execute.bind(editor), ...(getListSelection ? { getListSelection: getListSelection.bind(editor) } : {}), ...(fullscreen ? { fullscreen: fullscreen.bind(editor) } : {}) }
   editors.set(api, units); units.set(unitId, owner)
   return { dispose() {
     if (units.get(unitId) === owner) units.delete(unitId)
     if (!units.size && editors.get(api) === units) editors.delete(api)
   } }
+}
+export function getActiveDocumentListSelection(api: OfficeStudio, unitId = api.activeDocumentId): DocumentListSelectionSnapshot | undefined {
+  if (api.isDisposed || !unitId || api.activeDocumentId !== unitId || api.editor.state.activeKind !== 'document') return
+  const owner = editors.get(api)?.get(unitId)
+  if (!owner?.getListSelection) return
+  api.assertContentReadAllowed(unitId)
+  const result = owner.getListSelection()
+  if (result?.unitId === unitId && editors.get(api)?.get(unitId) === owner) return cloneModel(result)
 }
 export function clearDocumentWorkbenchUiEditors(api: OfficeStudio, unitId?: string): void {
   if (unitId === undefined) editors.delete(api)
@@ -83,7 +102,7 @@ export function documentWorkbenchUiInput(raw: unknown, commandId?: DocumentWorkb
   catch (cause) { throw new TypeError('文档工作台命令必须是有限、无环的普通数据，不能包含访问器或隐藏字段。', { cause }) }
   if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new TypeError('文档工作台命令参数必须是普通对象。')
   const input = cloneModel(raw ?? {}) as DocumentWorkbenchUiInput
-  if (Object.keys(input).some(key => !['unitId', 'value', 'action', 'expectedRevision', 'expectedHistoryGeneration', 'inputGeneration', 'expectedUserId'].includes(key))) {
+  if (Object.keys(input).some(key => !['unitId', 'value', 'action', 'mode', 'markerBlockId', 'expectedRevision', 'expectedHistoryGeneration', 'inputGeneration', 'expectedUserId'].includes(key))) {
     throw new TypeError('文档工作台命令包含未知参数。')
   }
   for (const key of ['unitId', 'expectedUserId'] as const) {
@@ -91,6 +110,11 @@ export function documentWorkbenchUiInput(raw: unknown, commandId?: DocumentWorkb
   }
   for (const key of ['expectedRevision', 'expectedHistoryGeneration', 'inputGeneration'] as const) {
     if (input[key] !== undefined && (!Number.isSafeInteger(input[key]) || input[key]! < 0)) throw new TypeError(`文档工作台 ${key} 参数无效。`)
+  }
+  if (commandId === DOCUMENT_LIST_SELECT_COMMAND || input.markerBlockId !== undefined || input.mode !== undefined) {
+    if (commandId !== undefined && commandId !== DOCUMENT_LIST_SELECT_COMMAND || typeof input.markerBlockId !== 'string'
+      || !input.markerBlockId.trim() || input.mode !== undefined && !['item', 'level', 'list'].includes(input.mode)
+      || input.value !== undefined || input.action !== undefined) throw new TypeError('列表选区需要有效段落和应用范围。')
   }
   if (input.value !== undefined && typeof input.value !== 'boolean') throw new TypeError('文档工作台显隐参数必须是布尔值。')
   if (input.action !== undefined && (!isDocumentReviewPanelAction(input.action)
@@ -158,6 +182,7 @@ function workbenchUiRequest(api: OfficeStudio, id: DocumentWorkbenchUiCommandId,
   }
   target.assertCurrent()
   const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: target.unitId, value: target.input.value, action: target.input.action, source: target.source,
+    ...(id === DOCUMENT_LIST_SELECT_COMMAND ? { markerBlockId: target.input.markerBlockId, mode: target.input.mode ?? 'item' } : {}),
     revision: target.revision, historyGeneration: target.historyGeneration, userId: target.userId,
     inputSession: target.session && cloneDocumentInputSession(target.session), assertCurrent: target.assertCurrent }
   return { target, request }

@@ -1,4 +1,6 @@
-import { computed, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { SheetImageOpacityKey } from './sheet-image-opacity-key.ts'
+import { SheetImageSavePreviewKey, sheetImageSavePreviewCommands } from './sheet-image-save-preview.ts'
+import { computed, inject, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { SheetFloatingImage } from '../../domain/sheet-images.ts'
 import type { SheetDrawingAffineGeometry } from '../../domain/sheet-drawings.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -86,6 +88,8 @@ interface ImageCropSession {
   sheet: SpreadsheetRenderSheet; revision?: number; generation?: number; unitId?: string; userId: string; changed: boolean
 }
 export function useSheetImageCanvas(context: ImageCanvasContext) {
+  const opacityPreview = inject(SheetImageOpacityKey, undefined)
+  const savePreview = inject(SheetImageSavePreviewKey, undefined)
   const imageError = ref(''), imageVersion = ref(0), gesture = shallowRef<ImageGesture>(), cropSession = shallowRef<ImageCropSession>()
   const rotationSides = new Map<string, IRotationHandlePlacement['side']>()
   let active = true, disposed = false
@@ -106,10 +110,12 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
   watch([resources, backgroundConfig], ([value, background]) => { if (active && !disposed) { cache.sync(value, background); imageError.value = cache.errors[0]?.message ?? '' } }, { immediate: true })
   const layouts = computed(() => {
     const order = context.drawingOrder?.(), ranks = new Map(order?.map((id, index) => [id, index]) ?? [])
+    const preview = opacityPreview?.current(context.sheet().id, context.userId())
     const images = (context.sheet().images ?? []).filter(floatingVisible).map(image => {
       const external = context.drawingPreview?.(image.id)
-      return gesture.value?.previews?.find(preview => preview.id === image.id) ?? (gesture.value?.image.id === image.id ? gesture.value.preview
+      const drawing = gesture.value?.previews?.find(preview => preview.id === image.id) ?? (gesture.value?.image.id === image.id ? gesture.value.preview
         : cropSession.value?.original.id === image.id ? cropSession.value.preview : external ? sheetImageWithDrawingGeometry(image, external, context.geometry()) : image)
+      return preview?.drawingId === image.id ? { ...drawing, opacity: preview.opacity } : drawing
     })
     if (order) images.sort((left, right) => (ranks.get(left.id) ?? order.length) - (ranks.get(right.id) ?? order.length))
     return sheetImagePaneLayouts(context.geometry(), context.viewport(), images)
@@ -151,6 +157,11 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
         cropLayouts = layouts.value.filter(layout => layout.image.id === crop.original.id)
       imageCommands.push(...sheetImageDrawCommands(sourceLayouts, resource => cache.get(resource)), ...sheetImageDrawCommands(cropLayouts, resource => cache.get(resource)))
       for (const pane of controlPanes.value) imageCommands.push(...sheetDrawingControlCommands(pane.controls, context.color(), context.background(), selectedEditable.value))
+    }
+    const mark = savePreview?.range(context.sheet().id, context.userId())
+    if (mark && canViewWorksheetProtection(context.sheet(), context.userId())
+      && canViewProtectedRanges(context.sheet(), [mark], context.userId())) {
+      imageCommands.push(...sheetImageSavePreviewCommands(context.geometry(), viewport, mark))
     }
     return { imageSource: (resource: Parameters<SheetImageRenderCache['get']>[0]) => cache.get(resource),
       imageStatus: (resource: Parameters<SheetImageRenderCache['status']>[0]) => cache.status(resource),

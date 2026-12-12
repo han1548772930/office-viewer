@@ -361,11 +361,14 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     if (!foregroundOnly) foreground.push(...sparklineCommandsForCell(geometry.sheet, cell, rect, sparklineContext).map(command => ({ ...command, clip: intersectRect(command.clip ?? rect, clip) })))
     const cellHasNote = options.cellNoteAt?.(row, column)
     const threadState = options.cellThreadStateAt?.(row, column)
-    if (threadState) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z,
-      threadState === 'resolved' ? options.cellThreadResolvedColor ?? '#737373' : options.cellThreadColor ?? '#6843bb'))
-    if (cellHasNote) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z, options.cellNoteColor ?? '#c93a32', 'right', threadState ? 7 * z : 0))
+    // Both note interceptors own the same top-right corner. A resolved
+    // thread only opts back in when the caller supplies a resolved color.
+    const threadMarker = threadState === 'active' ? options.cellThreadColor ?? '#FFBD37'
+      : threadState === 'resolved' ? options.cellThreadResolvedColor : undefined
+    const marker = cellHasNote ? options.cellNoteColor ?? '#FFBD37' : threadMarker
+    if (marker) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z, marker))
     if (!foregroundOnly && options.validationInvalid?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(
-      rect, clip, z, options.validationInvalidColor ?? '#fe4b4b', cellHasNote || threadState ? 'left' : 'right'))
+      rect, clip, z, options.validationInvalidColor ?? '#fe4b4b', marker ? 'left' : 'right'))
   }
   for (const pane of panes) {
     if (pane.clip.width <= 0 || pane.clip.height <= 0) continue

@@ -37,7 +37,7 @@ import { bindSheetExternalFormulaPicks, sheetExternalFormulaSources } from '../a
 import { useSheetExternalLinks } from './spreadsheet/use-sheet-external-links.ts'
 import SheetCellNoteDialog from './spreadsheet/SheetCellNoteDialog.vue'
 import SheetCellThreadDialog from './spreadsheet/SheetCellThreadDialog.vue'
-import { bindSheetCellNoteEditor, changeSheetCellNote, executeSheetCellNoteEdit, SHEET_CELL_NOTE_COMMANDS, sheetCellNoteRange, toggleSheetCellNoteVisibility,
+import { bindSheetCellNoteEditor, changeSheetCellNote, executeSheetCellNoteEdit, readSheetCellNoteForEditor, SHEET_CELL_NOTE_COMMANDS, sheetCellNoteRange, toggleSheetCellNoteVisibility,
   type SheetCellNoteChange, type SheetCellNoteTarget } from '../api/sheet-cell-note-commands'
 import SheetThreadPanel from './spreadsheet/SheetThreadPanel.vue'
 import { sheetThreadPanelMark } from '../features/sheet-workbench/sheet-thread-panel.ts'
@@ -1610,7 +1610,7 @@ function navigateToName(entry: SheetNameDestination): boolean {
     })
     if (!runWorksheetLifecycle(WORKSHEET_LIFECYCLE_COMMANDS.show, input) || !current()) return false
   }
-  if (!revealWorkbookRange(entry.sheetId, entry.range, current)) return false
+  if (!revealWorkbookRange(entry.sheetId, entry.range, current, false, entry.ranges.slice(1))) return false
   nameError.value = ''
   drawingSelection.set([])
   void nextTick(() => { if (activeSheetId.value === entry.sheetId && current()) spreadsheetCanvas.value?.focus() })
@@ -1619,10 +1619,13 @@ function navigateToName(entry: SheetNameDestination): boolean {
 const selectedAddress = computed(() => {
   if (editingKey.value) return editingKey.value
   const range = selectedRanges.value[0]
-  if (range && selectedRanges.value.length === 1) {
+  if (range) {
     const match = nameBoxEntries.value.find(item => item.sheetId === activeSheetId.value
-      && item.range.startRow === range.startRow && item.range.startCol === range.startColumn
-      && item.range.endRow === range.endRow && item.range.endCol === range.endColumn
+      && item.ranges.length === selectedRanges.value.length && item.ranges.every((area, index) => {
+        const selected = selectedRanges.value[index]
+        return selected && area.startRow === selected.startRow && area.startCol === selected.startColumn
+          && area.endRow === selected.endRow && area.endCol === selected.endColumn
+      })
       && nameBoxCatalog.value?.typed(item.name)?.key === item.key)
     if (match) return match.name
   }
@@ -3766,7 +3769,7 @@ function navigateSheetHyperlink(target: string): boolean {
 
 /** Recheck the expanded merge extent on both sides of the sheet activation. For axis
  * revisions reveal the primary rather than scrolling to the last column or row. */
-function revealWorkbookRange(sheetId: string, range?: CellRange, guard?: () => boolean, wholeAxis = false): boolean {
+function revealWorkbookRange(sheetId: string, range?: CellRange, guard?: () => boolean, wholeAxis = false, additional: readonly CellRange[] = []): boolean {
   const studio = props.studio
   const sheet = workbook.value.sheets.find(candidate => candidate.id === sheetId)
   if (!sheet || sheet.visible === false) {
@@ -3775,21 +3778,24 @@ function revealWorkbookRange(sheetId: string, range?: CellRange, guard?: () => b
   }
   const user = userId.value, unitId = workbook.value.id
   if (range && sheet.chartSheet) return false
-  const destination = range ? sheetLinkDestination(sheet.id === activeSheetId.value && selectionMergeGeometry.value
-    ? selectionMergeGeometry.value : new SpreadsheetGeometry({ ...sheet, cells: {} }), range) : undefined
+  const geometry = range && (sheet.id === activeSheetId.value && selectionMergeGeometry.value
+    ? selectionMergeGeometry.value : new SpreadsheetGeometry({ ...sheet, cells: {} }))
+  const destinations = geometry && range ? [range, ...additional].map(area => sheetLinkDestination(geometry, area)) : []
+  const destination = destinations[0]
   const allowed = () => {
     if (studio !== props.studio || user !== userId.value || unitId !== workbook.value.id || !workbenchActive.value) return false
     const current = workbook.value.sheets.find(item => item.id === sheet.id)
     if (!current || current.visible === false || !canViewWorksheetProtection(current, user)) return false
     try {
       if (studio && unitId) studio.assertCanViewWorksheet(unitId, sheet.id)
-      if (!destination) return true
-      if (!canViewProtectedRanges(current, [destination.permissionRange], user)) return false
+      if (!destinations.length) return true
+      const scopes = destinations.map(item => item.permissionRange)
+      if (!canViewProtectedRanges(current, scopes, user)) return false
       if (current.nativeProtection?.flags.sheet) {
         const model = readWorkbookModel(), target = model?.sheets.find(item => item.id === sheet.id)
-        if (!model || !target || !canNativeRangeSelect(model, target, destination.permissionRange)) return false
+        if (!model || !target || scopes.some(scope => !canNativeRangeSelect(model, target, scope))) return false
       }
-      if (studio && unitId) studio.assertCanViewRange(unitId, sheet.id, destination.permissionRange)
+      if (studio && unitId) for (const scope of scopes) studio.assertCanViewRange(unitId, sheet.id, scope)
     }
     catch { return false }
     return true
@@ -3804,11 +3810,14 @@ function revealWorkbookRange(sheetId: string, range?: CellRange, guard?: () => b
   selectedKey.value = key
   selectionAnchor.value = key
   activeSelectionIndex.value = 0
-  selectedRanges.value = [selection]
+  selectedRanges.value = destinations.map(item => item.selection)
   syncApiSelection()
-  const current = () => activeSheetId.value === sheet.id && selectedKey.value === key && selectedRanges.value.length === 1
-    && selectedRanges.value[0]?.startRow === selection.startRow && selectedRanges.value[0]?.startColumn === selection.startColumn
-    && selectedRanges.value[0]?.endRow === selection.endRow && selectedRanges.value[0]?.endColumn === selection.endColumn && allowed()
+  const current = () => activeSheetId.value === sheet.id && selectedKey.value === key
+    && selectedRanges.value.length === destinations.length && destinations.every(({ selection: area }, index) => {
+      const selected = selectedRanges.value[index]
+      return selected && selected.startRow === area.startRow && selected.startColumn === area.startColumn
+        && selected.endRow === area.endRow && selected.endColumn === area.endColumn
+    }) && allowed()
   if (!current() || guard && !guard()) return false
   void nextTick(() => { if (current() && !editingKey.value) spreadsheetCanvas.value?.ensureVisible(key, wholeAxis ? undefined : selection) })
   return true
@@ -6330,10 +6339,10 @@ function readCellNoteSession(target: SheetCellNoteTarget, id: number): CellNoteS
   if (!info?.open) return
   const context = Object.freeze(noteTarget(info.row, info.col)), key = cellAddress(info.row, info.col)
   const book = api?.getWorkbookModel(context.unitId)
-  const note = api && book ? api.executeCommandSync<SheetCellNoteTarget, SheetCellNote | undefined>(SHEET_CELL_NOTE_COMMANDS.read, context) : info.note
+  const note = api && book ? readSheetCellNoteForEditor(api, context) : info.note
   // BeforeCommandExecute can cancel a read. CommandExecuted can change the user,
   // open a different editor, replace the workbook or revoke access synchronously.
-  if ((note !== undefined && !note) || api !== props.studio || epoch !== cellNoteEpoch || previous !== cellNoteSession.value
+  if (note === false || api !== props.studio || epoch !== cellNoteEpoch || previous !== cellNoteSession.value
     || thread !== cellThreadSession.value || !cellNoteCurrent(context) || api?.getWorkbookModel(context.unitId) !== book
     || (api && api.currentUserId !== context.expectedUserId)) return
   const latest = selectedNoteAccess(key)
@@ -6405,10 +6414,13 @@ function publishCellNote(target: SheetCellNoteTarget, commandId: SheetCellNoteCo
   if (!cellNoteCurrent(target) || api?.getCommandDisabledReasons(commandId, target.unitId).length) return false
   if (api?.getWorkbookModel(target.unitId)) {
     if (owner) {
-      const outcome = executeSheetCellNoteEdit(api, target, change, () => cellNoteSession.value === owner
+      const navigation = api.workbenchNavigationGeneration, selection = inputNavigationState()
+      const sameLocation = () => !api.isDisposed && props.studio === api && api.workbenchNavigationGeneration === navigation
+        && selection === inputNavigationState() && cellNoteSession.value === owner
+      const outcome = executeSheetCellNoteEdit(api, target, change, () => sameLocation()
         && api === props.studio && cellNoteCurrent(target) && selectedNoteAccess(owner.key)?.editable === true)
-      if (outcome !== 'saved') {
-        if (outcome === 'stale') closeCellNote(owner.id)
+      if (outcome !== 'saved' || !sameLocation()) {
+        if (outcome === 'stale' || !sameLocation()) closeCellNote(owner.id)
         return false
       }
     } else if (!api.executeCommandSync(commandId, change ? { ...target, change } : target)) return false
@@ -7192,7 +7204,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :pivot-tables="workbook.pivotTables" :pivot-unit-id="workbook.id ?? detachedFormulaDocumentId" :pivot-control-can-use="canvasPivotCanUse" :pivot-control-disabled="canvasPivotDisabled"
       :pivot-table-selector-available="studio && workbook.id ? pivotChartUi.canOpenPivotTableSelector.value : undefined"
-      :thread-panel-mark="threadMark" :cell-note-locks="cellNoteLocks" :cell-note-editor-key="cellNoteSession?.key"
+      :thread-panel-mark="threadMark" :default-note-size="studio?.defaultNoteSize" :cell-note-locks="cellNoteLocks" :cell-note-editor-key="cellNoteSession?.key"
       :open-note-preview="key => showCellComment(SHEET_CELL_NOTE_COMMANDS.open, { key })" :hyperlink-labels="hyperlinkLabels" :hyperlink-access="hyperlinkAccess" :hyperlink-editor="hyperlinkEditor"
       :pivot-controls-blocked="sheetPivotChartUiBlocked() || pivotFilterBusy || pivotCollapseBusy || Boolean(pivotFilterSession) || pivotRangePreviewActive"
       @pivot-command="executeCanvasPivotCommand"

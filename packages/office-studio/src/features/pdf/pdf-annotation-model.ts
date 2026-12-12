@@ -1,3 +1,4 @@
+import { normalizePdfMentions, pdfMentionBytes, type PdfAnnotationMention } from './pdf-annotation-mentions.ts'
 import { normalizePdfDividerStyle, type PdfDividerStrokeStyle } from './pdf-content-object-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 import { PDF_BUILTIN_STAMPS } from './pdf-stamps.ts'
@@ -36,6 +37,7 @@ export interface PdfAnnotationInput {
   lineWidth?: number
   opacity?: number
   content?: string
+  mentions?: readonly PdfAnnotationMention[]
   author?: string
   parentId?: string
   /** Native review replies update the parent comment's resolved state. */
@@ -44,7 +46,7 @@ export interface PdfAnnotationInput {
   stampDate?: string
 }
 
-export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'reviewState' | 'stampName' | 'stampDate' | 'visible' | 'locked' | 'frame' | 'paint'>> {
+export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'mentions' | 'parentId' | 'reviewState' | 'stampName' | 'stampDate' | 'visible' | 'locked' | 'frame' | 'paint'>> {
   readonly paint?: PdfAnnotationPaint
   readonly frame?: PdfAnnotationFrame
   readonly visible?: boolean
@@ -55,6 +57,7 @@ export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parent
   /** False for a note with an unsupported embedded appearance. */
   readonly noteTransformable?: false
   readonly id: string
+  readonly mentions?: readonly PdfAnnotationMention[]
   readonly parentId?: string
   readonly reviewState?: PdfAnnotationInput['reviewState']
   readonly resolved?: boolean
@@ -155,6 +158,8 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     || reviewState !== undefined && (kind !== 'text' || !input.parentId || reviewState !== 'completed' && reviewState !== 'none')) {
     throw new TypeError('Invalid PDF annotation appearance or content.')
   }
+  const mentions = normalizePdfMentions(content, input.mentions)
+  if (mentions && (kind !== 'text' || reviewState !== undefined)) throw new TypeError('Only PDF notes can contain mentions.')
   const { bounds, frame, paint } = input
   if (paint !== undefined && (!paint || kind === 'text' || kind === 'stamp' || !paint.style
     || paint.color !== undefined && !tuple(paint.color, 3) || typeof paint.inheritOpacity !== 'boolean')) {
@@ -190,6 +195,7 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     ...(input.visible === undefined ? {} : { visible: input.visible }),
     ...(input.locked === undefined ? {} : { locked: input.locked }),
     color: Object.freeze([...color]) as PdfAnnotationColor, opacity, lineWidth, content, author,
+    ...(mentions && { mentions }),
     ...(input.parentId ? { parentId: input.parentId } : {}),
     ...(reviewState !== undefined ? { reviewState } : {}),
     ...(stampName ? { stampName } : {}),
@@ -226,7 +232,7 @@ function rotatedFrame(frame: PdfAnnotationFrame, transform: (point: PdfPoint) =>
 export function annotationCost(annotation: PdfAnnotation): { points: number; text: number } {
   return {
     points: annotation.quads.length * 4 + annotation.strokes.reduce((count, stroke) => count + stroke.length, 0),
-    text: encoder.encode(annotation.id).length + encoder.encode(annotation.content).length + encoder.encode(annotation.author).length
+    text: pdfMentionBytes(annotation.mentions) + encoder.encode(annotation.id).length + encoder.encode(annotation.content).length + encoder.encode(annotation.author).length
       + (annotation.parentId ? encoder.encode(annotation.parentId).length : 0)
       + (annotation.stampName ? encoder.encode(annotation.stampName).length : 0) + (annotation.stampDate?.length ?? 0),
   }

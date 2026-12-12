@@ -1,3 +1,5 @@
+import { FDefinedName, FDefinedNameBuilder, readableSheetNames } from './sheet-defined-name-facade.ts'
+import { SHEET_DEFINED_NAME_COMMANDS, SHEET_NAME_WORKBOOK_SCOPE, type SheetDefinedName } from '../features/sheet-workbench/sheet-defined-names.ts'
 import { SHEET_SPARKLINE_OPEN_PANEL, SHEET_SPARKLINE_OPEN_SELECTOR, sheetSparklineUiInput, type SheetSparklineUiInput, type SheetSparklineUiCommand } from './sheet-sparkline-ui-commands.ts'
 import { documentRevisionTrackingOverride } from './document-revision-commands.ts'
 import { bindDocumentComparisonStorageProvider, DOCUMENT_COMPARISON_COMMANDS, hasDocumentComparisonStorageProvider, withDocumentComparisonSource,
@@ -293,7 +295,7 @@ import { bindDocumentShapeEditor, type DocumentShapeUiRequest } from './document
 import { bindDocumentContentControlEditor, type DocumentContentControlUiRequest } from './document-content-control-ribbon-commands.ts'
 import { bindDocumentTableEditor, documentTableUiInput, type DocumentTableUiRequest, type DocumentTableUiCommandId,
   type DocumentTableUiInput } from './document-table-ui-commands.ts'
-import { bindDocumentWorkbenchUiEditor, documentWorkbenchUiInput, DOCUMENT_WORKBENCH_UI_COMMANDS,
+import { getActiveDocumentListSelection, bindDocumentWorkbenchUiEditor, documentWorkbenchUiInput, DOCUMENT_WORKBENCH_UI_COMMANDS,
   type DocumentWorkbenchUiCommandId, type DocumentWorkbenchUiEditor, type DocumentWorkbenchUiInput } from './document-workbench-ui-commands.ts'
 import { bindDocumentChartUiEditor, documentChartUiInput, type DocumentChartUiCommandId,
   type DocumentChartUiEditor, type DocumentChartUiInput } from './document-chart-ui-commands.ts'
@@ -1425,6 +1427,29 @@ export class FWorkbook {
     return pivot ? new FPivotTable(this.api, this.id, pivot.id) : null
   }
 
+  getDefinedName(name: string): FDefinedName | null {
+    const active = this.model().activeSheetId
+    const candidates = readableSheetNames(this.api, this.id).filter(item => item.name.toLowerCase() === name.toLowerCase())
+    const entry = candidates.find(item => item.localSheetId === active) ?? candidates.find(item => item.localSheetId === SHEET_NAME_WORKBOOK_SCOPE)
+    return entry ? new FDefinedName(this.api, this.id, entry.id) : null
+  }
+  getDefinedNames(): FDefinedName[] { return readableSheetNames(this.api, this.id).map(entry => new FDefinedName(this.api, this.id, entry.id)) }
+  newDefinedNameBuilder() { this.model(); return new FDefinedNameBuilder(this.api, this.id) }
+  insertDefinedNameBuilder(param: SheetDefinedName) {
+    if (param.unitId !== this.id || !this.api.executeCommandSync(SHEET_DEFINED_NAME_COMMANDS.insert, param)) throw new Error('无法新建定义名称。')
+  }
+  updateDefinedNameBuilder(param: SheetDefinedName) {
+    if (param.unitId !== this.id || !this.api.executeCommandSync(SHEET_DEFINED_NAME_COMMANDS.set, param)) throw new Error('无法修改定义名称。')
+  }
+  insertDefinedName(name: string, formulaOrRefString: string) {
+    this.insertDefinedNameBuilder(this.newDefinedNameBuilder().setName(name).setRef(formulaOrRefString).build())
+    return this
+  }
+  deleteDefinedName(name: string) { return this.getDefinedName(name)?.delete() ?? false }
+  showDefinedNameSidebar(open = true) {
+    return this.api.executeCommandSync<unknown, boolean>(SHEET_DEFINED_NAME_COMMANDS.sidebar, { unitId: this.id, value: open ? 'open' : 'close' })
+  }
+
   private model(): WorkbookModel {
     const model = this.api.getWorkbookModel(this.id)
     if (!model) throw new Error(`Workbook not found: ${this.id}`)
@@ -1440,6 +1465,10 @@ export class FWorksheet {
   refreshLegacyQueryTable(name: string, signal?: AbortSignal): Promise<boolean> {
     return this.api.executeCommand<SheetLegacyQueryRefreshInput, boolean>(SHEET_LEGACY_QUERY_COMMANDS.refresh,
       withLegacyQuerySignal({ unitId: this.unitId, sheetId: this.id, name }, signal))
+  }
+  /** Open the legacy note editor owned by this workbook's current host. */
+  openCellNote(row: number, col: number): boolean {
+    return this.api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.open, { unitId: this.unitId, sheetId: this.id, row, col })
   }
   getCellNote(row: number, col: number): SheetCellNote | undefined {
     return this.api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.read, { unitId: this.unitId, sheetId: this.id, row, col })
@@ -4610,6 +4639,10 @@ export class FDocument {
       } } : {}),
     }))
   }
+  selectList(params: import('../features/document/commands/document-list-marker.ts').DocumentListRangeRequest) {
+    return this.executeWorkbenchUiCommand(DOCUMENT_WORKBENCH_UI_COMMANDS.selectList, params)
+  }
+  getListSelection() { return getActiveDocumentListSelection(this.api, this.id) }
   /** Runs a cancellable synchronous workbench operation for this document. */
   executeWorkbenchUiCommand(id: Exclude<DocumentWorkbenchUiCommandId, typeof DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen>, params: DocumentWorkbenchUiInput = {}): boolean {
     const input = this.uiCommandParams(params, documentWorkbenchUiInput)

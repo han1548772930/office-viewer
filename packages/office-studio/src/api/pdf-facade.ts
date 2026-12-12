@@ -1,3 +1,4 @@
+import { retainPdfMentions } from '../features/pdf/pdf-annotation-mentions.ts'
 import { pdfElementSlots, pdfElementStack, projectPdfElementStack, pdfStackProjectionOwner, validPdfElementStack, type PdfElementLayer, type PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
 export type { PdfElementLayer, PdfElementSlot } from '../features/pdf/pdf-element-stack.ts'
 import { pdfLinkAppearancePlan, pdfLinkTranslation, type PdfLinkTransformPreview } from '../features/pdf/pdf-link-appearance.ts'
@@ -2340,7 +2341,9 @@ export class PdfUnits {
     }
     // An explicit replacement of native points supersedes any prior editing frame.
     const resetFrame = !('frame' in patch) && ('bounds' in patch || 'quads' in patch || 'strokes' in patch)
-    const normalized = normalizeAnnotation({ ...previous, ...patch, ...(resetFrame ? { frame: undefined } : {}) })
+    const mentions = !('mentions' in patch) && typeof patch.content === 'string'
+      ? retainPdfMentions(previous.content, patch.content, previous.mentions) : 'mentions' in patch ? patch.mentions : previous.mentions
+    const normalized = normalizeAnnotation({ ...previous, ...patch, mentions, ...(resetFrame ? { frame: undefined } : {}) })
     if (previous.noteTransformable === false && (normalized.frame?.angle || normalized.frame?.flipX || normalized.frame?.flipY)) {
       throw new RangeError('Unsupported PDF note appearance.')
     }

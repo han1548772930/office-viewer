@@ -133,3 +133,23 @@ test('an altered page identity or title copy metric cannot complete an export', 
   await assert.rejects(() => finishing, error => error.code === 'WASM_PROTOCOL_MISMATCH')
   assert.equal(other.port.terminated, true)
 })
+
+
+test('Docs PDF selection snapshots distinguish text, drawing, and page-dependent hosts', () => {
+  const settings = { scope: 'selection', currentPage: 2 }
+  const selection = { anchor: { blockId: 'p', offset: 1 }, focus: { blockId: 'p', offset: 3 } }
+  const host = { kind: 'story', sectionId: 's', story: 'header' }
+  const text = { documentSettings: settings, documentSelection: selection, selectionHost: host }
+  const normalized = normalizeOfficePdfOptions(text, 'document')
+  assert.deepEqual(normalized.documentSelection, selection)
+  assert.notEqual(normalized.documentSelection.anchor, selection.anchor)
+  assert.deepEqual(normalized.selectionHost, host)
+  const drawings = [{ kind: 'group', id: 'g' }]
+  assert.deepEqual(normalizeOfficePdfOptions({ documentSettings: settings, drawingSelection: drawings }, 'document').drawingSelection, drawings)
+  for (const value of [{ documentSettings: settings }, { ...text, drawingSelection: drawings }, { ...text, documentSettings: { scope: 'selection' } },
+    { documentSelection: selection }, { ...text, documentSelection: { ...selection, focus: selection.anchor } },
+    { documentSettings: settings, drawingSelection: [...drawings, ...drawings] }]) {
+    assert.throws(() => normalizeOfficePdfOptions(value, 'document'), error => error.code === 'EXPORT_INVALID_INPUT')
+  }
+  assert.throws(() => normalizeOfficePdfOptions(text, 'workbook'), error => error.code === 'EXPORT_INVALID_INPUT')
+})

@@ -113,7 +113,8 @@ export function documentCodeTabGrid(block: DocumentBlock, tabSize: number, measu
     && Array.isArray(baseline.stops) && JSON.stringify(baseline.stops) === JSON.stringify(raw)
     && (baseline.direction ?? 'ltr') === documentCodeNativeDirection(block)
   const active = effectiveCodeStops(raw)
-  const bars = documentCodeNativeDirection(block) === 'ltr' && sameNative
+  const rtl = documentCodeNativeDirection(block) === 'rtl'
+  const bars = sameNative
     ? [...new Set(active.flatMap(stop => { return stop.alignment === 'bar' && typeof stop.positionTwips === 'number'
       && Number.isSafeInteger(stop.positionTwips) && stop.positionTwips >= 0 ? [stop.positionTwips / 15] : [] }))].sort((a, b) => a - b) : []
   const source = documentCodeNativeTabSource(block, tabSize)
@@ -123,11 +124,12 @@ export function documentCodeTabGrid(block: DocumentBlock, tabSize: number, measu
     && text.length > 0 && !/[\t\r]/u.test(text)
   const current = source ?? (implicit && typeof baseline.defaultStopTwips === 'number' && Number.isSafeInteger(baseline.defaultStopTwips) && baseline.defaultStopTwips > 0
     && baseline.defaultStopTwips <= 31680 ? { stops: raw, direction: documentCodeNativeDirection(block), defaultStopTwips: baseline.defaultStopTwips } : undefined)
-  if (current && current.direction !== 'rtl') {
+  if (current && (!rtl || !implicit)) {
     const stops: DocumentCodeNativeTabStop[] = []
     let supported = true
     for (const stop of positioned) {
-      const alignment = stop.alignment === 'start' ? 'left' : stop.alignment === 'end' ? 'right' : stop.alignment
+      const alignment = stop.alignment === 'start' ? (rtl ? 'right' : 'left')
+        : stop.alignment === 'end' ? (rtl ? 'left' : 'right') : stop.alignment
       const leader = stop.leader === undefined || stop.leader === 'none' ? 'none' : stop.leader === 'dot' ? 'dots'
         : stop.leader === 'hyphen' ? 'dashes' : stop.leader === 'underscore' ? 'underline' : stop.leader === 'heavy' ? 'heavy' : stop.leader === 'middleDot' ? 'middleDots' : undefined
       if (alignment !== 'left' && alignment !== 'center' && alignment !== 'right' && alignment !== 'decimal' || leader === undefined
@@ -136,14 +138,14 @@ export function documentCodeTabGrid(block: DocumentBlock, tabSize: number, measu
     }
     if (supported) {
       const resolved = stops.sort((a, b) => a.positionPx - b.positionPx)
-      return { stepPx: measuredStepPx, stopsPx: resolved.map(stop => stop.positionPx), nativeStops: resolved, defaultStepPx: current.defaultStopTwips / 15,
+      return { ...(rtl ? { direction: 'rtl' as const } : {}), stepPx: measuredStepPx, stopsPx: resolved.map(stop => stop.positionPx), nativeStops: resolved, defaultStepPx: current.defaultStopTwips / 15,
         ...(bars.length ? { barsPx: bars } : {}), ...(resolved.some(stop => stop.alignment === 'decimal') ? { decimal: documentCodeDecimalFormat(locale) } : {}),
         ...(implicit ? { implicitDecimal: true } : {}) }
     }
   }
   if (!Number.isFinite(measuredStepPx) || measuredStepPx <= 0) throw new RangeError('代码 Tab 字体度量无效。')
   // Quantize the same complete-space sample once for Canvas and w:pos.
-  return { stepPx: Math.max(1, Math.round(measuredStepPx * 15)) / 15, ...(bars.length ? { barsPx: bars } : {}) }
+  return { ...(rtl ? { direction: 'rtl' as const } : {}), stepPx: Math.max(1, Math.round(measuredStepPx * 15)) / 15, ...(bars.length ? { barsPx: bars } : {}) }
 }
 
 export function documentCodeTabAdvance(grid: DocumentCodeTabGrid, lineWidth: number, originPx = 0): number {

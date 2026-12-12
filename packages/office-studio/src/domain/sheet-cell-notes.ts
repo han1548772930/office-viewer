@@ -21,9 +21,9 @@ export function validSheetNoteCell(row: unknown, col: unknown): boolean {
     && typeof col === 'number' && Number.isInteger(col) && col >= 0 && col < MAX_COLUMNS
 }
 
-function validAnchor(value: unknown): value is NonNullable<SheetCellNote['anchor']> {
+export function validSheetNoteAnchor(value: unknown): value is NonNullable<SheetCellNote['anchor']> {
   return Array.isArray(value) && value.length === 8
-    && value.every(part => Number.isSafeInteger(part) && part >= 0 && part <= 0xffff_ffff)
+    && Array.from(value).every(part => Number.isSafeInteger(part) && part >= 0 && part <= 0xffff_ffff)
     && validSheetNoteCell(value[2], value[0]) && validSheetNoteCell(value[6], value[4])
     && (value[0] < value[4] || value[0] === value[4] && value[1] < value[5])
     && (value[2] < value[6] || value[2] === value[6] && value[3] < value[7])
@@ -38,7 +38,7 @@ export function normalizeSheetCellNotes(value: unknown): SheetCellNote[] {
       || typeof item.author !== 'string' || typeof item.text !== 'string'
       || item.visible !== undefined && typeof item.visible !== 'boolean'
       || item.nativeText !== undefined && typeof item.nativeText !== 'string'
-      || item.anchor !== undefined && !validAnchor(item.anchor)) throw new TypeError('工作表批注包含无效的单元格或批注内容。')
+      || item.anchor !== undefined && !validSheetNoteAnchor(item.anchor)) throw new TypeError('工作表批注包含无效的单元格或批注内容。')
     const note = item as SheetCellNote, key = note.row * MAX_COLUMNS + note.col
     if (occupied.has(key)) throw new RangeError('一个单元格只能包含一条旧式批注。')
     occupied.add(key)
@@ -55,5 +55,5 @@ export function rebaseSheetCellNote(note: SheetCellNote, row: number, col: numbe
   const rowDelta = row - note.row, columnDelta = col - note.col
   const anchor = note.anchor?.map((value, index) => value + (index === 0 || index === 4 ? columnDelta : index === 2 || index === 6 ? rowDelta : 0))
   const { anchor: _oldAnchor, ...content } = note
-  return { ...content, row, col, ...(validAnchor(anchor) ? { anchor } : {}) }
+  return { ...content, row, col, ...(validSheetNoteAnchor(anchor) ? { anchor } : {}) }
 }

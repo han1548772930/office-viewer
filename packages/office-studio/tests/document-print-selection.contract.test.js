@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable } from '../src/features/document/model/document-model.ts'
 import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
-import { documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
+import { documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
 import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
 import { layoutDocumentAuxiliaryBlocks } from '../src/features/document/layout/document-auxiliary-layout.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
@@ -93,4 +93,62 @@ test('a mixed image and chart group needs both source anchors before admitting i
   assert.throws(() => pick(1), { code: 'DOC_PRINT_PARTIAL_GROUP' })
   const output = pick(2)
   assert.deepEqual([...documentPrintImageSources(model, output, output.pages)], ['selected'])
+})
+
+
+test.each(['header', 'footer'])('legacy %s input ranges retain selected characters without other stories or body text', story => {
+  const model = { ...createBlankDocument(), blocks: [createParagraph('private body')], sectionHeaderFooters: {
+    first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'other header', footer: 'other footer', [story]: 'abcKEEPxyz' },
+  } }
+  const layout = layoutDocument(model, measure), host = { kind: 'story', sectionId: 'first', story }
+  const selection = documentBlockHostSelectionFromLegacyRange(model, 'first', story, 7, 3)
+  const result = projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, selection, host, 1))
+  assert.equal(result.auxiliaryContent.length, 1); assert.equal(outputText(result.auxiliaryContent[0]), 'KEEP')
+  assert.equal(outputText(result), ''); assert.deepEqual(result.pageHeaderFooters, [])
+  assert.deepEqual(selectDocumentPrintPages(result, settings).map(page => page.index), [0])
+})
+
+function drawingFixture() {
+  const photos = ['one', 'two', 'three'].map(id => ({ ...createParagraph(), id, type: 'image', runs: [],
+    metadata: { image: { src: `source-${id}`, width: 30, height: 20 } } }))
+  const model = { ...createBlankDocument(), blocks: [createParagraph('body'), ...photos] }
+  const layout = layoutDocument(model, measure)
+  const refs = photos.map(({ id }) => ({ kind: 'image', id }))
+  const selected = (drawings, range, host) => projectDocumentPrintSelection(layout, documentPrintSelectionPlan(model, range, host, 1, drawings))
+  return { model, layout, refs, selected }
+}
+
+test('drawing selection limits page media and enforces permissions without emitting nearby text', () => {
+  const { model, layout, refs, selected } = drawingFixture()
+  const result = selected([refs[2], refs[0]]), pages = selectDocumentPrintPages(result, settings)
+  assert.equal(outputText(result), '')
+  assert.deepEqual([...documentPrintImageSources(model, result, pages)].sort(), ['source-one', 'source-three'])
+  assert.deepEqual(result.images, layout.images.filter(image => image.blockId !== 'two'))
+  const context = { documentId: model.id, userId: 'reader' }
+  model.permissionRules = [{ id: 'deny', scope: 'entity', targetId: 'two', action: 'view', effect: 'deny', userIds: [] }]
+  assert.doesNotThrow(() => assertDocumentPrintPages(model, result, pages, context))
+  model.permissionRules[0].targetId = 'three'
+  assert.throws(() => assertDocumentPrintPages(model, result, pages, context), { code: 'DOCUMENT_PERMISSION_DENIED' })
+  assert.throws(() => selected(refs, { anchor: point(model.blocks[0], 0), focus: point(model.blocks[0], 2) }), { code: 'DOC_PRINT_INVALID_SELECTION' })
+  for (const input of [[], [refs[0], refs[0]], [refs[0], { kind: 'image', id: 'gone' }]]) {
+    assert.throws(() => selected(input), { code: 'DOC_PRINT_INVALID_SELECTION' })
+  }
+  layout.pageContent[0].images = layout.pageContent[0].images.filter(image => image.blockId !== 'three')
+  assert.throws(() => selected(refs), { code: 'DOC_PRINT_EMPTY_SELECTION' })
+})
+
+test('only a whole visible group can be selected, including nested members', () => {
+  const { model, layout, refs, selected } = drawingFixture()
+  const frame = { width: 20, height: 20, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } }
+  const root = { kind: 'group', id: 'root' }, nested = { kind: 'group', id: 'nested' }
+  model.drawingState = { version: 1, revision: 1, rootOrder: [root, refs[2]], groups: [
+    { id: root.id, members: [nested, refs[1]], frame }, { id: nested.id, members: [refs[0]], frame },
+  ] }
+  for (const image of layout.pageContent[0].images) if (image.blockId !== 'three') image.drawingGroupId = root.id
+  assert.deepEqual(selected([root]).images.map(image => image.blockId).sort(), ['one', 'two'])
+  for (const ref of [nested, refs[0], refs[1]]) assert.throws(() => selected([ref]), { code: 'DOC_PRINT_INVALID_SELECTION' })
+  model.drawingState.groups[1].visible = false
+  assert.deepEqual(selected([root]).images.map(image => image.blockId), ['two'])
+  model.drawingState.groups[0].visible = false
+  assert.throws(() => selected([root]), { code: 'DOC_PRINT_INVALID_SELECTION' })
 })

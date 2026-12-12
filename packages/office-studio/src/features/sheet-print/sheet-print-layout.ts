@@ -9,6 +9,7 @@ import { sheetImageGeometryRange } from '../sheet-images/sheet-image-layout.ts'
 import { normalizeSheetPrintSettings, normalizeSheetPrintLayout, normalizeSheetPrintRender, normalizeSheetPrintRange, sheetPrintFitPages, sheetPrintMargins, sheetPrintPageSize, SheetPrintError } from './sheet-print-model.ts'
 
 export interface SheetPrintTaskOptions {
+  defaultNoteSize?: import('../sheet-workbench/sheet-note-options.ts').SheetNoteSize
   signal?: AbortSignal; current?: () => boolean; maxPages?: number; maxWorkingBytes?: number
   onProgress?(stage: 'layout' | 'media' | 'render', completed: number, total: number): void
 }

@@ -26,7 +26,7 @@ export interface FormulaReferenceAreaMatch { end: number; area: FormulaReference
 
 const identifier = (value: string | undefined): boolean => value !== undefined && /[\p{L}\p{N}_.\\]/u.test(value)
 const columnIndex = (letters: string): number => [...letters.toUpperCase()].reduce((value, letter) => value * 26 + letter.charCodeAt(0) - 64, 0) - 1
-function columnLabel(column: number): string {
+export function columnLabel(column: number): string {
   let result = '', value = column + 1
   while (value > 0) { result = String.fromCharCode(65 + (value - 1) % 26) + result; value = Math.floor((value - 1) / 26) }
   return result

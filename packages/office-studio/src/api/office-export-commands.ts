@@ -60,6 +60,7 @@ export function captureOfficeExportCommandTarget(studio: OfficeStudio, id: strin
   const options: ExportOptions = { ...cloneModel(data), signal, chartThemes, onProgress, isCurrent, attachmentIo, userId: user, locale: data.locale ?? region }
   const source = model.id ? model : { ...model, id: `snapshot-${model.kind}` }
   const format = id === OFFICE_EXPORT_COMMANDS.pdf ? 'pdf' : options.format ?? (model.kind === 'workbook' ? 'xlsx' : 'docx')
+  if (format === 'pdf' && source.kind === 'workbook') options.defaultNoteSize ??= studio.defaultNoteSize
   const preserveNative = source.nativeSignature?.format === format
   if (hasOfficeSignatures(source) && (format === 'xlsx' || format === 'xlsb' || format === 'docx') && !preserveNative)
     throw new OfficeExportError('SIGNATURE_FORMAT_CHANGE', '请先移除数字签名，再转换 Office 文件格式；也可按原始格式保存。')
@@ -78,11 +79,26 @@ export function captureOfficeExportCommandTarget(studio: OfficeStudio, id: strin
   options.modelRevision ??= revision ?? 0
   if (format === 'pdf' && model.kind === 'document' && options.instanceDocumentWatermark === undefined)
     options.instanceDocumentWatermark = studio.getInstanceSheetWatermark()
+  let selectionGeneration: number | undefined
+  const pdf = options.pdf
+  if (format === 'pdf' && model.kind === 'document' && pdf?.documentSettings?.scope === 'selection'
+    && pdf.documentSelection === undefined && pdf.drawingSelection === undefined && pdf.selectionHost === undefined) {
+    const session = model.id && live && studio.getDocumentInputState(model.id)
+    if (!session || !session.valid || session.modelRevision !== revision || session.location.kind !== 'body'
+      || session.location.stored || live !== model && JSON.stringify(live) !== modelSignature) {
+      throw new OfficeExportError('EXPORT_INVALID_INPUT', '请选择当前文档内容或传入与快照匹配的选区。')
+    }
+    const { selection, host } = session.location
+    selectionGeneration = session.generation
+    options.pdf = { ...pdf, documentSelection: cloneModel(selection), ...(host && { selectionHost: { ...host } }) }
+  }
   const themeGeneration = chartThemes.revision.value
   const assertCurrent = (): void => {
     if (studio.isDisposed || signal?.aborted) throw new OfficeExportError('EXPORT_CANCELLED', 'Office 导出命令已取消。')
     if (studio.currentUserId !== user || studio.regionalSettings.region.value !== region
       || studio.instanceSheetWatermarkGeneration !== instanceGeneration || chartThemes.revision.value !== themeGeneration
+      || selectionGeneration !== undefined && (studio.getDocumentInputState(model.id!)?.generation !== selectionGeneration
+        || studio.getDocumentRevision(model.id!) !== revision)
       || !capture.isCurrent()) throw new OfficeExportError('EXPORT_STALE_RESULT', '导出来源、用户、区域、主题或水印已改变。')
     if (input.model !== model || input.options !== originalOptions || modelSignature !== undefined && JSON.stringify(model) !== modelSignature
       || JSON.stringify(optionData(input.options)) !== optionSignature)

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DocumentListMarkerMenu from './document/DocumentListMarkerMenu.vue'
+import { documentListMarkerCommand, type DocumentListMarkerMode, type DocumentListRangeRequest } from '../features/document/commands/document-list-marker' 
 import DocumentReviewPanel from './document/DocumentReviewPanel.vue'
 import { documentReviewActionRequiresWrite } from '../api/document-revision-commands.ts'
 import { documentRevisionState } from '../features/document/model/document-revisions.ts'
@@ -33,7 +35,7 @@ import { DOCUMENT_TABLE_UI_COMMANDS, DOCUMENT_TABLE_VIEWPORT_COMMANDS, documentT
   type DocumentTableUiRequest } from '../api/document-table-ui-commands.ts'
 import { assertDocumentTableRequestData } from '../api/document-table-command-host.ts'
 import { DOCUMENT_WORKBENCH_UI_COMMANDS, documentWorkbenchUiInput, isDocumentWorkbenchUiCommand,
-  type DocumentWorkbenchUiCommandId, type DocumentWorkbenchUiRequest } from '../api/document-workbench-ui-commands.ts'
+  type DocumentListSelectionSnapshot, type DocumentWorkbenchUiCommandId, type DocumentWorkbenchUiRequest } from '../api/document-workbench-ui-commands.ts'
 import { DOCUMENT_CHART_UI_COMMANDS, documentChartUiInput, documentChartUiCommandAliases, documentChartUiCommandKind,
   documentChartUiRangeAtSelection, isDocumentChartUiCommand, resolveDocumentChartUiTarget, type DocumentChartUiCommandId, type DocumentChartUiRequest } from '../api/document-chart-ui-commands.ts'
 import { documentChartTypeFromPublicValue } from '../api/document-chart-public-config.ts'
@@ -130,7 +132,7 @@ import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, typ
 import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } from './document/document-paragraph-settings-state'
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
 import { documentOrientedPage, documentPaperSize, type DocumentPageMode, type DocumentPaperSize } from './document/document-page-settings'
-import { blockAtPoint, canChangeDocumentParagraphIndent, canFormatDocumentParagraphs, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentFlowBreakTarget, documentListNestingMenuState, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
+import { blockAtPoint, canChangeDocumentParagraphIndent, canFormatDocumentParagraphs, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsListSelection, documentCommandSupportsBlockHost, documentFlowBreakTarget, selectDocumentListMarker, documentListSelectionRanges, documentListNestingMenuState, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
 import { isDocumentFontCommand } from '../features/document/commands/document-font-commands'
 import { documentFontAssets, type DocumentFontAsset } from '../features/document/fonts/document-font-assets'
 import DocumentFontsPanel from './document/DocumentFontsPanel.vue'
@@ -145,7 +147,7 @@ import { DOCUMENT_DEFAULT_TEXT_COLOR, rememberDocumentColors, type DocumentColor
 import { useDocumentPrintEditor } from './document/use-document-print-editor'
 import { officeEmbedHasInnerBoundary } from '../features/embedding/office-embed-client-point'
 import DocumentPrintDialog from './document/DocumentPrintDialog.vue'
-import { DOCUMENT_PASTE_OPTIONS, documentClipboardPermissions, documentPasteCommand, documentPasteSpecialCommand, documentSelectionClipboardData, documentTablePasteCommand, readDocumentClipboard, writeDocumentClipboard, writeDocumentClipboardPending, type DocumentClipboardData, type DocumentPasteMode } from '../features/document/services/document-clipboard'
+import { DOCUMENT_PASTE_OPTIONS, documentListClipboardData, documentClipboardPermissions, documentPasteCommand, documentPasteSpecialCommand, documentSelectionClipboardData, documentTablePasteCommand, readDocumentClipboard, writeDocumentClipboard, writeDocumentClipboardPending, type DocumentClipboardData, type DocumentPasteMode } from '../features/document/services/document-clipboard'
 import { captureDocumentClipboardEmbeds, documentClipboardOleNeedsPreparation, officeOleClipboardIo, prepareDocumentClipboardOle } from '../features/attachments/office-ole-clipboard-transport'
 import { prepareDocumentClipboardMedia } from '../features/document/services/document-clipboard-media'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../features/document/services/section-header-footer'
@@ -269,6 +271,7 @@ const emit = defineEmits<{
   'document-change': [value: DocumentModel]
   'document-cache-change': [value: DocumentModel]
   'document-view-change': [value: DocumentModel]
+  'list-selection-change': [value: DocumentListSelectionSnapshot | undefined]
   'import-file': [file: File]
   save: [payload: { fileName: string; html: string; model: DocumentModel }]
   undo: [unitId?: string]
@@ -279,6 +282,7 @@ const model = shallowRef<DocumentModel>(normalizeDocument(createBlankDocument())
 // Published edits replace the model revision; pointer-only selections reuse its
 // heading projection instead of walking every block again.
 const headingVisibility = computed(() => documentHeadingVisibility(model.value))
+const activeListSelection = shallowRef<DocumentListSelectionSnapshot>()
 const firstTarget = textTargets(model.value)[0]!
 const selection = shallowRef<DocumentSelection>(collapsedSelection({ ...firstTarget, offset: 0 }))
 // Keep only an inert coordinate for the non-nullable local selection contract.
@@ -468,6 +472,7 @@ const tableProperties = shallowRef<{ open: boolean; tableId: string; range: Docu
 let tablePropertiesClosingTarget: StructureDialogTarget | undefined
 const notice = ref('')
 interface DocumentContextTarget {
+  listMarker?: { point: DocumentPoint; mode: DocumentListMarkerMode }
   structuredTarget?: DocumentStructuredCanvasTarget
   tableId?: string
   spellingPoint?: DocumentPoint
@@ -776,8 +781,10 @@ const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, a
 const watermarkEditorDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
     (model.value.watermark?.rules ?? []).flatMap(rule => documentWatermarkRuleTargets(model.value, rule))).allowed)
-const printEditor = useDocumentPrintEditor({ model: () => model.value,
+const printEditor = useDocumentPrintEditor({ model: () => model.value, listSelectionRanges: () => activeListSelection.value?.ranges,
   selection: () => paragraphContext.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
+  drawings: () => selectedDrawingRefs.value.length ? selectedDrawingRefs.value : selectedShapeId.value
+    ? [{ kind: 'shape' as const, id: selectedShapeId.value }] : selectedImageIds.value.map(id => ({ kind: 'image' as const, id })),
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
   pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()), chartThemes: () => chartThemes.value })
 const outlineToggleDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || !canViewDocument.value || !chrome.value.leftSidebar
@@ -1595,7 +1602,7 @@ watch([liveDocumentApi, () => model.value.id, () => permissionContext.value.user
 }, { flush: 'sync' })
 watch([liveDocumentApi, () => model.value.id, inputStateActive], ([api, unitId, enabled], _previous, onCleanup) => {
   if (!api || !enabled || api.id !== unitId) return
-  const handle = api.bindWorkbenchUiEditor({ execute: request => acceptWorkbenchUiRequest(api, request),
+  const handle = api.bindWorkbenchUiEditor({ execute: request => acceptWorkbenchUiRequest(api, request), getListSelection,
     fullscreen: request => acceptWorkbenchFullscreenRequest(api, request) })
   const chartHandle = api.bindChartUiEditor({ execute: request => acceptChartUiRequest(api, request) })
   onCleanup(() => { handle.dispose(); chartHandle.dispose() })
@@ -1923,6 +1930,10 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
   if (tableInputCleared.value && !legacyStoryActive.value) return false
+  const list = activeListSelection.value
+  if (list && list.ranges.length > 1 && documentCommandSupportsListSelection(command)) {
+    command = { ...command, listSelection: { markerBlockId: list.markerBlockId, mode: list.mode } }
+  }
   const topLeftParagraph = (command.id === 'doc.command.set-paragraph-named-style' || command.id === 'doc.command.set-block-type') && command.tableScope === 'top-left'
   if ((command.id === 'doc.command.horizontal-line' || command.id === 'doc.command.insert-divider')
     && command.afterBlockId === undefined && (selectionHasCode.value || !legacyStoryActive.value && selection.value.tableSelection)) return false
@@ -1936,12 +1947,13 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       || command.id === 'doc.command.insert-section-break')) return false
   if ((isDocumentStructureCommand(command) || isDocumentImageCommand(command) || isDocumentShapeCommand(command) || isDocumentChartCommand(command)||isDocumentDrawingCommand(command)|| isDocumentTableCommand(command)
     || ['doc.command.format-text', 'doc.command.change-font-size', 'doc.command.change-text-case', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
+      'docs-list.command.set-start-number', 'docs-list.command.set-glyph-type', 'docs-list.command.set-glyph-symbol', 'docs-list.command.set-prefix-suffix', 'docs-list.command.promote', 'docs-list.command.demote',
       'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.set-list-nesting-level', 'doc.command.change-paragraph-indent', 'doc.command.toggle-paragraph-spacing',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
       'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id) || isDocumentBookmarkCommand(command))
     && (!inputStateActive.value || documentInputComposing.value)) return false
   if ((command.id === 'doc.command.format-paragraph' || command.id === 'doc.command.toggle-paragraph-spacing'
-    || command.id === 'doc.command.change-list-type' || command.id === 'doc.command.set-block-type' && ['numbered', 'bullet', 'checklist'].includes(command.type))
+    || command.id.startsWith('docs-list.command.') || command.id === 'doc.command.change-list-type' || command.id === 'doc.command.set-block-type' && ['numbered', 'bullet', 'checklist'].includes(command.type))
     && !topLeftParagraph && paragraphFormattingDisabled.value) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
     && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting'
@@ -3125,12 +3137,12 @@ function featureSearchContext(): RibbonGroup[] {
     items: contextMenuActions.value.filter(action => action.group === group).map(action => ({ type: 'button' as const, ...action })),
   }))
 }
-function openDocumentContextMenu(payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string }) {
+function openDocumentContextMenu(payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string; listMarker?: DocumentListMarkerMode }) {
   if (payload.source && payload.source !== model.value) return
   if (!sameDocumentBlockHost(payload.host, editingHost.value)) return
   const story = payload.story, current = currentStoryRange.value
   if (story ? !current || current.sectionId !== story.sectionId || current.story !== story.story || current.start !== story.start || current.end !== story.end : legacyStoryActive.value) return
-  if (!contextMenuActions.value.length && !extensionContextMenu.value.items.length) return
+  if (!payload.listMarker && !contextMenuActions.value.length && !extensionContextMenu.value.items.length) return
   const host = workbenchRef.value
   if (!host) return
   const local = officeEmbedClientPoint(host, payload.x, payload.y)
@@ -3138,9 +3150,62 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
     left: local.x,
     top: local.y,
     ...captureDocumentContextTarget(story),
+    listMarker: payload.listMarker && { point: { ...payload.point }, mode: payload.listMarker },
     ...(payload.host?.kind === 'note' && payload.noteMarkerId ? { noteMarker: { type: 'edit-body-marker',
       kind: payload.host.noteKind, noteId: payload.host.noteId, markerId: payload.noteMarkerId } } : {}),
     spellingPoint: !story && spelling.issueAt(payload.point, payload.host) ? payload.point : undefined,
+  }
+}
+const listMarkerMenu = computed(() => {
+  if (!documentContextMenu.value?.listMarker) return
+  const { point, mode } = documentContextMenu.value.listMarker
+  const owner = editingModel.value, range = { anchor: point, focus: point }, permission = permissionContext.value
+  const markerBlockId = point.cellBlockId ?? point.blockId
+  const selectableModes = (['item', 'level', 'list'] as const).filter(mode => {
+    try { return getListSelectionRanges({ markerBlockId, mode }).length > 0 } catch { return false }
+  })
+  if (!selectableModes.includes('item')) return
+  const state = documentListNestingMenuState(owner, range, permission)
+    ?? { kind: selectDocumentListMarker(owner, point, 'item').members.get(markerBlockId)!, options: [], markerModes: [] }
+  return { state, selectableModes, initialMode: mode, canRestart: canRestartDocumentNumbering(owner, range, permission), canContinue: canContinueDocumentNumbering(owner, range, permission) }
+})
+function listMarkerCommandLocked(id: string) {
+  return documentCommandLocked(id) || !!menuExtensions.value?.getMenuConfig(id, id)?.disabled
+}
+function listMarkerCommandHidden(id: string) {
+  return !!menuExtensions.value?.getMenuConfig(id, id)?.hidden
+}
+function updateListMarkerScope(mode: DocumentListMarkerMode) {
+  const context = documentContextMenu.value
+  if (context?.listMarker && context.structuredTarget && structuredCanvasTargetCurrent(context.structuredTarget)) {
+    canvasRef.value?.setMarkerMode(context.listMarker.point, mode)
+  }
+}
+function closeListMarkerMenu() {
+  documentContextMenu.value = undefined
+  canvasRef.value?.focus()
+}
+function executeListMarker(id: string, params?: Record<string, unknown>) {
+  const target = documentContextMenu.value?.structuredTarget
+  if (!target || !listMarkerMenu.value || !structuredCanvasTargetCurrent(target) || listMarkerCommandLocked(id) || listMarkerCommandHidden(id)) {
+    documentContextMenu.value = undefined
+    return
+  }
+  const point = documentContextMenu.value?.listMarker?.point
+  if (point && id === DOCUMENT_WORKBENCH_UI_COMMANDS.selectList) {
+    documentContextMenu.value = undefined
+    requestWorkbenchUiCommand(id, { markerBlockId: point.cellBlockId ?? point.blockId, mode: params?.mode })
+    return
+  }
+  const command = id === 'doc.command.restart-list-numbering' || id === 'doc.command.continue-list-numbering'
+    ? documentCommandFromRibbon(id, params) : documentListMarkerCommand(id, params)
+  documentContextMenu.value = undefined
+  if (!point || !command) return
+  const markerBlockId = point.cellBlockId ?? point.blockId
+  if (command.id === 'doc.command.restart-list-numbering' || command.id === 'doc.command.continue-list-numbering') execute({ ...command, markerBlockId })
+  else {
+    const edit = documentListMarkerCommand(id, { ...params, markerBlockId })
+    if (edit) execute(edit)
   }
 }
 function runContextMenuAction(action: { id: string; commandId?: string; params?: unknown }, context: DocumentContextTarget | undefined = documentContextMenu.value) {
@@ -4033,7 +4098,15 @@ function closeFind() {
 }
 const clipboardPermissions = computed(() => documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value
   ? { copy: false, cut: false }
-  : selectedDrawingRefs.value.length ? documentDrawingClipboardPermissions(editingModel.value, selectedDrawingRefs.value, permissionContext.value,
+  : activeListSelection.value && activeListSelection.value.ranges.length > 1 ? {
+    copy: activeListSelection.value.ranges.every(range => {
+      const targets = permissionTargetsForSelection(editingModel.value, range)
+      return (['view', 'copy'] as const).every(action => resolveDocumentPermission(editingModel.value.permissionRules ?? [], permissionContext.value, action, targets).allowed)
+    }), cut: !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value) && activeListSelection.value.ranges.every(range => {
+      const targets = permissionTargetsForSelection(editingModel.value, range)
+      return (['view', 'copy', 'edit'] as const).every(action => resolveDocumentPermission(editingModel.value.permissionRules ?? [], permissionContext.value, action, targets).allowed)
+    }),
+  } : selectedDrawingRefs.value.length ? documentDrawingClipboardPermissions(editingModel.value, selectedDrawingRefs.value, permissionContext.value,
     !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
   : selectedShapeId.value ? documentShapeClipboardPermissions(editingModel.value,selectedShapeId.value,permissionContext.value)
   : documentClipboardPermissions(editingModel.value, selection.value, permissionContext.value, selectedImageIds.value,
@@ -4053,11 +4126,12 @@ const clipboardRibbonState = computed(() => {
 function captureClipboardTarget() {
   clipboardMediaAbort?.abort()
   recentPasteChange.value?.controller.abort()
+  const listSelection = activeListSelection.value
   const request = ++clipboardRequest, scope = storyActionVersion.value, epoch = inputStateEpoch
   const api = liveDocumentApi.value, source = api?.getModel(), historyGeneration = api?.getHistoryGeneration()
   const permission = permissionContext.value, images = selectedImageIds.value,shapeId=selectedShapeId.value, drawings = selectedDrawingRefs.value
   return (clearedImages = false) => inputStateActive.value && !documentInputComposing.value && !imageOverlayActive.value
-    && clipboardRequest === request && storyActionVersion.value === scope && inputStateEpoch === epoch
+    && listSelection === activeListSelection.value && clipboardRequest === request && storyActionVersion.value === scope && inputStateEpoch === epoch
     && api === liveDocumentApi.value && permissionContext.value === permission && (clearedImages ? !selectedImageIds.value.length : selectedImageIds.value === images)
     && selectedShapeId.value===shapeId
     && selectedDrawingRefs.value === drawings
@@ -4079,7 +4153,9 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
     if (cut) for (const imageId of images) assertDocumentImageEditable(editingModel.value, imageId, true)
     const current = captureClipboardTarget()
     const studio = props.studio
-    const rawData = drawings.length ? documentDrawingClipboardData(editingModel.value, drawings)
+    const rawData = activeListSelection.value && activeListSelection.value.ranges.length > 1
+      ? documentListClipboardData(editingModel.value, activeListSelection.value.ranges, permissionContext.value)
+      : drawings.length ? documentDrawingClipboardData(editingModel.value, drawings)
       : shapeId?documentShapeClipboardData(editingModel.value,shapeId):documentSelectionClipboardData(editingModel.value, selection.value, images)
     const captured = studio ? captureDocumentClipboardEmbeds(studio, editingModel.value, rawData) : undefined
     const data = captured?.data ?? rawData
@@ -4228,11 +4304,14 @@ function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMod
     const paragraph = target.tableSelection || code ? undefined : blockAtPoint(destination, target.focus)
     const destinationStyle = paragraph && { paragraphStyle: { ...paragraph.style },
       textStyle: { ...marksAtPoint(destination, target.focus), ...pendingMarks.value } }
+    const listTarget = activeListSelection.value
     const build = (choice: DocumentPasteMode, payload: DocumentClipboardData) => {
       const command = target.tableSelection ? documentTablePasteCommand(destination, target, payload, choice === 'text', choice === 'destination' ? 'destination' : 'source')
         : code ? documentPasteCommand(payload, true)
         : choice === 'source' || destinationStyle ? documentPasteSpecialCommand(payload, choice, destinationStyle) : undefined
-      return isDocumentClipboardCommand(command) ? command : undefined
+      if (!isDocumentClipboardCommand(command)) return undefined
+      return listTarget && listTarget.ranges.length > 1
+        ? { ...command, listSelection: { markerBlockId: listTarget.markerBlockId, mode: listTarget.mode } } : command
     }
     const command = build(mode, data)
     if (!command) { scheduleInputFocus(() => canvasRef.value?.focus()); return }
@@ -4349,6 +4428,8 @@ function acceptWorkbenchUiRequest(api: FDocument | undefined, request: DocumentW
   request.assertCurrent()
   if (!workbenchUiRequestCurrent(api, request)) return false
   switch (request.commandId) {
+    case DOCUMENT_WORKBENCH_UI_COMMANDS.selectList:
+      return replaceListSelection(api, request)
     case DOCUMENT_WORKBENCH_UI_COMMANDS.outline:
       if (outlineToggleDisabled.value) return false
       showOutline.value = request.value ?? !showOutline.value
@@ -4435,7 +4516,7 @@ function requestWorkbenchUiCommand(id: DocumentWorkbenchUiCommandId, params?: un
       || input.expectedUserId !== undefined && input.expectedUserId !== userId) return
     if (id === DOCUMENT_WORKBENCH_UI_COMMANDS.fullscreen && input.value !== undefined) return
     const epoch = inputStateEpoch, host = editingHost.value && cloneModel(editingHost.value), selected = cloneDocumentSelection(selection.value)
-    const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: source.id, source, userId, value: input.value, action: input.action, revision: 0, historyGeneration: 0,
+    const request: DocumentWorkbenchUiRequest = { commandId: id, unitId: source.id, source, userId, value: input.value, action: input.action, markerBlockId: input.markerBlockId, mode: input.mode, revision: 0, historyGeneration: 0,
       assertCurrent() {
         assertParams()
         if (liveDocumentApi.value || source !== model.value || userId !== permissionContext.value.userId || epoch !== inputStateEpoch
@@ -5266,7 +5347,58 @@ function onRibbonExecute(id: string, params?: unknown) {
       break
   }
 }
-defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
+function getListSelectionRanges(request: DocumentListRangeRequest) {
+  if (!inputStateActive.value || legacyStoryActive.value || !canViewDocument.value) throw new RangeError('列表内容区不可用。')
+  return documentListSelectionRanges(editingModel.value, request, permissionContext.value)
+}
+function getListSelection(): DocumentListSelectionSnapshot | undefined {
+  const current = activeListSelection.value
+  if (!current || !inputStateActive.value || !canViewDocument.value || legacyStoryActive.value
+    || !sameDocumentBlockHost(current.host, editingHost.value) || current.unitId !== model.value.id) return
+  return cloneModel(current)
+}
+function releaseListSelection() {
+  if (!activeListSelection.value) return
+  activeListSelection.value = undefined
+  clipboardMediaAbort?.abort()
+  emit('list-selection-change', undefined)
+}
+watch([selection, model, editingHost, liveDocumentApi, inputStateActive, legacyStoryActive, permissionContext,
+  selectedImageId, selectedShapeId, () => selectedDrawingRefs.value.length], releaseListSelection, { flush: 'sync' })
+onUnmounted(releaseListSelection)
+function replaceListSelection(api: FDocument | undefined, request: DocumentWorkbenchUiRequest): boolean {
+  const canvas = canvasRef.value, host = editingHost.value && { ...editingHost.value }, source = model.value
+  if (!canvas?.canReplaceListSelection() || !request.markerBlockId || imageOverlayActive.value || !inputFocusAvailable()) return false
+  const selectionRequest = { markerBlockId: request.markerBlockId, mode: request.mode ?? 'item' }
+  const ranges = getListSelectionRanges(selectionRequest), activeIndex = ranges.length - 1, primary = ranges[activeIndex]
+  if (!primary || !host && ranges.some(range => !sameDocumentInputLocation({ kind: 'body', selection: range },
+    { kind: 'body', selection: normalizeDocumentHeadingSelection(source, range, headingVisibility.value) }))) return false
+  request.assertCurrent()
+  const stored = blockHostInspection.value?.stored === true
+  if (api) {
+    if (!api.setInputSelection(cloneDocumentSelection(primary), undefined, host, stored)) return false
+    const state = api.getInputState()
+    if (!state?.valid || state.modelRevision !== request.revision || state.location.kind !== 'body'
+      || !sameDocumentInputLocation(state.location, { kind: 'body', selection: primary, host, ...(stored ? { stored: true as const } : {}) })) return false
+  } else onSelection(cloneDocumentSelection(primary))
+  if (api !== liveDocumentApi.value || source !== model.value || request.userId !== permissionContext.value.userId
+    || !inputStateActive.value || !sameDocumentBlockHost(host, editingHost.value) || !canvas.canReplaceListSelection()
+    || !sameDocumentInputLocation({ kind: 'body', selection: selection.value }, { kind: 'body', selection: primary })) return false
+  documentContextMenu.value = undefined
+  activeContentControlId.value = undefined
+  selectedDrawingRefs.value = []
+  shapeEditor.select()
+  canvas.clearImageSelection()
+  standalonePendingMarks.value = {}
+  const snapshot: DocumentListSelectionSnapshot = { ...selectionRequest, ranges, activeIndex, unitId: request.unitId, ...(host ? { host } : {}) }
+  activeListSelection.value = snapshot
+  emit('list-selection-change', cloneModel(snapshot))
+  scheduleInputFocus(() => {
+    if (activeListSelection.value === snapshot && canvas === canvasRef.value && inputFocusAvailable() && canvas.canReplaceListSelection()) canvas.focus()
+  })
+  return activeListSelection.value === snapshot
+}
+defineExpose({ getListSelection, getListSelectionRanges, save: saveDocument, focus: () => canvasRef.value?.focus() })
 const { request: watermarkRequest, busy: watermarkBusy, error: watermarkError, readonlyReason: watermarkReadonlyReason,
   apply: applyWatermarkEditor, cancel: cancelWatermarkEditor, closed: closedWatermarkEditor } = watermarkEditor
 const { request: printRequest, busy: printBusy, error: printError, progress: printProgress, readonlyReason: printReadonlyReason,
@@ -5324,7 +5456,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <DocumentOutline :items="outlineItems" v-if="chrome.leftSidebar && canViewDocument && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :table-input-cleared="tableInputCleared" @unresolved-table-input="onUnresolvedTableInput" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
+          <DocumentCanvasViewport ref="canvasRef" :list-text-ranges="activeListSelection?.ranges" :list-range-request="activeListSelection" :table-input-cleared="tableInputCleared" @unresolved-table-input="onUnresolvedTableInput" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :scrollbar-config="scrollbarConfig" :page-layout-type="pageLayoutType" :page-margin-left="pageMarginLeft" :page-margin-top="pageMarginTop" :fit-to-width="fitToWidth" :container="container" :locale="footerLocale" :region="officeRegion" :translate="t" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
             :chart-command-disabled="documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.insert) || documentCommandLocked(DOCUMENT_CHART_UI_COMMANDS.legacyEditor)"
             :freehand-tool="freehandTool" :freehand-style="freehandStyle" @freehand-exit="freehandTool = 'select'"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
@@ -5401,7 +5533,9 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       <template #popupRender>
         <div ref="documentContextPopup" class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')"
           @pointerdown.stop @contextmenu.prevent @keydown.esc.stop.prevent="documentContextMenu = undefined; canvasRef?.focus()">
-          <Menu class="office-command-menu" mode="vertical" :get-popup-container="documentContextPopupContainer" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" />
+          <DocumentListMarkerMenu v-if="listMarkerMenu" v-bind="listMarkerMenu" :disabled="editingDisabled || paragraphFormattingDisabled"
+            :hidden="listMarkerCommandHidden" :locked="listMarkerCommandLocked" @execute="executeListMarker" @scope="updateListMarkerScope" @close="closeListMarkerMenu" />
+          <Menu v-else class="office-command-menu" mode="vertical" :get-popup-container="documentContextPopupContainer" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" />
         </div>
       </template>
     </Dropdown>

@@ -1872,6 +1872,47 @@ test(`PDF stamp refuses a ${invalidGeometry} current page without clearing the p
   expect(await pdfStamps(page)).toHaveLength(0)
 })
 
+test('PDF replies keep the author display mention through native save without inferring an account', async ({ page }, testInfo) => {
+  await openSource(page, singlePagePdfFixture('Mention review'))
+  const viewport = page.locator('.pdf-workbench').getByRole('region', { name: /^PDF 第/ })
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, sheet = pdf.getPageByIndex(0)!
+    const id = sheet.addAnnotation({ kind: 'text', author: '林', content: '复核', bounds: [.1, .1, .2, .2] })!
+    return studio.executeCommandSync('pdf.ui.reply-annotation', { unitId: pdf.getId(), pageId: sheet.getId(), value: id })
+  })
+  const dialog = page.getByRole('dialog', { name: '回复便签' })
+  const input = dialog.getByRole('textbox', { name: '批注内容' })
+  await expect(input).toHaveValue('@林 ')
+  await input.fill('@林 已完成')
+  await dialog.getByRole('button', { name: /应\s*用/ }).click()
+  await expect(dialog).toBeHidden()
+  await saveAndReopenPdf(page, viewport, testInfo.outputPath('reply-mention.pdf'))
+  const reply = (await pageAnnotations(page)).find(item => item.content === '@林 已完成')
+  expect(reply?.mentions).toEqual([{ start: 0, label: '@林' }])
+})
+
+test('PDF custom stamp cancels without edits and reopens with its Unicode label', async ({ page }, testInfo) => {
+  await openSource(page, singlePagePdfFixture('Stamp text'))
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('tab', { name: '批注', exact: true }).click()
+  await workbench.getByRole('button', { name: '图章选项', exact: true }).click()
+  await page.getByRole('menuitem', { name: '自定义文字图章', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '自定义文字图章' })
+  await dialog.getByLabel('图章文字').fill('取消')
+  await dialog.getByRole('button', { name: /取\s*消/ }).click()
+  await expect(dialog).toBeHidden()
+  expect(await pdfStamps(page)).toHaveLength(0)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.annotation-stamp', {
+    unitId: officeAPI.getActivePdf()!.getId(), stampName: 'OfficeViewerCustomText' }))).toBe(true)
+  await dialog.getByLabel('图章文字').fill('复核 A-17')
+  await dialog.getByRole('button', { name: /应\s*用/ }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => pdfStamps(page)).toMatchObject([{ content: '复核 A-17' }])
+  await saveAndReopenPdf(page, viewport, testInfo.outputPath('custom-stamp.pdf'))
+  expect(await pdfStamps(page)).toMatchObject([{ stampName: 'OfficeViewerCustomText', content: '复核 A-17' }])
+})
+
 test('PDF stamp presets place on a rotated page, move with one history entry and reopen as native annotations', async ({ page }, testInfo) => {
   await openSource(page, singlePagePdfFixture('Stamp review'))
   const workbench = page.locator('.pdf-workbench')

@@ -32,6 +32,16 @@ pub(super) fn plan(
     italic: bool,
     budget: &mut usize,
 ) -> Result<FontPlan, PdfError> {
+    plan_measured(lines, bold, italic, budget, None)
+}
+
+pub(super) fn plan_measured(
+    lines: &[String],
+    bold: bool,
+    italic: bool,
+    budget: &mut usize,
+    mut advance: Option<&mut f64>,
+) -> Result<FontPlan, PdfError> {
     let unique: BTreeSet<_> = lines.iter().flat_map(|line| line.chars()).collect();
     let mut grouped = [
         Alphabet::new(),
@@ -93,6 +103,9 @@ pub(super) fn plan(
             line.chars()
                 .flat_map(|ch| {
                     let (i, cid) = lookup[&ch];
+                    if let Some(total) = advance.as_deref_mut() {
+                        *total += f64::from(grouped[i][&ch].2) / 1000.0;
+                    }
                     let [a, b] = cid.to_be_bytes();
                     [slots[i], a, b]
                 })
