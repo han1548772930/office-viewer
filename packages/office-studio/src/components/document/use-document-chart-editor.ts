@@ -10,6 +10,7 @@ import type {DocumentCommand} from '../../features/document/commands/document-co
 import {assertDocumentChartEditable,assertDocumentChartInsertAfterBlock} from '../../features/document/commands/document-chart-commands'
 import {documentChartPermissionTargets,normalizeDocumentCharts} from '../../features/document/charts/document-chart-model'
 import {documentChartReplacementPatch} from '../../features/document/charts/document-chart-settings'
+import {documentChartResourceIds, documentChartsSharingData, type DocumentChartDataEditMode} from '../../features/document/charts/document-chart-resources'
 import {documentId,sameTarget,type DocumentSelection} from '../../features/document/model/document-model'
 import {drawingAffineFromFrame} from '../../domain/drawing-affine'
 import type {DocumentPermissionContext} from '../../features/document/permissions/document-permissions'
@@ -104,6 +105,27 @@ export function useDocumentChartEditor(environment: DocumentChartEditorEnvironme
     environment.assertHostAccess?.(action)
     if (!current()) throw new Error('图表或输入位置已变化，请重新打开。')
   }
+  function sharedOwners() {
+    if (!open.value || inserting.value || !selected.value) return []
+    const owners = documentChartsSharingData(environment.source(), selected.value)
+    // Two drawings of one chart always share that chart's resource.
+    return new Set(owners.map(owner => documentChartResourceIds(owner).chartId)).size > 1 ? owners : []
+  }
+  function assertSharedEdit(owners: DocumentDrawingChartDTO[]): void {
+    if (!owners.length) throw new RangeError('图表数据源的共享关系已变化。')
+    assertGridAccess('edit')
+    const model = environment.source(), permission = environment.permission()
+    for (const owner of owners) {
+      const targets = documentChartPermissionTargets(model, owner.id)
+      for (const action of ['view', 'edit'] as const) assertDocumentPermission(model.permissionRules ?? [], permission, action, targets)
+    }
+  }
+  const sharedData = computed(() => {
+    const owners = sharedOwners()
+    if (!owners.length) return undefined
+    try { assertSharedEdit(owners); return { editable: true } }
+    catch { return { editable: false } }
+  })
   function show(id?: string, options: DocumentChartEditorOpenOptions = {}): boolean {
     if (disposed || environment.inactive()) return false
     const chart = id ? environment.model().charts?.find(chart => chart.id === id) : undefined,
@@ -171,7 +193,7 @@ export function useDocumentChartEditor(environment: DocumentChartEditorEnvironme
       if (restore && !disposed && !open.value && !environment.inactive()) environment.focus()
     })
   }
-  function apply(value: DocumentDrawingChartDTO): void {
+  function apply(value: DocumentDrawingChartDTO, dataEditMode?: DocumentChartDataEditMode): void {
     if (!open.value || !dataReady.value || preparingData.value || !current()) { error.value = '图表或输入位置已变化，请重新打开。'; return }
     try {
       const chart = normalizeDocumentCharts([value])[0]!
@@ -182,12 +204,14 @@ export function useDocumentChartEditor(environment: DocumentChartEditorEnvironme
         previous = environment.model().charts?.find(item => item.id === chart.id)
       if (!inserting.value && !previous) throw new RangeError('图表已删除。')
       if (!inserting.value && equivalentModelData(previous, chart, ['revision'])) { open.value = false; return }
+      if (dataEditMode === 'updateShared') assertSharedEdit(sharedOwners())
       const command: DocumentCommand = inserting.value
         ? { id: 'doc.command.insert-chart', standalone: !!token!.insertAfterBlockId || !token!.host && point.row === undefined && !point.cellBlockId,
           ...(token!.insertAfterBlockId ? { afterBlockId: token!.insertAfterBlockId } : {}),
           chart: { ...chart, placement: { ...placement,
           anchor: { paragraphId: point.cellBlockId ?? point.blockId, position: 'offset', offset: point.offset } } } }
-        : { id: 'doc.command.update-chart', chartId: chart.id, patch: documentChartReplacementPatch(previous!, chart) }
+        : { id: 'doc.command.update-chart', chartId: chart.id, ...(dataEditMode ? { dataEditMode } : {}),
+          patch: documentChartReplacementPatch(previous!, chart) }
       if (environment.execute(command, false)) { selectedId.value = chart.id; token = capture(); open.value = false }
       else error.value = '图表操作未应用。'
     } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
@@ -213,6 +237,6 @@ export function useDocumentChartEditor(environment: DocumentChartEditorEnvironme
     else if (!current()) { dataPreparation.cancel(); preparingData.value = false; error.value = '图表或输入位置已变化，请重新打开。' }
   }, { flush: 'sync' })
   onDeactivated(release); onUnmounted(() => { disposed = true; dataPreparation.dispose(); release() })
-  return { open, inserting, canInsert, selectedId, selected, draft, error, route, current, targetEditable,
+  return { open, inserting, canInsert, selectedId, selected, draft, sharedData, error, route, current, targetEditable,
     preparingData, dataReady, preparationTask, assertGridAccess, show, close, closed, apply, remove }
 }

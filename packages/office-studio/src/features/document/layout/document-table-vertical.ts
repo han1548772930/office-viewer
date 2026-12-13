@@ -1,4 +1,12 @@
-import type { LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
+import type { LayoutImage, LayoutLine, LayoutRect, LayoutStoryLine } from './document-layout-types'
+
+/** Picture bullets are part of the first line's marker, with their own
+ * physical rectangle and logical bitmap dimensions for painting. */
+export function verticalTablePictureMarker(source: LayoutImage, right: number, top: number, clip: LayoutRect, shift: number): LayoutImage {
+  return { ...source, x: right - source.y - source.height, y: top + source.x,
+    width: source.height, height: source.width, paintWidth: source.width, paintHeight: source.height,
+    angle: 90, clip: { ...clip }, ...(shift > 0 ? { verticalCellAlignmentShift: shift } : {}) }
+}
 
 /** Store physical rectangles so paging, clipping, scrolling and repeated
  * headers need only their usual translations. The baseline stays relative. */

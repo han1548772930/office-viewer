@@ -10,7 +10,7 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { layoutDocument, caretRect, hitTestDocument, hitTestDocumentLine, documentStoryCaretRect, hitTestDocumentStory, documentPhysicalLineNavigation, documentVisualHorizontalNavigation } from '../src/features/document/layout/document-layout.ts'
-import { measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
+import { documentTablePaginationContent, measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
 import { documentTableKeyboardDestination, documentTableAxisSelection, documentTableFloatingAnchor, documentTableFloatingPopupAnchor, documentTableFloatingPosition, documentTableFragmentOwnsLastRow, documentTableFragmentRows, documentTableHeaderCanReorder,
   documentTableHeaderContextSelection, documentTableHeaderDragStarted, documentTableHeaderHit, documentTableSelectionAtHit, documentTableSelectionFocusCell, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
 import { documentTableCornerAt, documentTableCornerSelection, documentTableSelectionFrame, documentTableInertiaStep,
@@ -2625,6 +2625,22 @@ test('vertical table numbering preserves its logical inset and paints above the 
   assert.equal(hitDocumentListMarker({ lines: [{ ...line, repeatedHeader: true }] }, bounds.x + 4, bounds.y + 2), undefined)
   const clipped = { ...line, clip: { ...line.clip, y: line.y + 30 } }
   assert.equal(documentListMarkerBounds(clipped), undefined)
+})
+
+test('vertical picture bullets share the line alignment and indivisible pagination interval', () => {
+  const marker = { marker: '', inset: 20, markerIndent: 0, gap: 4, rightIndent: 0, fontFamily: 'Arial',
+    fontSize: 10, bold: false, italic: false, color: '#000000', picture: { src: 'bullet.png', widthPx: 12, heightPx: 8 } }
+  const block = verticalTextBlock('tbRlV', 'ab', 'center')
+  const measurement = measureDocumentTable(block, 260, new Map([['rotated-text', marker]]), measurer)
+  const [line] = measurement.lines, [image] = measurement.images
+  assert.equal(line.markerStyle.picture, true)
+  assert.equal(image.listMarkerTarget.cellBlockId, 'rotated-text')
+  assert.deepEqual([image.width, image.height, image.paintWidth, image.paintHeight, image.angle], [8, 12, 12, 8, 90])
+  assert.equal(image.y, line.y - 20)
+  assert.equal(image.x + image.width / 2, line.x + line.width / 2)
+  assert.equal(image.verticalCellAlignmentShift, line.verticalCellAlignmentShift)
+  assert.equal(documentTablePaginationContent(line).y, image.y)
+  assert.equal(hitDocumentListMarker({ lines: [line] }, image.x + 2, image.y + 1), line)
 })
 
 test('a translated vertical table bar keeps its distance from the first glyph', () => {

@@ -8,6 +8,9 @@ use super::axis::{self, RevisionAxisChange};
 use super::{Cut, RevisionCell, RevisionEntry, RevisionRange, SheetRename};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "workbook_revision_operands.rs"]
+mod operands;
+
 /// Lift later edits into the worksheet with the deleted band restored. Later
 /// insertions at the gap precede the restored band, as in migrate_interval.
 pub(super) fn restored_changes(
@@ -318,7 +321,9 @@ fn static_references(formula: &str, has_moves: bool) -> bool {
     let mut quote = None;
     let mut token: Option<usize> = None;
     let mut separated = false;
+    let mut skip_until = 0;
     for (index, ch) in formula.char_indices() {
+        if index < skip_until { continue; }
         if let Some(delimiter) = quote {
             if ch == delimiter { quote = None; }
             else if delimiter == '\'' && ch == '[' { return false; }
@@ -329,15 +334,25 @@ fn static_references(formula: &str, has_moves: bool) -> bool {
             token = None;
             continue;
         }
-        if ch == '[' { return false; }
-        if !has_moves { continue; }
+        if ch == '[' {
+            let Some(start) = token else { return false; };
+            let Some(length) = operands::table_selector(&formula[index..]) else { return false; };
+            let name = &formula[start..index];
+            if separated || !name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '\\')) {
+                return false;
+            }
+            skip_until = index + length;
+            token = None;
+            continue;
+        }
         if ch.is_whitespace() { separated = true; continue; }
-        if ch.is_alphanumeric() || ch == '_' {
+        if formula_references::identifier(ch) {
             if separated || token.is_none() { token = Some(index); }
         } else {
-            if ch == '(' && let Some(start) = token {
-                let name = formula[start..index].trim_end();
-                if name.eq_ignore_ascii_case("INDIRECT") || name.eq_ignore_ascii_case("OFFSET") {
+            if has_moves && ch == '(' && let Some(start) = token {
+                let name = formula[start..index].trim_end().rsplit('.').next().unwrap_or_default();
+                if name.eq_ignore_ascii_case("OFFSET")
+                    || name.eq_ignore_ascii_case("INDIRECT") && !operands::literal_indirect(&formula[index + 1..], true) {
                     return false;
                 }
             }
@@ -589,10 +604,17 @@ fn independent_expression(formula: &str, has_local_binding: bool) -> bool {
             // Match the runtime's lexical key without touching the XML spelling.
             let name = word.to_uppercase();
             let next = rest.trim_start();
+            if rest.starts_with('[') {
+                let Some(length) = operands::table_selector(rest) else { return false; };
+                if reductions_open == 0 || visible.contains_key(&name) { return false; }
+                remaining = &rest[length..];
+                continue;
+            }
             if let Some(body) = next.strip_prefix('(') {
                 let kind = match name.strip_prefix("_XLFN.").unwrap_or(&name) {
                     "LET" => FrameKind::Let,
                     "LAMBDA" => FrameKind::Lambda,
+                    "INDIRECT" if operands::literal_indirect(body, reductions_open > 0) => FrameKind::Group,
                     _ if visible.contains_key(&name) => FrameKind::Group,
                     "SUM" | "AVERAGE" | "MIN" | "MAX" | "COUNT" | "COUNTA" | "SUMPRODUCT" | "ROWS" | "COLUMNS" => {
                         reductions_open += 1;

@@ -7,7 +7,7 @@ import { authoredCellBorder, documentTableBorderDefaults, documentTablePageFrame
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentTextLayoutDisplay, LayoutCell, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect, LayoutTableRowMetric, LayoutFlowLocation } from './document-layout-types'
 import { type DocumentTableRowBox, documentTableGridInsets, documentTableRowHeightInset, documentTableRowBoxes, documentTableCellBox, type DocumentTableCellBox } from './document-table-spacing'
-import { verticalTableLine } from './document-table-vertical'
+import { verticalTableLine, verticalTablePictureMarker } from './document-table-vertical'
 import { measureDocumentTableColumnSteps } from './document-table-intrinsic-widths'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
@@ -87,9 +87,14 @@ export function documentTableVisibleContent(item: LayoutLine | LayoutImage): Lay
  * The original clip remains in place for unscrolled output and printing. */
 export function documentTablePaginationContent(item: LayoutLine | LayoutImage): LayoutRect {
   if ('glyphs' in item && item.hiddenCellEndMark) return { x: item.x, y: documentTableEndMarkAnchor(item), width: 0, height: 0 }
+  // The marker precedes the vertical text run. A physical strip must carry
+  // both, including when the first glyph starts at the next available cut.
+  const start = 'glyphs' in item && item.verticalBaseline != null && item.markerStyle
+    ? Math.min(0, item.markerStyle.x - item.x) : 0
+  const band = start < 0 ? { ...item, y: item.y + start, height: item.height - start } : item
   const inner = item.tableInnerClip
-  if (!inner || !item.clip) return documentTableVisibleContent(item)
-  return documentTableVisibleContent({ ...item, clip: { ...item.clip, x: item.x + inner.left, width: inner.width } })
+  if (!inner || !item.clip) return documentTableVisibleContent(band)
+  return documentTableVisibleContent({ ...band, clip: { ...item.clip, x: item.x + inner.left, width: inner.width } })
 }
 
 function translatedClipped<T extends LayoutRect & { clip?: LayoutRect }>(item: T, dx: number, dy: number, parent: LayoutRect): T {
@@ -187,7 +192,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     const contentWidth = Math.max(1, width - margin.left - margin.right)
     const containers = documentTableCellContentContainers(owner.cell)
     const vertical = owner.cell.style.textDirection === 'tbRlV' && !code
-      && containers.every(group => group.every(child => child.type === 'paragraph' && !markers.get(child.id)?.picture))
+      && containers.every(group => group.every(child => child.type === 'paragraph'))
     const rowExtent = vertical ? properties.slice(owner.row, owner.row + owner.rowSpan)
       .reduce((sum, row) => sum + Math.max(0, row.height ?? 0), 0) : 0
     const inlineExtent = rowExtent > 0 ? Math.max(1, rowExtent - (resumed ? consumed : 0))
@@ -202,7 +207,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     let content = yield* measure(vertical ? Math.max(1, inlineExtent - top - margin.bottom) : contentWidth)
     let verticalExtent: number | undefined
     if (vertical) {
-      if (content.images.length || content.tables.length || content.dividers.length || content.containers.length
+      if (content.images.some(image => !image.listMarkerTarget) || content.tables.length || content.dividers.length || content.containers.length
         || content.lines.some(line => line.embedded || line.codeBlock || line.pictureInputAnchorImageId
           || line.glyphs.some(glyph => glyph.chartAtom || glyph.shapeAtom || glyph.imageAtom || glyph.comb))) {
         content = yield* measure(contentWidth)
@@ -375,6 +380,7 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
         if (shift > 0) line.verticalCellAlignmentShift = shift
         result.lines.push(line)
       }
+      for (const image of content.images) result.images.push(verticalTablePictureMarker(image, right, clip.y, clip, shift))
       if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
       continue
     }

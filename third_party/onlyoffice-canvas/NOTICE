@@ -52,6 +52,10 @@ core/OOXML/Common/SimpleTypes_Vml.h and core/OdfFile/Writer/Converter/VmlShapeTy
 legacy type codes and shape presets. ASCOfficeDrawingConverter.cpp in
 core/OOXML/PPTXFormat/DrawingConverter: WordArt text source, CSS and warp mapping,
 VML picture relationship precedence and crop units, and outer shadow projection.
+core/OOXML/Common/SimpleTypes_Vml.cpp and ASCOfficeDrawingConverter.cpp:
+shadow matrix component order, scale and skew conversion adapted in
+crates/office-parser/src/drawing/office_vml_shadow.rs. Invalid or out-of-range
+matrices leave the other shadow properties intact. No new runtime dependencies.
 (c) Copyright Ascensio System SIA 2010-2023. See the accompanying AGPL-3.0
 license and the original sources for the section 7 terms and legal notices.
 The Rust port uses this project's bounded XML and shape contracts. Guides

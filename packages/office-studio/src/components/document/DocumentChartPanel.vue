@@ -4,6 +4,7 @@ import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Sel
 import { FolderOpen, Sheet } from 'lucide-vue-next'
 import type { CellScalar, DocumentPermissionAction } from '../../domain/model'
 import type { DocumentChartData, DocumentDrawingChartDTO } from '../../domain/document-charts'
+import type { DocumentChartDataEditMode } from '../../features/document/charts/document-chart-resources'
 import type { OfficeDirection } from '../../i18n/regional-settings'
 import type { RibbonVariant } from '../../platform/ribbon/ribbon-schema'
 import type { WorkbenchThemeService } from '../../platform/workbench-theme-service'
@@ -30,12 +31,13 @@ import { canEditDocumentChartEmbeddedWorkbook, canRefreshDocumentChartFromEmbedd
 import DocumentChartDataGrid from './DocumentChartDataGrid.vue'
 import DocumentShapePlacementControl from './DocumentShapePlacementControl.vue'
 const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; dataPreparing?: boolean; error?: string; inserting?: boolean;
-  route?: ChartEditPanelRoute; getContainer?: () => HTMLElement;
+  route?: ChartEditPanelRoute; getContainer?: () => HTMLElement; sharedData?: { editable: boolean };
   unitId?: string; computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient;
   parserFactory?: () => OfficeParserClient; writerFactory?: () => import('../../services/exportService').OfficeWriterClient;
   userId: string; locale?: string; region?: string; direction?: OfficeDirection; themeService?: WorkbenchThemeService;
   ribbonVariant?: RibbonVariant; assertGridAccess(action: DocumentPermissionAction): void }>()
-const emit = defineEmits<{ (event: 'apply', chart: DocumentDrawingChartDTO): void; (event: 'remove'): void; (event: 'close'): void; (event: 'closed'): void }>()
+const emit = defineEmits<{ (event: 'apply', chart: DocumentDrawingChartDTO, dataEditMode?: DocumentChartDataEditMode): void; (event: 'remove'): void; (event: 'close'): void; (event: 'closed'): void }>()
+const dataEditMode = ref<DocumentChartDataEditMode>('duplicateIfShared')
 const draft = ref<DocumentDrawingChartDTO>(), settings = shallowRef<ChartSettingsDraft>(), projection = shallowRef<ChartSettingsProjection>({}), error = ref(''), composing = ref(false), resourceLoading = ref(false), preparing = ref(false), session = ref(0), activeTab = ref('style'),
   row = ref(0), field = ref(0), textValue = ref(''), scalarType = ref<'text'|'number'|'boolean'|'empty'>('text'), numberValue = ref(0), booleanValue = ref(false)
 const gridOpen = ref(false), gridChart = shallowRef<DocumentDrawingChartDTO>(), gridButton = ref<{ $el?: HTMLElement }>()
@@ -68,6 +70,7 @@ const fieldOptions = computed(() => draft.value?.data.fields.map((name, value) =
   descriptor = computed(() => settings.value && resolveChartType(settings.value.config.type))
 watch(() => [props.open, props.chart], () => {
   gridOpen.value = false
+  dataEditMode.value = 'duplicateIfShared'
   if (!props.open || !props.chart) { controller?.abort(); return }
   dataEdited = Object.values(props.chart.data.cells ?? {}).some(cell => !!cell.formula); calculated.value = undefined
   draft.value = normalizeDocumentCharts([props.chart])[0]!
@@ -234,7 +237,13 @@ function dataGridClosed(): void {
 }
 function submit(): void {
   if (!draft.value || !settings.value || controlsDisabled.value || gridOpen.value || preparing.value || projection.value.error) return
-  try { const chart = normalizeDocumentCharts([documentChartWithSettings({ ...draft.value, data: previewData() ?? draft.value.data }, settings.value)])[0]!; emit('apply', chart); error.value = '' }
+  try {
+    if (dataEditMode.value === 'updateShared' && !props.sharedData?.editable) throw new Error('共享图表的编辑权限已变化，请重新选择更新范围。')
+    const chart = normalizeDocumentCharts([documentChartWithSettings({ ...draft.value, data: previewData() ?? draft.value.data }, settings.value)])[0]!
+    if (props.sharedData) emit('apply', chart, dataEditMode.value)
+    else emit('apply', chart)
+    error.value = ''
+  }
   catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
 onUnmounted(() => { controller?.abort(); cancelWorkbookSource(); computer.dispose() })
@@ -254,6 +263,12 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
             :navigation="navigation" :navigation-key="navigationKey" :navigation-ready="dialogShown && !gridOpen && !!projection.prepared"
             :navigation-current="navigationCurrent" :date1904="draft.data.date1904" :disabled="controlsDisabled" @resource-loading="resourceLoading=$event" />
           <template v-else-if="tab.key==='data'">
+            <FormItem v-if="sharedData" label="共享数据更新范围">
+              <Select v-model:value="dataEditMode" :disabled="controlsDisabled" :options="[
+                { value: 'duplicateIfShared', label: '为当前图表复制数据' },
+                { value: 'updateShared', label: '更新所有共用该数据源的图表', disabled: !sharedData.editable },
+              ]" />
+            </FormItem>
             <FormItem>
               <Space wrap>
                 <Button ref="gridButton" :disabled="controlsDisabled || dataEdited && preparing" @click="openDataGrid()"><template #icon><Sheet :size="14" /></template>编辑数据表</Button>

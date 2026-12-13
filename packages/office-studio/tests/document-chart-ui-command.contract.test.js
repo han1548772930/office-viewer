@@ -30,7 +30,7 @@ function fixture(options = {}) {
   if (options.shared) {
     const second = { ...createParagraph(), id: 'chart-second-paragraph' }
     setDocumentChartAtom(second.runs[0], 'drawing-two'); model.blocks.push(second)
-    model.charts.push(withDocumentChartResourceIds(chart('drawing-two', second), { chartId: 'resource-one', dataSourceId: 'data-one' }))
+    model.charts.push(withDocumentChartResourceIds(chart('drawing-two', second), { chartId: options.separate ? 'resource-two' : 'resource-one', dataSourceId: 'data-one' }))
   }
   if (options.table) {
     const table = createTable(2, 2), cell = table.rows[0].cells[0].blocks[0]
@@ -291,6 +291,54 @@ test('standalone insertion reuses an empty paragraph without creating extra empt
 
 import { effectScope, nextTick } from 'vue'
 import { useDocumentChartEditor } from '../src/components/document/use-document-chart-editor.ts'
+import { executeDocumentChartCommand } from '../src/features/document/commands/document-chart-commands.ts'
+
+function sharedEditor(separate = true) {
+  const state = fixture({ shared: true, separate }), model = cloneModel(state.current()), scope = effectScope()
+  onTestFinished(() => scope.stop())
+  const point = { blockId: 'chart-paragraph', offset: 1 }, selection = { anchor: point, focus: point }
+  const permission = { documentId: model.id, userId: 'member' }
+  const commands = []
+  const editor = scope.run(() => useDocumentChartEditor({
+    source: () => model, model: () => model, selection: () => selection, permission: () => permission, inactive: () => false,
+    host: () => undefined, session: () => undefined, focus() {},
+    execute(command) {
+      commands.push(command)
+      executeDocumentChartCommand(model, selection, command, permission, () => assert.fail('data edits must preserve the drawing anchor'))
+      return true
+    },
+  }))
+  assert.equal(editor.show('drawing-one'), true)
+  const next = cloneModel(editor.draft.value)
+  next.data.records[0][1] = 45
+  return { editor, model, next, commands }
+}
+
+for (const mode of ['updateShared', 'duplicateIfShared']) test(`chart panel submits ${mode} as a single resource edit`, () => {
+  const { editor, model, next, commands } = sharedEditor()
+  assert.equal(editor.sharedData.value.editable, true)
+  editor.apply(next, mode)
+  assert.equal(editor.error.value, '')
+  assert.equal(commands.length, 1)
+  assert.equal(commands[0].dataEditMode, mode)
+  assert.deepEqual(model.charts.map(chart => chart.data.records[0][1]), [45, mode === 'updateShared' ? 45 : 12])
+  assert.equal(model.charts[0].metadata.publicChartIds.dataSourceId === 'data-one', mode === 'updateShared')
+})
+
+test('shared chart edits recheck access at commit and distinguish repeated drawings from separate owners', () => {
+  const repeated = sharedEditor(false)
+  assert.equal(repeated.editor.sharedData.value, undefined)
+  const { editor, model, next, commands } = sharedEditor()
+  assert.equal(editor.sharedData.value.editable, true)
+  model.permissionRules = [{ id: 'restricted-peer', scope: 'paragraph', targetId: 'chart-second-paragraph', action: 'edit', effect: 'deny', userIds: ['member'] }]
+  editor.apply(next, 'updateShared')
+  assert.equal(commands.length, 0)
+  assert.equal(editor.open.value, true)
+  assert.ok(editor.error.value)
+  assert.deepEqual(model.charts.map(chart => chart.data.records[0][1]), [12, 12])
+  editor.apply(next, 'duplicateIfShared')
+  assert.deepEqual(model.charts.map(chart => chart.data.records[0][1]), [45, 12])
+})
 
 test('closed chart dialogs reject delayed deletes, release their draft and cannot steal a reopened session', async () => {
   const state = fixture({ chart: true }), scope = effectScope()

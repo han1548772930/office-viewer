@@ -6102,7 +6102,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       </div>
     </Modal>
     <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :parser-factory="documentChartParserFactory" :writer-factory="documentChartWriterFactory"
-      :route="chartEditor.route.value" :get-container="documentChartDialogContainer"
+      :route="chartEditor.route.value" :shared-data="chartEditor.sharedData.value" :get-container="documentChartDialogContainer"
       :inserting="chartInserting" :disabled="chartEditorDisabled" :data-preparing="chartEditor.preparingData.value" :error="chartError" :user-id="permissionContext.userId"
       :locale="officeLocale" :region="officeRegion" :direction="officeDirection" :theme-service="workbenchThemeService" :ribbon-variant="ribbonVariant"
       :assert-grid-access="chartEditor.assertGridAccess" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />

@@ -1,4 +1,5 @@
-import { scanFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
+import { readFormulaReferenceArea, scanFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
+import { readFormulaStructuredParts, readFormulaStructuredSpecifier } from '../formula/formula-structured-references.ts'
 
 interface Scope {
   kind: 'LET' | 'LAMBDA' | '(' | '{' | 'aggregate'
@@ -17,6 +18,14 @@ const arrayInputs = new Set(['FILTER', 'SORT', 'SORTBY', 'UNIQUE', 'SEQUENCE', '
 const calls = new Set(['ABS', 'ROUND', 'LEN', 'IFERROR', 'IFNA',
   'IF', 'AND', 'OR', 'NOT', 'ISERROR', 'ISNA', 'ISNUMBER', 'ISTEXT', 'SUMIF', 'SUMIFS', 'COUNTIF', 'COUNTIFS',
   'AVERAGEIF', 'AVERAGEIFS', 'MAP', 'BYROW', 'BYCOL', 'REDUCE', 'SCAN', 'MAKEARRAY'])
+
+function literalIndirect(body: string, allowRange: boolean): boolean {
+  const text = /^\s*"([^"]+)"\s*(?:[,;]\s*TRUE\s*)?\)/i.exec(body)?.[1]
+  if (!text || /[\[\]]/.test(text)) return false
+  const match = readFormulaReferenceArea(text, 0)
+  return !!match && match.end === text.length && !!match.area.sheetName && !match.area.endQualifier
+    && !match.area.external && !match.area.threeDimensional && (allowRange || match.area.kind === 'cell')
+}
 
 /** Prove that neither side of a historical cut will capture a new worksheet
  * name. This is a lexical guard, not evaluation. Keep it in step with the
@@ -46,11 +55,21 @@ export function transportableRevisionFormula(formula: string, bound: boolean): b
     const token = word.exec(formula)?.[0]
     if (token) {
       const name = token.toUpperCase(), end = word.lastIndex
+      if (formula[end] === '[') {
+        const span = readFormulaStructuredSpecifier(formula, end)
+        if (!span || reductionsOpen === 0 || visible.has(name) || /[!"]|(^|[^'])@/.test(span.specifier)) return false
+        const parts = readFormulaStructuredParts(span.specifier)
+        if (!parts || parts.thisRow || !parts.columns.length && !parts.selectors.size
+          || parts.columns.length > 2 || parts.columns.length === 2 && !parts.interval) return false
+        cursor = span.end
+        continue
+      }
       let next = end
       while (next < formula.length && /\s/.test(formula[next]!)) next++
       if (formula[next] === '(') {
         const fn = name.replace(/^_XLFN\./, '')
         if (fn === 'LET' || fn === 'LAMBDA') open(fn, next + 1)
+        else if (fn === 'INDIRECT' && literalIndirect(formula.slice(next + 1), reductionsOpen > 0)) open('(', next + 1)
         else if (visible.has(name) || calls.has(fn) || reductionsOpen > 0 && arrayInputs.has(fn)) open('(', next + 1)
         else if (reductions.has(fn)) { reductionsOpen++; open('aggregate', next + 1) }
         else return false

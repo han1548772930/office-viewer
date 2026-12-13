@@ -99,7 +99,11 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
   for (const source of measurement.images) {
     const visible = documentTablePaginationContent(source)
     if (visible.width <= 0 || visible.height <= 0 || visible.y < start - EPSILON || visible.y + visible.height > end + EPSILON) continue
-    result.images.push({ ...translateTableRect(source, dx, dy), ...location, repeatedHeader,
+    const shift = source.tableCellId && splitCells.has(source.tableCellId) ? source.verticalCellAlignmentShift ?? 0 : 0
+    const image = translateTableRect(source, dx + shift, dy)
+    if (shift && image.tableInnerClip) image.tableInnerClip = { ...image.tableInnerClip, left: image.tableInnerClip.left - shift }
+    delete image.verticalCellAlignmentShift
+    result.images.push({ ...image, ...location, repeatedHeader,
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
   }
   for (const source of measurement.dividers) {

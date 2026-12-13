@@ -156,6 +156,8 @@ export interface LayoutCell extends LayoutRect, Partial<LayoutFlowLocation> {
   borders?: Record<DocumentTableBorderSide, DocumentTableBorder>; continuedBefore?: boolean; continuedAfter?: boolean; repeatedHeader?: boolean
 }
 export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Removed when a split vertical cell restores its first-column alignment. */
+  verticalCellAlignmentShift?: number
   drawingGroupId?:string
   groupInstanceKey?: string
   localGeometry?:import('../../../domain/drawing-affine').DrawingAffineGeometry

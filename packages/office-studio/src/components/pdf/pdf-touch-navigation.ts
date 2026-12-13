@@ -71,6 +71,10 @@ export function bindPdfTouchNavigation(view: HTMLElement, canvas: MobileCanvas) 
   function draw() {
     frame = undefined
     if (!pinch) return
+    if (!canvas.enabled() || !view.isConnected || view.ownerDocument !== doc || !view.contains(pinch.layer)) {
+      cancel()
+      return
+    }
     const { start, end, layer, left, top } = pinch
     const ratio = end.percent / start.percent
     const dx = end.x - left - (start.x - left) * ratio
@@ -82,13 +86,12 @@ export function bindPdfTouchNavigation(view: HTMLElement, canvas: MobileCanvas) 
     if (win.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
     const tick = (now: number) => {
       frame = undefined
-      if (!canvas.enabled()) return
+      if (!canvas.enabled() || !view.isConnected || view.ownerDocument !== doc) return
       const step = pdfPanStep(velocity, now - time)
       time = now
       velocity = step.velocity
-      const { scrollLeft, scrollTop } = view
       view.scrollBy(step.dx, step.dy)
-      if (Math.hypot(velocity.x, velocity.y) > .02 && (scrollLeft !== view.scrollLeft || scrollTop !== view.scrollTop))
+      if (Math.hypot(velocity.x, velocity.y) > .02)
         frame = win.requestAnimationFrame(tick)
     }
     if (Math.hypot(velocity.x, velocity.y) > .02) frame = win.requestAnimationFrame(tick)
@@ -98,6 +101,7 @@ export function bindPdfTouchNavigation(view: HTMLElement, canvas: MobileCanvas) 
     if (!pointers.size) {
       if (event?.isPrimary === false || target.closest('button,a[href],input,textarea,select,[contenteditable="true"],[data-pdf-search-panel]')) return false
       stopFrame()
+      samples.length = 0
       suppress = false
       mode = !event || canvas.editing(target, event) ? 'edit' : 'tap'
       pointers.set(id, point)
@@ -133,6 +137,8 @@ export function bindPdfTouchNavigation(view: HTMLElement, canvas: MobileCanvas) 
       canvas.cancelEdit()
       capturePdfPointer(view, id)
     }
+    // Keep the last motion time when a stationary event arrives (pdfs-ui by.move).
+    if (mode === 'pan' && point.x === previous.x && point.y === previous.y) return true
     pointers.set(id, point)
     if (pinch) {
       const [a, b] = pointers.values()
@@ -157,7 +163,7 @@ export function bindPdfTouchNavigation(view: HTMLElement, canvas: MobileCanvas) 
     if (mode === 'zoom') {
       mode = 'blocked'
       stopPreview(true)
-    } else if (mode === 'pan' && time - previous.time < 80) coast(time)
+    } else if (mode === 'pan' && time >= previous.time && time - previous.time < 80) coast(win.performance.now())
     if (!pointers.size) { mode = 'tap'; samples.length = 0 }
     return consumed
   }

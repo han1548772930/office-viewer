@@ -341,6 +341,7 @@ describe('Mobile PDF viewport', () => {
   })
   it('weights recent samples and caps speed and the duration of an inertial frame', () => {
     const v = pdfPanVelocity([{ x: 9, y: 9, time: 0 }, { x: 1, y: -6, time: 21 }, { x: 3, y: -7, time: 101 }])
+    expect(pdfPanVelocity([{ x: 1, y: -6, time: 21 }, { x: 3, y: -7, time: 101 }, { x: 0, y: 0, time: 190 }])).toEqual(v)
     expect(v).toEqual({ x: 2.6, y: -4 })
     expect(pdfPanStep(v, 1000)).toEqual(pdfPanStep(v, 32))
     const a = pdfPanStep(v, 16), b = pdfPanStep(a.velocity, 16)

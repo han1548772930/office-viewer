@@ -15,8 +15,9 @@ export interface PdfPanSample extends PdfContact { time: number }
 
 export function pdfPanVelocity(samples: readonly PdfPanSample[]): PdfContact {
   let sum = 0, x = 0, y = 0, rank = 1
-  const last = samples.at(-1)
-  if (last) for (const sample of samples.slice(-5)) {
+  const motion = samples.filter(sample => sample.x !== 0 || sample.y !== 0)
+  const last = motion.at(-1)
+  if (last) for (const sample of motion.slice(-5)) {
     if (last.time - sample.time > 80) continue
     const weight = rank++ ** 2
     sum += weight

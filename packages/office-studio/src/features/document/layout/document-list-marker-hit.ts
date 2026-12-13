@@ -32,7 +32,7 @@ export function documentListMarkerHighlight(line: LayoutLine, kind: 'numbered' |
   const bounds = documentListMarkerBounds(line)
   if (!bounds) return
   if (line.verticalBaseline != null) {
-    const height = Math.min(bounds.height * scale, Math.max(8, bounds.width * scale * (kind === 'bullet' ? 0.72 : 1.15)))
+    const height = Math.min(bounds.height * scale, Math.max(8, bounds.width * scale * (line.markerStyle?.picture || kind === 'bullet' ? 0.72 : 1.15)))
     return { ...bounds, height: height / scale }
   }
   const width = Math.min(bounds.width * scale, Math.max(8, bounds.height * scale * (line.markerStyle?.picture || kind === 'bullet' ? 0.72 : 1.15)))

@@ -14,6 +14,8 @@ use crate::office_vml_geometry::{self as geometry, NS, attr, child};
 pub(crate) mod media;
 #[path = "office_vml_presets.rs"]
 mod presets;
+#[path = "office_vml_shadow.rs"]
+mod shadow_matrix;
 #[path = "office_vml_text.rs"]
 mod text;
 
@@ -196,12 +198,14 @@ fn shadow(node: &Element, frame: &Affine) -> Option<Value> {
     if !distance.is_finite() || distance > 1e7 {
         return None;
     }
-    Some(
-        json!({"kind":"outer","color":color(attr(node,"color"),"#808080"),
+    let mut shadow = json!({"kind":"outer","color":color(attr(node,"color"),"#808080"),
         "opacity":attr(node,"opacity").and_then(fraction).unwrap_or(1.0),
         "blur":0,"distance":distance,"angle":y.atan2(x).to_degrees().rem_euclid(360.0),
-        "rotateWithShape":false}),
-    )
+        "rotateWithShape":false});
+    if let Some(matrix) = attr(node, "matrix") {
+        shadow_matrix::apply(&mut shadow, matrix);
+    }
+    Some(shadow)
 }
 
 fn fill(element: Option<&Element>, foreground: Option<&str>) -> Value {

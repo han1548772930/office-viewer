@@ -17,7 +17,7 @@ const VML: &str = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:
     </v:shape>
     <v:group id="Group" style="position:absolute;left:200px;top:40px;width:200px;height:100px" coordorigin="10,20" coordsize="1000,1000">
       <v:rect id="First" style="left:110;top:120;width:100;height:200">
-        <v:shadow on="t" color="#224466" opacity="32768f" offset="0px,6px"/>
+        <v:shadow on="t" color="#224466" opacity="32768f" offset="0px,6px" matrix="65535f,13107f,-13107f,26214f,0,0"/>
       </v:rect>
       <v:shape id="Photo" type="#_x0000_t75" style="left:310;top:420;width:300;height:400">
         <v:imagedata r:id="legacyImage" cropleft="16384f" croptop="10%"/>
@@ -183,6 +183,9 @@ fn workbook_projects_templated_curve_and_nested_picture_group_without_author_sid
     let shadow = &sheet["shapes"][1]["shapeData"]["effects"]["shadow"];
     assert_eq!(shadow["opacity"], 0.5);
     assert_eq!(shadow["angle"], 90.0);
+    assert_eq!(shadow["scaleY"], 0.4);
+    assert_eq!(shadow["skewX"], -20000.0 / 60000.0);
+    assert_eq!(shadow["skewY"], 20000.0 / 60000.0);
     let art = &sheet["shapes"][3]["shapeData"]["text"];
     assert_eq!(art["warp"]["preset"], "textWave1");
     assert_eq!(art["fill"]["opacity"], 0.5);
@@ -212,6 +215,9 @@ fn workbook_projects_templated_curve_and_nested_picture_group_without_author_sid
             && drawing.contains("l=\"25000\"")
             && drawing.contains("t=\"10000\"")
             && drawing.contains("a:outerShdw")
+            && drawing.contains("sy=\"40000\"")
+            && drawing.contains("kx=\"-20000\"")
+            && drawing.contains("ky=\"20000\"")
             && drawing.contains("224466")
             && drawing.contains("551100")
             && drawing.contains("prst=\"textWave1\"")
@@ -237,6 +243,13 @@ fn workbook_projects_templated_curve_and_nested_picture_group_without_author_sid
     let shapes = result["sheets"][0]["shapes"]
         .as_array()
         .expect("native shapes");
+    let native_shadow = &shapes
+        .iter()
+        .find(|shape| shape["name"] == "First")
+        .expect("native shadowed shape")["shapeData"]["effects"]["shadow"];
+    for key in ["scaleX", "scaleY", "skewX", "skewY"] {
+        assert_eq!(native_shadow[key], shadow[key]);
+    }
     let art = &shapes
         .iter()
         .find(|shape| shape["name"] == "WordArt")
@@ -343,6 +356,7 @@ fn word_vml_group_keeps_curves_text_and_pictures_at_the_actual_story_anchor() {
           <v:imagedata o:relid="legacyImage" o:title="Group photo" cropleft="8192f"/>
         </v:rect>
         <v:rect id="Label" style="left:55;top:10;width:35;height:25" fillcolor="#eeeeee">
+          <v:shadow on="t" matrix="26214f,-13107f,13107f,65535f" offset="6px,0px"/>
           <v:textbox inset="2pt,3pt,2pt,3pt"><w:txbxContent><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="24"/></w:rPr><w:t>Label</w:t></w:r></w:p></w:txbxContent></v:textbox>
         </v:rect>
       </v:group></w:pict>"##;
@@ -387,6 +401,10 @@ fn word_vml_group_keeps_curves_text_and_pictures_at_the_actual_story_anchor() {
         .as_array()
         .expect("editable Word drawing members");
     assert_eq!(shapes.len(), 2, "each native member is editable");
+    let shadow = &shapes[1]["shapeData"]["effects"]["shadow"];
+    assert_eq!(shadow["scaleX"], 0.4);
+    assert_eq!(shadow["skewX"], 20000.0 / 60000.0);
+    assert_eq!(shadow["skewY"], -20000.0 / 60000.0);
     assert_eq!(
         shapes[0]["placement"]["positionH"]["posOffset"], 40.0,
         "the page-relative position is separate from local geometry"
@@ -456,6 +474,10 @@ fn word_vml_group_keeps_curves_text_and_pictures_at_the_actual_story_anchor() {
         contents.contains("wpg:wgp")
             && contents.contains("cubicBezTo")
             && contents.contains("pic:pic")
+            && contents.contains("a:outerShdw")
+            && contents.contains("sx=\"40000\"")
+            && contents.contains("kx=\"20000\"")
+            && contents.contains("ky=\"-20000\"")
             && contents.contains("l=\"12500\"")
             && contents.contains("Edited label"),
         "Word receives native geometry, hierarchy and the edited label"
@@ -464,13 +486,16 @@ fn word_vml_group_keeps_curves_text_and_pictures_at_the_actual_story_anchor() {
         (name != office_io_common::document_shape::SOURCE_PART).then_some((name.into(), data))
     });
     let saved = remove_relationship(&saved, "word/_rels/document.xml.rels", "rIdDocumentShapes");
+    let native = office_model(&saved, "native.docx");
     assert_eq!(
-        office_model(&saved, "native.docx")["documentShapes"]
-            .as_array()
-            .map(Vec::len),
+        native["documentShapes"].as_array().map(Vec::len),
         Some(2),
         "the generated native Word group can reopen independently"
     );
+    let native_shadow = &native["documentShapes"][1]["shapeData"]["effects"]["shadow"];
+    for key in ["scaleX", "scaleY", "skewX", "skewY"] {
+        assert_eq!(native_shadow[key], shadow[key]);
+    }
     let reopened = crate::document_shapes::prepare(&saved).expect("read the generated mixed group");
     assert!(
         reopened
